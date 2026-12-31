@@ -23,11 +23,10 @@ import java.util.Map;
 import java.util.Optional;
 
 /**
- * Verifies RS256-signed web-identity JWTs against a Floci-known OIDC issuer.
+ * Verifies RSA-signed web-identity JWTs against a Floci-known issuer.
  *
  * <p>Deliberately hand-rolled rather than pulling in a JOSE library: Floci already signs Cognito
- * JWTs with plain {@code java.security} primitives, and this only needs the one algorithm EKS IRSA
- * uses.
+ * JWTs with plain {@code java.security} primitives, with a fixed algorithm selected by each trusted issuer integration.
  *
  * <p>Two-stage design lets the caller select a trusted key before verification. {@link #peekIssuer}
  * reads the {@code iss} claim <em>without</em> verifying anything. The caller must reject tokens
@@ -83,6 +82,13 @@ public class WebIdentityTokenVerifier {
         }
     }
 
+    /** Thrown when a token's signature isn't one of the issuer's key, which STS reports in a sentence of its own. */
+    public static class InvalidSignatureException extends InvalidTokenException {
+        public InvalidSignatureException(String message) {
+            super(message);
+        }
+    }
+
     /**
      * Thrown when a token is past its {@code exp} claim. STS reports this as
      * {@code ExpiredTokenException} rather than {@code InvalidIdentityToken}, so callers can tell
@@ -129,6 +135,12 @@ public class WebIdentityTokenVerifier {
                 .filter(kid -> kid.isMissingNode() || kid.isNull()).isPresent();
     }
 
+    /** Whether {@code token} is a JWT that says of itself that it isn't signed: its {@code alg} is {@code none}. */
+    public boolean isUnsigned(String token) {
+        return peekHeader(token).map(header -> JsonNodes.asText(header.path("alg"), null))
+                .filter("none"::equalsIgnoreCase).isPresent();
+    }
+
     /** The header of {@code token}, read without verifying the signature; empty when it is not a JWT. */
     private Optional<JsonNode> peekHeader(String token) {
         String[] parts = token == null ? new String[0] : token.split("\\.", -1);
@@ -144,13 +156,15 @@ public class WebIdentityTokenVerifier {
      */
     public WebIdentityToken verify(String token, RSAPublicKey publicKey, String expectedIssuer,
                                    String requiredAudience) throws InvalidTokenException {
-        return verify(token, publicKey, expectedIssuer, List.of(requiredAudience));
+        return verify(token, publicKey, expectedIssuer, List.of(requiredAudience), List.of(AUDIENCE_CLAIM), "RS256");
     }
 
-    /**
-     * As {@link #verify(String, RSAPublicKey, String, String)}, with {@code aud} holding at least one
-     * of {@code acceptedAudiences}, the client IDs an IAM OIDC provider lists.
-     */
+    /** Verifies Cognito identity pool tokens with its separately selected RS512 algorithm. */
+    public WebIdentityToken verifyRs512(String token, RSAPublicKey publicKey, String expectedIssuer,
+                                        String requiredAudience) throws InvalidTokenException {
+        return verify(token, publicKey, expectedIssuer, List.of(requiredAudience), List.of(AUDIENCE_CLAIM), "RS512");
+    }
+
     public WebIdentityToken verify(String token, RSAPublicKey publicKey, String expectedIssuer,
                                    List<String> acceptedAudiences) throws InvalidTokenException {
         return verify(token, publicKey, expectedIssuer, acceptedAudiences, List.of(AUDIENCE_CLAIM));
@@ -169,6 +183,13 @@ public class WebIdentityTokenVerifier {
     public WebIdentityToken verify(String token, RSAPublicKey publicKey, String expectedIssuer,
                                    List<String> acceptedAudiences, List<String> audienceClaims)
             throws InvalidTokenException {
+        return verify(token, publicKey, expectedIssuer, acceptedAudiences, audienceClaims, null);
+    }
+
+    private WebIdentityToken verify(String token, RSAPublicKey publicKey, String expectedIssuer,
+                                    List<String> acceptedAudiences, List<String> audienceClaims,
+                                    String onlyAlgorithm)
+            throws InvalidTokenException {
         // Limit -1 keeps trailing empty segments, so an unsigned "header.payload." token is seen as
         // three parts and rejected by the algorithm check below rather than as malformed.
         String[] parts = token == null ? new String[0] : token.split("\\.", -1);
@@ -180,13 +201,13 @@ public class WebIdentityTokenVerifier {
                 .orElseThrow(() -> new InvalidTokenException("The web identity token header is not valid JSON"));
         String alg = JsonNodes.asText(header.path("alg"), "");
         String signatureAlgorithm = SIGNATURE_ALGORITHMS.get(alg);
-        if (signatureAlgorithm == null) {
+        if (signatureAlgorithm == null || (onlyAlgorithm != null && !onlyAlgorithm.equals(alg))) {
             throw new InvalidTokenException("Unsupported web identity token algorithm: "
                     + (alg.isEmpty() ? "none" : alg));
         }
 
         if (!signatureValid(parts[0] + "." + parts[1], parts[2], publicKey, signatureAlgorithm)) {
-            throw new InvalidTokenException("The web identity token signature is invalid");
+            throw new InvalidSignatureException("The web identity token signature is invalid");
         }
 
         JsonNode claims = decodeJson(parts[1])
@@ -237,9 +258,9 @@ public class WebIdentityTokenVerifier {
     }
 
     private boolean signatureValid(String signingInput, String encodedSignature, RSAPublicKey publicKey,
-                                   String algorithm) {
+                                   String signatureAlgorithm) {
         try {
-            Signature signature = Signature.getInstance(algorithm);
+            Signature signature = Signature.getInstance(signatureAlgorithm);
             signature.initVerify(publicKey);
             signature.update(signingInput.getBytes(StandardCharsets.UTF_8));
             return signature.verify(Base64.getUrlDecoder().decode(encodedSignature));

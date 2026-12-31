@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
+import io.floci.aws.core.common.RequiredMembers;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.services.cognito.CognitoService.UserPoolDomainNames;
 import io.floci.aws.services.cognito.model.CognitoGroup;
@@ -21,6 +22,7 @@ import io.floci.aws.services.cognito.model.UserPoolClient;
 import io.floci.aws.services.cognito.model.UserPoolClientSecret;
 import io.floci.aws.services.cognito.model.UserPoolDomain;
 import io.floci.aws.services.cognito.model.WebAuthnConfiguration;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
@@ -31,6 +33,7 @@ import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -44,6 +47,9 @@ import java.util.function.Predicate;
 @ApplicationScoped
 public class CognitoJsonHandler {
 
+    private static final RequiredMembers REQUIRED = new RequiredMembers("cognitoidentityprovider",
+            "InvalidParameterException", SmithyValidationErrors.Violations.QUOTED, false);
+
     private final CognitoService service;
     private final ObjectMapper objectMapper;
 
@@ -53,27 +59,31 @@ public class CognitoJsonHandler {
         this.objectMapper = objectMapper;
     }
 
-    public Response handle(String action, JsonNode request, String region) {
+    /** As {@link #handle(String, JsonNode, String, Caller)}, for nobody, whom IAM enforcement lets use no KMS key. */
+    Response handle(String action, JsonNode request, String region) {
+        return handle(action, request, region, null);
+    }
+
+    /** @param caller who uses the KMS key of a user pool's custom sender triggers */
+    public Response handle(String action, JsonNode request, String region, Caller caller) {
         // Every operation naming a UserPoolId is signed for the caller's region, except the unsigned
         // UpdateAuthEventFeedback, whose region Floci cannot know.
         if (region != null && request.hasNonNull("UserPoolId") && !"UpdateAuthEventFeedback".equals(action)) {
             service.requireUserPoolInRegion(JsonNodes.asText(request.path("UserPoolId")), region);
         }
-        // The tag operations name the pool by ARN, and a domain is looked up by its name.
+        // The tag operations name the pool by ARN.
         if (region != null) {
             switch (action) {
                 case "TagResource", "UntagResource", "ListTagsForResource" ->
                         service.requireUserPoolArnInRegion(JsonNodes.asText(request.path("ResourceArn")), region);
-                case "DescribeUserPoolDomain" ->
-                        service.requireUserPoolDomainInRegion(JsonNodes.asText(request.path("Domain")), region);
                 default -> { }
             }
         }
         return switch (action) {
-            case "CreateUserPool" -> handleCreateUserPool(request, region);
+            case "CreateUserPool" -> handleCreateUserPool(request, region, caller);
             case "DescribeUserPool" -> handleDescribeUserPool(request);
             case "ListUserPools" -> handleListUserPools(request);
-            case "UpdateUserPool" -> handleUpdateUserPool(request, region);
+            case "UpdateUserPool" -> handleUpdateUserPool(request, region, caller);
             case "AddCustomAttributes" -> handleAddCustomAttributes(request);
             case "TagResource" -> handleTagResource(request);
             case "UntagResource" -> handleUntagResource(request);
@@ -97,7 +107,7 @@ public class CognitoJsonHandler {
             case "UpdateIdentityProvider" -> handleUpdateIdentityProvider(request);
             case "DeleteIdentityProvider" -> handleDeleteIdentityProvider(request);
             case "CreateUserPoolDomain" -> handleCreateUserPoolDomain(request);
-            case "DescribeUserPoolDomain" -> handleDescribeUserPoolDomain(request);
+            case "DescribeUserPoolDomain" -> handleDescribeUserPoolDomain(request, region);
             case "UpdateUserPoolDomain" -> handleUpdateUserPoolDomain(request);
             case "DeleteUserPoolDomain" -> handleDeleteUserPoolDomain(request);
             case "SetLogDeliveryConfiguration" -> handleSetLogDeliveryConfiguration(request);
@@ -184,10 +194,10 @@ public class CognitoJsonHandler {
         };
     }
 
-    private Response handleCreateUserPool(JsonNode request, String region) {
-        @SuppressWarnings("unchecked")
-        Map<String, Object> reqMap = objectMapper.convertValue(request, Map.class);
-        UserPool pool = service.createUserPool(reqMap, region);
+    private Response handleCreateUserPool(JsonNode request, String region, Caller caller) {
+        REQUIRED.check("CreateUserPool", request::hasNonNull);
+        Map<String, Object> reqMap = JsonNodes.members(objectMapper, request);
+        UserPool pool = service.createUserPool(reqMap, region, caller);
         ObjectNode response = objectMapper.createObjectNode();
         response.set("UserPool", userPoolToFullNode(pool));
         return Response.ok(response).build();
@@ -196,7 +206,9 @@ public class CognitoJsonHandler {
     private Response handleDescribeUserPool(JsonNode request) {
         UserPool pool = service.describeUserPool(JsonNodes.asText(request.path("UserPoolId")));
         ObjectNode response = objectMapper.createObjectNode();
-        response.set("UserPool", userPoolToFullNode(pool));
+        ObjectNode described = userPoolToFullNode(pool);
+        described.withArray("SchemaAttributes").add(objectMapper.valueToTree(CognitoReportedSettings.IDENTITIES));
+        response.set("UserPool", described);
         return Response.ok(response).build();
     }
 
@@ -209,10 +221,10 @@ public class CognitoJsonHandler {
         return Response.ok(response).build();
     }
 
-    private Response handleUpdateUserPool(JsonNode request, String region) {
-        @SuppressWarnings("unchecked")
-        Map<String, Object> reqMap = objectMapper.convertValue(request, Map.class);
-        UserPool pool = service.updateUserPool(reqMap, region);
+    private Response handleUpdateUserPool(JsonNode request, String region, Caller caller) {
+        REQUIRED.check("UpdateUserPool", request::hasNonNull);
+        Map<String, Object> reqMap = JsonNodes.members(objectMapper, request);
+        UserPool pool = service.updateUserPool(reqMap, region, caller);
         ObjectNode response = objectMapper.createObjectNode();
         response.set("UserPool", userPoolToFullNode(pool));
         return Response.ok(response).build();
@@ -342,13 +354,13 @@ public class CognitoJsonHandler {
                 readStringList(request.path("CallbackURLs")),
                 JsonNodes.asText(request.path("DefaultRedirectURI"), null),
                 readStringList(request.path("ExplicitAuthFlows")),
-                request.has("AccessTokenValidity") ? JsonNodes.asInt(request.path("AccessTokenValidity"), 0)
+                request.hasNonNull("AccessTokenValidity") ? JsonNodes.asInt(request.path("AccessTokenValidity"), 0)
                         : null,
-                request.has("IdTokenValidity") ? JsonNodes.asInt(request.path("IdTokenValidity"), 0) : null,
+                request.hasNonNull("IdTokenValidity") ? JsonNodes.asInt(request.path("IdTokenValidity"), 0) : null,
                 readStringList(request.path("LogoutURLs")),
                 JsonNodes.asText(request.path("PreventUserExistenceErrors"), null),
                 readStringList(request.path("ReadAttributes")),
-                request.has("RefreshTokenValidity") ? JsonNodes.asInt(request.path("RefreshTokenValidity"), 0)
+                request.hasNonNull("RefreshTokenValidity") ? JsonNodes.asInt(request.path("RefreshTokenValidity"), 0)
                         : null,
                 readStringList(request.path("SupportedIdentityProviders")),
                 request.path("TokenValidityUnits").isObject()
@@ -360,7 +372,7 @@ public class CognitoJsonHandler {
                         ? objectMapper.convertValue(request.path("RefreshTokenRotation"),
                                 new TypeReference<Map<String, Object>>() {})
                         : null,
-                request.has("EnableTokenRevocation")
+                request.hasNonNull("EnableTokenRevocation")
                         ? JsonNodes.asBoolean(request.path("EnableTokenRevocation"), false)
                         : null,
                 authSessionValidity(request),
@@ -403,34 +415,34 @@ public class CognitoJsonHandler {
         UserPoolClient client = service.updateUserPoolClient(
                 JsonNodes.asText(request.path("UserPoolId")),
                 JsonNodes.asText(request.path("ClientId")),
-                request.has("ClientName") ? JsonNodes.asText(request.path("ClientName")) : null,
-                request.has("AllowedOAuthFlowsUserPoolClient") ? JsonNodes.asBoolean(request.path("AllowedOAuthFlowsUserPoolClient"), false) : null,
-                request.has("AllowedOAuthFlows") ? readStringList(request.path("AllowedOAuthFlows")) : null,
-                request.has("AllowedOAuthScopes") ? readStringList(request.path("AllowedOAuthScopes")) : null,
+                request.hasNonNull("ClientName") ? JsonNodes.asText(request.path("ClientName")) : null,
+                request.hasNonNull("AllowedOAuthFlowsUserPoolClient") ? JsonNodes.asBoolean(request.path("AllowedOAuthFlowsUserPoolClient"), false) : null,
+                request.hasNonNull("AllowedOAuthFlows") ? readStringList(request.path("AllowedOAuthFlows")) : null,
+                request.hasNonNull("AllowedOAuthScopes") ? readStringList(request.path("AllowedOAuthScopes")) : null,
                 request.path("AnalyticsConfiguration").isObject()
                         ? objectMapper.convertValue(request.path("AnalyticsConfiguration"),
                         new TypeReference<Map<String, Object>>() {})
                         : null,
-                request.has("CallbackURLs") ? readStringList(request.path("CallbackURLs")) : null,
+                request.hasNonNull("CallbackURLs") ? readStringList(request.path("CallbackURLs")) : null,
                 request.has("DefaultRedirectURI") ? JsonNodes.asText(request.path("DefaultRedirectURI"), null) : null,
-                request.has("ExplicitAuthFlows") ? readStringList(request.path("ExplicitAuthFlows")) : null,
-                request.has("AccessTokenValidity") ? JsonNodes.asInt(request.path("AccessTokenValidity"), 0) : null,
-                request.has("IdTokenValidity") ? JsonNodes.asInt(request.path("IdTokenValidity"), 0) : null,
-                request.has("LogoutURLs") ? readStringList(request.path("LogoutURLs")) : null,
+                request.hasNonNull("ExplicitAuthFlows") ? readStringList(request.path("ExplicitAuthFlows")) : null,
+                request.hasNonNull("AccessTokenValidity") ? JsonNodes.asInt(request.path("AccessTokenValidity"), 0) : null,
+                request.hasNonNull("IdTokenValidity") ? JsonNodes.asInt(request.path("IdTokenValidity"), 0) : null,
+                request.hasNonNull("LogoutURLs") ? readStringList(request.path("LogoutURLs")) : null,
                 request.has("PreventUserExistenceErrors") ? JsonNodes.asText(request.path("PreventUserExistenceErrors"), null) : null,
-                request.has("ReadAttributes") ? readStringList(request.path("ReadAttributes")) : null,
-                request.has("RefreshTokenValidity") ? JsonNodes.asInt(request.path("RefreshTokenValidity"), 0) : null,
-                request.has("SupportedIdentityProviders") ? readStringList(request.path("SupportedIdentityProviders")) : null,
+                request.hasNonNull("ReadAttributes") ? readStringList(request.path("ReadAttributes")) : null,
+                request.hasNonNull("RefreshTokenValidity") ? JsonNodes.asInt(request.path("RefreshTokenValidity"), 0) : null,
+                request.hasNonNull("SupportedIdentityProviders") ? readStringList(request.path("SupportedIdentityProviders")) : null,
                 request.path("TokenValidityUnits").isObject()
                         ? objectMapper.convertValue(request.path("TokenValidityUnits"),
                         new TypeReference<Map<String, String>>() {})
                         : null,
-                request.has("WriteAttributes") ? readStringList(request.path("WriteAttributes")) : null,
+                request.hasNonNull("WriteAttributes") ? readStringList(request.path("WriteAttributes")) : null,
                 request.path("RefreshTokenRotation").isObject()
                         ? objectMapper.convertValue(request.path("RefreshTokenRotation"),
                         new TypeReference<Map<String, Object>>() {})
                         : null,
-                request.has("EnableTokenRevocation") ? JsonNodes.asBoolean(request.path("EnableTokenRevocation"), false) : null,
+                request.hasNonNull("EnableTokenRevocation") ? JsonNodes.asBoolean(request.path("EnableTokenRevocation"), false) : null,
                 authSessionValidity(request),
                 propagateUserContext(request)
         );
@@ -597,10 +609,11 @@ public class CognitoJsonHandler {
         return response;
     }
 
-    private Response handleDescribeUserPoolDomain(JsonNode request) {
-        UserPoolDomain domain = service.describeUserPoolDomain(JsonNodes.asText(request.path("Domain")));
+    /** AWS answers an empty description for a domain that does not exist. */
+    private Response handleDescribeUserPoolDomain(JsonNode request, String region) {
         ObjectNode response = objectMapper.createObjectNode();
-        response.set("DomainDescription", userPoolDomainToNode(domain));
+        response.set("DomainDescription", service.findUserPoolDomain(JsonNodes.asText(request.path("Domain")), region)
+                .map(this::userPoolDomainToNode).orElseGet(objectMapper::createObjectNode));
         return Response.ok(response).build();
     }
 
@@ -1046,6 +1059,8 @@ public class CognitoJsonHandler {
     }
 
     private Response handleGetTokensFromRefreshToken(JsonNode request) {
+        service.requireClientSecret(JsonNodes.asText(request.path("ClientId")),
+                JsonNodes.asText(request.path("ClientSecret"), null));
         Map<String, Object> result = service.getTokensFromRefreshToken(
                 JsonNodes.asText(request.path("ClientId")),
                 JsonNodes.asText(request.path("RefreshToken")),
@@ -1068,24 +1083,28 @@ public class CognitoJsonHandler {
         return "REFRESH_TOKEN_AUTH".equals(flow) || "REFRESH_TOKEN".equals(flow);
     }
 
+    private static boolean startsCustomAuthentication(JsonNode request) {
+        return "CUSTOM_AUTH".equals(JsonNodes.asText(request.path("AuthFlow")));
+    }
+
+    private static boolean answersCustomChallenge(JsonNode request) {
+        return "CUSTOM_CHALLENGE".equals(JsonNodes.asText(request.path("ChallengeName")));
+    }
+
     private void requireSecretHash(String operation, JsonNode request) {
         CognitoRequestShapes.checkMember(operation, "SecretHash", request);
         service.requireSecretHash(JsonNodes.asText(request.path("ClientId")),
                 JsonNodes.asText(request.path("Username")), JsonNodes.asText(request.path("SecretHash"), null));
     }
 
-    private void refuseBlockedUserContext(JsonNode request, String username) {
+    private void refuseBlockedUserContext(JsonNode request, String username, boolean customAuthentication) {
         service.refuseBlockedUserContext(JsonNodes.asText(request.path("ClientId")), username,
-                JsonNodes.asText(request.path("UserContextData").path("IpAddress"), null));
+                JsonNodes.asText(request.path("UserContextData").path("IpAddress"), null), customAuthentication);
     }
 
-    /** The caller of an administrative sign-in is a server, so only the address it passes on counts. */
-    private void refuseBlockedAdminContext(JsonNode request, String username) {
-        String address = JsonNodes.asText(request.path("ContextData").path("IpAddress"), null);
-        if (address != null) {
-            service.refuseBlockedAddress(service.describeUserPoolClient(JsonNodes.asText(request.path("UserPoolId")),
-                    JsonNodes.asText(request.path("ClientId"))), username, address);
-        }
+    private void refuseBlockedAdminContext(JsonNode request, String username, boolean customAuthentication) {
+        service.refuseBlockedAdminContext(JsonNodes.asText(request.path("ClientId")), username,
+                JsonNodes.asText(request.path("ContextData").path("IpAddress"), null), customAuthentication);
     }
 
     private Response handleInitiateAuth(JsonNode request) {
@@ -1095,7 +1114,7 @@ public class CognitoJsonHandler {
 
         // The address lists do not affect a token refresh.
         if (!isRefresh(request)) {
-            refuseBlockedUserContext(request, params.get("USERNAME"));
+            refuseBlockedUserContext(request, params.get("USERNAME"), startsCustomAuthentication(request));
         }
         Map<String, Object> result = service.initiateAuth(
                 JsonNodes.asText(request.path("ClientId")),
@@ -1113,7 +1132,7 @@ public class CognitoJsonHandler {
         Map<String, String> clientMetadata = clientMetadata(request);
 
         if (!isRefresh(request)) {
-            refuseBlockedAdminContext(request, params.get("USERNAME"));
+            refuseBlockedAdminContext(request, params.get("USERNAME"), startsCustomAuthentication(request));
         }
         Map<String, Object> result = service.adminInitiateAuth(
                 JsonNodes.asText(request.path("UserPoolId")),
@@ -1131,7 +1150,7 @@ public class CognitoJsonHandler {
         request.path("ChallengeResponses").properties().iterator().forEachRemaining(e -> responses.put(e.getKey(), JsonNodes.asText(e.getValue())));
         Map<String, String> clientMetadata = clientMetadata(request);
 
-        refuseBlockedUserContext(request, responses.get("USERNAME"));
+        refuseBlockedUserContext(request, responses.get("USERNAME"), answersCustomChallenge(request));
         Map<String, Object> result = service.respondToAuthChallenge(
                 JsonNodes.asText(request.path("ClientId")),
                 JsonNodes.asText(request.path("ChallengeName")),
@@ -1147,7 +1166,7 @@ public class CognitoJsonHandler {
         request.path("ChallengeResponses").properties().iterator().forEachRemaining(e -> responses.put(e.getKey(), JsonNodes.asText(e.getValue())));
         Map<String, String> clientMetadata = clientMetadata(request);
 
-        refuseBlockedAdminContext(request, responses.get("USERNAME"));
+        refuseBlockedAdminContext(request, responses.get("USERNAME"), answersCustomChallenge(request));
         Map<String, Object> result = service.adminRespondToAuthChallenge(
                 JsonNodes.asText(request.path("UserPoolId")),
                 JsonNodes.asText(request.path("ClientId")),
@@ -1178,7 +1197,7 @@ public class CognitoJsonHandler {
         Map<String, String> validationData = readNameValuePairs(request, "ValidationData");
         Map<String, String> clientMetadata = clientMetadata(request);
 
-        refuseBlockedUserContext(request, null);
+        refuseBlockedUserContext(request, null, false);
         CognitoUser user = service.signUp(
                 JsonNodes.asText(request.path("ClientId")),
                 JsonNodes.asText(request.path("Username")),
@@ -1209,6 +1228,7 @@ public class CognitoJsonHandler {
                 JsonNodes.asText(request.path("ClientId")),
                 JsonNodes.asText(request.path("Username")),
                 JsonNodes.asText(request.path("ConfirmationCode")),
+                JsonNodes.asBoolean(request.path("ForceAliasCreation"), false),
                 clientMetadata
         );
         ObjectNode response = objectMapper.createObjectNode();
@@ -1367,19 +1387,21 @@ public class CognitoJsonHandler {
             node.put("CustomDomain", domains.customDomain());
         }
 
-        node.set("Policies", objectMapper.valueToTree(p.getPolicies() != null ? p.getPolicies() : new HashMap<>()));
+        node.set("Policies", objectMapper.valueToTree(CognitoReportedSettings.policies(p)));
         node.put("DeletionProtection", p.getDeletionProtection() != null ? p.getDeletionProtection() : "INACTIVE");
         node.set("LambdaConfig", objectMapper.valueToTree(p.getLambdaConfig() != null ? p.getLambdaConfig() : new HashMap<>()));
-        node.set("SchemaAttributes", objectMapper.valueToTree(CognitoStandardAttributes.merge(p.getSchemaAttributes())));
-        node.set("AutoVerifiedAttributes", objectMapper.valueToTree(p.getAutoVerifiedAttributes() != null ? p.getAutoVerifiedAttributes() : new ArrayList<>()));
-        node.set("AliasAttributes", objectMapper.valueToTree(p.getAliasAttributes() != null ? p.getAliasAttributes() : new ArrayList<>()));
-        node.set("UsernameAttributes", objectMapper.valueToTree(p.getUsernameAttributes() != null ? p.getUsernameAttributes() : new ArrayList<>()));
+        node.set("SchemaAttributes", objectMapper.valueToTree(CognitoReportedSettings.schema(p)));
+        // AWS leaves a list or structure that has nothing in it out of the answer.
+        setUnlessEmpty(node, "AutoVerifiedAttributes", p.getAutoVerifiedAttributes());
+        setUnlessEmpty(node, "AliasAttributes", p.getAliasAttributes());
+        setUnlessEmpty(node, "UsernameAttributes", p.getUsernameAttributes());
 
         if (p.getSmsVerificationMessage() != null) node.put("SmsVerificationMessage", p.getSmsVerificationMessage());
         if (p.getEmailVerificationMessage() != null) node.put("EmailVerificationMessage", p.getEmailVerificationMessage());
         if (p.getEmailVerificationSubject() != null) node.put("EmailVerificationSubject", p.getEmailVerificationSubject());
 
-        node.set("VerificationMessageTemplate", objectMapper.valueToTree(p.getVerificationMessageTemplate() != null ? p.getVerificationMessageTemplate() : new HashMap<>()));
+        node.set("VerificationMessageTemplate", objectMapper.valueToTree(
+                CognitoReportedSettings.verificationMessageTemplate(p)));
 
         if (p.getSmsAuthenticationMessage() != null) node.put("SmsAuthenticationMessage", p.getSmsAuthenticationMessage());
 
@@ -1389,40 +1411,46 @@ public class CognitoJsonHandler {
         // DescribeUserPool, which never writes the key when unset). An empty object here (the
         // prior bug) made a re-planning Terraform see one block with false/false the first time
         // and no block at all the next, reporting perpetual drift.
-        if (p.getDeviceConfiguration() != null && !p.getDeviceConfiguration().isEmpty()) {
-            node.set("DeviceConfiguration", objectMapper.valueToTree(p.getDeviceConfiguration()));
-        }
+        setUnlessEmpty(node, "DeviceConfiguration", p.getDeviceConfiguration());
         node.put("EstimatedNumberOfUsers", p.getEstimatedNumberOfUsers());
         Map<String, Object> emailConfig = p.getEmailConfiguration() != null
                 ? new HashMap<>(p.getEmailConfiguration()) : new HashMap<>();
         emailConfig.putIfAbsent("EmailSendingAccount", "COGNITO_DEFAULT");
         node.set("EmailConfiguration", objectMapper.valueToTree(emailConfig));
-        node.set("SmsConfiguration", objectMapper.valueToTree(p.getSmsConfiguration() != null ? p.getSmsConfiguration() : new HashMap<>()));
+        setUnlessEmpty(node, "SmsConfiguration", p.getSmsConfiguration());
         node.set("UserPoolTags", objectMapper.valueToTree(p.getUserPoolTags() != null ? p.getUserPoolTags() : new HashMap<>()));
-        node.set("AdminCreateUserConfig", objectMapper.valueToTree(p.getAdminCreateUserConfig() != null ? p.getAdminCreateUserConfig() : new HashMap<>()));
+        node.set("AdminCreateUserConfig", objectMapper.valueToTree(CognitoReportedSettings.adminCreateUserConfig(p)));
         // Same reasoning as DeviceConfiguration above: an unconfigured pool omits the
         // UserPoolAddOns key entirely, it isn't present with AdvancedSecurityMode filled in or
         // as a JSON null - confirmed by re-planning Terraform, which otherwise saw the block
         // appear at apply (captured into state) and disappear on the next refresh.
-        if (p.getUserPoolAddOns() != null && !p.getUserPoolAddOns().isEmpty()) {
-            node.set("UserPoolAddOns", objectMapper.valueToTree(p.getUserPoolAddOns()));
-        }
-        node.set("UsernameConfiguration", objectMapper.valueToTree(p.getUsernameConfiguration() != null ? p.getUsernameConfiguration() : new HashMap<>()));
-        node.set("AccountRecoverySetting", objectMapper.valueToTree(p.getAccountRecoverySetting() != null ? p.getAccountRecoverySetting() : new HashMap<>()));
-        // Same reasoning as UserPoolAddOns above: an unconfigured pool omits this optional
-        // member entirely rather than returning an empty object.
-        if (p.getUserAttributeUpdateSettings() != null && !p.getUserAttributeUpdateSettings().isEmpty()) {
-            node.set("UserAttributeUpdateSettings", objectMapper.valueToTree(p.getUserAttributeUpdateSettings()));
-        }
+        setUnlessEmpty(node, "UserPoolAddOns", CognitoReportedSettings.addOns(p));
+        setUnlessEmpty(node, "UsernameConfiguration", p.getUsernameConfiguration());
+        node.set("AccountRecoverySetting", objectMapper.valueToTree(CognitoReportedSettings.accountRecovery(p)));
+        // AWS reports the empty list, which Terraform reads as no block.
+        node.set("UserAttributeUpdateSettings", objectMapper.valueToTree(CognitoReportedSettings.attributeUpdates(p)));
+        // Floci keeps neither from a request: its tokens have the original issuer and no acr claim of their own.
+        node.set("IssuerConfiguration", objectMapper.valueToTree(CognitoReportedSettings.ORIGINAL_ISSUER));
+        node.set("AcrConfiguration", objectMapper.valueToTree(CognitoReportedSettings.ACR_LEVELS));
         node.put("UserPoolTier", p.getUserPoolTier() != null ? p.getUserPoolTier() : "ESSENTIALS");
+        ObjectNode key = node.putObject("KeyConfiguration");
+        if (p.getAtRestKeyArn() == null) {
+            key.put("KeyType", CognitoService.AWS_OWNED_KEY);
+        } else {
+            key.put("KeyType", CognitoService.CUSTOMER_MANAGED_KEY).put("KmsKeyArn", p.getAtRestKeyArn());
+        }
 
         return node;
     }
 
 
-    @SuppressWarnings("unchecked")
-
-
+    private void setUnlessEmpty(ObjectNode node, String member, Object setting) {
+        boolean empty = setting instanceof Collection<?> list ? list.isEmpty()
+                : !(setting instanceof Map<?, ?> structure) || structure.isEmpty();
+        if (!empty) {
+            node.set(member, objectMapper.valueToTree(setting));
+        }
+    }
 
     private ObjectNode clientToDescriptionNode(UserPoolClient c) {
         ObjectNode node = objectMapper.createObjectNode();
@@ -1443,41 +1471,33 @@ public class CognitoJsonHandler {
         }
         node.put("GenerateSecret", c.isGenerateSecret());
         node.put("AllowedOAuthFlowsUserPoolClient", c.isAllowedOAuthFlowsUserPoolClient());
-        ArrayNode flows = node.putArray("AllowedOAuthFlows");
-        c.getAllowedOAuthFlows().forEach(flows::add);
-        ArrayNode scopes = node.putArray("AllowedOAuthScopes");
-        c.getAllowedOAuthScopes().forEach(scopes::add);
+        setUnlessEmpty(node, "AllowedOAuthFlows", c.getAllowedOAuthFlows());
+        setUnlessEmpty(node, "AllowedOAuthScopes", c.getAllowedOAuthScopes());
         Optional.ofNullable(c.getAnalyticsConfiguration())
                 .ifPresent(it -> node.set("AnalyticsConfiguration", objectMapper.valueToTree(it)));
-        ArrayNode callbackUrls = node.putArray("CallbackURLs");
-        c.getCallbackURLs().forEach(callbackUrls::add);
+        setUnlessEmpty(node, "CallbackURLs", c.getCallbackURLs());
         if (c.getDefaultRedirectURI() != null) {
             node.put("DefaultRedirectURI", c.getDefaultRedirectURI());
         }
-        ArrayNode explicitAuthFlows = node.putArray("ExplicitAuthFlows");
-        c.getExplicitAuthFlows().forEach(explicitAuthFlows::add);
+        setUnlessEmpty(node, "ExplicitAuthFlows", c.getExplicitAuthFlows());
         if (c.getAccessTokenValidity() != null) {
             node.put("AccessTokenValidity", c.getAccessTokenValidity());
         }
         if (c.getIdTokenValidity() != null) {
             node.put("IdTokenValidity", c.getIdTokenValidity());
         }
-        ArrayNode logoutUrls = node.putArray("LogoutURLs");
-        c.getLogoutURLs().forEach(logoutUrls::add);
+        setUnlessEmpty(node, "LogoutURLs", c.getLogoutURLs());
         if (c.getPreventUserExistenceErrors() != null) {
             node.put("PreventUserExistenceErrors", c.getPreventUserExistenceErrors());
         }
-        ArrayNode readAttributes = node.putArray("ReadAttributes");
-        c.getReadAttributes().forEach(readAttributes::add);
-        if (c.getRefreshTokenValidity() != null) {
-            node.put("RefreshTokenValidity", c.getRefreshTokenValidity());
-        }
-        ArrayNode supportedIdentityProviders = node.putArray("SupportedIdentityProviders");
-        c.getSupportedIdentityProviders().forEach(supportedIdentityProviders::add);
-        Optional.ofNullable(c.getTokenValidityUnits())
-                .ifPresent(it -> node.set("TokenValidityUnits", objectMapper.valueToTree(it)));
-        ArrayNode writeAttributes = node.putArray("WriteAttributes");
-        c.getWriteAttributes().forEach(writeAttributes::add);
+        setUnlessEmpty(node, "ReadAttributes", c.getReadAttributes());
+        node.put("RefreshTokenValidity", c.getRefreshTokenValidity() != null
+                ? c.getRefreshTokenValidity() : CognitoService.DEFAULT_REFRESH_TOKEN_VALIDITY_DAYS);
+        setUnlessEmpty(node, "SupportedIdentityProviders", c.getSupportedIdentityProviders());
+        node.set("TokenValidityUnits", objectMapper.valueToTree(
+                c.getTokenValidityUnits() != null ? c.getTokenValidityUnits() : Map.of()));
+        node.put("ClientType", "REGULAR");
+        setUnlessEmpty(node, "WriteAttributes", c.getWriteAttributes());
         Optional.ofNullable(c.getRefreshTokenRotation())
                 .ifPresent(it -> node.set("RefreshTokenRotation", objectMapper.valueToTree(it)));
         if (c.getEnableTokenRevocation() != null) {
@@ -1711,10 +1731,10 @@ public class CognitoJsonHandler {
     private Response handleUpdateGroup(JsonNode request) {
         String userPoolId = JsonNodes.asText(request.path("UserPoolId"));
         String groupName = JsonNodes.asText(request.path("GroupName"));
-        String description = request.has("Description") ? JsonNodes.asText(request.path("Description")) : null;
+        String description = request.hasNonNull("Description") ? JsonNodes.asText(request.path("Description")) : null;
         JsonNode precNode = request.path("Precedence");
         Integer precedence = precNode.isMissingNode() || precNode.isNull() ? null : JsonNodes.asInt(precNode, 0);
-        String roleArn = request.has("RoleArn") ? JsonNodes.asText(request.path("RoleArn")) : null;
+        String roleArn = request.hasNonNull("RoleArn") ? JsonNodes.asText(request.path("RoleArn")) : null;
         CognitoGroup group = service.updateGroup(userPoolId, groupName, description, precedence, roleArn);
         ObjectNode response = objectMapper.createObjectNode();
         response.set("Group", groupToNode(group));
@@ -1830,14 +1850,14 @@ public class CognitoJsonHandler {
 
     private static CognitoService.MfaSettingsUpdate mfaSettingsUpdate(JsonNode settings) {
         return new CognitoService.MfaSettingsUpdate(
-                settings.has("Enabled") ? JsonNodes.asBoolean(settings.path("Enabled"), false) : null,
-                settings.has("PreferredMfa") ? JsonNodes.asBoolean(settings.path("PreferredMfa"), false) : null);
+                settings.hasNonNull("Enabled") ? JsonNodes.asBoolean(settings.path("Enabled"), false) : null,
+                settings.hasNonNull("PreferredMfa") ? JsonNodes.asBoolean(settings.path("PreferredMfa"), false) : null);
     }
 
     /** {@code WebAuthnMfaSettings.Enabled}, or null when the request leaves passkey MFA as it is. */
     private static Boolean webAuthnMfaEnabled(JsonNode request) {
         JsonNode settings = request.path("WebAuthnMfaSettings");
-        return settings.has("Enabled") ? JsonNodes.asBoolean(settings.path("Enabled"), false) : null;
+        return settings.hasNonNull("Enabled") ? JsonNodes.asBoolean(settings.path("Enabled"), false) : null;
     }
 
     private Response handleStartWebAuthnRegistration(JsonNode request) {

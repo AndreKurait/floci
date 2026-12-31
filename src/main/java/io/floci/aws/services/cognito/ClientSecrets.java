@@ -30,6 +30,11 @@ final class ClientSecrets {
         return !of(client).isEmpty();
     }
 
+    /** A secret of {@code client}, the one it was created with while it has that, or null when it has none. */
+    static String current(UserPoolClient client) {
+        return of(client).stream().findFirst().orElse(null);
+    }
+
     /** Whether {@code presented} is a secret of {@code client}. */
     static boolean matches(UserPoolClient client, String presented) {
         return isOneOf(of(client), presented);

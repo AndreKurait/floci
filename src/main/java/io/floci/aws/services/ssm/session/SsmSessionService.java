@@ -3,6 +3,7 @@ package io.floci.aws.services.ssm.session;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
@@ -14,6 +15,7 @@ import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ec2.Ec2Ids;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.IamService.CallerArns;
+import io.floci.aws.services.ssm.SsmResourceType;
 import io.floci.aws.services.ssm.session.SessionDocumentResolver.ResolvedDocument;
 import io.floci.aws.services.ssmmessages.DataChannelRouter;
 import io.floci.aws.services.ssmmessages.SsmMessageGateway;
@@ -32,7 +34,6 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -44,7 +45,7 @@ import java.util.regex.Pattern;
 public class SsmSessionService implements Resettable {
     private static final int MAX_RESULTS = 200;
     private static final Duration HISTORY_RETENTION = Duration.ofDays(30);
-    private static final String SESSION_PREFIX = "session/";
+    private static final String SESSION_PREFIX = SsmResourceType.SESSION.prefix();
     private static final Pattern EC2_TARGET = Ec2Ids.wellFormedId("i");
 
     private final AccountAwareStorageBackend<SsmSession> sessions;
@@ -105,8 +106,12 @@ public class SsmSessionService implements Resettable {
         String key = sessionKey(region, sessionId);
         SessionRequest request = new SessionRequest(sessionId, arn, owner, node, document.name(), document.content(),
                 document.parameters());
-        sessions.put(key, new SsmSession(sessionId, target, owner, document.name(), reason,
-                SessionState.CONNECTED, clock.instant(), null, tags(target, caller)));
+        SsmSession session = new SsmSession(sessionId, target, owner, document.name(), reason,
+                SessionState.CONNECTED, clock.instant(), null);
+        session.setAccountId(node.accountId());
+        session.setRegion(region);
+        session.setTags(SessionTags.of(target, caller));
+        sessions.put(key, session);
         String token;
         try {
             token = gateway.startSession(request, state -> RequestScopes.runAs(node.accountId(), region,
@@ -152,7 +157,8 @@ public class SsmSessionService implements Resettable {
         List<Predicate<SsmSession>> predicates = filters.stream().map(SsmSessionService::filter).toList();
         Instant cutoff = clock.instant().minus(HISTORY_RETENTION);
         String prefix = sessionKey(region, "");
-        List<SsmSession> matching = sessions.scan(key -> key.startsWith(prefix)).stream()
+        List<SsmSession> matching = sessions.scan(key -> key.startsWith(prefix)
+                        || key.startsWith(region + "::")).stream()
                 .filter(session -> active == session.active())
                 .filter(session -> active || !session.endDate().isBefore(cutoff))
                 .filter(session -> predicates.stream().allMatch(predicate -> predicate.test(session)))
@@ -230,17 +236,11 @@ public class SsmSessionService implements Resettable {
     private CallerArns caller(String accountId) {
         CallerArns caller = iam.resolveCallerArns(requestContext.getAccessKeyId())
                 .orElseGet(() -> CallerArns.accountRoot(
-                        regionResolver.buildGlobalArn("iam", accountId, "root"), accountId));
+                        regionResolver.buildGlobalArn("iam", accountId, IamResourceType.ROOT.prefix()), accountId));
         if (!accountId.equals(AwsArnUtils.parse(caller.callerArn()).accountId())) {
             throw new AwsException("AccessDeniedException", "Could not identify the session caller.", 403);
         }
         return caller;
-    }
-
-    private static Map<String, String> tags(String target, CallerArns caller) {
-        Map<String, List<String>> callerKeys = new LinkedHashMap<>();
-        caller.putPrincipalKeys(callerKeys);
-        return SessionTags.of(Map.of("Target", target), callerKeys);
     }
 
     private static String sessionId(String ownerArn) {

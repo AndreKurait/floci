@@ -1,17 +1,40 @@
 package io.floci.aws.services.iam.model;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.annotation.JsonProperty;
+import io.floci.aws.core.common.VerifiedRequestCredential;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
 @RegisterForReflection
 @JsonIgnoreProperties(ignoreUnknown = true)
-public class SessionCredential {
+public class SessionCredential implements VerifiedRequestCredential {
+
+    /** In-process provenance only; restored credentials are never admitted by the management verifier. */
+    @JsonIgnore
+    private boolean assumeRoleIssued;
+    /** As above, for a role that a service other than Lambda assumed for a workload, which has it while it runs. */
+    @JsonIgnore
+    private boolean assumedForWorkload;
+    @JsonIgnore
+    private boolean managedSessionPolicyPresent;
+    @JsonIgnore
+    private LambdaExecutionBinding lambdaExecution;
+    @JsonIgnore
+    private SessionCredential lambdaParentSession;
+
+    public LambdaExecutionBinding getLambdaExecution() { return lambdaExecution; }
+    public void setLambdaExecution(LambdaExecutionBinding value) { lambdaExecution = value; }
+    public SessionCredential getLambdaParentSession() { return lambdaParentSession; }
+    public void setLambdaParentSession(SessionCredential value) { lambdaParentSession = value; }
 
     private String accessKeyId;
     private String secretAccessKey;
@@ -19,22 +42,30 @@ public class SessionCredential {
     private String roleArn;
     private String roleSessionName;
     private String assumedRoleId;
+    private String sourceIdentity;
     private Instant expiration;
     /**
      * When the credentials were issued, the request's {@code aws:TokenIssueTime}. Null for a
      * session stored before Floci recorded it.
      */
     private Instant issuedAt;
+    /** True only for credentials issued by GetSessionToken, never inferred from their key or token. */
+    private boolean sessionTokenCredential;
+    private Boolean multiFactorAuthPresent;
     /** Inline session policy passed to AssumeRole/GetFederationToken — further restricts role policies. */
     private String sessionPolicyDocument;
     /**
-     * The ARNs the request that made this session named in {@code PolicyArns}, whether or not a policy had them: the
-     * managed session policies, which restrict the session as the inline one does. Empty for a session made with none
-     * and for one stored before Floci recorded them.
+     * What the verified token a session was opened with says of its identity, for the condition keys of the session's
+     * requests ({@link VerifiedIdentityContext}): an Amazon Cognito identity's claims by their own names, {@code sub},
+     * and those of another issuer's token by the keys they are read as, {@code <issuer>:sub}.
      */
+    private Map<String, List<String>> cognitoIdentityClaims = Map.of();
     private List<String> managedSessionPolicyArns = List.of();
-    /** The unique IDs of the policies that had those ARNs then, so one created under an ARN later is not it. */
-    private List<String> managedSessionPolicyIds = List.of();
+    /**
+     * The unique IDs those policies had when the session was made, so one created again under the same ARN is not it.
+     * Null for a session stored before Floci recorded them and for a function's, whose policies are known by ARN alone.
+     */
+    private List<String> managedSessionPolicyIds;
     /**
      * Account of the caller that minted this session, captured at mint time. Used to route
      * temporary credentials that carry no role ARN (e.g. GetSessionToken) back to the caller. A
@@ -45,6 +76,9 @@ public class SessionCredential {
     /** True when this session belongs to a Floci-launched Lambda container. */
     private boolean lambdaExecutionRole;
     private String ec2InstanceId;
+    /** Exact launching instance; only live IMDS issuance establishes this identity. */
+    @JsonIgnore
+    private String ec2InstanceArn;
     private String ec2RoleId;
     /**
      * Exact ARN of the workload this session was minted for and is served to at the container
@@ -62,6 +96,27 @@ public class SessionCredential {
     private String presignedResourceArn;
     /** Exact object ARN or UUID-scoped prefix permitted for an internal S3 transfer. */
     private String scratchResourceArn;
+    /**
+     * Whether only S3's own signature checks may verify the session: Floci minted it for one of its backends' S3 calls,
+     * so no other service takes it for its holder's identity.
+     */
+    private boolean s3VerificationOnly;
+    /**
+     * The access key of the caller a forward access session acts for: the principal whose request a service completes
+     * with it, an account's 12-digit id standing for its root. Null for every other session.
+     */
+    private String forwardedAccessKeyId;
+    /** The service principal a forward access session's requests come through, such as athena.amazonaws.com. */
+    private String forwardedVia;
+    /** The S3 paths, each {@code bucket/key-prefix}, a forward access session may read. */
+    private List<String> forwardedReadPaths = List.of();
+    /** The S3 paths, each {@code bucket/key-prefix}, a forward access session may also write. */
+    private List<String> forwardedWritePaths = List.of();
+    /**
+     * The S3 paths, each {@code bucket/key-prefix}, a forward access session reads as a role rather than as its caller,
+     * with the access key of the session of that role.
+     */
+    private Map<String, String> forwardedRoleReads = Map.of();
     /**
      * The long-term identity whose key minted this session through GetSessionToken or
      * GetFederationToken: an IAM user's ARN, or the account root's. Null for every other session.
@@ -111,21 +166,35 @@ public class SessionCredential {
      * transitive tag key, then no tags are passed from this session to any subsequent sessions".
      */
     private List<String> transitiveTagKeys = new ArrayList<>();
+
+    @JsonProperty(value = "transitiveSessionTags", access = JsonProperty.Access.WRITE_ONLY)
+    public void setTransitiveSessionTags(Map<String, String> tags) {
+        transitiveTagKeys = tags == null ? new ArrayList<>() : new ArrayList<>(tags.keySet());
+        if (tags != null) {
+            sessionTags.putAll(tags);
+        }
+    }
+
+    public Map<String, String> getTransitiveSessionTags() {
+        Map<String, String> tags = new LinkedHashMap<>();
+        sessionTags.forEach((key, value) -> {
+            if (transitiveTagKeys.stream().anyMatch(selected -> selected.equalsIgnoreCase(key))) {
+                tags.put(key, value);
+            }
+        });
+        return Collections.unmodifiableMap(tags);
+    }
     /**
      * The global keys this session's requests carry a value it was minted with as, each with the value: a session
      * minted with a source identity carries it as {@code aws:SourceIdentity}, the key the generated
      * {@code iam-authorized-actions.json} gives the value its operation set. "After a source identity is set, the
      * aws:SourceIdentity key is present in all subsequent requests made during the role session", and the value
-     * "persists when a role is used to assume another role", so a session assumed from this one carries it too. Empty
-     * for a session minted with none and for one stored before Floci recorded them.
+     * "persists when a role is used to assume another role", so a session assumed from this one carries it too. A
+     * session whose role was assumed with a web identity token carries the token's provider as
+     * {@code aws:FederatedProvider}, and passes it to no other session. Empty for a session minted with none and for
+     * one stored before Floci recorded them.
      */
     private Map<String, String> carriedKeys = new LinkedHashMap<>();
-    /**
-     * The keys of the web identity token that opened this session which its requests carry, such as
-     * {@code cognito-identity.amazonaws.com:sub}. Unlike {@link #carriedKeys}, a session assumed from this one has
-     * none of them.
-     */
-    private Map<String, List<String>> webIdentityKeys = new LinkedHashMap<>();
     /**
      * The identity provider a web identity session was opened through, as CloudTrail names it in
      * {@code webIdFederationData.federatedProvider}: the IAM OIDC identity provider's ARN when the
@@ -196,6 +265,14 @@ public class SessionCredential {
         this.originAccountId = originAccountId;
     }
 
+    public boolean isAssumeRoleIssued() { return assumeRoleIssued; }
+    public void setAssumeRoleIssued(boolean value) { assumeRoleIssued = value; }
+    public boolean isAssumedForWorkload() { return assumedForWorkload; }
+    public void setAssumedForWorkload(boolean value) { assumedForWorkload = value; }
+
+    public boolean isManagedSessionPolicyPresent() { return managedSessionPolicyPresent; }
+    public void setManagedSessionPolicyPresent(boolean value) { managedSessionPolicyPresent = value; }
+
     public String getAccessKeyId() { return accessKeyId; }
     public void setAccessKeyId(String accessKeyId) { this.accessKeyId = accessKeyId; }
 
@@ -211,29 +288,50 @@ public class SessionCredential {
     public String getRoleSessionName() { return roleSessionName; }
     public void setRoleSessionName(String roleSessionName) { this.roleSessionName = roleSessionName; }
 
+    public String getSourceIdentity() { return sourceIdentity; }
+    public void setSourceIdentity(String value) { sourceIdentity = value; }
+
     public String getAssumedRoleId() { return assumedRoleId; }
     public void setAssumedRoleId(String assumedRoleId) { this.assumedRoleId = assumedRoleId; }
-
-    public Instant getExpiration() { return expiration; }
-    public void setExpiration(Instant expiration) { this.expiration = expiration; }
 
     public Instant getIssuedAt() { return issuedAt; }
     public void setIssuedAt(Instant issuedAt) { this.issuedAt = issuedAt; }
 
-    public String getSessionPolicyDocument() { return sessionPolicyDocument; }
-    public void setSessionPolicyDocument(String sessionPolicyDocument) { this.sessionPolicyDocument = sessionPolicyDocument; }
+    public boolean isSessionTokenCredential() { return sessionTokenCredential; }
+    public void setSessionTokenCredential(boolean value) { sessionTokenCredential = value; }
+
+    public Boolean getMultiFactorAuthPresent() {
+        return multiFactorAuthPresent;
+    }
+    public void setMultiFactorAuthPresent(Boolean multiFactorAuthPresent) {
+        this.multiFactorAuthPresent = multiFactorAuthPresent;
+        if (!Boolean.TRUE.equals(multiFactorAuthPresent)) {
+            mfaAuthenticatedAt = null;
+        }
+    }
+
+    public Instant getMultiFactorAuthenticatedAt() { return mfaAuthenticatedAt; }
+
+    @JsonProperty(value = "multiFactorAuthenticatedAt", access = JsonProperty.Access.WRITE_ONLY)
+    public void setMultiFactorAuthenticatedAt(Instant authenticatedAt) {
+        mfaAuthenticatedAt = authenticatedAt;
+    }
+
+    public Instant getExpiration() { return expiration; }
+    public void setExpiration(Instant expiration) { this.expiration = expiration; }
 
     public List<String> getManagedSessionPolicyArns() { return managedSessionPolicyArns; }
-    public void setManagedSessionPolicyArns(List<String> managedSessionPolicyArns) {
-        this.managedSessionPolicyArns =
-                managedSessionPolicyArns == null ? List.of() : List.copyOf(managedSessionPolicyArns);
+    public void setManagedSessionPolicyArns(List<String> arns) {
+        managedSessionPolicyArns = arns == null ? List.of() : List.copyOf(arns);
     }
 
     public List<String> getManagedSessionPolicyIds() { return managedSessionPolicyIds; }
-    public void setManagedSessionPolicyIds(List<String> managedSessionPolicyIds) {
-        this.managedSessionPolicyIds =
-                managedSessionPolicyIds == null ? List.of() : List.copyOf(managedSessionPolicyIds);
+    public void setManagedSessionPolicyIds(List<String> ids) {
+        managedSessionPolicyIds = ids == null ? null : List.copyOf(ids);
     }
+
+    public String getSessionPolicyDocument() { return sessionPolicyDocument; }
+    public void setSessionPolicyDocument(String sessionPolicyDocument) { this.sessionPolicyDocument = sessionPolicyDocument; }
 
     public String getOriginAccountId() { return originAccountId; }
     public void setOriginAccountId(String originAccountId) { this.originAccountId = originAccountId; }
@@ -243,6 +341,8 @@ public class SessionCredential {
 
     public String getEc2InstanceId() { return ec2InstanceId; }
     public void setEc2InstanceId(String ec2InstanceId) { this.ec2InstanceId = ec2InstanceId; }
+    public String getEc2InstanceArn() { return ec2InstanceArn; }
+    public void setEc2InstanceArn(String ec2InstanceArn) { this.ec2InstanceArn = ec2InstanceArn; }
 
     public String getEcsTaskArn() { return ecsTaskArn; }
     public void setEcsTaskArn(String ecsTaskArn) { this.ecsTaskArn = ecsTaskArn; }
@@ -256,9 +356,35 @@ public class SessionCredential {
     public String getPresignedResourceArn() { return presignedResourceArn; }
     public void setPresignedResourceArn(String presignedResourceArn) { this.presignedResourceArn = presignedResourceArn; }
 
+    public boolean isS3VerificationOnly() { return s3VerificationOnly; }
+    public void setS3VerificationOnly(boolean s3VerificationOnly) { this.s3VerificationOnly = s3VerificationOnly; }
+
     public String getScratchResourceArn() { return scratchResourceArn; }
     public void setScratchResourceArn(String scratchResourceArn) {
         this.scratchResourceArn = scratchResourceArn;
+    }
+
+    public String getForwardedAccessKeyId() { return forwardedAccessKeyId; }
+    public void setForwardedAccessKeyId(String forwardedAccessKeyId) {
+        this.forwardedAccessKeyId = forwardedAccessKeyId;
+    }
+
+    public String getForwardedVia() { return forwardedVia; }
+    public void setForwardedVia(String forwardedVia) { this.forwardedVia = forwardedVia; }
+
+    public List<String> getForwardedReadPaths() { return forwardedReadPaths; }
+    public void setForwardedReadPaths(List<String> paths) {
+        this.forwardedReadPaths = paths == null ? List.of() : List.copyOf(paths);
+    }
+
+    public Map<String, String> getForwardedRoleReads() { return forwardedRoleReads; }
+    public void setForwardedRoleReads(Map<String, String> reads) {
+        this.forwardedRoleReads = reads == null ? Map.of() : Map.copyOf(reads);
+    }
+
+    public List<String> getForwardedWritePaths() { return forwardedWritePaths; }
+    public void setForwardedWritePaths(List<String> paths) {
+        this.forwardedWritePaths = paths == null ? List.of() : List.copyOf(paths);
     }
 
     public boolean isLambdaExecutionRole() { return lambdaExecutionRole; }
@@ -280,16 +406,18 @@ public class SessionCredential {
     }
     public void setDelegatedApproverArn(String arn) { this.delegatedApproverArn = arn; }
 
+    @JsonInclude(JsonInclude.Include.NON_NULL)
     public Instant getMfaAuthenticatedAt() {
-        return mfaAuthenticatedAt;
+        return Boolean.TRUE.equals(multiFactorAuthPresent) ? mfaAuthenticatedAt : null;
     }
 
     public void setMfaAuthenticatedAt(Instant mfaAuthenticatedAt) {
         this.mfaAuthenticatedAt = mfaAuthenticatedAt;
+        this.multiFactorAuthPresent = mfaAuthenticatedAt != null;
     }
 
     public Map<String, String> getSessionTags() {
-        return sessionTags;
+        return Collections.unmodifiableMap(sessionTags);
     }
 
     public void setSessionTags(Map<String, String> sessionTags) {
@@ -305,20 +433,16 @@ public class SessionCredential {
                 ? new ArrayList<>() : new ArrayList<>(transitiveTagKeys);
     }
 
-    public Map<String, String> getCarriedKeys() {
-        return carriedKeys;
+    public Map<String, List<String>> getCognitoIdentityClaims() {
+        return cognitoIdentityClaims;
     }
 
-    public void setCarriedKeys(Map<String, String> carriedKeys) {
-        this.carriedKeys = carriedKeys == null ? new LinkedHashMap<>() : new LinkedHashMap<>(carriedKeys);
-    }
-
-    public Map<String, List<String>> getWebIdentityKeys() {
-        return webIdentityKeys;
-    }
-
-    public void setWebIdentityKeys(Map<String, List<String>> webIdentityKeys) {
-        this.webIdentityKeys = webIdentityKeys == null ? new LinkedHashMap<>() : new LinkedHashMap<>(webIdentityKeys);
+    public void setCognitoIdentityClaims(Map<String, List<String>> claims) {
+        Map<String, List<String>> copy = new LinkedHashMap<>();
+        if (claims != null) {
+            claims.forEach((key, value) -> copy.put(key, List.copyOf(value)));
+        }
+        this.cognitoIdentityClaims = Map.copyOf(copy);
     }
 
     public String getWebIdentityProvider() {
@@ -327,6 +451,14 @@ public class SessionCredential {
 
     public void setWebIdentityProvider(String webIdentityProvider) {
         this.webIdentityProvider = webIdentityProvider;
+    }
+
+    public Map<String, String> getCarriedKeys() {
+        return carriedKeys;
+    }
+
+    public void setCarriedKeys(Map<String, String> carriedKeys) {
+        this.carriedKeys = carriedKeys == null ? new LinkedHashMap<>() : new LinkedHashMap<>(carriedKeys);
     }
 
     public boolean isAssumedWithMfa() {

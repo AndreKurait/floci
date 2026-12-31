@@ -33,8 +33,16 @@ public class WebIdentityTrustPolicyEvaluator {
     private static final Logger LOG = Logger.getLogger(WebIdentityTrustPolicyEvaluator.class);
     private static final String WEB_IDENTITY_ACTION = IamAuthorizedActions.actionFor("sts", "AssumeRoleWithWebIdentity");
 
+    /** The operators by which a condition holds its key to the values it lists. */
+    private static final List<String> LISTING_OPERATORS =
+            List.of("StringEquals", "StringLike", "ForAnyValue:StringEquals");
+
     private final ObjectMapper objectMapper;
     private final IamPolicyEvaluator policyEvaluator;
+
+    public WebIdentityTrustPolicyEvaluator(ObjectMapper objectMapper) {
+        this(objectMapper, new IamPolicyEvaluator(objectMapper));
+    }
 
     @Inject
     public WebIdentityTrustPolicyEvaluator(ObjectMapper objectMapper, IamPolicyEvaluator policyEvaluator) {
@@ -67,7 +75,7 @@ public class WebIdentityTrustPolicyEvaluator {
                 List.of());
     }
 
-    /** As above, by a statement that has a condition on one of {@code requiredKeys}, where there are any. */
+    /** As above, by a statement that holds one of {@code requiredKeys}, where there are any, to values it lists. */
     public boolean allows(String trustPolicyDocument, String federatedPrincipal, String issuerKeyPrefix,
                           Map<String, List<String>> claims, String roleSessionName,
                           Map<String, List<String>> requestKeys, List<String> requiredKeys) {
@@ -84,6 +92,24 @@ public class WebIdentityTrustPolicyEvaluator {
     public boolean allowsCompanion(String action, String trustPolicyDocument, String federatedPrincipal,
                                    String issuerKeyPrefix, Map<String, List<String>> claims, String roleSessionName,
                                    Map<String, List<String>> requestKeys) {
+        return allows(action, trustPolicyDocument, federatedPrincipal, issuerKeyPrefix, claims, roleSessionName,
+                requestKeys, List.of());
+    }
+
+    public boolean allows(String trustPolicyDocument, String federatedPrincipal, String issuerKeyPrefix,
+                          Map<String, List<String>> claims, String roleSessionName) {
+        return allows(trustPolicyDocument, federatedPrincipal, issuerKeyPrefix, claims, roleSessionName, Map.of());
+    }
+
+    public boolean allowsAction(String trustPolicyDocument, String federatedPrincipal, String issuerKeyPrefix,
+                                Map<String, List<String>> claims, String roleSessionName, String action) {
+        return allowsAction(trustPolicyDocument, federatedPrincipal, issuerKeyPrefix, claims, roleSessionName,
+                action, Map.of());
+    }
+
+    public boolean allowsAction(String trustPolicyDocument, String federatedPrincipal, String issuerKeyPrefix,
+                                Map<String, List<String>> claims, String roleSessionName, String action,
+                                Map<String, List<String>> requestKeys) {
         return allows(action, trustPolicyDocument, federatedPrincipal, issuerKeyPrefix, claims, roleSessionName,
                 requestKeys, List.of());
     }
@@ -106,6 +132,7 @@ public class WebIdentityTrustPolicyEvaluator {
         if (!TrustPolicyStatements.wellFormed(statements)) {
             return false;
         }
+        statements = DenyStatements.readableTrust(statements);
         Map<String, List<String>> context = context(issuerKeyPrefix, claims, roleSessionName, requestKeys);
         String version = JsonNodes.asText(root.path("Version"), null);
 
@@ -127,9 +154,10 @@ public class WebIdentityTrustPolicyEvaluator {
         return false;
     }
 
+    // A negated operator or Null names the key too, but admits every value it does not list.
     private static boolean evaluatesOneOf(JsonNode stmt, List<String> keys) {
-        return keys.isEmpty() || stmt.path("Condition").valueStream()
-                .flatMap(operator -> operator.properties().stream())
+        return keys.isEmpty() || LISTING_OPERATORS.stream()
+                .flatMap(operator -> stmt.path("Condition").path(operator).properties().stream())
                 .anyMatch(condition -> keys.stream().anyMatch(condition.getKey()::equalsIgnoreCase));
     }
 
@@ -149,12 +177,17 @@ public class WebIdentityTrustPolicyEvaluator {
         return TrustPolicyStatements.denies(stmt) ? Match.DENY : Match.ALLOW;
     }
 
+    /** Whether a trust policy's statement is about assuming the role with a web identity. */
+    static boolean aboutAssuming(JsonNode statement) {
+        return actionApplies(statement, WEB_IDENTITY_ACTION);
+    }
+
     /**
      * True when the statement's action element covers {@code action}, the assume itself or the
      * {@code sts:TagSession} a tagged assume also needs. Action names are case-insensitive in AWS
      * policy documents, and wildcards are honoured.
      */
-    private boolean actionApplies(JsonNode stmt, String action) {
+    private static boolean actionApplies(JsonNode stmt, String action) {
         JsonNode element = stmt.get("Action");
         if (element != null) {
             return matchesAction(element, action);
@@ -166,7 +199,7 @@ public class WebIdentityTrustPolicyEvaluator {
         return false;
     }
 
-    private boolean matchesAction(JsonNode actionNode, String action) {
+    private static boolean matchesAction(JsonNode actionNode, String action) {
         if (actionNode.isString()) {
             return IamPolicyEvaluator.globMatches(JsonNodes.asText(actionNode), action);
         }
@@ -224,7 +257,8 @@ public class WebIdentityTrustPolicyEvaluator {
     private static Map<String, List<String>> context(String issuerKeyPrefix, Map<String, List<String>> claims,
                                                      String roleSessionName, Map<String, List<String>> requestKeys) {
         Map<String, List<String>> context = new HashMap<>(requestKeys);
-        claims.forEach((name, values) -> context.put(issuerKeyPrefix + ":" + name, values));
+        claims.forEach((name, values) -> context.put("sts:SourceIdentity".equals(name)
+                ? name : issuerKeyPrefix + ":" + name, values));
         return TrustPolicyStatements.withRoleSessionName(context, roleSessionName);
     }
 }
