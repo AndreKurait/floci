@@ -1,26 +1,41 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
+import io.floci.aws.core.common.AvailabilityZoneIds;
+import io.floci.aws.core.common.AvailabilityZones;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.CfnResourceAccesses;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.ec2.Ec2HostNames;
+import io.floci.aws.services.ec2.Ec2InstanceLaunchSettings;
 import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.services.ec2.Ec2Service.InstanceBlockDeviceMappingChange;
+import io.floci.aws.services.ec2.LaunchAddresses;
 import io.floci.aws.services.ec2.model.GroupIdentifier;
 import io.floci.aws.services.ec2.model.Instance;
+import io.floci.aws.services.ec2.model.InstanceNetworkInterface;
 import io.floci.aws.services.ec2.model.InstanceState;
+import io.floci.aws.services.ec2.model.LaunchTemplate;
 import io.floci.aws.services.ec2.model.LaunchTemplateData;
 import io.floci.aws.services.ec2.model.Placement;
 import io.floci.aws.services.ec2.model.Reservation;
 import io.floci.aws.services.ec2.model.Tag;
+import io.floci.aws.services.ec2.model.VolumeAttachment;
+import io.floci.aws.services.ssm.SsmService;
+import io.floci.aws.services.ssm.SsmStateManagerService;
+import io.floci.aws.testing.AwsRefusals;
 import io.floci.aws.testing.TestTime;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
@@ -42,8 +57,10 @@ import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
@@ -66,10 +83,204 @@ class Ec2InstanceCfnProvisionerTest {
     private static final String PROFILE_B = "arn:aws:iam::000000000000:instance-profile/web-v2";
 
     private final Ec2Service ec2 = mock(Ec2Service.class);
+    private final SsmService ssm = mock(SsmService.class);
+    private final SsmStateManagerService stateManager = mock(SsmStateManagerService.class);
     private final TestTime time = TestTime.create();
     private final Ec2InstanceCfnProvisioner provisioner =
-            new Ec2InstanceCfnProvisioner(ec2, time::nanoTime, time::sleepAdvancing);
+            new Ec2InstanceCfnProvisioner(ec2, ssm, stateManager, CfnResourceAccesses.unchecked(), time::nanoTime,
+                    time::sleepAdvancing);
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
+
+    @Test
+    void primaryInterfacePlacementUsesDeviceIndexRatherThanListOrder() throws Exception {
+        Instance instance = new Instance();
+        instance.setInstanceId("i-1");
+        stubLaunch(instance);
+
+        provisioner.provision(resource("Server"), props("""
+                {"ImageId": "ami-1", "NetworkInterfaces": [
+                  {"DeviceIndex": 1, "SubnetId": "subnet-secondary", "AssociatePublicIpAddress": true},
+                  {"DeviceIndex": 0, "SubnetId": "subnet-primary", "AssociatePublicIpAddress": false}
+                ]}
+                """), ctx());
+
+        verify(ec2).runInstances(eq("us-east-1"), eq("ami-1"), eq("t3.micro"), eq(1), eq(1), isNull(),
+                anyList(), eq("subnet-primary"), isNull(), anyList(), isNull(), isNull(), eq(false), isNull(),
+                eq(0), isNull(), isNull(), isNull(), isNull(), eq(false), isNull(), isNull(), isNull(),
+                eq(false), isNull(), isNull(), isNull(), isNull(), any());
+        LaunchTemplateData.NetworkInterface second = launchedAddresses().further().getFirst();
+        assertEquals("subnet-secondary", second.getSubnetId());
+        assertEquals(1, second.getDeviceIndex());
+        assertEquals(1, launchedAddresses().further().size());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"true", "null"})
+    void primaryInterfacePublicIpIsForwardedWhenTrueOrOmitted(String publicIp) throws Exception {
+        Instance instance = new Instance();
+        instance.setInstanceId("i-1");
+        stubLaunch(instance);
+        String publicIpProperty = "null".equals(publicIp) ? "" : ",\"AssociatePublicIpAddress\":true";
+
+        provisioner.provision(resource("Server"), props("""
+                {"ImageId":"ami-1","NetworkInterfaces":[
+                  {"DeviceIndex":0,"SubnetId":"subnet-primary"%s}
+                ]}
+                """.formatted(publicIpProperty)), ctx());
+
+        ArgumentCaptor<Boolean> publicIpArgument = ArgumentCaptor.forClass(Boolean.class);
+        verify(ec2).runInstances(eq("us-east-1"), eq("ami-1"), eq("t3.micro"), eq(1), eq(1), isNull(),
+                anyList(), eq("subnet-primary"), isNull(), anyList(), isNull(), isNull(),
+                publicIpArgument.capture(), isNull(), eq(0), isNull(), isNull(), isNull(), isNull(),
+                eq(false), isNull(), isNull(), isNull(), eq(false), isNull(), isNull(), isNull(), isNull(),
+                eq(LaunchAddresses.NONE));
+        assertEquals("null".equals(publicIp) ? null : Boolean.TRUE, publicIpArgument.getValue());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"{}", "{\"DeviceIndex\":null}", "\"scalar\"", "null", "[]"})
+    void everyInterfaceIsValidatedAfterAValidPrimary(String invalidInterface) throws Exception {
+        StackResource resource = resource("Server");
+        resource.getAttributes().put("existing", "preserved");
+
+        assertThrows(AwsException.class, () -> provisioner.provision(resource, props("""
+                {"ImageId":"ami-1","NetworkInterfaces":[
+                  {"DeviceIndex":0,"SubnetId":"subnet-primary"},%s
+                ]}
+                """.formatted(invalidInterface)), ctx()));
+
+        assertEquals(Map.of("existing", "preserved"), resource.getAttributes());
+        assertNull(resource.getPhysicalId());
+        verifyNoInteractions(ec2);
+    }
+
+    @Test
+    void changingThePrimaryInterfaceSubnetReplacesTheInstance() throws Exception {
+        Instance previous = reusable("i-before");
+        previous.setSubnetId("subnet-before");
+        Instance replacement = new Instance();
+        replacement.setInstanceId("i-after");
+        replacement.setImageId("ami-1");
+        replacement.setSubnetId("subnet-after");
+        stubLaunch(replacement);
+        StackResource resource = resource("Server");
+        resource.setPhysicalId("i-before");
+
+        resource = ProvisionContexts.provisionUpdate(provisioner, resource, props("""
+                {"ImageId": "ami-1", "NetworkInterfaces": [
+                  {"DeviceIndex": 0, "SubnetId": "subnet-after"}
+                ]}
+                """), ctx("i-before"));
+
+        assertEquals("i-after", resource.getPhysicalId());
+        assertTrue(provisioner.hasReplacementUpdate(resource));
+        assertEquals("i-before", provisioner.updateCleanupPhysicalId(resource));
+    }
+
+    @Test
+    void primaryInterfaceGroupsArePassedToTheLaunch() throws Exception {
+        Instance instance = new Instance();
+        instance.setInstanceId("i-1");
+        stubLaunch(instance);
+
+        provisioner.provision(resource("Server"), props("""
+                {"ImageId":"ami-1","NetworkInterfaces":[
+                  {"DeviceIndex":0,"SubnetId":"subnet-1","GroupSet":["sg-primary"]}
+                ]}
+                """), ctx());
+
+        verify(ec2).runInstances(eq("us-east-1"), eq("ami-1"), eq("t3.micro"), eq(1), eq(1), isNull(),
+                eq(List.of("sg-primary")), eq("subnet-1"), isNull(), anyList(), isNull(), isNull(),
+                isNull(), isNull(), eq(0), isNull(), isNull(), isNull(), isNull(),
+                eq(false), isNull(), isNull(), isNull(), eq(false), isNull(), isNull(), isNull(), isNull(),
+                eq(LaunchAddresses.NONE));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"SecurityGroupIds", "SecurityGroups"})
+    void instanceGroupsCannotOverrideThePrimaryInterface(String property) throws Exception {
+        AwsException error = assertThrows(AwsException.class, () -> provisioner.provision(resource("Server"),
+                props("""
+                        {"ImageId":"ami-1","%s":["sg-override"],"NetworkInterfaces":[
+                          {"DeviceIndex":0,"SubnetId":"subnet-1","GroupSet":["sg-primary"]}
+                        ]}
+                        """.formatted(property)), ctx()));
+
+        assertEquals("InvalidParameterCombination", error.getErrorCode());
+        verifyNoInteractions(ec2);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"{}", "\"sg-primary\""})
+    void primaryInterfaceGroupSetMustBeAList(String groups) throws Exception {
+        assertThrows(AwsException.class, () -> provisioner.provision(resource("Server"), props("""
+                {"ImageId":"ami-1","NetworkInterfaces":[
+                  {"DeviceIndex":0,"SubnetId":"subnet-1","GroupSet":%s}
+                ]}
+                """.formatted(groups)), ctx()));
+
+        verifyNoInteractions(ec2);
+    }
+
+    @Test
+    void rollingBackPrimaryInterfaceRemovalRestoresItsDeclaration() throws Exception {
+        Instance previous = reusable("i-before");
+        previous.setSubnetId("subnet-before");
+        stubLaunch(previous);
+        StackResource resource = resource("Server");
+        provisioner.provision(resource, props("""
+                {"ImageId":"ami-1","NetworkInterfaces":[
+                  {"DeviceIndex":0,"SubnetId":"subnet-before"}
+                ]}
+                """), ctx());
+        Map<String, String> declared = declarations(resource);
+        Instance replacement = new Instance();
+        replacement.setInstanceId("i-after");
+        replacement.setState(InstanceState.terminated());
+        stubLaunch(replacement);
+
+        resource = ProvisionContexts.provisionUpdate(provisioner, resource, props("{\"ImageId\":\"ami-1\"}"),
+                ctx("i-before"));
+
+        assertEquals("i-after", resource.getPhysicalId());
+        assertTrue(provisioner.hasReplacementUpdate(resource));
+        assertTrue(provisioner.rollbackUpdate(resource));
+        assertEquals("i-before", resource.getPhysicalId());
+        assertEquals(declared, declarations(resource));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "{}",
+            "[{\"DeviceIndex\":1,\"SubnetId\":\"subnet-1\"}]",
+            "[{\"DeviceIndex\":0,\"SubnetId\":\"subnet-1\"},{\"DeviceIndex\":0,\"SubnetId\":\"subnet-2\"}]"
+    })
+    void invalidPrimaryInterfaceDeclarationsFailBeforeEc2Calls(String interfaces) throws Exception {
+        StackResource resource = resource("Server");
+        resource.getAttributes().put("existing", "preserved");
+
+        AwsException error = assertThrows(AwsException.class, () -> provisioner.provision(resource,
+                props("{\"ImageId\":\"ami-1\",\"NetworkInterfaces\":" + interfaces + "}"), ctx()));
+
+        assertEquals("InvalidParameterValue", error.getErrorCode());
+        assertEquals(Map.of("existing", "preserved"), resource.getAttributes());
+        assertNull(resource.getPhysicalId());
+        verifyNoInteractions(ec2);
+    }
+
+    @Test
+    void instanceSubnetAndPrimaryInterfaceAreRejectedBeforeEc2Calls() throws Exception {
+        StackResource resource = resource("Server");
+
+        AwsException error = assertThrows(AwsException.class, () -> provisioner.provision(resource, props("""
+                {"ImageId":"ami-1","SubnetId":"subnet-1",
+                 "NetworkInterfaces":[{"DeviceIndex":0,"SubnetId":"subnet-1"}]}
+                """), ctx()));
+
+        assertEquals("InvalidParameterCombination", error.getErrorCode());
+        verifyNoInteractions(ec2);
+        assertTrue(resource.getAttributes().isEmpty());
+    }
 
     @Test
     void launchPublishesTheInstanceAttributes() throws Exception {
@@ -168,8 +379,7 @@ class Ec2InstanceCfnProvisionerTest {
     @CsvSource({
             "sg-own, , '\"NetworkInterfaces\":[]', sg-own",
             "sg-own, interface, , sg-own",
-            ", instance, '\"NetworkInterfaces\":[{\"DeviceIndex\":\"0\",\"GroupSet\":[\"sg-nic\"]}]', sg-nic",
-            "'', instance, '\"NetworkInterfaces\":[{\"DeviceIndex\":\"0\",\"GroupSet\":[\"sg-nic\"]}]', sg-nic"
+            "'', interface, '\"NetworkInterfaces\":[{\"DeviceIndex\":\"0\",\"GroupSet\":[\"sg-nic\"]}]', sg-nic"
     })
     void launchTakesTheGroupsThatDoNotConflict(String instanceGroup, String templateGroups, String interfaces,
                                                String expected) throws Exception {
@@ -200,14 +410,44 @@ class Ec2InstanceCfnProvisionerTest {
 
         verify(ec2).runInstances(anyString(), any(), anyString(), anyInt(), anyInt(), any(), eq(List.of(expected)),
                 any(), any(), anyList(), any(), any(), any(), any(), anyInt(), any(), any(), any(), any(),
-                anyBoolean(), any(), any(), any(), anyBoolean(), any());
+                anyBoolean(), any(), any(), any(), anyBoolean(), any(), any(), any(), any(), any());
+    }
+
+    /** An existing interface has groups of its own, whichever names it, so the instance's would be left out. */
+    @Test
+    void groupsBesideTheExistingInterfaceOfALaunchTemplateAreRefusedUnlessTheStackGoesBack() throws Exception {
+        Instance instance = new Instance();
+        instance.setInstanceId("i-1");
+        stubLaunch(instance);
+        LaunchTemplateData.NetworkInterface primary = new LaunchTemplateData.NetworkInterface();
+        primary.setDeviceIndex(0);
+        primary.setNetworkInterfaceId("eni-1");
+        templateVersion("lt-1", "1").setNetworkInterfaces(List.of(primary));
+        String template = """
+                {"ImageId":"ami-1",%s"LaunchTemplate":{"LaunchTemplateId":"lt-1","Version":"1"}}
+                """;
+        JsonNode withGroups = props(template.formatted("\"SecurityGroupIds\":[\"sg-1\"],"));
+
+        AwsException error = assertThrows(AwsException.class,
+                () -> provisioner.provision(resource("Server"), withGroups, ctx()));
+
+        assertEquals("InvalidParameterCombination", error.getErrorCode());
+        assertEquals("Network interfaces and an instance-level security groups may not be specified on the same request",
+                error.getMessage());
+        runInstancesWithAnyArguments(verify(ec2, never()));
+
+        provisioner.provision(resource("Server"), props(template.formatted("")), ctx());
+        provisioner.provision(resource("Server"), withGroups,
+                ProvisionContexts.goingBack("AWS::EC2::Instance", null, null, withGroups));
+
+        runInstancesWithAnyArguments(verify(ec2, times(2)));
     }
 
     @Test
     void instanceGroupsConflictWithASecondaryInterface() {
         AwsException error = assertThrows(AwsException.class, () -> provisioner.provision(resource("Server"), props("""
                 {"ImageId":"ami-1","SecurityGroupIds":["sg-1"],
-                 "NetworkInterfaces":[{"DeviceIndex":"1","GroupSet":["sg-2"]}]}
+                 "NetworkInterfaces":[{"DeviceIndex":"0"},{"DeviceIndex":"1","GroupSet":["sg-2"]}]}
                 """), ctx()));
 
         assertEquals("InvalidParameterCombination", error.getErrorCode());
@@ -226,9 +466,10 @@ class Ec2InstanceCfnProvisionerTest {
                  "NetworkInterfaces":[{"DeviceIndex":"0","GroupSet":["sg-2"]}]}
                 """;
 
-        provisioner.provision(r, props(template.formatted("ami-1")), ctx("i-1"));
+        JsonNode before = props(template.formatted("ami-1"));
+        provisioner.provision(r, before, ctx("i-1", before));
         AwsException error = assertThrows(AwsException.class,
-                () -> provisioner.provision(r, props(template.formatted("ami-2")), ctx("i-1")));
+                () -> provisioner.provision(r, props(template.formatted("ami-2")), ctx("i-1", before)));
 
         assertEquals("InvalidParameterCombination", error.getErrorCode());
         assertEquals("i-1", r.getPhysicalId());
@@ -256,7 +497,7 @@ class Ec2InstanceCfnProvisionerTest {
         stubLaunch(instance);
 
         provisioner.provision(resource("Server"), props("""
-                {"ImageId": "ami-1", "SubnetId": "subnet-1", "UserData": "boot",
+                {"ImageId": "ami-1", "SubnetId": "subnet-1", "UserData": "Ym9vdA==",
                  "PrivateIpAddress": "10.0.1.50"}
                 """), ctx());
 
@@ -265,7 +506,7 @@ class Ec2InstanceCfnProvisionerTest {
         verify(ec2).runInstances(eq("us-east-1"), eq("ami-1"), eq("t3.micro"), eq(1), eq(1), isNull(),
                 anyList(), eq("subnet-1"), isNull(), anyList(), eq("boot"), isNull(), isNull(), isNull(),
                 eq(0), isNull(), isNull(), isNull(), eq("Ym9vdA=="), eq(false), isNull(), isNull(), isNull(),
-                eq(false), privateIp.capture());
+                eq(false), privateIp.capture(), isNull(), isNull(), isNull(), eq(LaunchAddresses.NONE));
         assertEquals("10.0.1.50", privateIp.getValue());
     }
 
@@ -279,7 +520,8 @@ class Ec2InstanceCfnProvisionerTest {
 
         verify(ec2).runInstances(anyString(), any(), anyString(), anyInt(), anyInt(), any(), anyList(),
                 any(), any(), anyList(), any(), any(), any(), any(), anyInt(), any(), any(), any(), any(),
-                anyBoolean(), any(), any(), any(), anyBoolean(), isNull());
+                anyBoolean(), any(), any(), any(), anyBoolean(), isNull(), isNull(), isNull(), isNull(),
+                eq(LaunchAddresses.NONE));
     }
 
     @Test
@@ -288,6 +530,21 @@ class Ec2InstanceCfnProvisionerTest {
         data.setImageId("ami-from-template");
         data.setInstanceType("m5.large");
         data.setKeyName("template-key");
+        data.setEncodedUserData("Ym9vdA==");
+        data.setInstanceInitiatedShutdownBehavior("terminate");
+        LaunchTemplateData.CreditSpecification credits = new LaunchTemplateData.CreditSpecification();
+        credits.setCpuCredits("unlimited");
+        data.setCreditSpecification(credits);
+        LaunchTemplateData.Placement placement = new LaunchTemplateData.Placement();
+        placement.setAvailabilityZone("us-east-1c");
+        data.setPlacement(placement);
+        LaunchTemplateData.InstanceMarketOptions market = new LaunchTemplateData.InstanceMarketOptions();
+        market.setMarketType("spot");
+        data.setInstanceMarketOptions(market);
+        LaunchTemplateData.CapacityReservationSpecification capacity =
+                new LaunchTemplateData.CapacityReservationSpecification();
+        capacity.setCapacityReservationPreference("none");
+        data.setCapacityReservationSpecification(capacity);
         Instance instance = new Instance();
         instance.setInstanceId("i-2");
         stubLaunch(instance);
@@ -297,13 +554,37 @@ class Ec2InstanceCfnProvisionerTest {
                 """), ctx());
 
         verify(ec2).runInstances(eq("us-east-1"), eq("ami-from-template"), eq("m5.large"), eq(1), eq(1),
-                eq("template-key"), anyList(), any(), any(), anyList(), any(), any(), any(),
-                any(), anyInt(), any(), any(), any(), any(), anyBoolean(), any(), any(), any(), anyBoolean(), any());
+                eq("template-key"), anyList(), any(), any(), anyList(), eq("boot"), any(), any(),
+                any(), anyInt(), eq("us-east-1c"), any(), eq("unlimited"), eq("Ym9vdA=="), anyBoolean(), any(), any(),
+                any(), eq(true), any(), eq(capacity), any(), eq("terminate"), any());
+    }
+
+    @Test
+    void whatTheInstanceDeclaresWinsOverItsLaunchTemplate() throws Exception {
+        LaunchTemplateData data = templateVersion("lt-1", "1");
+        data.setImageId("ami-1");
+        data.setEncodedUserData("Ym9vdA==");
+        data.setInstanceInitiatedShutdownBehavior("terminate");
+        LaunchTemplateData.CreditSpecification credits = new LaunchTemplateData.CreditSpecification();
+        credits.setCpuCredits("unlimited");
+        data.setCreditSpecification(credits);
+        Instance instance = new Instance();
+        instance.setInstanceId("i-2");
+        stubLaunch(instance);
+
+        provisioner.provision(resource("Server"), props("""
+                {"LaunchTemplate": {"LaunchTemplateId": "lt-1", "Version": "1"}, "UserData": "bmV3",
+                 "InstanceInitiatedShutdownBehavior": "stop", "CreditSpecification": {"CPUCredits": "standard"}}
+                """), ctx());
+
+        verify(ec2).runInstances(eq("us-east-1"), eq("ami-1"), any(), eq(1), eq(1), any(), anyList(), any(), any(),
+                anyList(), eq("new"), any(), any(), any(), anyInt(), any(), any(), eq("standard"), eq("bmV3"),
+                anyBoolean(), any(), any(), any(), eq(false), any(), any(), any(), eq("stop"), any());
     }
 
     @Test
     void aLaunchTemplateThatDoesNotResolveFailsTheInstance() throws Exception {
-        when(ec2.resolveLaunchTemplateData("us-east-1", "lt-missing", null, null, false))
+        when(ec2.launchTemplateVersion("us-east-1", "lt-missing", null, null))
                 .thenThrow(new AwsException("InvalidLaunchTemplateId.NotFound",
                         "The specified launch template does not exist.", 400));
 
@@ -330,7 +611,8 @@ class Ec2InstanceCfnProvisionerTest {
         assertEquals("i-nolt", r.getPhysicalId());
         verify(ec2).runInstances(eq("us-east-1"), any(), eq("t3.micro"), eq(1), eq(1), any(),
                 anyList(), any(), any(), anyList(), any(), any(), any(),
-                any(), anyInt(), any(), any(), any(), any(), anyBoolean(), any(), any(), any(), anyBoolean(), any());
+                any(), anyInt(), any(), any(), any(), any(), anyBoolean(), any(), any(), any(), anyBoolean(), any(), any(), any(), any(),
+                any());
     }
 
     @Test
@@ -403,16 +685,36 @@ class Ec2InstanceCfnProvisionerTest {
     }
 
     @Test
+    void deleteFailsWhenTheInstanceHasNotTerminatedAfterNinetySeconds() {
+        Instance shuttingDown = new Instance();
+        shuttingDown.setInstanceId("i-1");
+        shuttingDown.setState(InstanceState.shuttingDown());
+        when(ec2.describeInstances("us-east-1", List.of("i-1"), null))
+                .thenReturn(List.of(reservationOf(shuttingDown)));
+
+        AwsException failure = assertThrows(AwsException.class,
+                () -> provisioner.delete(TYPE, "i-1", "us-east-1"));
+        assertEquals("ValidationError", failure.getErrorCode());
+        assertEquals("Instance i-1 did not reach terminated within 90s", failure.getMessage());
+        assertEquals(TestTime.DEFAULT_START.plusSeconds(90), time.now());
+        verify(ec2, times(361)).describeInstances("us-east-1", List.of("i-1"), null);
+    }
+
+    @Test
     void deleteStillSeesAnInstanceThatTerminatesAtTheNinetySecondDeadline() {
-        stubTerminationAt(TestTime.DEFAULT_START.plusSeconds(90));
+        Instance instance = new Instance();
+        instance.setInstanceId("i-1");
+        terminatesAt(instance, TestTime.DEFAULT_START.plusSeconds(90));
 
         assertDoesNotThrow(() -> provisioner.delete(TYPE, "i-1", "us-east-1"));
         assertEquals(TestTime.DEFAULT_START.plusSeconds(90), time.now());
     }
 
     @Test
-    void deleteTimesOutIfTheInstanceIsStillShuttingDownAtTheDeadline() {
-        stubTerminationAt(TestTime.DEFAULT_START.plusSeconds(90).plusNanos(1));
+    void deleteDoesNotWaitPastTheDeadlineForAnInstanceThatTerminatesLater() {
+        Instance instance = new Instance();
+        instance.setInstanceId("i-1");
+        terminatesAt(instance, TestTime.DEFAULT_START.plusSeconds(90).plusNanos(1));
 
         AwsException failure = assertThrows(AwsException.class,
                 () -> provisioner.delete(TYPE, "i-1", "us-east-1"));
@@ -421,9 +723,8 @@ class Ec2InstanceCfnProvisionerTest {
         assertEquals(TestTime.DEFAULT_START.plusSeconds(90), time.now());
     }
 
-    private void stubTerminationAt(Instant instant) {
-        Instance instance = new Instance();
-        instance.setInstanceId("i-1");
+    /** The instance reads as shutting down until the timeline reaches {@code instant}. */
+    private void terminatesAt(Instance instance, Instant instant) {
         when(ec2.describeInstances("us-east-1", List.of("i-1"), null)).thenAnswer(call -> {
             instance.setState(time.now().isBefore(instant) ? InstanceState.shuttingDown() : InstanceState.terminated());
             return List.of(reservationOf(instance));
@@ -456,14 +757,39 @@ class Ec2InstanceCfnProvisionerTest {
         i1.setState(InstanceState.running());
         StackResource r = resource("Server");
 
-        provisioner.provision(r, props("{\"ImageId\": \"ami-1\", \"UserData\": \"new\"}"), ctx("i-1"));
+        provisioner.provision(r, props("{\"ImageId\": \"ami-1\", \"UserData\": \"bmV3\"}"), ctx("i-1"));
 
         assertEquals("i-1", r.getPhysicalId());
         InOrder order = inOrder(ec2);
         order.verify(ec2).stopInstances("us-east-1", List.of("i-1"));
-        order.verify(ec2).modifyInstanceUserData("us-east-1", "i-1", "new");
+        order.verify(ec2).modifyInstanceUserData("us-east-1", "i-1", "new", "bmV3");
         order.verify(ec2).startInstances("us-east-1", List.of("i-1"));
         order.verify(ec2).awaitContainerLaunch(i1);
+    }
+
+    @Test
+    void anInstanceThatDidNotStartAgainIsStartedByTheUndo() throws Exception {
+        Instance i1 = reusable("i-1");
+        i1.setUserData("old");
+        i1.setState(InstanceState.running());
+        when(ec2.stopInstances("us-east-1", List.of("i-1"))).thenAnswer(stop -> {
+            i1.setState(InstanceState.stopped());
+            return List.of();
+        });
+        when(ec2.startInstances("us-east-1", List.of("i-1")))
+                .thenThrow(new AwsException("InsufficientInstanceCapacity", "No capacity", 500))
+                .thenAnswer(start -> {
+                    i1.setState(InstanceState.running());
+                    return List.of();
+                });
+        StackResource r = resource("Server");
+        r.setPhysicalId("i-1");
+
+        AwsException failure = assertThrows(AwsException.class, () -> provisioner.provision(r,
+                props("{\"ImageId\": \"ami-1\", \"UserData\": \"bmV3\"}"), ctx("i-1")));
+
+        assertEquals("No capacity", failure.getMessage());
+        assertEquals("running", i1.getState().getName());
     }
 
     @Test
@@ -472,11 +798,214 @@ class Ec2InstanceCfnProvisionerTest {
         i1.setUserData("same");
         i1.setState(InstanceState.running());
 
-        provisioner.provision(resource("Server"), props("{\"ImageId\": \"ami-1\", \"UserData\": \"same\"}"),
+        provisioner.provision(resource("Server"), props("{\"ImageId\": \"ami-1\", \"UserData\": \"c2FtZQ==\"}"),
                 ctx("i-1"));
 
         verify(ec2, never()).stopInstances(anyString(), anyList());
-        verify(ec2, never()).modifyInstanceUserData(anyString(), anyString(), any());
+        verify(ec2, never()).modifyInstanceUserData(anyString(), anyString(), any(), any());
+    }
+
+    /** As stacks made before the property was decoded hold it: an update of something else restarts no instance. */
+    @Test
+    void userDataStoredAsItsEncodedTextIsLeftUntilThePropertyChanges() throws Exception {
+        Instance i1 = reusable("i-1");
+        i1.setUserData("c2FtZQ==");
+        i1.setState(InstanceState.running());
+
+        provisioner.provision(resource("Server"), props("{\"ImageId\": \"ami-1\", \"UserData\": \"c2FtZQ==\"}"),
+                ctx("i-1"));
+
+        verify(ec2, never()).stopInstances(anyString(), anyList());
+        verify(ec2, never()).modifyInstanceUserData(anyString(), anyString(), any(), any());
+    }
+
+    @Test
+    void onlyAnotherHostnameTypeRestartsTheInstance() throws Exception {
+        Instance i1 = withHostNames();
+        StackResource r = resource("Server");
+
+        provisioner.provision(r, props("""
+                {"ImageId": "ami-1", "PrivateDnsNameOptions": {"EnableResourceNameDnsARecord": true}}
+                """), ctx("i-1", props("{\"ImageId\": \"ami-1\"}")));
+        assertTrue(i1.getPrivateDnsNameOptions().getEnableResourceNameDnsARecord());
+        verify(ec2, never()).stopInstances(anyString(), anyList());
+
+        provisioner.provision(r, props("""
+                {"ImageId": "ami-1", "PrivateDnsNameOptions": {"HostnameType": "resource-name"}}
+                """), ctx("i-1", props("""
+                {"ImageId": "ami-1", "PrivateDnsNameOptions": {"EnableResourceNameDnsARecord": true}}
+                """)));
+        assertEquals("resource-name", i1.getPrivateDnsNameOptions().getHostnameType());
+        assertTrue(provisioner.rollbackUpdate(r));
+        assertEquals("ip-name", i1.getPrivateDnsNameOptions().getHostnameType());
+        assertTrue(i1.getPrivateDnsNameOptions().getEnableResourceNameDnsARecord());
+        InOrder order = inOrder(ec2);
+        for (int change = 0; change < 2; change++) {
+            order.verify(ec2).stopInstances("us-east-1", List.of("i-1"));
+            order.verify(ec2).modifyPrivateDnsNameOptions(eq("us-east-1"), eq("i-1"), any(), eq(false));
+            order.verify(ec2).startInstances("us-east-1", List.of("i-1"));
+            order.verify(ec2).awaitContainerLaunch(i1);
+        }
+    }
+
+    @Test
+    void anUpdateThatFailsLateLeavesTheHostNamesAsTheyWere() throws Exception {
+        Instance i1 = withHostNames();
+        doThrow(new AwsException("InternalError", "options failed", 500)).doReturn(null)
+                .when(ec2).modifyInstanceMetadataOptions(any(), any(), any());
+        StackResource r = resource("Server");
+        r.setPhysicalId("i-1");
+        JsonNode before = props("{\"ImageId\": \"ami-1\"}");
+        JsonNode after = props("""
+                {"ImageId": "ami-1", "PrivateDnsNameOptions": {"HostnameType": "resource-name"},
+                 "MetadataOptions": {"HttpTokens": "required"}}
+                """);
+
+        AwsException failure = assertThrows(AwsException.class,
+                () -> provisioner.provision(r, after, ctx("i-1", before)));
+        assertEquals("options failed", failure.getMessage());
+        assertEquals("ip-name", i1.getPrivateDnsNameOptions().getHostnameType());
+    }
+
+    @Test
+    void theVolumesAndDocumentsThatChangeAreTakenAndGivenAndPutBack() throws Exception {
+        StackResource r = launch(props("""
+                {"ImageId": "ami-1", "Volumes": [{"VolumeId": "vol-1", "Device": "/dev/sdf"},
+                  {"VolumeId": "vol-2", "Device": "/dev/sdg"}],
+                 "SsmAssociations": [{"DocumentName": "setup"}]}
+                """));
+        InOrder order = inOrder(ec2, ssm, stateManager);
+        order.verify(ec2).awaitContainerLaunch(any());
+        order.verify(ec2).attachVolume("us-east-1", "vol-1", "i-1", "/dev/sdf");
+        order.verify(ec2).attachVolume("us-east-1", "vol-2", "i-1", "/dev/sdg");
+        verifyAssociated(order, "setup", null);
+
+        reusable("i-1");
+        provisioner.provision(r, props("""
+                {"ImageId": "ami-1", "Volumes": [{"VolumeId": "vol-3", "Device": "/dev/sdf"},
+                  {"VolumeId": "vol-2", "Device": "/dev/sdg"}],
+                 "SsmAssociations": [{"DocumentName": "setup",
+                   "AssociationParameters": [{"Key": "mode", "Value": ["fast", "safe"]}]}]}
+                """), ctx("i-1", props("{\"ImageId\": \"ami-1\"}")));
+        order.verify(ec2).detachVolume("us-east-1", "vol-1", "i-1", null, false);
+        order.verify(stateManager).deleteAssociation(null, "setup", "i-1", "us-east-1");
+        order.verify(ec2).attachVolume("us-east-1", "vol-3", "i-1", "/dev/sdf");
+        verifyAssociated(order, "setup", Map.of("mode", List.of("fast", "safe")));
+
+        assertTrue(provisioner.rollbackUpdate(r));
+        order.verify(ec2).detachVolume("us-east-1", "vol-3", "i-1", null, false);
+        order.verify(stateManager).deleteAssociation(null, "setup", "i-1", "us-east-1");
+        order.verify(ec2).attachVolume("us-east-1", "vol-1", "i-1", "/dev/sdf");
+        verifyAssociated(order, "setup", null);
+        verify(ec2, times(1)).attachVolume(any(), eq("vol-2"), any(), any());
+        verify(ec2, never()).detachVolume(any(), eq("vol-2"), any(), any(), anyBoolean());
+    }
+
+    private void verifyAssociated(InOrder order, String document, Map<String, List<String>> parameters) {
+        order.verify(ssm).createAssociation(document, null, null, "i-1", null, parameters, null, "us-east-1");
+        order.verify(stateManager).onAssociationCreated(any(), eq("us-east-1"));
+    }
+
+    @Test
+    void whenOneVolumeCannotBeAttachedThoseBeforeItAreUndone() throws Exception {
+        StackResource r = launch(props("""
+                {"ImageId": "ami-1", "Volumes": [{"VolumeId": "vol-1", "Device": "/dev/sdf"}]}
+                """));
+        reusable("i-1");
+        when(ec2.attachVolume("us-east-1", "vol-3", "i-1", "/dev/sdg"))
+                .thenThrow(new AwsException("VolumeInUse", "Volume 'vol-3' is already attached", 400));
+        when(ec2.detachVolume("us-east-1", "vol-1", "i-1", null, false))
+                .thenThrow(new AwsException("InvalidVolume.NotAttached", "Volume 'vol-1' is not attached", 400));
+        JsonNode after = props("""
+                {"ImageId": "ami-1", "Volumes": [{"VolumeId": "vol-2", "Device": "/dev/sdf"},
+                  {"VolumeId": "vol-3", "Device": "/dev/sdg"}]}
+                """);
+
+        AwsException failure = assertThrows(AwsException.class, () -> provisioner.provision(r, after,
+                ctx("i-1", props("{\"ImageId\": \"ami-1\"}"))));
+
+        assertEquals("VolumeInUse", failure.getErrorCode());
+        verify(ec2).detachVolume("us-east-1", "vol-2", "i-1", null, false);
+        // Someone detached this one before the update.
+        verify(ec2, times(1)).attachVolume("us-east-1", "vol-1", "i-1", "/dev/sdf");
+        assertFalse(r.getAttributes().containsKey(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR));
+    }
+
+    /** One launched before Floci read the property: its stack attached none of them. */
+    @Test
+    void volumesThatStayAsDeclaredAreNotAttachedLater() throws Exception {
+        reusable("i-1");
+        JsonNode props = props("""
+                {"ImageId": "ami-1", "Volumes": [{"VolumeId": "vol-1", "Device": "/dev/sdf"}]}
+                """);
+        StackResource r = resource("Server");
+
+        provisioner.provision(r, props, ctx("i-1", props));
+        provisioner.provision(r, props("{\"ImageId\": \"ami-1\"}"), ctx("i-1", props));
+
+        verify(ec2, never()).attachVolume(any(), any(), any(), any());
+        verify(ec2, never()).detachVolume(any(), any(), any(), any(), anyBoolean());
+    }
+
+    @Test
+    void aVolumeNamedTwiceIsRefusedBeforeTheLaunch() {
+        assertThrows(AwsException.class, () -> launch(props("""
+                {"ImageId": "ami-1", "Volumes": [{"VolumeId": "vol-1", "Device": "/dev/sdf"},
+                  {"VolumeId": "vol-1", "Device": "/dev/sdg"}]}
+                """)));
+        assertThrows(AwsException.class, () -> launch(props("""
+                {"ImageId": "ami-1", "Volumes": [{"VolumeId": "vol-1"}]}
+                """)));
+        verify(ec2, never()).awaitContainerLaunch(any());
+    }
+
+    /** Then the stack is told, instead of taking the instance for what it was before the update. */
+    @Test
+    void anUpdateThatFailsAndCannotBeUndoneSaysSo() throws Exception {
+        withHostNames();
+        doThrow(new AwsException("InternalError", "protection failed", 500))
+                .when(ec2).modifyInstanceAttribute("us-east-1", "i-1", "disableApiTermination", "true");
+        doThrow(new AwsException("InternalError", "undo failed", 500))
+                .when(ec2).modifyInstanceAttribute("us-east-1", "i-1", "disableApiTermination", "false");
+        StackResource r = resource("Server");
+        r.setPhysicalId("i-1");
+
+        AwsException failure = assertThrows(AwsException.class, () -> provisioner.provision(r,
+                props("{\"ImageId\": \"ami-1\", \"DisableApiTermination\": true}"), ctx("i-1")));
+        assertEquals("protection failed", failure.getMessage());
+        assertEquals("Could not undo the failed update of i-1: undo failed",
+                r.getAttributes().get(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR));
+    }
+
+    @Test
+    void anInstanceItsCallerMayNotPutBackIsLeftToTheStack() throws Exception {
+        withHostNames();
+        doThrow(new AwsException("InternalError", "protection failed", 500))
+                .when(ec2).modifyInstanceAttribute("us-east-1", "i-1", "disableApiTermination", "true");
+        StackResource r = resource("Server");
+        r.setPhysicalId("i-1");
+
+        ProvisionContexts.assertUndoIsLeftToTheStack(provisioner, r,
+                props("{\"ImageId\": \"ami-1\", \"DisableApiTermination\": true}"), ctx("i-1"),
+                calls -> verify(ec2, calls).modifyInstanceAttribute("us-east-1", "i-1", "disableApiTermination",
+                        "false"));
+    }
+
+    /** A running instance that takes the host name options it is given. */
+    private Instance withHostNames() {
+        Instance instance = reusable("i-1");
+        instance.setState(InstanceState.running());
+        doAnswer(call -> {
+            LaunchTemplateData.PrivateDnsNameOptions given = call.getArgument(2);
+            LaunchTemplateData.PrivateDnsNameOptions now = Ec2HostNames.of(instance);
+            now.setHostnameType(given.getHostnameType() != null ? given.getHostnameType() : now.getHostnameType());
+            if (given.getEnableResourceNameDnsARecord() != null) {
+                now.setEnableResourceNameDnsARecord(given.getEnableResourceNameDnsARecord());
+            }
+            instance.setPrivateDnsNameOptions(now);
+            return null;
+        }).when(ec2).modifyPrivateDnsNameOptions(any(), any(), any(), anyBoolean());
+        return instance;
     }
 
     @Test
@@ -487,12 +1016,12 @@ class Ec2InstanceCfnProvisionerTest {
         StackResource r = resource("Server");
 
         provisioner.provision(r, props("{\"ImageId\": \"ami-1\"}"),
-                ctx("i-1", props("{\"ImageId\": \"ami-1\", \"UserData\": \"old\"}")));
+                ctx("i-1", props("{\"ImageId\": \"ami-1\", \"UserData\": \"b2xk\"}")));
 
         assertEquals("i-1", r.getPhysicalId());
         InOrder order = inOrder(ec2);
         order.verify(ec2).stopInstances("us-east-1", List.of("i-1"));
-        order.verify(ec2).modifyInstanceUserData("us-east-1", "i-1", (String) null);
+        order.verify(ec2).modifyInstanceUserData("us-east-1", "i-1", null, null);
         order.verify(ec2).startInstances("us-east-1", List.of("i-1"));
         order.verify(ec2).awaitContainerLaunch(i1);
     }
@@ -504,9 +1033,9 @@ class Ec2InstanceCfnProvisionerTest {
         i1.setState(InstanceState.stopped());
 
         provisioner.provision(resource("Server"), props("{\"ImageId\": \"ami-1\"}"),
-                ctx("i-1", props("{\"ImageId\": \"ami-1\", \"UserData\": \"old\"}")));
+                ctx("i-1", props("{\"ImageId\": \"ami-1\", \"UserData\": \"b2xk\"}")));
 
-        verify(ec2).modifyInstanceUserData("us-east-1", "i-1", (String) null);
+        verify(ec2).modifyInstanceUserData("us-east-1", "i-1", null, null);
         verify(ec2, never()).stopInstances(anyString(), anyList());
         verify(ec2, never()).startInstances(anyString(), anyList());
     }
@@ -521,7 +1050,7 @@ class Ec2InstanceCfnProvisionerTest {
                 ctx("i-1", props("{\"ImageId\": \"ami-1\"}")));
 
         verify(ec2, never()).stopInstances(anyString(), anyList());
-        verify(ec2, never()).modifyInstanceUserData(anyString(), anyString(), any());
+        verify(ec2, never()).modifyInstanceUserData(anyString(), anyString(), any(), any());
         verify(ec2, never()).startInstances(anyString(), anyList());
     }
 
@@ -534,7 +1063,7 @@ class Ec2InstanceCfnProvisionerTest {
                 ctx("i-1", props("{\"ImageId\": \"ami-1\"}")));
 
         verify(ec2, never()).stopInstances(anyString(), anyList());
-        verify(ec2, never()).modifyInstanceUserData(anyString(), anyString(), any());
+        verify(ec2, never()).modifyInstanceUserData(anyString(), anyString(), any(), any());
     }
 
     @Test
@@ -543,10 +1072,377 @@ class Ec2InstanceCfnProvisionerTest {
         i1.setState(InstanceState.running());
 
         provisioner.provision(resource("Server"), props("{\"ImageId\": \"ami-1\"}"),
-                ctx("i-1", props("{\"ImageId\": \"ami-1\", \"UserData\": \"old\"}")));
+                ctx("i-1", props("{\"ImageId\": \"ami-1\", \"UserData\": \"b2xk\"}")));
 
         verify(ec2, never()).stopInstances(anyString(), anyList());
-        verify(ec2, never()).modifyInstanceUserData(anyString(), anyString(), any());
+        verify(ec2, never()).modifyInstanceUserData(anyString(), anyString(), any(), any());
+    }
+
+    @Test
+    void launchPassesTheDeclaredShutdownBehaviorTenancyAndCreditSpecification() throws Exception {
+        Instance instance = new Instance();
+        instance.setInstanceId("i-1");
+        stubLaunch(instance);
+
+        provisioner.provision(resource("Server"), props("""
+                {"ImageId": "ami-1", "Tenancy": "dedicated", "InstanceInitiatedShutdownBehavior": "terminate",
+                 "CreditSpecification": {"CPUCredits": "unlimited"}}
+                """), ctx());
+
+        verify(ec2).runInstances(anyString(), any(), anyString(), anyInt(), anyInt(), any(), anyList(),
+                any(), any(), anyList(), any(), any(), any(), any(), anyInt(), any(), any(), eq("unlimited"),
+                any(), anyBoolean(), any(), eq("dedicated"), any(), anyBoolean(), any(), any(), any(),
+                eq("terminate"), any());
+    }
+
+    @Test
+    void launchWithoutThoseDeclarationsPassesNoneOfThem() throws Exception {
+        Instance instance = new Instance();
+        instance.setInstanceId("i-1");
+        stubLaunch(instance);
+
+        provisioner.provision(resource("Server"), props("{\"ImageId\": \"ami-1\"}"), ctx());
+
+        verify(ec2).runInstances(anyString(), any(), anyString(), anyInt(), anyInt(), any(), anyList(),
+                any(), any(), anyList(), any(), any(), any(), any(), anyInt(), any(), any(), isNull(),
+                any(), anyBoolean(), any(), isNull(), any(), anyBoolean(), any(), any(), any(), isNull(),
+                eq(LaunchAddresses.NONE));
+        verify(ec2, never()).setInstanceMonitoring(anyString(), anyList(), anyBoolean());
+        verify(ec2, never()).modifyInstanceAttribute(anyString(), anyString(), anyString(), anyString());
+    }
+
+    @Test
+    void launchBringsDifferingMonitoringSourceDestCheckAndEbsOptimizationToTheDeclaredOnesBeforeTheWait()
+            throws Exception {
+        Instance instance = new Instance();
+        instance.setInstanceId("i-1");
+        stubLaunch(instance);
+
+        provisioner.provision(resource("Server"), props("""
+                {"ImageId": "ami-1", "Monitoring": true, "SourceDestCheck": false, "EbsOptimized": "true"}
+                """), ctx());
+
+        InOrder order = inOrder(ec2);
+        order.verify(ec2).setInstanceMonitoring("us-east-1", List.of("i-1"), true);
+        order.verify(ec2).modifyInstanceAttribute("us-east-1", "i-1", "sourceDestCheck", "false");
+        order.verify(ec2).modifyInstanceAttribute("us-east-1", "i-1", "ebsOptimized", "true");
+        order.verify(ec2).awaitContainerLaunch(instance);
+    }
+
+    @Test
+    void launchDeclaringTheDefaultsChangesNothing() throws Exception {
+        Instance instance = new Instance();
+        instance.setInstanceId("i-1");
+        stubLaunch(instance);
+
+        provisioner.provision(resource("Server"), props("""
+                {"ImageId": "ami-1", "Monitoring": false, "SourceDestCheck": true, "EbsOptimized": false}
+                """), ctx());
+
+        verify(ec2, never()).setInstanceMonitoring(anyString(), anyList(), anyBoolean());
+        verify(ec2, never()).modifyInstanceAttribute(anyString(), anyString(), anyString(), anyString());
+    }
+
+    @Test
+    void launchSetsDisableApiTerminationOnlyOnceTheLaunchHasSettled() throws Exception {
+        Instance instance = new Instance();
+        instance.setInstanceId("i-1");
+        stubLaunch(instance);
+
+        provisioner.provision(resource("Server"),
+                props("{\"ImageId\": \"ami-1\", \"DisableApiTermination\": true}"), ctx());
+
+        InOrder order = inOrder(ec2);
+        order.verify(ec2).awaitContainerLaunch(instance);
+        order.verify(ec2).modifyInstanceAttribute("us-east-1", "i-1", "disableApiTermination", "true");
+    }
+
+    @Test
+    void theProtectionsOfTheLaunchTemplateAreSetOnlyOnceTheLaunchHasSettled() throws Exception {
+        LaunchTemplateData data = templateVersion("lt-1", "1");
+        data.setDisableApiStop(true);
+        data.setDisableApiTermination(true);
+        Instance instance = new Instance();
+        instance.setInstanceId("i-1");
+        stubLaunch(instance);
+
+        provisioner.provision(resource("Server"), props("""
+                {"ImageId": "ami-1", "LaunchTemplate": {"LaunchTemplateId": "lt-1", "Version": "1"}}
+                """), ctx());
+
+        assertNull(appliedSettings().options().getDisableApiStop());
+        assertNull(appliedSettings().options().getDisableApiTermination());
+        InOrder order = inOrder(ec2);
+        order.verify(ec2).awaitContainerLaunch(instance);
+        order.verify(ec2).modifyInstanceAttribute("us-east-1", "i-1", "disableApiStop", "true");
+        order.verify(ec2).modifyInstanceAttribute("us-east-1", "i-1", "disableApiTermination", "true");
+    }
+
+    @Test
+    void anAdditionalInfoFailsBeforeAnythingLaunches() {
+        AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(resource("Server"),
+                props("{\"ImageId\": \"ami-1\", \"AdditionalInfo\": \"Testing this property\"}"), ctx()));
+
+        assertEquals("InvalidParameterCombination", e.getErrorCode());
+        assertEquals("Bad property set: [Testing this property]", e.getMessage());
+        runInstancesWithAnyArguments(verify(ec2, never()));
+    }
+
+    @Test
+    void launchDeclaringNoTerminationProtectionLeavesTheAttributeAlone() throws Exception {
+        Instance instance = new Instance();
+        instance.setInstanceId("i-1");
+        stubLaunch(instance);
+
+        provisioner.provision(resource("Server"),
+                props("{\"ImageId\": \"ami-1\", \"DisableApiTermination\": false}"), ctx());
+
+        verify(ec2, never()).modifyInstanceAttribute(anyString(), anyString(), anyString(), anyString());
+    }
+
+    @Test
+    void updateAppliesAChangedDisableApiTerminationInPlace() throws Exception {
+        reusable("i-1");
+
+        StackResource r = resource("Server");
+        provisioner.provision(r, props("{\"ImageId\": \"ami-1\", \"DisableApiTermination\": true}"), ctx("i-1"));
+
+        assertEquals("i-1", r.getPhysicalId());
+        verify(ec2).modifyInstanceAttribute("us-east-1", "i-1", "disableApiTermination", "true");
+        runInstancesWithAnyArguments(verify(ec2, never()));
+    }
+
+    @Test
+    void updateDeclaringTheProtectionTheInstanceAlreadyHasChangesNothing() throws Exception {
+        reusable("i-1").setDisableApiTermination(true);
+
+        provisioner.provision(resource("Server"),
+                props("{\"ImageId\": \"ami-1\", \"DisableApiTermination\": true}"), ctx("i-1"));
+
+        verify(ec2, never()).modifyInstanceAttribute(anyString(), anyString(), anyString(), anyString());
+    }
+
+    // The three tests below pin the DisableApiTermination row of drop-policy.tsv: a dropped one goes back
+    // to what the launch template gives, else to the default the RunInstances page gives, false, and one
+    // never declared is left as it is.
+    @Test
+    void aDroppedDisableApiTerminationTakesTheLaunchTemplatesValue() throws Exception {
+        LaunchTemplateData data = templateVersion("lt-1", "1");
+        data.setDisableApiTermination(true);
+        reusable("i-1");
+        String template = "\"LaunchTemplate\": {\"LaunchTemplateId\": \"lt-1\", \"Version\": \"1\"}";
+
+        provisioner.provision(resource("Server"), props("{\"ImageId\": \"ami-1\", " + template + "}"), ctx("i-1",
+                props("{\"ImageId\": \"ami-1\", \"DisableApiTermination\": false, " + template + "}")));
+
+        verify(ec2).modifyInstanceAttribute("us-east-1", "i-1", "disableApiTermination", "true");
+    }
+
+    @Test
+    void aDroppedDisableApiTerminationGoesBackToFalse() throws Exception {
+        reusable("i-1").setDisableApiTermination(true);
+
+        provisioner.provision(resource("Server"), props("{\"ImageId\": \"ami-1\"}"),
+                ctx("i-1", props("{\"ImageId\": \"ami-1\", \"DisableApiTermination\": true}")));
+
+        verify(ec2).modifyInstanceAttribute("us-east-1", "i-1", "disableApiTermination", "false");
+    }
+
+    @Test
+    void protectionSetOutsideTheStackSurvivesAnUpdateThatNeverDeclaredIt() throws Exception {
+        reusable("i-1").setDisableApiTermination(true);
+
+        provisioner.provision(resource("Server"), props("{\"ImageId\": \"ami-1\"}"),
+                ctx("i-1", props("{\"ImageId\": \"ami-1\"}")));
+
+        verify(ec2, never()).modifyInstanceAttribute(anyString(), anyString(), anyString(), anyString());
+    }
+
+    @Test
+    void aRolledBackUpdatePutsTheTerminationProtectionBack() throws Exception {
+        reusable("i-1");
+        StackResource r = resource("Server");
+        provisioner.provision(r, props("{\"ImageId\": \"ami-1\", \"DisableApiTermination\": true}"), ctx("i-1"));
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        InOrder order = inOrder(ec2);
+        order.verify(ec2).modifyInstanceAttribute("us-east-1", "i-1", "disableApiTermination", "true");
+        order.verify(ec2).modifyInstanceAttribute("us-east-1", "i-1", "disableApiTermination", "false");
+    }
+
+    @Test
+    void deleteIsRefusedWhileTheInstanceIsProtected() {
+        doThrow(new AwsException("OperationNotPermitted", "The instance 'i-1' may not be terminated.", 400))
+                .when(ec2).requireTerminationAllowed("us-east-1", List.of("i-1"));
+
+        AwsException failure = assertThrows(AwsException.class,
+                () -> provisioner.delete(TYPE, "i-1", "us-east-1"));
+
+        assertEquals("OperationNotPermitted", failure.getErrorCode());
+        verify(ec2, never()).terminateInstances(anyString(), anyList());
+    }
+
+    @Test
+    void launchTagsTheVolumesAttachedAtLaunchWhenAsked() throws Exception {
+        Instance instance = new Instance();
+        instance.setInstanceId("i-1");
+        stubLaunch(instance);
+        VolumeAttachment root = new VolumeAttachment();
+        root.setVolumeId("vol-root");
+        VolumeAttachment data = new VolumeAttachment();
+        data.setVolumeId("vol-data");
+        when(ec2.instanceVolumeAttachments("us-east-1", "i-1")).thenReturn(List.of(root, data));
+
+        provisioner.provision(resource("Server"), props("""
+                {"ImageId": "ami-1", "PropagateTagsToVolumeOnCreation": true,
+                 "Tags": [{"Key": "team", "Value": "blue"}]}
+                """), ctx());
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<Tag>> tagged = ArgumentCaptor.forClass(List.class);
+        InOrder order = inOrder(ec2);
+        order.verify(ec2).awaitContainerLaunch(instance);
+        order.verify(ec2).createTags(eq("us-east-1"), eq(List.of("vol-root", "vol-data")), tagged.capture());
+        assertEquals(1, tagged.getValue().size());
+        assertEquals("team", tagged.getValue().get(0).getKey());
+        assertEquals("blue", tagged.getValue().get(0).getValue());
+    }
+
+    @Test
+    void launchLeavesTheVolumesUntaggedUnlessAsked() throws Exception {
+        Instance instance = new Instance();
+        instance.setInstanceId("i-1");
+        stubLaunch(instance);
+        VolumeAttachment root = new VolumeAttachment();
+        root.setVolumeId("vol-root");
+        when(ec2.instanceVolumeAttachments("us-east-1", "i-1")).thenReturn(List.of(root));
+
+        provisioner.provision(resource("Server"), props("""
+                {"ImageId": "ami-1", "PropagateTagsToVolumeOnCreation": false,
+                 "Tags": [{"Key": "team", "Value": "blue"}]}
+                """), ctx());
+
+        verify(ec2, never()).createTags(eq("us-east-1"), eq(List.of("vol-root")), anyList());
+    }
+
+    @Test
+    void anInvalidShutdownBehaviorIsRefusedBeforeAnythingLaunches() throws Exception {
+        AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(resource("Server"),
+                props("{\"ImageId\": \"ami-1\", \"InstanceInitiatedShutdownBehavior\": \"hibernate\"}"), ctx()));
+
+        assertEquals("InvalidParameterValue", e.getErrorCode());
+        runInstancesWithAnyArguments(verify(ec2, never()));
+    }
+
+    @Test
+    void aMonitoringValueThatIsNoBooleanIsRefusedBeforeAnythingLaunches() throws Exception {
+        AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(resource("Server"),
+                props("{\"ImageId\": \"ami-1\", \"Monitoring\": \"sometimes\"}"), ctx()));
+
+        assertEquals("ValidationError", e.getErrorCode());
+        runInstancesWithAnyArguments(verify(ec2, never()));
+    }
+
+    @Test
+    void updateAppliesChangedMonitoringSourceDestCheckEbsOptimizationAndShutdownBehaviorInPlace() throws Exception {
+        reusable("i-1");
+
+        StackResource r = resource("Server");
+        provisioner.provision(r, props("""
+                {"ImageId": "ami-1", "Monitoring": true, "SourceDestCheck": false, "EbsOptimized": true,
+                 "InstanceInitiatedShutdownBehavior": "terminate"}
+                """), ctx("i-1"));
+
+        assertEquals("i-1", r.getPhysicalId());
+        verify(ec2).setInstanceMonitoring("us-east-1", List.of("i-1"), true);
+        verify(ec2).modifyInstanceAttribute("us-east-1", "i-1", "sourceDestCheck", "false");
+        verify(ec2).modifyInstanceAttribute("us-east-1", "i-1", "ebsOptimized", "true");
+        verify(ec2).modifyInstanceAttribute("us-east-1", "i-1", "instanceInitiatedShutdownBehavior", "terminate");
+        runInstancesWithAnyArguments(verify(ec2, never()));
+    }
+
+    @Test
+    void updateDeclaringWhatTheInstanceAlreadyHasChangesNothing() throws Exception {
+        Instance i1 = reusable("i-1");
+        i1.setMonitoring("enabled");
+        i1.setSourceDestCheck(false);
+        i1.setEbsOptimized(true);
+        i1.setInstanceInitiatedShutdownBehavior("terminate");
+
+        provisioner.provision(resource("Server"), props("""
+                {"ImageId": "ami-1", "Monitoring": true, "SourceDestCheck": false, "EbsOptimized": true,
+                 "InstanceInitiatedShutdownBehavior": "terminate"}
+                """), ctx("i-1"));
+
+        verify(ec2, never()).setInstanceMonitoring(anyString(), anyList(), anyBoolean());
+        verify(ec2, never()).modifyInstanceAttribute(anyString(), anyString(), anyString(), anyString());
+    }
+
+    @Test
+    void updateDeclaringTheDefaultShutdownBehaviorOnAnInstanceThatNeverSetOneChangesNothing() throws Exception {
+        reusable("i-1");
+
+        provisioner.provision(resource("Server"),
+                props("{\"ImageId\": \"ami-1\", \"InstanceInitiatedShutdownBehavior\": \"stop\"}"), ctx("i-1"));
+
+        verify(ec2, never()).modifyInstanceAttribute(anyString(), anyString(), anyString(), anyString());
+    }
+
+    // The settings below pin their drop-policy.tsv rows: Monitoring, SourceDestCheck and the shutdown
+    // behavior go back to the default EC2 documents, an EbsOptimized the type decides stays.
+    @Test
+    void droppedMonitoringSourceDestCheckAndShutdownBehaviorGoBackToTheirDefaults() throws Exception {
+        Instance i1 = reusable("i-1");
+        i1.setMonitoring("enabled");
+        i1.setSourceDestCheck(false);
+        i1.setInstanceInitiatedShutdownBehavior("terminate");
+
+        provisioner.provision(resource("Server"), props("{\"ImageId\": \"ami-1\"}"), ctx("i-1", props("""
+                {"ImageId": "ami-1", "Monitoring": true, "SourceDestCheck": false,
+                 "InstanceInitiatedShutdownBehavior": "terminate"}
+                """)));
+
+        verify(ec2).setInstanceMonitoring("us-east-1", List.of("i-1"), false);
+        verify(ec2).modifyInstanceAttribute("us-east-1", "i-1", "sourceDestCheck", "true");
+        verify(ec2).modifyInstanceAttribute("us-east-1", "i-1", "instanceInitiatedShutdownBehavior", "stop");
+    }
+
+    @Test
+    void aDroppedEbsOptimizedKeepsTheStoredOne() throws Exception {
+        Instance i1 = reusable("i-1");
+        i1.setEbsOptimized(true);
+
+        provisioner.provision(resource("Server"), props("{\"ImageId\": \"ami-1\"}"),
+                ctx("i-1", props("{\"ImageId\": \"ami-1\", \"EbsOptimized\": true}")));
+
+        verify(ec2, never()).modifyInstanceAttribute(anyString(), anyString(), anyString(), anyString());
+    }
+
+    @Test
+    void settingsMadeOutsideTheStackSurviveAnUpdateThatNeverDeclaredThem() throws Exception {
+        Instance i1 = reusable("i-1");
+        i1.setMonitoring("enabled");
+        i1.setSourceDestCheck(false);
+        i1.setInstanceInitiatedShutdownBehavior("terminate");
+
+        provisioner.provision(resource("Server"), props("{\"ImageId\": \"ami-1\"}"),
+                ctx("i-1", props("{\"ImageId\": \"ami-1\"}")));
+
+        verify(ec2, never()).setInstanceMonitoring(anyString(), anyList(), anyBoolean());
+        verify(ec2, never()).modifyInstanceAttribute(anyString(), anyString(), anyString(), anyString());
+    }
+
+    @Test
+    void anInvalidShutdownBehaviorOnUpdateIsRefusedBeforeTheInstanceChanges() throws Exception {
+        reusable("i-1");
+
+        AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(resource("Server"),
+                props("{\"ImageId\": \"ami-1\", \"Monitoring\": true, \"InstanceInitiatedShutdownBehavior\": \"x\"}"),
+                ctx("i-1")));
+
+        assertEquals("InvalidParameterValue", e.getErrorCode());
+        verify(ec2, never()).setInstanceMonitoring(anyString(), anyList(), anyBoolean());
     }
 
     // The tests down to droppingMetadataOptionsWhileTheLaunchTemplateSupplies... pin the
@@ -564,29 +1460,35 @@ class Ec2InstanceCfnProvisionerTest {
         verify(ec2, never()).modifyInstanceGroups(anyString(), anyString(), anyList());
     }
 
-    @Test
-    void droppingTheLaunchTemplateKeepsTheInstanceAndResizesItToTheDefaultType() throws Exception {
-        Instance i1 = reusable("i-1");
-        i1.setInstanceType("m5.large");
+    /** CloudFormation replaces it for the change of the template alone, whatever the instance has. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            "ImageId":"ami-1","KeyName":"key" | "ImageId":"ami-1"
+            "ImageId":"ami-1","SubnetId":"subnet-1" | "ImageId":"ami-1"
+            "ImageId":"ami-1","LaunchTemplate":{"LaunchTemplateId":"lt-1","Version":"1"} | "ImageId":"ami-1"
+            "ImageId":"ami-1","LaunchTemplate":{"LaunchTemplateId":"lt-1","Version":"1"} \
+              | "LaunchTemplate":{"LaunchTemplateId":"lt-1","Version":"1"}
+            "LaunchTemplate":{"LaunchTemplateId":"lt-1","Version":"1"} \
+              | "LaunchTemplate":{"LaunchTemplateId":"lt-1","Version":"2"}
+            """)
+    void anotherLaunchTemplateOrADroppedCreateOnlyPropertyReplacesTheInstance(String before, String after)
+            throws Exception {
+        templateVersion("lt-1", "1");
+        templateVersion("lt-1", "2");
+        Instance first = stubLaunches("i-1", "i-2").getFirst();
+        first.setKeyName("key");
+        first.setSubnetId("subnet-1");
         StackResource r = resource("Server");
-        r.setPhysicalId("i-1");
+        provisioner.provision(r, props("{" + before + "}"), ctx(null));
 
-        r = ProvisionContexts.provisionUpdate(provisioner, r, props("{\"ImageId\": \"ami-1\"}"),
-                ctx("i-1", props("{\"ImageId\": \"ami-1\", \"LaunchTemplate\": {\"LaunchTemplateId\": \"lt-1\"}}")));
+        r = ProvisionContexts.provisionUpdate(provisioner, r, props("{" + after + "}"),
+                ctx("i-1", props("{" + before + "}")));
 
-        assertEquals("i-1", r.getPhysicalId());
-        assertFalse(provisioner.hasReplacementUpdate(r));
-        verify(ec2).modifyInstanceAttribute("us-east-1", "i-1", "instanceType", "t3.micro");
-    }
-
-    @Test
-    void droppingTheLaunchTemplateDisassociatesTheProfileItSupplied() throws Exception {
-        StackResource r = launchedWithTemplateProfile();
-
-        provisioner.provision(r, props("{\"ImageId\": \"ami-1\"}"),
-                ctx("i-1", props("{\"LaunchTemplate\": {\"LaunchTemplateId\": \"lt-1\", \"Version\": \"1\"}}")));
-
-        verifyProfileDisassociated();
+        assertEquals("i-2", r.getPhysicalId());
+        assertTrue(provisioner.hasReplacementUpdate(r));
+        verify(ec2, never()).terminateInstances(anyString(), anyList());
+        provisioner.completeUpdate(r);
+        verify(ec2).terminateInstances("us-east-1", List.of("i-1"));
     }
 
     @Test
@@ -597,23 +1499,6 @@ class Ec2InstanceCfnProvisionerTest {
         provisioner.provision(r, fromTemplate("1", PROFILE_B), ctx("i-1", previous));
 
         verifyProfileReplacedWith(PROFILE_B);
-    }
-
-    @Test
-    void droppingCreateOnlyAndLaunchOnlyPropertiesKeepsTheInstance() throws Exception {
-        Instance i1 = reusable("i-1");
-        i1.setKeyName("key");
-        i1.setSubnetId("subnet-1");
-        String previous = "{\"ImageId\": \"ami-1\", \"KeyName\": \"key\", \"SubnetId\": \"subnet-1\", "
-                + "\"NetworkInterfaces\": [{\"AssociatePublicIpAddress\": true}]}";
-        StackResource r = resource("Server");
-        r.setPhysicalId("i-1");
-
-        r = ProvisionContexts.provisionUpdate(provisioner, r, props("{}"), ctx("i-1", props(previous)));
-
-        assertEquals("i-1", r.getPhysicalId());
-        assertFalse(provisioner.hasReplacementUpdate(r));
-        runInstancesWithAnyArguments(verify(ec2, never()));
     }
 
     @Test
@@ -651,23 +1536,8 @@ class Ec2InstanceCfnProvisionerTest {
         assertTrue(provisioner.hasReplacementUpdate(r));
         verify(ec2, times(1)).runInstances(anyString(), eq("ami-2"), anyString(), anyInt(), anyInt(), any(),
                 anyList(), any(), any(), anyList(), any(), any(), any(),
-                any(), anyInt(), any(), any(), any(), any(), anyBoolean(), any(), any(), any(), anyBoolean(), any());
-    }
-
-    @Test
-    void droppingImageIdWhileTheLaunchTemplateSuppliesTheSameImageKeepsTheInstance() throws Exception {
-        templateVersion("lt-1", null);
-        reusable("i-1");
-        StackResource r = resource("Server");
-        r.setPhysicalId("i-1");
-
-        r = ProvisionContexts.provisionUpdate(provisioner, r,
-                props("{\"LaunchTemplate\": {\"LaunchTemplateId\": \"lt-1\"}}"),
-                ctx("i-1", props("{\"ImageId\": \"ami-1\", \"LaunchTemplate\": {\"LaunchTemplateId\": \"lt-1\"}}")));
-
-        assertEquals("i-1", r.getPhysicalId());
-        assertFalse(provisioner.hasReplacementUpdate(r));
-        runInstancesWithAnyArguments(verify(ec2, never()));
+                any(), anyInt(), any(), any(), any(), any(), anyBoolean(), any(), any(), any(), anyBoolean(), any(), any(), any(), any(),
+                any());
     }
 
     @Test
@@ -724,7 +1594,7 @@ class Ec2InstanceCfnProvisionerTest {
         i1.setMetadataOptions(applied);
 
         r = ProvisionContexts.provisionUpdate(provisioner, r,
-                props("{\"LaunchTemplate\": {\"LaunchTemplateId\": \"lt-1\"}}"),
+                props("{\"ImageId\": \"ami-1\", \"LaunchTemplate\": {\"LaunchTemplateId\": \"lt-1\"}}"),
                 ctx("i-1", props(previous)));
 
         assertEquals("i-1", r.getPhysicalId());
@@ -742,10 +1612,10 @@ class Ec2InstanceCfnProvisionerTest {
         i1.setUserData("old");
         i1.setState(InstanceState.stopped());
 
-        provisioner.provision(resource("Server"), props("{\"ImageId\": \"ami-1\", \"UserData\": \"new\"}"),
+        provisioner.provision(resource("Server"), props("{\"ImageId\": \"ami-1\", \"UserData\": \"bmV3\"}"),
                 ctx("i-1"));
 
-        verify(ec2).modifyInstanceUserData("us-east-1", "i-1", "new");
+        verify(ec2).modifyInstanceUserData("us-east-1", "i-1", "new", "bmV3");
         verify(ec2, never()).stopInstances(anyString(), anyList());
         verify(ec2, never()).startInstances(anyString(), anyList());
     }
@@ -901,14 +1771,96 @@ class Ec2InstanceCfnProvisionerTest {
         verifyProfileReplacedWith(PROFILE_A);
     }
 
-    /** A resize in the same update has no rollback, so the profile goes back and the rollback reports it undone. */
     @Test
-    void aRolledBackUpdateThatAlsoResizedPutsTheProfileBackButReportsItUndone() {
+    void aRolledBackUpdateThatAlsoResizedPutsTheProfileBack() {
         StackResource r = updatedFromTemplateProfile(fromTemplate("2", PROFILE_B).put("InstanceType", "t3.large"));
 
-        assertFalse(rolledBack(r, PROFILE_B));
+        assertTrue(rolledBack(r, PROFILE_B));
 
         verifyProfileReplacedWith(PROFILE_A);
+    }
+
+    @Test
+    void aRolledBackUpdateGivesEachVolumeItsDeleteOnTerminationBack() throws Exception {
+        reusable("i-1");
+        List<InstanceBlockDeviceMappingChange> wanted =
+                List.of(flag("/dev/sdf", null, false), flag("/dev/sdg", null, false));
+        when(ec2.checkInstanceBlockDeviceMappings("us-east-1", "i-1", wanted))
+                .thenReturn(List.of(flag(null, "vol-f", true), flag(null, "vol-g", true)));
+        StackResource r = resource("Server");
+
+        provisioner.provision(r, withDevices(false), ctx("i-1", withDevices(true)));
+
+        assertEquals("i-1", r.getPhysicalId());
+        verify(ec2).modifyInstanceBlockDeviceMappings("us-east-1", "i-1", wanted);
+
+        // One of them was detached in between, which leaves nothing to give back to it.
+        List<InstanceBlockDeviceMappingChange> detached = List.of(flag(null, "vol-f", true));
+        doThrow(new AwsException("InvalidParameterValue", "not attached", 400)).when(ec2)
+                .modifyInstanceBlockDeviceMappings("us-east-1", "i-1", detached);
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(ec2).modifyInstanceBlockDeviceMappings("us-east-1", "i-1", detached);
+        verify(ec2).modifyInstanceBlockDeviceMappings("us-east-1", "i-1", List.of(flag(null, "vol-g", true)));
+    }
+
+    @Test
+    void aDeviceTheInstanceDoesNotHaveRefusesTheUpdateBeforeAnythingChanges() throws Exception {
+        reusable("i-1");
+        when(ec2.checkInstanceBlockDeviceMappings(anyString(), anyString(), anyList()))
+                .thenThrow(new AwsException("InvalidParameterValue", "not attached", 400));
+        ObjectNode resized = withDevices(false).put("InstanceType", "t3.large");
+
+        AwsRefusals.assertRefused("InvalidParameterValue", "not attached", () -> provisioner.provision(
+                resource("Server"), resized, ctx("i-1", withDevices(true))));
+
+        verify(ec2, never()).modifyInstanceAttribute(any(), any(), any(), any());
+    }
+
+    /** A failed update that was not undone may have given it another one, whatever the previous template says. */
+    @Test
+    void anAttachedVolumeWhoseUpdateWasNotUndoneGetsItsDeleteOnTerminationAgain() throws Exception {
+        reusable("i-1");
+        VolumeAttachment attached = new VolumeAttachment();
+        attached.setDevice("/dev/sdf");
+        when(ec2.instanceVolumeAttachments(any(), eq("i-1"))).thenReturn(List.of(attached));
+
+        provisioner.provision(resource("Server"), withDevices(false),
+                ProvisionContexts.afterAFailedUpdate(ctx("i-1", withDevices(false))));
+
+        verify(ec2).checkInstanceBlockDeviceMappings("us-east-1", "i-1", List.of(flag("/dev/sdf", null, false)));
+    }
+
+    @Test
+    void volumesWhosePreviousSettingsCannotBeReadStayAsTheyAre() throws Exception {
+        reusable("i-1");
+        ProvisionContext context = ctx("i-1", withDevices(true));
+        CloudFormationTemplateEngine unreadable = mock(CloudFormationTemplateEngine.class);
+        when(unreadable.resolveNodeOmittingNoValue(any())).thenThrow(new IllegalStateException("gone"));
+        StackResource r = resource("Server");
+
+        provisioner.provision(r, withDevices(false), new ProvisionContext(context.engine(), "us-east-1",
+                "000000000000", "my-stack", "i-1", event -> {}, context.priorProperties(), null, null, unreadable,
+                null, null));
+
+        assertEquals("i-1", r.getPhysicalId());
+        runInstancesWithAnyArguments(verify(ec2, never()));
+        verify(ec2, never()).modifyInstanceBlockDeviceMappings(any(), any(), any());
+    }
+
+    private static InstanceBlockDeviceMappingChange flag(String device, String volumeId, boolean deleteOnTermination) {
+        return new InstanceBlockDeviceMappingChange(device, volumeId, deleteOnTermination);
+    }
+
+    /** Properties of image ami-1 with two data volumes that both have {@code deleteOnTermination}. */
+    private ObjectNode withDevices(boolean deleteOnTermination) {
+        ObjectNode props = mapper.createObjectNode().put("ImageId", "ami-1");
+        ArrayNode devices = props.putArray("BlockDeviceMappings");
+        for (String device : List.of("/dev/sdf", "/dev/sdg")) {
+            devices.addObject().put("DeviceName", device).putObject("Ebs").put("VolumeSize", 8)
+                    .put("DeleteOnTermination", deleteOnTermination);
+        }
+        return props;
     }
 
     @Test
@@ -993,7 +1945,11 @@ class Ec2InstanceCfnProvisionerTest {
     private LaunchTemplateData templateVersion(String launchTemplateId, String version) {
         LaunchTemplateData data = new LaunchTemplateData();
         data.setImageId("ami-1");
-        when(ec2.resolveLaunchTemplateData("us-east-1", launchTemplateId, null, version, false)).thenReturn(data);
+        LaunchTemplate template = new LaunchTemplate();
+        template.setLaunchTemplateId(launchTemplateId);
+        template.setLatestVersionNumber(version);
+        template.setData(data);
+        when(ec2.launchTemplateVersion("us-east-1", launchTemplateId, null, version)).thenReturn(template);
         return data;
     }
 
@@ -1008,10 +1964,16 @@ class Ec2InstanceCfnProvisionerTest {
         return props;
     }
 
+    private static String profileAssociation() {
+        Instance instance = new Instance();
+        instance.setInstanceId("i-1");
+        return Ec2Service.iamInstanceProfileAssociationId(instance);
+    }
+
     /** The profile of instance i-1 was replaced with {@code profileArn} through its association. */
     private void verifyProfileReplacedWith(String profileArn) {
         verify(ec2).replaceIamInstanceProfileAssociation("us-east-1",
-                Ec2Service.iamInstanceProfileAssociationId("i-1"), profileArn);
+                profileAssociation(), profileArn);
     }
 
     /** Makes an update's tagging of i-1 fail. */
@@ -1027,7 +1989,7 @@ class Ec2InstanceCfnProvisionerTest {
 
     /** The profile of instance i-1 was disassociated. */
     private void verifyProfileDisassociated() {
-        verify(ec2).disassociateIamInstanceProfile("us-east-1", Ec2Service.iamInstanceProfileAssociationId("i-1"));
+        verify(ec2).disassociateIamInstanceProfile("us-east-1", profileAssociation());
     }
 
     /** The one launch was given {@code profileArn}, and the resource records it as declared. */
@@ -1035,7 +1997,8 @@ class Ec2InstanceCfnProvisionerTest {
         ArgumentCaptor<String> profile = ArgumentCaptor.forClass(String.class);
         verify(ec2).runInstances(anyString(), any(), anyString(), anyInt(), anyInt(), any(), anyList(),
                 any(), any(), anyList(), any(), profile.capture(), any(),
-                any(), anyInt(), any(), any(), any(), any(), anyBoolean(), any(), any(), any(), anyBoolean(), any());
+                any(), anyInt(), any(), any(), any(), any(), anyBoolean(), any(), any(), any(), anyBoolean(), any(), any(), any(), any(),
+                any());
         assertEquals(profileArn, profile.getValue());
         assertEquals(profileArn, r.getAttributes().get("__FlociDeclaredIamInstanceProfile"));
     }
@@ -1107,6 +2070,312 @@ class Ec2InstanceCfnProvisionerTest {
 
         assertEquals("i-2", r.getPhysicalId());
         assertTrue(provisioner.hasReplacementUpdate(r));
+    }
+
+    @Test
+    void launchPlacesTheInstanceInTheDeclaredAvailabilityZone() throws Exception {
+        Instance instance = new Instance();
+        instance.setInstanceId("i-1");
+        stubLaunch(instance);
+
+        provisioner.provision(resource("Server"),
+                props("{\"ImageId\": \"ami-1\", \"AvailabilityZone\": \"us-east-1b\"}"), ctx());
+
+        assertEquals("us-east-1b", launchedZone());
+    }
+
+    @Test
+    void launchResolvesAnAvailabilityZoneIdToItsZoneName() throws Exception {
+        Instance instance = new Instance();
+        instance.setInstanceId("i-1");
+        stubLaunch(instance);
+        String zoneId = AvailabilityZoneIds.forIndex("us-east-1", 2);
+
+        provisioner.provision(resource("Server"),
+                props("{\"ImageId\": \"ami-1\", \"AvailabilityZoneId\": \"" + zoneId + "\"}"), ctx());
+
+        assertEquals(AvailabilityZones.name("us-east-1", 2), launchedZone());
+    }
+
+    @Test
+    void launchWithoutAZoneLeavesTheZoneToTheService() throws Exception {
+        Instance instance = new Instance();
+        instance.setInstanceId("i-1");
+        stubLaunch(instance);
+
+        provisioner.provision(resource("Server"), props("{\"ImageId\": \"ami-1\"}"), ctx());
+
+        assertNull(launchedZone());
+    }
+
+    @Test
+    void anAvailabilityZoneAndAnAvailabilityZoneIdTogetherFailBeforeTheLaunch() throws Exception {
+        AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(resource("Server"), props("""
+                {"ImageId": "ami-1", "AvailabilityZone": "us-east-1a", "AvailabilityZoneId": "use1-az1"}
+                """), ctx()));
+
+        assertEquals("InvalidParameterCombination", e.getErrorCode());
+        runInstancesWithAnyArguments(verify(ec2, never()));
+    }
+
+    @Test
+    void anAvailabilityZoneIdOutsideTheRegionFailsBeforeTheLaunch() throws Exception {
+        AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(resource("Server"),
+                props("{\"ImageId\": \"ami-1\", \"AvailabilityZoneId\": \"use1-az99\"}"), ctx()));
+
+        assertEquals("InvalidParameterValue", e.getErrorCode());
+        runInstancesWithAnyArguments(verify(ec2, never()));
+    }
+
+    @Test
+    void launchGivesTheDeclaredIpv6AddressCountToThePrimaryInterface() throws Exception {
+        stubLaunch(instanceWithInterfaces("i-1"));
+
+        provisioner.provision(resource("Server"),
+                props("{\"ImageId\": \"ami-1\", \"Ipv6AddressCount\": 2}"), ctx());
+
+        assertEquals(2, launchedAddresses().ipv6Count());
+    }
+
+    @Test
+    void launchGivesTheDeclaredIpv6AddressesToThePrimaryInterface() throws Exception {
+        stubLaunch(instanceWithInterfaces("i-1"));
+
+        provisioner.provision(resource("Server"), props("""
+                {"ImageId": "ami-1", "Ipv6Addresses": [
+                  {"Ipv6Address": "2600:1f18:1::10"}, {"Ipv6Address": "2600:1f18:1::11"}]}
+                """), ctx());
+
+        assertEquals(List.of("2600:1f18:1::10", "2600:1f18:1::11"), launchedAddresses().ipv6());
+    }
+
+    @Test
+    void launchWithoutAddressSettingsLeavesThemToTheSubnet() throws Exception {
+        stubLaunch(instanceWithInterfaces("i-1"));
+
+        provisioner.provision(resource("Server"), props("{\"ImageId\": \"ami-1\"}"), ctx());
+
+        assertEquals(LaunchAddresses.NONE, launchedAddresses());
+    }
+
+    @Test
+    void ipv6AddressesAndAnIpv6AddressCountTogetherFailBeforeTheLaunch() throws Exception {
+        AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(resource("Server"), props("""
+                {"ImageId": "ami-1", "Ipv6AddressCount": 1, "Ipv6Addresses": [{"Ipv6Address": "2600:1f18:1::10"}]}
+                """), ctx()));
+
+        assertEquals("InvalidParameterCombination", e.getErrorCode());
+        runInstancesWithAnyArguments(verify(ec2, never()));
+    }
+
+    @Test
+    void ipv6SettingsBesideNetworkInterfacesFailBeforeTheLaunch() throws Exception {
+        AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(resource("Server"), props("""
+                {"ImageId": "ami-1", "Ipv6AddressCount": 1,
+                 "NetworkInterfaces": [{"DeviceIndex": 0, "SubnetId": "subnet-1"}]}
+                """), ctx()));
+
+        assertEquals("InvalidParameterCombination", e.getErrorCode());
+        runInstancesWithAnyArguments(verify(ec2, never()));
+    }
+
+    @Test
+    void changingAnAvailabilityZoneIdOrAnIpv6SettingReplacesTheInstance() throws Exception {
+        for (String[] change : new String[][] {
+                {"\"AvailabilityZoneId\": \"use1-az1\"", "\"AvailabilityZoneId\": \"use1-az2\""},
+                {"\"Ipv6AddressCount\": 1", "\"Ipv6AddressCount\": 2"},
+                {"\"Ipv6Addresses\": [{\"Ipv6Address\": \"2600:1f18:1::10\"}]",
+                        "\"Ipv6Addresses\": [{\"Ipv6Address\": \"2600:1f18:1::11\"}]"}}) {
+            Instance i1 = instanceWithInterfaces("i-1");
+            i1.setImageId("ami-1");
+            Instance i2 = instanceWithInterfaces("i-2");
+            i2.setImageId("ami-1");
+            when(runInstancesWithAnyArguments(ec2)).thenReturn(reservationOf(i1), reservationOf(i2));
+            StackResource r = resource("Server");
+            provisioner.provision(r, props("{\"ImageId\": \"ami-1\", " + change[0] + "}"), ctx(null));
+
+            when(ec2.describeInstances("us-east-1", List.of("i-1"), null)).thenReturn(List.of(reservationOf(i1)));
+            r = ProvisionContexts.provisionUpdate(provisioner, r,
+                    props("{\"ImageId\": \"ami-1\", " + change[1] + "}"), ctx("i-1"));
+
+            assertEquals("i-2", r.getPhysicalId(), change[0]);
+            assertTrue(provisioner.hasReplacementUpdate(r), change[0]);
+        }
+    }
+
+    @Test
+    void unchangedAvailabilityZoneIdAndIpv6SettingsReuseTheInstance() throws Exception {
+        Instance i1 = instanceWithInterfaces("i-1");
+        i1.setImageId("ami-1");
+        stubLaunch(i1);
+        StackResource r = resource("Server");
+        String template = "{\"ImageId\": \"ami-1\", \"AvailabilityZoneId\": \"use1-az1\", "
+                + "\"Ipv6AddressCount\": 1}";
+        provisioner.provision(r, props(template), ctx(null));
+
+        when(ec2.describeInstances("us-east-1", List.of("i-1"), null)).thenReturn(List.of(reservationOf(i1)));
+        provisioner.provision(r, props(template), ctx("i-1"));
+
+        assertEquals("i-1", r.getPhysicalId());
+        runInstancesWithAnyArguments(verify(ec2, times(1)));
+    }
+
+    @Test
+    void droppingAnAvailabilityZoneIdOrAnIpv6SettingReplacesTheInstance() throws Exception {
+        for (String declared : List.of("\"AvailabilityZoneId\": \"use1-az1\"", "\"Ipv6AddressCount\": 1")) {
+            Instance i1 = instanceWithInterfaces("i-1");
+            i1.setImageId("ami-1");
+            Instance i2 = instanceWithInterfaces("i-2");
+            i2.setImageId("ami-1");
+            when(runInstancesWithAnyArguments(ec2)).thenReturn(reservationOf(i1), reservationOf(i2));
+            StackResource r = resource("Server");
+            provisioner.provision(r, props("{\"ImageId\": \"ami-1\", " + declared + "}"), ctx(null));
+
+            when(ec2.describeInstances("us-east-1", List.of("i-1"), null)).thenReturn(List.of(reservationOf(i1)));
+            r = ProvisionContexts.provisionUpdate(provisioner, r, props("{\"ImageId\": \"ami-1\"}"), ctx("i-1"));
+
+            assertEquals("i-2", r.getPhysicalId(), declared);
+        }
+    }
+
+    @Test
+    void launchChecksAndRecordsTheDeclaredPlacementGroupAndOptions() throws Exception {
+        Instance instance = new Instance();
+        instance.setInstanceId("i-1");
+        stubLaunch(instance);
+
+        provisioner.provision(resource("Server"), props("""
+                {"ImageId": "ami-1", "PlacementGroupName": "pg-1",
+                 "CpuOptions": {"CoreCount": 2, "ThreadsPerCore": 1},
+                 "HibernationOptions": {"Configured": true}, "EnclaveOptions": {"Enabled": false}}
+                """), ctx());
+
+        Ec2InstanceLaunchSettings applied = appliedSettings();
+        assertEquals("pg-1", applied.placementGroupName());
+        assertEquals(2, applied.cpuOptions().getCoreCount());
+        assertEquals(1, applied.cpuOptions().getThreadsPerCore());
+        assertTrue(applied.hibernationOptions().getConfigured());
+        assertFalse(applied.enclaveOptions().getEnabled());
+        verify(ec2).validateInstanceLaunchSettings("us-east-1", "t3.micro", applied);
+    }
+
+    @Test
+    void launchWithoutThePlacementAndOptionsAppliesNone() throws Exception {
+        Instance instance = new Instance();
+        instance.setInstanceId("i-1");
+        stubLaunch(instance);
+
+        provisioner.provision(resource("Server"), props("{\"ImageId\": \"ami-1\"}"), ctx());
+
+        Ec2InstanceLaunchSettings applied = appliedSettings();
+        assertNull(applied.placementGroupName());
+        assertNull(applied.cpuOptions());
+        assertNull(applied.hibernationOptions());
+        assertNull(applied.enclaveOptions());
+    }
+
+    @Test
+    void launchTakesThePlacementAndOptionsFromTheLaunchTemplateWhenThePropertiesDeclareNone() throws Exception {
+        LaunchTemplateData data = templateVersion("lt-1", "1");
+        LaunchTemplateData.Placement placement = new LaunchTemplateData.Placement();
+        placement.setGroupName("pg-template");
+        data.setPlacement(placement);
+        LaunchTemplateData.CpuOptions cpu = new LaunchTemplateData.CpuOptions();
+        cpu.setCoreCount(4);
+        data.setCpuOptions(cpu);
+        Instance instance = new Instance();
+        instance.setInstanceId("i-1");
+        stubLaunch(instance);
+
+        provisioner.provision(resource("Server"), props("""
+                {"LaunchTemplate": {"LaunchTemplateId": "lt-1", "Version": "1"},
+                 "EnclaveOptions": {"Enabled": true}}
+                """), ctx());
+
+        Ec2InstanceLaunchSettings applied = appliedSettings();
+        assertEquals("pg-template", applied.placementGroupName());
+        assertEquals(4, applied.cpuOptions().getCoreCount());
+        assertTrue(applied.enclaveOptions().getEnabled());
+    }
+
+    @Test
+    void launchSettingsTheServiceRefusesFailBeforeAnythingLaunches() throws Exception {
+        doThrow(new AwsException("InvalidPlacementGroup.Unknown", "The placement group 'pg-1' does not exist", 400))
+                .when(ec2).validateInstanceLaunchSettings(eq("us-east-1"), any(), any());
+        StackResource r = resource("Server");
+
+        AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(r,
+                props("{\"ImageId\": \"ami-1\", \"PlacementGroupName\": \"pg-1\"}"), ctx()));
+
+        assertEquals("InvalidPlacementGroup.Unknown", e.getErrorCode());
+        assertNull(r.getPhysicalId());
+        runInstancesWithAnyArguments(verify(ec2, never()));
+    }
+
+    @Test
+    void settingsTheServiceRefusesAfterTheLaunchLeaveTheInstanceMarkedForRollback() throws Exception {
+        Instance instance = new Instance();
+        instance.setInstanceId("i-1");
+        stubLaunch(instance);
+        when(ec2.applyInstanceLaunchSettings(eq("us-east-1"), eq("i-1"), any()))
+                .thenThrow(new AwsException("InvalidParameterValue", "refused", 400));
+        StackResource r = resource("Server");
+
+        assertThrows(AwsException.class, () -> provisioner.provision(r,
+                props("{\"ImageId\": \"ami-1\", \"CpuOptions\": {\"CoreCount\": 2}}"), ctx()));
+
+        assertEquals("i-1", r.getPhysicalId());
+        assertEquals("true", r.getAttributes().get(CfnRollback.ROLLBACK_OWNED_ATTR));
+    }
+
+    @Test
+    void changingOrDroppingAPlacementGroupOrOptionReplacesTheInstance() throws Exception {
+        for (String[] change : new String[][] {
+                {"\"PlacementGroupName\": \"pg-1\"", "\"PlacementGroupName\": \"pg-2\""},
+                {"\"CpuOptions\": {\"CoreCount\": 2}", "\"CpuOptions\": {\"CoreCount\": 4}"},
+                {"\"HibernationOptions\": {\"Configured\": true}", "\"HibernationOptions\": {\"Configured\": false}"},
+                {"\"EnclaveOptions\": {\"Enabled\": true}", "\"EnclaveOptions\": {\"Enabled\": false}"},
+                {"\"PlacementGroupName\": \"pg-1\"", null},
+                {"\"CpuOptions\": {\"CoreCount\": 2}", null}}) {
+            Instance i1 = new Instance();
+            i1.setInstanceId("i-1");
+            i1.setImageId("ami-1");
+            Instance i2 = new Instance();
+            i2.setInstanceId("i-2");
+            i2.setImageId("ami-1");
+            when(runInstancesWithAnyArguments(ec2)).thenReturn(reservationOf(i1), reservationOf(i2));
+            StackResource r = resource("Server");
+            provisioner.provision(r, props("{\"ImageId\": \"ami-1\", " + change[0] + "}"), ctx(null));
+
+            when(ec2.describeInstances("us-east-1", List.of("i-1"), null)).thenReturn(List.of(reservationOf(i1)));
+            String after = change[1] == null ? "{\"ImageId\": \"ami-1\"}"
+                    : "{\"ImageId\": \"ami-1\", " + change[1] + "}";
+            r = ProvisionContexts.provisionUpdate(provisioner, r, props(after), ctx("i-1"));
+
+            assertEquals("i-2", r.getPhysicalId(), change[0]);
+            assertTrue(provisioner.hasReplacementUpdate(r), change[0]);
+        }
+    }
+
+    @Test
+    void unchangedPlacementGroupAndOptionsReuseTheInstance() throws Exception {
+        Instance i1 = new Instance();
+        i1.setInstanceId("i-1");
+        i1.setImageId("ami-1");
+        stubLaunch(i1);
+        StackResource r = resource("Server");
+        String template = """
+                {"ImageId": "ami-1", "PlacementGroupName": "pg-1", "CpuOptions": {"CoreCount": 2},
+                 "HibernationOptions": {"Configured": true}, "EnclaveOptions": {"Enabled": false}}
+                """;
+        provisioner.provision(r, props(template), ctx(null));
+
+        when(ec2.describeInstances("us-east-1", List.of("i-1"), null)).thenReturn(List.of(reservationOf(i1)));
+        provisioner.provision(r, props(template), ctx("i-1"));
+
+        assertEquals("i-1", r.getPhysicalId());
+        runInstancesWithAnyArguments(verify(ec2, times(1)));
+        verify(ec2, times(1)).applyInstanceLaunchSettings(anyString(), anyString(), any());
     }
 
     @Test
@@ -1191,7 +2460,7 @@ class Ec2InstanceCfnProvisionerTest {
                 ArgumentCaptor.forClass(LaunchTemplateData.MetadataOptions.class);
         verify(ec2).runInstances(anyString(), any(), anyString(), anyInt(), anyInt(), any(), anyList(),
                 any(), any(), anyList(), any(), any(), any(), any(), anyInt(), any(), launched.capture(),
-                any(), any(), anyBoolean(), any(), any(), any(), anyBoolean(), any());
+                any(), any(), anyBoolean(), any(), any(), any(), anyBoolean(), any(), any(), any(), any(), any());
         assertEquals("required", launched.getValue().getHttpTokens());
 
         LaunchTemplateData.MetadataOptions applied = LaunchTemplateData.MetadataOptions.launchDefaults();
@@ -1382,6 +2651,25 @@ class Ec2InstanceCfnProvisionerTest {
         assertTrue(provisioner.hasReplacementUpdate(r));
     }
 
+    /** Somebody gave the launch template another image and key since, which is no change of the instance's own. */
+    @Test
+    void aLatestVersionThatMovedOnKeepsTheInstance() throws Exception {
+        LaunchTemplateData latest = templateVersion("lt-1", "$Latest");
+        stubLaunches("i-1", "i-2");
+        String template = "\"LaunchTemplate\": {\"LaunchTemplateId\": \"lt-1\", \"Version\": \"$Latest\"}";
+        StackResource r = resource("Server");
+        provisioner.provision(r, props("{" + template + "}"), ctx(null));
+        latest.setImageId("ami-2");
+        latest.setKeyName("key-2");
+
+        r = ProvisionContexts.provisionUpdate(provisioner, r,
+                props("{" + template + ", \"InstanceType\": \"t3.small\"}"), ctx("i-1", props("{" + template + "}")));
+
+        assertEquals("i-1", r.getPhysicalId());
+        assertFalse(provisioner.hasReplacementUpdate(r));
+        verify(ec2).modifyInstanceAttribute("us-east-1", "i-1", "instanceType", "t3.small");
+    }
+
     /**
      * A stack update that changes only the instance's MetadataOptions in place, and then rolls back
      * because a later resource failed, puts the options and their record back and reports the
@@ -1413,13 +2701,8 @@ class Ec2InstanceCfnProvisionerTest {
         assertFalse(r.getAttributes().containsKey("__FlociPriorInPlaceUpdate"));
     }
 
-    /**
-     * When the same update also changed something CloudFormation cannot put back in place here
-     * (the instance type), the options still go back, and the rollback still reports that it could
-     * not undo the update.
-     */
     @Test
-    void aRolledBackUpdateWithOtherInPlaceChangesStillPutsTheMetadataOptionsBack() throws Exception {
+    void aRolledBackUpdatePutsBackTheTypeWithTheMetadataOptions() throws Exception {
         Instance i1 = launchRequiringTokens();
         i1.setInstanceType("t3.micro");
         StackResource r = resource("Server");
@@ -1430,7 +2713,10 @@ class Ec2InstanceCfnProvisionerTest {
         provisioner.provision(r, props("""
                 {"ImageId": "ami-1", "InstanceType": "t3.large", "MetadataOptions": {"HttpTokens": "optional"}}
                 """), ctx("i-1"));
-        assertFalse(provisioner.rollbackUpdate(r));
+        i1.setInstanceType("t3.large");
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(ec2).modifyInstanceAttribute("us-east-1", "i-1", "instanceType", "t3.micro");
 
         ArgumentCaptor<LaunchTemplateData.MetadataOptions> applied =
                 ArgumentCaptor.forClass(LaunchTemplateData.MetadataOptions.class);
@@ -1439,9 +2725,29 @@ class Ec2InstanceCfnProvisionerTest {
         assertFalse(r.getAttributes().containsKey("__FlociPriorInPlaceUpdate"));
     }
 
-    /** A tag change in the same update has no rollback either, so the options go back and the rollback reports it. */
+    /** An earlier version kept no settings of the instance, and noted that the update had changed some. */
     @Test
-    void aRolledBackUpdateThatAlsoChangedTagsPutsTheOptionsBackButReportsItUndone() throws Exception {
+    void aRecordOfAnEarlierVersionPutsTheOptionsBackAndLeavesTheSettings() throws Exception {
+        Instance i1 = launchRequiringTokens();
+        i1.setUserData("kept");
+        StackResource r = resource("Server");
+        provisioner.provision(r, props("""
+                {"ImageId": "ami-1", "MetadataOptions": {"HttpTokens": "required"}}
+                """), ctx(null));
+        r.getAttributes().put("__FlociPriorInPlaceUpdate", """
+                {"region": "us-east-1", "declarations": {}, "otherChanges": true,
+                 "options": {"HttpTokens": "required"}}
+                """);
+
+        assertFalse(provisioner.rollbackUpdate(r));
+
+        verify(ec2).modifyInstanceMetadataOptions(eq("us-east-1"), eq("i-1"), any());
+        verify(ec2, never()).modifyInstanceAttribute(any(), any(), any(), any());
+        assertEquals("kept", i1.getUserData());
+    }
+
+    @Test
+    void aRolledBackUpdateThatAlsoChangedTagsPutsTheOptionsAndTheTagsBack() throws Exception {
         launchRequiringTokens();
         StackResource r = resource("Server");
         provisioner.provision(r, props("""
@@ -1452,20 +2758,20 @@ class Ec2InstanceCfnProvisionerTest {
                 {"ImageId": "ami-1", "MetadataOptions": {"HttpTokens": "optional"},
                  "Tags": [{"Key": "env", "Value": "prod"}]}
                 """), ctx("i-1"));
-        assertFalse(provisioner.rollbackUpdate(r));
+        when(ec2.describeTags(any(), any())).thenReturn(List.of(Map.of("key", "env", "value", "prod")));
+        assertTrue(provisioner.rollbackUpdate(r));
 
+        verify(ec2).deleteTags(eq("us-east-1"), eq(List.of("i-1")),
+                argThat(tags -> tags.stream().map(Tag::getKey).toList().equals(List.of("env"))));
         ArgumentCaptor<LaunchTemplateData.MetadataOptions> applied =
                 ArgumentCaptor.forClass(LaunchTemplateData.MetadataOptions.class);
         verify(ec2, times(2)).modifyInstanceMetadataOptions(eq("us-east-1"), eq("i-1"), applied.capture());
         assertEquals("required", applied.getAllValues().get(1).getHttpTokens());
     }
 
-    /**
-     * An update that changes only the tags, which have no rollback here, still has its declarations
-     * put back, and the rollback reports that it could not undo the update; the options are untouched.
-     */
+    /** The rollback of an update that changes only the tags puts those and the declarations back, and nothing else. */
     @Test
-    void aRolledBackTagOnlyUpdatePutsTheRecordBackAndReportsItCouldNotUndoIt() throws Exception {
+    void aRolledBackTagOnlyUpdatePutsTheTagsAndTheRecordBack() throws Exception {
         launchRequiringTokens();
         StackResource r = resource("Server");
         provisioner.provision(r, props("""
@@ -1477,17 +2783,18 @@ class Ec2InstanceCfnProvisionerTest {
                 {"ImageId": "ami-1", "MetadataOptions": {"HttpTokens": "required", "HttpPutResponseHopLimit": 1},
                  "Tags": [{"Key": "env", "Value": "prod"}]}
                 """), ctx("i-1"));
-        assertFalse(provisioner.rollbackUpdate(r));
+        when(ec2.describeTags(any(), any())).thenReturn(List.of(Map.of("key", "env", "value", "prod"),
+                Map.of("key", "outside", "value", "stays")));
+        assertTrue(provisioner.rollbackUpdate(r));
 
+        verify(ec2).deleteTags(eq("us-east-1"), eq(List.of("i-1")),
+                argThat(tags -> tags.stream().map(Tag::getKey).toList().equals(List.of("env"))));
         assertEquals(declared, declarations(r));
         assertFalse(r.getAttributes().containsKey("__FlociPriorInPlaceUpdate"));
         verify(ec2, never()).modifyInstanceMetadataOptions(any(), any(), any());
     }
 
-    /**
-     * The options are the update's last change: when the tags fail first, the engine restores the
-     * resource without a saved copy, so the options must not have changed.
-     */
+    /** The options are the update's last change: when the tags fail first, only the former ones may be written. */
     @Test
     void aTagFailureInAnInPlaceUpdateLeavesTheMetadataOptionsAlone() throws Exception {
         launchRequiringTokens();
@@ -1502,7 +2809,8 @@ class Ec2InstanceCfnProvisionerTest {
                  "Tags": [{"Key": "env", "Value": "prod"}]}
                 """), ctx("i-1")));
 
-        verify(ec2, never()).modifyInstanceMetadataOptions(any(), any(), any());
+        verify(ec2, never()).modifyInstanceMetadataOptions(any(), any(),
+                argThat(options -> !"required".equals(options.getHttpTokens())));
     }
 
     /**
@@ -1673,7 +2981,7 @@ class Ec2InstanceCfnProvisionerTest {
 
         AwsException failure = assertThrows(AwsException.class, () -> provisioner.provision(r, props("""
                 {"ImageId": "ami-1", "InstanceType": "t3.small",
-                 "SecurityGroupIds": ["sg-new"], "UserData": "changed",
+                 "SecurityGroupIds": ["sg-new"], "UserData": "Y2hhbmdlZA==",
                  "Tags": [{"Key": "AWS:reserved", "Value": "invalid"}]}
                 """), ctx("i-1")));
 
@@ -1883,6 +3191,7 @@ class Ec2InstanceCfnProvisionerTest {
         when(engine.resolvePropertyShape(any())).thenAnswer(inv -> inv.getArgument(0));
         when(engine.resolveNode(any())).thenAnswer(inv -> inv.getArgument(0));
         when(engine.omitNoValue(any())).thenAnswer(inv -> inv.getArgument(0));
+        when(engine.resolveNodeOmittingNoValue(any())).thenAnswer(inv -> inv.getArgument(0));
         return new ProvisionContext(engine, "us-east-1", "000000000000", "my-stack", priorPhysicalId,
                 event -> {}, priorProperties);
     }
@@ -1899,10 +3208,64 @@ class Ec2InstanceCfnProvisionerTest {
         return r;
     }
 
-    /** The 25-argument {@code runInstances} overload with every argument matched as any. */
+    /** The settings the launch recorded on its instance. */
+    private Ec2InstanceLaunchSettings appliedSettings() {
+        ArgumentCaptor<Ec2InstanceLaunchSettings> settings = ArgumentCaptor.forClass(Ec2InstanceLaunchSettings.class);
+        verify(ec2).applyInstanceLaunchSettings(eq("us-east-1"), eq("i-1"), settings.capture());
+        return settings.getValue();
+    }
+
+    /** The zone the launch was asked to place the instance in. */
+    private String launchedZone() {
+        ArgumentCaptor<String> zone = ArgumentCaptor.forClass(String.class);
+        verify(ec2).runInstances(anyString(), any(), anyString(), anyInt(), anyInt(), any(), anyList(),
+                any(), any(), anyList(), any(), any(), any(), any(), anyInt(), zone.capture(), any(), any(), any(),
+                anyBoolean(), any(), any(), any(), anyBoolean(), any(), any(), any(), any(), any());
+        return zone.getValue();
+    }
+
+    /** An instance with a secondary interface listed before its primary one. */
+    private static Instance instanceWithInterfaces(String instanceId) {
+        Instance instance = new Instance();
+        instance.setInstanceId(instanceId);
+        InstanceNetworkInterface secondary = new InstanceNetworkInterface();
+        secondary.setNetworkInterfaceId("eni-secondary");
+        secondary.setDeviceIndex(1);
+        InstanceNetworkInterface primary = new InstanceNetworkInterface();
+        primary.setNetworkInterfaceId("eni-primary");
+        primary.setDeviceIndex(0);
+        instance.setNetworkInterfaces(new ArrayList<>(List.of(secondary, primary)));
+        return instance;
+    }
+
+    /** What the only launch gives its instance's primary interface besides its primary private address. */
+    private LaunchAddresses launchedAddresses() {
+        ArgumentCaptor<LaunchAddresses> addresses = ArgumentCaptor.forClass(LaunchAddresses.class);
+        verify(ec2).runInstances(anyString(), any(), anyString(), anyInt(), anyInt(), any(), anyList(),
+                any(), any(), anyList(), any(), any(), any(), any(), anyInt(), any(), any(), any(), any(),
+                anyBoolean(), any(), any(), any(), anyBoolean(), any(), any(), any(), any(), addresses.capture());
+        return addresses.getValue();
+    }
+
+    /** The {@code runInstances} overload a launch uses with every argument matched as any. */
     private static Reservation runInstancesWithAnyArguments(Ec2Service target) {
         return target.runInstances(anyString(), any(), anyString(), anyInt(), anyInt(), any(), anyList(),
                 any(), any(), anyList(), any(), any(), any(), any(), anyInt(), any(), any(), any(), any(),
-                anyBoolean(), any(), any(), any(), anyBoolean(), any());
+                anyBoolean(), any(), any(), any(), anyBoolean(), any(), any(), any(), any(), any());
+    }
+    @Test
+    void droppingThePrimaryInterfaceDeclarationReplacesTheInstance() throws Exception {
+        reusable("i-before");
+        Instance replacement = new Instance();
+        replacement.setInstanceId("i-after");
+        stubLaunch(replacement);
+        JsonNode before = props("{\"NetworkInterfaces\":[{\"DeviceIndex\":0,\"AssociatePublicIpAddress\":true}]}");
+        StackResource resource = resource("Server");
+        resource.setPhysicalId("i-before");
+
+        resource = ProvisionContexts.provisionUpdate(provisioner, resource, props("{}"), ctx("i-before", before));
+
+        assertEquals("i-after", resource.getPhysicalId());
+        assertTrue(provisioner.hasReplacementUpdate(resource));
     }
 }

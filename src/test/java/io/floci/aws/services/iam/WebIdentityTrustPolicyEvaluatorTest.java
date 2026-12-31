@@ -22,6 +22,21 @@ class WebIdentityTrustPolicyEvaluatorTest {
     private final WebIdentityTrustPolicyEvaluator evaluator =
             new WebIdentityTrustPolicyEvaluator(JacksonConfig.jsonMapper(), new IamPolicyEvaluator(JacksonConfig.jsonMapper()));
 
+    @Test
+    void supplementaryActionsKeepTheRequestSessionNameAndSubjectConditions() {
+        for (String action : List.of("sts:TagSession", "sts:SetSourceIdentity")) {
+            String document = """
+                    {"Statement":[{"Effect":"Allow","Principal":{"Federated":"%s"},"Action":"%s",
+                     "Condition":{"StringEquals":{"sts:RoleSessionName":"%s","%s:sub":"%s"}}}]}
+                    """.formatted(PROVIDER_ARN, action, SESSION_NAME, PREFIX, SUBJECT);
+            assertTrue(evaluator.allowsAction(document, PROVIDER_ARN, PREFIX, claims(SUBJECT), SESSION_NAME, action));
+            assertFalse(evaluator.allowsAction(document, PROVIDER_ARN, PREFIX, claims(SUBJECT), "other", action));
+            assertFalse(evaluator.allowsAction(document, PROVIDER_ARN, PREFIX, claims(SUBJECT), null, action));
+            assertFalse(evaluator.allowsAction(document, PROVIDER_ARN, PREFIX, claims("other"), SESSION_NAME, action));
+            assertFalse(evaluator.allows(document, PROVIDER_ARN, PREFIX, claims(SUBJECT), SESSION_NAME));
+        }
+    }
+
     /** The canonical IRSA trust policy shape. */
     private String irsaTrustPolicy(String subject) {
         return """
@@ -357,6 +372,20 @@ class WebIdentityTrustPolicyEvaluatorTest {
                 {"Effect":"Allow","Principal":{"Federated":"%1$s"},"Action":"sts:AssumeRoleWithWebIdentity"},
                 {"Effect":"Allow","Principal":{"Federated":"%1$s"},"Action":"sts:AssumeRoleWithWebIdentity",
                 "Condition":{"StringEquals":{"%2$s:aud":"other"}}}]}""".formatted(PROVIDER_ARN, PREFIX), required));
+    }
+
+    /** A negated condition and Null name the key, too, and admit every audience they do not list. */
+    @Test
+    void aConditionThatListsNoAllowedValueIsNoneOnARequiredKey() {
+        for (String condition : List.of("\"StringNotEquals\":{\"%s:aud\":\"other\"}",
+                "\"Null\":{\"%s:aud\":\"false\"}")) {
+            String policy = """
+                    {"Statement":[{"Effect":"Allow","Principal":{"Federated":"%s"},
+                    "Action":"sts:AssumeRoleWithWebIdentity","Condition":{%s}}]}"""
+                    .formatted(PROVIDER_ARN, condition.formatted(PREFIX));
+            assertTrue(allowsRequiring(policy, List.of()), condition);
+            assertFalse(allowsRequiring(policy, List.of(PREFIX + ":aud")), condition);
+        }
     }
 
     private boolean allowsRequiring(String policy, List<String> requiredKeys) {

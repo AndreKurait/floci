@@ -3,12 +3,16 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.CfnOperationCaller;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ecr.EcrService;
 import io.floci.aws.services.ecr.model.Repository;
+import io.floci.aws.services.firehose.FirehoseKeyAuthorizer;
 import io.floci.aws.services.firehose.FirehoseService;
 import io.floci.aws.services.firehose.model.DeliveryStreamDescription;
+import io.floci.aws.services.firehose.model.DeliveryStreamDescription.DeliveryStreamEncryptionConfiguration;
+import io.floci.aws.services.firehose.model.RedshiftDestination;
 import io.floci.aws.services.lambdamicrovms.LambdaMicrovmsService;
 import io.floci.aws.services.pipes.PipesService;
 import io.floci.aws.services.pipes.model.Pipe;
@@ -28,6 +32,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+import static io.floci.aws.services.cloudformation.provisioners.ProvisionContexts.resource;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
@@ -36,6 +41,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.ArgumentMatchers.nullable;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -68,25 +74,21 @@ class CfnStableNameUpdatePathTest {
             return node == null ? null : JsonNodes.asText(node);
         });
         when(engine.resolveNode(any())).thenAnswer(inv -> inv.getArgument(0));
+        when(engine.omitNoValue(any())).thenAnswer(inv -> inv.getArgument(0));
         when(engine.resolveJsonAttribute(any())).thenCallRealMethod();
         return priorPhysicalId == null
                 ? new ProvisionContext(engine, "us-east-1", "000000000000", "my-stack")
                 : new ProvisionContext(engine, "us-east-1", "000000000000", "my-stack", priorPhysicalId);
     }
 
-    private StackResource resource(String type, String logicalId) {
-        StackResource r = new StackResource();
-        r.setResourceType(type);
-        r.setLogicalId(logicalId);
-        return r;
-    }
-
     @Test
     void firehoseUpdateReconcilesTheExistingStreamInsteadOfRecreatingIt() {
         FirehoseService firehose = mock(FirehoseService.class);
-        when(firehose.createDeliveryStream(anyString(), any(), any()))
+        when(firehose.createDeliveryStream(anyString(), anyString(), any(), nullable(RedshiftDestination.class), any(),
+                any(), any(), nullable(DeliveryStreamEncryptionConfiguration.class)))
                 .thenReturn("arn:aws:firehose:us-east-1:000000000000:deliverystream/created");
-        FirehoseCfnProvisioner provisioner = new FirehoseCfnProvisioner(firehose);
+        FirehoseCfnProvisioner provisioner = new FirehoseCfnProvisioner(firehose,
+                mock(FirehoseKeyAuthorizer.class), mock(CfnOperationCaller.class));
 
         ObjectNode props = mapper.createObjectNode();
         props.set("S3DestinationConfiguration",
@@ -104,6 +106,7 @@ class CfnStableNameUpdatePathTest {
         existing.setVersionId("1");
         existing.getTags().add(new DeliveryStreamDescription.Tag("env", "dev"));
         existing.getTags().add(new DeliveryStreamDescription.Tag("team", "a"));
+        existing.getTags().add(new DeliveryStreamDescription.Tag("outside", "b"));
         when(firehose.describeDeliveryStream(generatedName)).thenReturn(existing);
 
         ObjectNode updateProps = mapper.createObjectNode();
@@ -112,6 +115,8 @@ class CfnStableNameUpdatePathTest {
         updateProps.putArray("Tags").addObject().put("Key", "env").put("Value", "prod");
 
         StackResource updated = resource("AWS::KinesisFirehose::DeliveryStream", "Stream");
+        updated.setPhysicalId(generatedName);
+        TagFixtures.gave(updated, "env", "team");
         provisioner.provision(updated, updateProps, ctx(generatedName));
 
         assertEquals(generatedName, updated.getPhysicalId(), "the generated name must stay stable");
@@ -126,7 +131,9 @@ class CfnStableNameUpdatePathTest {
                         && "prod".equals(tags.get(0).getValue())));
         // The regression: exactly one create, from the first pass. A second one with the
         // now-stable name is what raises ResourceInUseException.
-        verify(firehose, times(1)).createDeliveryStream(eq(generatedName), any(), any());
+        verify(firehose, times(1)).createDeliveryStream(eq("us-east-1"), eq(generatedName), any(),
+                nullable(RedshiftDestination.class), any(),
+                any(), any(), nullable(DeliveryStreamEncryptionConfiguration.class));
     }
 
     @Test
@@ -137,8 +144,9 @@ class CfnStableNameUpdatePathTest {
         Pipe updatedPipe = new Pipe();
         updatedPipe.setArn("arn:aws:pipes:us-east-1:000000000000:pipe/existing");
         when(pipes.createPipe(anyString(), any(), any(), any(), any(), any(), any(), any(), any(),
-                any(), any(), anyString())).thenReturn(createdPipe);
+                any(), any(), any(), anyString())).thenReturn(createdPipe);
         when(pipes.updatePipe(anyString(), any(), any(), any(), any(), any(), any(), any(), any(),
+                any(),
                 anyString())).thenReturn(updatedPipe);
         PipesCfnProvisioner provisioner = new PipesCfnProvisioner(pipes, mapper);
 
@@ -156,16 +164,17 @@ class CfnStableNameUpdatePathTest {
         existing.setSource("arn:aws:sqs:us-east-1:000000000000:src");
         when(pipes.describePipe(generatedName, "us-east-1")).thenReturn(existing);
         when(pipes.listTags("us-east-1", "arn:aws:pipes:us-east-1:000000000000:pipe/existing"))
-                .thenReturn(Map.of("env", "dev", "team", "a"));
+                .thenReturn(Map.of("env", "dev", "team", "a", "outside", "b"));
 
         StackResource updated = resource("AWS::Pipes::Pipe", "Pipe");
+        TagFixtures.gave(updated, "env", "team");
         provisioner.provision(updated, props, ctx(generatedName));
 
         assertEquals(generatedName, updated.getPhysicalId(), "the generated name must stay stable");
         assertEquals("arn:aws:pipes:us-east-1:000000000000:pipe/existing",
                 updated.getAttributes().get("Arn"), "Arn must come from the existing pipe");
         verify(pipes).updatePipe(eq(generatedName), any(), any(), any(), any(), any(), any(), any(),
-                any(), anyString());
+                any(), any(), anyString());
         // UpdatePipe carries no Tags: the dropped key is untagged and the changed one re-tagged
         // by ARN.
         verify(pipes).untagResource("us-east-1",
@@ -175,7 +184,7 @@ class CfnStableNameUpdatePathTest {
         // The regression: exactly one create, from the first pass. A second one with the
         // now-stable name is what raises ConflictException.
         verify(pipes, times(1)).createPipe(eq(generatedName), any(), any(), any(), any(), any(),
-                any(), any(), any(), any(), any(), anyString());
+                any(), any(), any(), any(), any(), any(), anyString());
     }
 
     @Test
@@ -186,6 +195,7 @@ class CfnStableNameUpdatePathTest {
         existing.setArn("arn:aws:pipes:us-east-1:000000000000:pipe/existing");
         when(pipes.describePipe("my-stack-Pipe-0123456789ab", "us-east-1")).thenReturn(existing);
         when(pipes.updatePipe(anyString(), any(), any(), any(), any(), any(), any(), any(), any(),
+                any(),
                 anyString())).thenReturn(existing);
         PipesCfnProvisioner provisioner = new PipesCfnProvisioner(pipes, mapper);
 
@@ -202,9 +212,9 @@ class CfnStableNameUpdatePathTest {
 
         assertEquals("ValidationError", failure.getErrorCode());
         verify(pipes, never()).updatePipe(anyString(), any(), any(), any(), any(), any(), any(),
-                any(), any(), anyString());
+                any(), any(), any(), anyString());
         verify(pipes, never()).createPipe(anyString(), any(), any(), any(), any(), any(), any(),
-                any(), any(), any(), any(), anyString());
+                any(), any(), any(), any(), any(), anyString());
     }
 
     @Test
@@ -265,14 +275,16 @@ class CfnStableNameUpdatePathTest {
     @Test
     void microvmImageUpdateGoesThroughUpdateImageInsteadOfRecreatingIt() {
         LambdaMicrovmsService microvms = mock(LambdaMicrovmsService.class);
-        when(microvms.createImage(anyString(), anyString(), anyString(), any(), any(), any(), any()))
+        when(microvms.createImage(anyString(), anyString(), anyString(), any(), any(), any(), any(), any(), any(),
+                any(), any()))
                 .thenAnswer(inv -> microvmImage(inv.getArgument(2)));
-        when(microvms.updateImage(anyString(), anyString(), any(), any(), any(), any()))
+        when(microvms.updateImage(anyString(), anyString(), any(), any(), any(), any(), any(), any(), any()))
                 .thenAnswer(inv -> microvmImage(inv.getArgument(1)));
         LambdaMicrovmsCfnProvisioner provisioner = new LambdaMicrovmsCfnProvisioner(microvms);
-        JsonNode props = mapper.createObjectNode()
+        ObjectNode props = mapper.createObjectNode()
                 .put("BaseImageArn", "arn:aws:lambda:us-east-1::base-image:nodejs")
                 .put("BuildRoleArn", "arn:aws:iam::000000000000:role/build");
+        props.putObject("CodeArtifact").put("Uri", "s3://bucket/code.zip");
 
         StackResource created = resource("AWS::Lambda::MicrovmImage", "Image");
         provisioner.provision(created, props, ctx(null));
@@ -289,8 +301,10 @@ class CfnStableNameUpdatePathTest {
         assertEquals(generatedName, updated.getAttributes().get("Name"), "the generated name must stay stable");
         // createImage on an existing image silently mints a new version rather than rejecting, so
         // here the assertion is that the update went to the schema's update handler instead.
-        verify(microvms, times(1)).createImage(anyString(), anyString(), eq(generatedName), any(), any(), any(), any());
-        verify(microvms).updateImage(eq("us-east-1"), eq(generatedName), any(), any(), any(), any());
+        verify(microvms, times(1)).createImage(anyString(), anyString(), eq(generatedName), any(), any(), any(), any(),
+                any(), any(), any(), any());
+        verify(microvms).updateImage(eq("us-east-1"), eq(generatedName), any(), any(), any(), any(), any(), any(),
+                any());
     }
 
     private static LambdaMicrovmsService.MicrovmImage microvmImage(String name) {
@@ -330,10 +344,10 @@ class CfnStableNameUpdatePathTest {
         existingRepo.setRepositoryArn("arn:aws:ecr:us-east-1:000000000000:repository/existing");
         existingRepo.setRepositoryUri("000000000000.dkr.ecr.us-east-1.amazonaws.com/existing");
         when(ecr.createRepository(anyString(), isNull(), any(), eq(List.of()), isNull(), isNull(), isNull(), any(),
-                anyString())).thenReturn(createdRepo);
+                anyString(), isNull())).thenReturn(createdRepo);
         when(ecr.putImageTagMutability(anyString(), isNull(), eq("IMMUTABLE"), eq(List.of()), anyString()))
                 .thenReturn(existingRepo);
-        EcrCfnProvisioner provisioner = new EcrCfnProvisioner(ecr);
+        EcrCfnProvisioner provisioner = new EcrCfnProvisioner(ecr, mock(CfnOperationCaller.class));
         // The update reads the repository once for its rollback snapshot; the Arn still comes from the write.
         when(ecr.describeRepositories(anyList(), isNull(), anyString())).thenReturn(List.of(describedRepository()));
 
@@ -360,7 +374,7 @@ class CfnStableNameUpdatePathTest {
                 updated.getAttributes().get("Arn"), "Arn must come from the existing repository");
         // Exactly one create, from the first pass: the update reconciles rather than colliding.
         verify(ecr, times(1)).createRepository(anyString(), isNull(), any(), eq(List.of()), isNull(), isNull(),
-                isNull(), any(), anyString());
+                isNull(), any(), anyString(), isNull());
         verify(ecr).putImageTagMutability(generatedName, null, "IMMUTABLE", List.of(), "us-east-1");
         // TagResource alone leaves unspecified tags in place, so the dropped key is untagged.
         verify(ecr).untagResource(generatedName, null, List.of("team"), "us-east-1");
@@ -379,10 +393,10 @@ class CfnStableNameUpdatePathTest {
         existingRepo.setRepositoryArn("arn:aws:ecr:us-east-1:000000000000:repository/existing");
         existingRepo.setRepositoryUri("000000000000.dkr.ecr.us-east-1.amazonaws.com/existing");
         when(ecr.createRepository(anyString(), isNull(), any(), eq(List.of()), isNull(), isNull(), isNull(), any(),
-                anyString())).thenReturn(createdRepo);
+                anyString(), isNull())).thenReturn(createdRepo);
         when(ecr.putImageTagMutability(anyString(), isNull(), anyString(), eq(List.of()), anyString()))
                 .thenReturn(existingRepo);
-        EcrCfnProvisioner provisioner = new EcrCfnProvisioner(ecr);
+        EcrCfnProvisioner provisioner = new EcrCfnProvisioner(ecr, mock(CfnOperationCaller.class));
         // The update reads the repository once for its rollback snapshot; the Arn still comes from the write.
         when(ecr.describeRepositories(anyList(), isNull(), anyString())).thenReturn(List.of(describedRepository()));
 
@@ -414,8 +428,8 @@ class CfnStableNameUpdatePathTest {
         createdRepo.setRepositoryArn("arn:aws:ecr:us-east-1:000000000000:repository/renamed");
         createdRepo.setRepositoryUri("000000000000.dkr.ecr.us-east-1.amazonaws.com/renamed");
         when(ecr.createRepository(eq("renamed"), isNull(), any(), eq(List.of()), isNull(), isNull(), isNull(), any(),
-                anyString())).thenReturn(createdRepo);
-        EcrCfnProvisioner provisioner = new EcrCfnProvisioner(ecr);
+                anyString(), isNull())).thenReturn(createdRepo);
+        EcrCfnProvisioner provisioner = new EcrCfnProvisioner(ecr, mock(CfnOperationCaller.class));
 
         // The template now names the repository, so this update derives a different name from
         // the prior physical id. That is a replacement and must create; reconciling the prior
@@ -427,7 +441,7 @@ class CfnStableNameUpdatePathTest {
 
         assertEquals("renamed", r.getPhysicalId());
         verify(ecr).createRepository(eq("renamed"), isNull(), any(), eq(List.of()), isNull(), isNull(), isNull(),
-                any(), anyString());
+                any(), anyString(), isNull());
         verify(ecr, never()).listTagsForResource(anyString(), isNull(), anyString());
         verify(ecr, never()).describeRepositories(anyList(), isNull(), anyString());
     }
@@ -436,10 +450,10 @@ class CfnStableNameUpdatePathTest {
     void ecrCreateFailsOnANameAnotherRepositoryAlreadyHas() {
         EcrService ecr = mock(EcrService.class);
         when(ecr.createRepository(anyString(), isNull(), any(), eq(List.of()), isNull(), isNull(), isNull(), any(),
-                anyString()))
+                anyString(), isNull()))
                 .thenThrow(new AwsException("RepositoryAlreadyExistsException",
                         "The repository already exists", 400));
-        EcrCfnProvisioner provisioner = new EcrCfnProvisioner(ecr);
+        EcrCfnProvisioner provisioner = new EcrCfnProvisioner(ecr, mock(CfnOperationCaller.class));
 
         // No prior physical id: this stack does not own the colliding repository. Adopting it
         // would put someone else's repository under this stack's delete; CloudFormation fails.
@@ -459,7 +473,7 @@ class CfnStableNameUpdatePathTest {
         Pipe pipe = new Pipe();
         pipe.setArn("arn:aws:pipes:us-east-1:000000000000:pipe/new");
         when(pipes.createPipe(anyString(), any(), any(), any(), any(), any(), any(), any(), any(),
-                any(), any(), anyString())).thenReturn(pipe);
+                any(), any(), any(), anyString())).thenReturn(pipe);
         PipesCfnProvisioner provisioner = new PipesCfnProvisioner(pipes, mapper);
 
         // The template now names the pipe, so this update derives a different name from the prior
@@ -477,8 +491,8 @@ class CfnStableNameUpdatePathTest {
 
         assertEquals("explicitly-named", r.getPhysicalId());
         verify(pipes).createPipe(eq("explicitly-named"), any(), any(), any(), any(), any(), any(),
-                any(), any(), any(), any(), anyString());
+                any(), any(), any(), any(), any(), anyString());
         verify(pipes, never()).updatePipe(anyString(), any(), any(), any(), any(), any(), any(),
-                any(), any(), anyString());
+                any(), any(), any(), anyString());
     }
 }

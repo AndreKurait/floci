@@ -5,6 +5,7 @@ import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 
@@ -121,6 +122,34 @@ class CognitoMessageMfaIntegrationTest {
         assertTrue(phoneVerified, "a completed SMS MFA challenge verifies the phone number");
     }
 
+    /** An SMS_MFA challenge of a deleted user does not answer for a user of the same name. */
+    @Test
+    void anSmsChallengeOfADeletedUserDoesNotAnswerForTheUserOfTheSameName() throws Exception {
+        String poolId = createPool("ON", SMS_CONFIG);
+        String clientId = createClient(poolId);
+        User user = createUser(poolId);
+        JsonNode challenge = passwordLogin(clientId, user);
+        assertEquals("SMS_MFA", challenge.path("ChallengeName").asString());
+        String code = CognitoCodes.sixDigitCode(latestSms(user.phone()));
+
+        cognitoAction("AdminDeleteUser", """
+                {"UserPoolId":"%s","Username":"%s"}
+                """.formatted(poolId, user.username())).then().statusCode(200);
+        cognitoJson("AdminCreateUser", """
+                {"UserPoolId":"%s","Username":"%s","MessageAction":"SUPPRESS",
+                 "UserAttributes":[{"Name":"phone_number","Value":"%s"},{"Name":"email","Value":"%s"}]}
+                """.formatted(poolId, user.username(), user.phone(), user.email()));
+        cognitoJson("AdminSetUserPassword", """
+                {"UserPoolId":"%s","Username":"%s","Password":"%s","Permanent":true}
+                """.formatted(poolId, user.username(), PASSWORD));
+
+        cognitoAction("RespondToAuthChallenge", respond(clientId, "SMS_MFA", challenge, user,
+                "SMS_MFA_CODE", code))
+                .then().statusCode(400)
+                .body("__type", equalTo("NotAuthorizedException"))
+                .body("message", equalTo("Invalid session for the user."));
+    }
+
     @Test
     void emailMfaUsesThePoolsEmailMfaMessage() throws Exception {
         String poolId = createPool("OPTIONAL", EMAIL_CONFIG);
@@ -189,6 +218,29 @@ class CognitoMessageMfaIntegrationTest {
         JsonNode signedIn = cognitoJson("RespondToAuthChallenge", respond(clientId, "SMS_MFA", challenge, user,
                 "SMS_MFA_CODE", CognitoCodes.sixDigitCode(latestSms(user.phone()))));
         assertFalse(signedIn.path("AuthenticationResult").path("AccessToken").asString().isEmpty());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"InitiateAuth,USER_PASSWORD_AUTH", "AdminInitiateAuth,ADMIN_USER_PASSWORD_AUTH"})
+    void requiredMfaRefusesAUserWithoutAFactor(String operation, String authFlow) throws Exception {
+        String poolId = createPool("ON", SMS_CONFIG);
+        String clientId = createClient(poolId);
+        User user = createUser(poolId);
+        cognitoJson("AdminDeleteUserAttributes", """
+                {"UserPoolId":"%s","Username":"%s","UserAttributeNames":["phone_number"]}
+                """.formatted(poolId, user.username()));
+        String signIn = """
+                {"UserPoolId":"%s","ClientId":"%s","AuthFlow":"%s",
+                 "AuthParameters":{"USERNAME":"%s","PASSWORD":"%s"}}
+                """.formatted(poolId, clientId, authFlow, user.username(), PASSWORD);
+        cognitoAction(operation, signIn).then().statusCode(400)
+                .body("__type", equalTo("MFAMethodNotFoundException"))
+                .body("message", equalTo("No MFA mechanism registered in the account."));
+
+        cognitoJson("AdminUpdateUserAttributes", """
+                {"UserPoolId":"%s","Username":"%s","UserAttributes":[{"Name":"phone_number","Value":"%s"}]}
+                """.formatted(poolId, user.username(), user.phone()));
+        assertEquals("SMS_MFA", cognitoJson(operation, signIn).path("ChallengeName").asString());
     }
 
     @Test
@@ -335,7 +387,7 @@ class CognitoMessageMfaIntegrationTest {
 
     @Test
     void requiredMfaStillAsksForTheRecoveryEmailWhenNothingElseIsLeft() throws Exception {
-        // No software-token MFA, so excluding the recovery email would leave no factor and issue tokens.
+        // No software-token MFA, so without the recovery email there is no factor left. AWS refuses this user.
         String poolId = createPoolWithRecovery("ON", "verified_email", "verified_phone_number", EMAIL_CONFIG);
         String clientId = createClient(poolId);
         User user = createUser(poolId);

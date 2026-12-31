@@ -36,7 +36,8 @@ class KinesisMissingResourceIntegrationTest {
     private static final String GONE_ARN = ARN + GONE;
     private static final String SHARD = KinesisTestStreams.shardId(0);
     private static final String NO_SHARD = KinesisTestStreams.shardId(99);
-    private static final String POLICY = "{\"Version\":\"2012-10-17\",\"Statement\":[]}";
+    private static final String POLICY = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
+            + "\"Principal\":{\"AWS\":\"" + ACCOUNT + "\"},\"Action\":\"kinesis:DescribeStreamConsumer\"}]}";
     private static final String TOO_FEW = "Both streamARN and consumer name must be provided if consumerARN is not "
             + "provided.";
     private static final String MISMATCH = "Input parameter mismatch. Provide either the ConsumerARN alone or StreamARN "

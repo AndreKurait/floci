@@ -35,6 +35,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
 import static io.floci.aws.services.cognito.CognitoSecretHashTestHelper.secretHash;
+import static io.floci.aws.testing.AllowingAuthorizers.allowServiceCalls;
 import static io.floci.aws.testing.AwsRefusals.assertRefused;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
@@ -65,7 +66,8 @@ class CognitoCustomSrpAuthTest {
                 new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
                 "http://localhost:4566", "cloudfront.net", new RegionResolver("us-east-1", "000000000000"),
-                lambda, mock(AcmService.class), null, null, null, clock);
+                new CognitoTriggerInvoker(lambda, allowServiceCalls()),
+                mock(AcmService.class), null, null, null, clock);
         pool = service.createUserPool(Map.of("PoolName", "CustomSrp",
                 "Policies", Map.of("PasswordPolicy", Map.of("MinimumLength", 8)), "LambdaConfig", Map.of(
                 "DefineAuthChallenge", DEFINE, "CreateAuthChallenge", CREATE,
@@ -345,7 +347,7 @@ class CognitoCustomSrpAuthTest {
 
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
-    void attributeFailureAfterPasswordChangeDoesNotLeaveTheSessionReusable(boolean custom) throws Exception {
+    void attributeFailureChangesNothingAndTheCorrectedAnswerUsesTheSessionOnce(boolean custom) throws Exception {
         temporaryPassword = true;
         pool.setUsernameAttributes(List.of("email"));
         service.adminCreateUser(pool.getId(), "occupied@example.com", Map.of("email", "occupied@example.com"), null);
@@ -364,6 +366,10 @@ class CognitoCustomSrpAuthTest {
                 "NEW_PASSWORD_REQUIRED", challenge, Map.of("USERNAME", USERNAME, "NEW_PASSWORD", "Changed1234!",
                         "userAttributes.email", "occupied@example.com")));
         assertEquals("AliasExistsException", failure.getErrorCode());
+        assertEquals(before, service.adminGetUser(pool.getId(), USERNAME).getPasswordHash());
+
+        respond(false, client.getClientId(), "NEW_PASSWORD_REQUIRED", challenge,
+                Map.of("USERNAME", USERNAME, "NEW_PASSWORD", "Changed1234!"));
         assertNotEquals(before, service.adminGetUser(pool.getId(), USERNAME).getPasswordHash());
         assertDenied(() -> respond(false, client.getClientId(), "NEW_PASSWORD_REQUIRED", challenge,
                 Map.of("USERNAME", USERNAME, "NEW_PASSWORD", "Reused1234!")));

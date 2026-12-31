@@ -236,8 +236,9 @@ class CognitoManagedLoginIntegrationTest {
         assertEquals("Alice", userAttribute(poolId, email, "name"));
     }
 
+    /** "Devices with IP addresses in an Always block IP range can't sign up or sign in", and a sign-up ends here. */
     @Test
-    void confirmingFromABlockedAddressConfirmsTheUserAndSignsNobodyIn() throws Exception {
+    void confirmingFromABlockedAddressIsRefusedAndSignsNobodyIn() throws Exception {
         String poolId = emailPool(Map.of("UserPoolTier", "PLUS",
                 "UserPoolAddOns", Map.of("AdvancedSecurityMode", "ENFORCED"),
                 "Policies", Map.of("SignInPolicy", Map.of("AllowedFirstAuthFactors", List.of("EMAIL_OTP")))));
@@ -254,7 +255,7 @@ class CognitoManagedLoginIntegrationTest {
         refused.then().statusCode(400);
         assertNull(refused.getCookie("cognito"));
         String user = "{\"UserPoolId\":\"" + poolId + "\",\"Username\":\"" + email + "\"}";
-        assertEquals("CONFIRMED", cognitoJson("AdminGetUser", user).path("UserStatus").asString());
+        assertEquals("UNCONFIRMED", cognitoJson("AdminGetUser", user).path("UserStatus").asString());
         assertEquals("Block", cognitoJson("AdminListUserAuthEvents", user).path("AuthEvents").path(0)
                 .path("EventRisk").path("RiskDecision").asString());
     }
@@ -329,12 +330,10 @@ class CognitoManagedLoginIntegrationTest {
         Response unknown = redirectPage(null, post(null, start, Map.of("username", "missing@example.com")));
         assertEquals(withoutPerRequestValues(reset.asString()), withoutPerRequestValues(unknown.asString()));
         Map<String, String> resend = Map.of("resend", "true");
-        Response limited = redirectPage(null, post(null, reset, resend));
-        assertEquals(withoutPerRequestValues(reset.asString()), withoutPerRequestValues(limited.asString()));
-        assertEquals(1, emailsTo(email).size());
+        Response replacement = redirectPage(null, post(null, reset, resend));
+        assertEquals(withoutPerRequestValues(reset.asString()), withoutPerRequestValues(replacement.asString()));
+        assertEquals(2, emailsTo(email).size());
 
-        clock.advance(Duration.ofSeconds(31));
-        Response replacement = redirectPage(null, post(null, limited, resend));
         String first = confirmationCode(email, 0);
         String second = confirmationCode(email, 1);
         if (!first.equals(second)) {
@@ -342,6 +341,7 @@ class CognitoManagedLoginIntegrationTest {
         }
         Response weak = post(null, replacement, Map.of("code", second, "new_password", "x"));
         weak.then().statusCode(400).body(containsString("Password rejected"));
+        redirectPage(null, post(null, weak, Map.of("code", second, "new_password", PASSWORD)));
         post(null, weak, Map.of("code", second, "new_password", PASSWORD)).then().statusCode(400);
         Response retry = redirectPage(null, post(null, weak, resend));
         clock.advance(Duration.ofHours(2));
@@ -481,6 +481,32 @@ class CognitoManagedLoginIntegrationTest {
         String sessionCookie = setCookie(signedIn, "cognito");
         assertTrue(sessionCookie.matches("cognito=[A-Za-z0-9_-]{43}; Path=/; Max-Age=3600; HttpOnly; SameSite=Lax"),
                 sessionCookie);
+    }
+
+    /**
+     * A managed-login session of a deleted user does not sign in the user of the same name: the cookie is still
+     * presented, but the name now belongs to another sub, so the session is dropped and the login page is shown.
+     */
+    @Test
+    void aSessionCookieOfADeletedUserDoesNotSignInTheUserOfTheSameName() throws Exception {
+        Pool pool = newPool();
+        String session = signIn(null, pool, authorizeRequest(pool.clientId())).getCookie("cognito");
+        assertNotNull(session);
+
+        cognitoAction("AdminDeleteUser", """
+                {"UserPoolId":"%s","Username":"%s"}
+                """.formatted(pool.poolId(), pool.username())).then().statusCode(200);
+        cognitoAction("AdminCreateUser", """
+                {"UserPoolId":"%s","Username":"%s","UserAttributes":[{"Name":"email","Value":"%s"}]}
+                """.formatted(pool.poolId(), pool.username(), pool.username() + "@example.com"))
+                .then().statusCode(200);
+        cognitoAction("AdminSetUserPassword", """
+                {"UserPoolId":"%s","Username":"%s","Password":"%s","Permanent":true}
+                """.formatted(pool.poolId(), pool.username(), PASSWORD)).then().statusCode(200);
+
+        Response again = browserGet(null, "/cognito-idp/oauth2/authorize", authorizeRequest(pool.clientId()), session);
+        String location = again.getHeader("Location");
+        assertFalse(location != null && location.startsWith(CALLBACK + "?code="), location);
     }
 
     /** The client allows only refresh: USER_PASSWORD_AUTH is refused, yet managed login signs in. */
@@ -1219,6 +1245,29 @@ class CognitoManagedLoginIntegrationTest {
         assertNull(setCookie(refused, "cognito"));
     }
 
+    @Test
+    void anAddressTheRiskConfigurationBlocksIsNotSignedInNotEvenByItsSession() throws Exception {
+        Pool pool = newPool();
+        String session = signIn(null, pool, authorizeRequest(pool.clientId())).getCookie("cognito");
+        cognitoJson("UpdateUserPool", """
+                {"UserPoolId": "%s", "UserPoolTier": "PLUS", "UserPoolAddOns": {"AdvancedSecurityMode": "ENFORCED"}}
+                """.formatted(pool.poolId()));
+        cognitoJson("SetRiskConfiguration", """
+                {"UserPoolId": "%s", "RiskExceptionConfiguration": {"BlockedIPRangeList": ["127.0.0.0/8", "::1/128"]}}
+                """.formatted(pool.poolId()));
+
+        String location = browserGet(null, "/cognito-idp/oauth2/authorize", authorizeRequest(pool.clientId()), session)
+                .then().statusCode(302).extract().header("Location");
+        assertTrue(location.startsWith("/cognito-idp/login?"), location);
+        Response page = loginPage(null, "/cognito-idp/oauth2/authorize", authorizeRequest(pool.clientId()));
+        Response refused = submit(null, page, pool.username(), PASSWORD);
+        refused.then().statusCode(400).body(containsString("Request not allowed due to security reasons."));
+        assertNull(setCookie(refused, "cognito"));
+
+        cognitoJson("SetRiskConfiguration", "{\"UserPoolId\": \"" + pool.poolId() + "\"}");
+        submit(null, page, pool.username(), PASSWORD).then().statusCode(302);
+    }
+
     /** AWS's own form posts the authorization request in the query string and only the credentials in the body. */
     @Test
     void signInAcceptsTheRequestInTheQueryStringAsAwsFormPostsIt() throws Exception {
@@ -1539,6 +1588,30 @@ class CognitoManagedLoginIntegrationTest {
         assertTrue(html.contains("<p role=\"alert\">User is disabled.</p>"), html);
         assertNull(input(html, "code"), "the code is used up, so the page does not ask for it again");
         assertTrue(input(html, "username").contains("value=\"" + pool.email() + "\""), html);
+        assertNull(refused.getHeader("Location"));
+        assertNull(setCookie(refused, "cognito"));
+    }
+
+    /** Where MFA is optional, a user with a factor turned on signs in with the password only, so the factor follows. */
+    @Test
+    void userWhoTurnsMfaOnAfterTheCodeWasSentCannotSignInWithIt() throws Exception {
+        PasswordlessPool pool = newPasswordlessPool(List.of("PASSWORD", "EMAIL_OTP"), true);
+        Response usernameStep = loginPage(null, "/cognito-idp/oauth2/authorize", authorizeRequest(pool.clientId()));
+        Response choice = post(null, usernameStep, Map.of("username", pool.email()));
+        Response codeStep = post(null, choice, Map.of("challenge", "EMAIL_OTP"));
+        String code = latestEmailCode(pool.email());
+        cognitoAction("SetUserPoolMfaConfig", """
+                {"UserPoolId":"%s","MfaConfiguration":"OPTIONAL",
+                 "EmailMfaConfiguration":{"Message":"Your code is {####}","Subject":"Verification"}}
+                """.formatted(pool.poolId())).then().statusCode(200);
+        cognitoAction("AdminSetUserMFAPreference", """
+                {"UserPoolId":"%s","Username":"%s","EmailMfaSettings":{"Enabled":true}}
+                """.formatted(pool.poolId(), pool.email())).then().statusCode(200);
+
+        Response refused = post(null, codeStep, Map.of("code", code));
+
+        String html = refused.then().statusCode(400).extract().asString();
+        assertTrue(html.contains("<p role=\"alert\">This user cannot sign in with an emailed code.</p>"), html);
         assertNull(refused.getHeader("Location"));
         assertNull(setCookie(refused, "cognito"));
     }

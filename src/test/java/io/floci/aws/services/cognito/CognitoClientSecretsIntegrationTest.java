@@ -17,7 +17,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.stream.Stream;
 
-import static io.floci.aws.services.cognito.CognitoRestAssuredUtils.cognitoAction;
 import static io.floci.aws.services.cognito.CognitoSecretHashTestHelper.secretHash;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
@@ -28,6 +27,7 @@ import static org.hamcrest.Matchers.nullValue;
 @QuarkusTest
 class CognitoClientSecretsIntegrationTest {
 
+    private static final String ACCOUNT = "000000000000";
     private static final String PASSWORD = "Perm1234!";
     private static final String USER = "alice";
 
@@ -157,6 +157,21 @@ class CognitoClientSecretsIntegrationTest {
 
         signIn(hash(given)).statusCode(200);
         hashMissing(signIn(null));
+    }
+
+    @Test
+    void newTokensForARefreshTokenTakeEitherSecretAndNotTheDeletedOne() {
+        String refreshToken = signIn(hash(first)).statusCode(200).extract().path("AuthenticationResult.RefreshToken");
+        String second = addSecret();
+        refresh(refreshToken, first).statusCode(200);
+
+        deleteTheFirstSecret();
+
+        refresh(refreshToken, second).statusCode(200).body("AuthenticationResult.AccessToken", notNullValue());
+        for (String secret : new String[] {first, null}) {
+            refresh(refreshToken, secret).statusCode(400).body("__type", equalTo("NotAuthorizedException"))
+                    .body("message", equalTo("Invalid client or secret"));
+        }
     }
 
     @ParameterizedTest
@@ -313,7 +328,8 @@ class CognitoClientSecretsIntegrationTest {
         send("ConfirmSignUp", about(user, hash, confirmation)).statusCode(200);
 
         send("ForgotPassword", about(user, hash, "")).statusCode(200);
-        String reset = ",\"ConfirmationCode\":\"" + CognitoCodes.latestMailedCode(user) + "\",\"Password\":\"Changed1234!\"";
+        String reset = ",\"ConfirmationCode\":\"" + CognitoCodes.latestMailedCode(user)
+                + "\",\"Password\":\"Changed1234!\"";
         hashMissing(send("ConfirmForgotPassword", about(user, null, reset)));
         send("ConfirmForgotPassword", about(user, hash, reset)).statusCode(200);
         signIn(user, "Changed1234!", hash).statusCode(200);
@@ -356,6 +372,12 @@ class CognitoClientSecretsIntegrationTest {
         return send(operation, """
                 {"UserPoolId":"%s","ClientId":"%s","AuthFlow":"%s","AuthParameters":{"REFRESH_TOKEN":"%s"%s}}"""
                 .formatted(pool, client, flow, refreshToken, member("SECRET_HASH", hash)));
+    }
+
+    private ValidatableResponse refresh(String refreshToken, String secret) {
+        return send("GetTokensFromRefreshToken", """
+                {"ClientId":"%s","RefreshToken":"%s"%s}"""
+                .formatted(client, refreshToken, member("ClientSecret", secret)));
     }
 
     private ValidatableResponse answerWithANewPassword(String session, String hash) {
@@ -420,6 +442,6 @@ class CognitoClientSecretsIntegrationTest {
     }
 
     private static ValidatableResponse send(String operation, String body) {
-        return cognitoAction(operation, body).then();
+        return CognitoRequests.send(ACCOUNT, operation, body);
     }
 }

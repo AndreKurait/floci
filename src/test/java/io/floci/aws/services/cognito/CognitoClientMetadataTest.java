@@ -22,7 +22,7 @@ import static org.mockito.Mockito.mockingDetails;
 class CognitoClientMetadataTest {
 
     /** What a handler asks of the service before the operation itself: neither takes the request's metadata. */
-    private static final Set<String> CHECKS_BEFORE = Set.of("refuseBlockedUserContext", "requireSecretHash");
+    private static final Set<String> CLIENT_SECRET_CHECKS = Set.of("requireSecretHash", "requireClientSecret");
 
     @ParameterizedTest
     @MethodSource("metadataRequests")
@@ -40,7 +40,8 @@ class CognitoClientMetadataTest {
         handler.handle(action, mapper.readTree(body), "us-east-1");
 
         List<Invocation> invocations = mockingDetails(service).getInvocations().stream()
-                .filter(invocation -> !CHECKS_BEFORE.contains(invocation.getMethod().getName()))
+                .filter(invocation -> !invocation.getMethod().getName().startsWith("refuseBlocked"))
+                .filter(invocation -> !CLIENT_SECRET_CHECKS.contains(invocation.getMethod().getName()))
                 .toList();
         assertEquals(1, invocations.size());
         Object[] arguments = invocations.getFirst().getArguments();

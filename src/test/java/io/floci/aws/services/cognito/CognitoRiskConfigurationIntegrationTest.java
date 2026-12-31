@@ -44,7 +44,7 @@ class CognitoRiskConfigurationIntegrationTest {
 
     @Test
     void theSettingsAreReplacedWholeAndRemovedByAnEmptySet() throws Exception {
-        String poolId = createPool("");
+        String poolId = createPool(AUDIT);
         String clientId = createClient(poolId, "");
         assertFalse(describe(poolId, null).has("RiskConfiguration"));
 
@@ -69,7 +69,7 @@ class CognitoRiskConfigurationIntegrationTest {
 
     @Test
     void badRangesAndForeignOrUnverifiedSendersAreRefusedAndChangeNothing() throws Exception {
-        String poolId = createPool("");
+        String poolId = createPool(AUDIT);
         set(poolId, null, BLOCK_TEST_NET);
         JsonNode before = describe(poolId, null);
         refusedSet(poolId, BLOCK_TEST_NET.replace("203.0.113.0/24", "203.0.113.0/99"), "InvalidParameterException");
