@@ -1,7 +1,7 @@
 # Amazon Bedrock (control plane)
 
 **Protocol:** REST-JSON
-**Endpoint:** `http://localhost:4566/guardrails`, `/foundation-models`, `/inference-profiles`, `/logging/modelinvocations` (SigV4 service `bedrock`)
+**Endpoint:** `http://localhost:4566/guardrails`, `/foundation-models`, `/inference-profiles`, `/logging/modelinvocations`, `/model-invocation-job` (SigV4 service `bedrock`)
 
 This page covers the Bedrock control plane. Model invocation is a separate service
 that shares the same signing name: see [Bedrock Runtime](bedrock-runtime.md).
@@ -68,6 +68,65 @@ The configuration is returned as it was stored, except that `textDataDeliveryEna
 are stored as `true` when the request leaves them out, as AWS does.
 `audioDataDeliveryEnabled` gets no default.
 
+## Batch inference
+
+`CreateModelInvocationJob` (`POST /model-invocation-job`) stores a job and returns its ARN.
+A background worker then runs it:
+
+1. It reads the input. An `s3Uri` ending in `.jsonl` names one file; any other names a
+   folder, and every `.jsonl` file below it is read. Each line is a record,
+   `{"recordId": "...", "modelInput": {...}}`. A record without a `recordId` is given one.
+2. It invokes the model for each record, in order, through the configured
+   [Bedrock Runtime backend](bedrock-runtime.md). `modelInput` is the body of an
+   `InvokeModel` request, or of a `Converse` request when `modelInvocationType` is
+   `Converse`. The `proxy` backend does not support `InvokeModel`, so with it use
+   `Converse` jobs: each record of an `InvokeModel` job is reported as an error.
+3. It writes the output below `<output s3Uri>/<job id>/`: `<input file>.out` for each input
+   file, and `manifest.json.out` with the record and token counts. An output line repeats the
+   record with the model's answer as `modelOutput`, or with
+   `"error": {"errorCode": 400, "errorMessage": "..."}` for a record that failed.
+
+A job goes through `Submitted`, `Validating`, `Scheduled` and `InProgress`, and ends as:
+
+| Status | When |
+|---|---|
+| `Completed` | Every record was processed, including those reported as errors |
+| `PartiallyCompleted` | `timeoutDurationInHours` ran out first; the output holds the records processed until then |
+| `Failed` | A bucket or the input is missing, a bucket is not of the account `s3BucketOwner` names, or a line is not a valid record; `message` says why |
+| `Stopped` | `StopModelInvocationJob` stopped it |
+
+`StopModelInvocationJob` answers at once and leaves the job `Stopping` until the record being
+processed is answered. A job that was stopped writes no output. Once a job is writing its
+output, or has ended, a stop is refused with `ConflictException`.
+
+`GetModelInvocationJob` and `StopModelInvocationJob` take a job's id or its ARN. Jobs are
+scoped to the calling account and Region. `ListModelInvocationJobs` returns the newest first,
+and supports `submitTimeAfter`, `submitTimeBefore`, `statusEquals`, `nameContains`, `sortBy`,
+`sortOrder`, `maxResults` and `nextToken`. A repeated `clientRequestToken` returns the job it
+started, whatever else the request holds.
+
+A bucket named with `s3BucketOwner` has to belong to that account, or the job fails.
+
+With [IAM enforcement](iam.md) on, a job runs as the role its `roleArn` names, which has to be
+of the job's account and to trust `bedrock.amazonaws.com`. The role needs `s3:ListBucket` on the
+input bucket for a folder, `s3:GetObject` on the input and `s3:PutObject` on the output, the use
+of the AWS KMS keys these are encrypted with, and, when `modelId` names an inference profile,
+`bedrock:InvokeModel` on the profile and its models. A bucket of another account has to allow the
+role in its bucket policy too. The first refusal fails the job, and `message` says what was
+refused.
+
+Differences from AWS:
+
+- With [IAM enforcement](iam.md) off, which is the default, nothing is checked of the job's
+  `roleArn`: a job runs even when the role does not exist.
+- The service quotas are not enforced, so a job may have fewer records than AWS requires.
+- Jobs do not queue for capacity, so none ends `Expired`.
+- `vpcConfig` is stored and returned, and has no effect.
+- No EventBridge event is sent when a job changes status.
+- A job still running when Floci restarts ends `Failed`.
+- The wording of failure messages, and what a stopped job leaves in the output bucket, were
+  not compared with AWS.
+
 ## Supported Actions
 
 <!-- floci:actions:start -->
@@ -94,9 +153,13 @@ are stored as `true` when the request leaves them out, as AWS does.
 | `PutModelInvocationLoggingConfiguration` | Store the account and Region's invocation logging configuration; no logs are delivered |
 | `GetModelInvocationLoggingConfiguration` | Read the stored configuration; no `loggingConfig` when none is stored |
 | `DeleteModelInvocationLoggingConfiguration` | Remove the stored configuration; succeeds when none is stored |
-| `TagResource` | Tag a guardrail or application inference profile (`POST /tagResource`) |
-| `UntagResource` | Remove tags from a guardrail or application inference profile (`POST /untagResource`) |
-| `ListTagsForResource` | List a guardrail's or application inference profile's tags (`POST /listTagsForResource`) |
+| `TagResource` | Tag a guardrail, application inference profile or batch inference job (`POST /tagResource`) |
+| `UntagResource` | Remove tags from a guardrail, application inference profile or batch inference job (`POST /untagResource`) |
+| `ListTagsForResource` | List a guardrail's, application inference profile's or batch inference job's tags (`POST /listTagsForResource`) |
+| `CreateModelInvocationJob` | Start a batch inference job over the JSONL records in S3 |
+| `GetModelInvocationJob` | Read a batch inference job by id or ARN, with its status and record counts |
+| `StopModelInvocationJob` | Stop a batch inference job that has not started writing its output |
+| `ListModelInvocationJobs` | List the account and Region's batch inference jobs, with filters, sorting and paging |
 <!-- floci:actions:end -->
 
 Guardrails are versioned. The working copy is `DRAFT`, and `GetGuardrail` without a
@@ -357,8 +420,7 @@ emulating it faithfully would require behaviour Floci has no way to model:
 - Model evaluation and evaluation jobs. These depend on real inference.
 - Provisioned throughput and prompt routers. These describe real capacity reservations
   and routing.
-- Batch inference and async invoke. These are data-plane operations backed by real
-  model execution.
+- Async invoke. This is a data-plane operation backed by real model execution.
 - Delivery of model invocation logs. The logging configuration is stored and returned
   (see above), but no invocation is ever logged.
 

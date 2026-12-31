@@ -179,14 +179,9 @@ standard queue as AWS does.
 
 `CreateQueue` and `SetQueueAttributes` refuse a `RedrivePolicy` AWS refuses. One that is not a JSON object fails with `InvalidAttributeValue`. One that lacks `maxReceiveCount` or `deadLetterTargetArn`, whose `maxReceiveCount` is an integer outside 1 to 1000, whose `deadLetterTargetArn` is not an ARN or names something other than an SQS queue, or whose dead-letter queue does not exist, is in another Region, or is not of the same type (standard or FIFO) as the source queue, fails with `InvalidParameterValue`. `maxReceiveCount` may be a number or a string, and an empty `RedrivePolicy` removes the stored one. Floci still accepts a policy with a `maxReceiveCount` that is not an integer, or a `deadLetterTargetArn` that is `null`.
 
-A dead-letter queue's `RedriveAllowPolicy` decides which queues may name it. With `denyAll`, or with `byQueue` and the
-source queue not among its `sourceQueueArns`, `CreateQueue` and `SetQueueAttributes` refuse the source's `RedrivePolicy`
-with `InvalidParameterValue`. A queue that already uses the dead-letter queue keeps its `RedrivePolicy`, as on AWS, also
-when a stack update that took it off is rolled back, but its messages move only while the dead-letter queue lets it in.
-Until then they stay in the source queue, however often they are received. The document needs a `redrivePermission` of
-`allowAll`, `denyAll` or `byQueue`, and 1 to 10 `sourceQueueArns` with `byQueue` alone; an empty value removes it. A
-document an earlier Floci version stored without one of the three permissions lets no further queue in until it is set
-again, and still takes the messages of the queues that use the dead-letter queue already.
+A dead-letter queue's `RedriveAllowPolicy` decides which queues may name it. `denyAll` lets none, `byQueue` only the ones in `sourceQueueArns`, and `allowAll`, like no policy, every queue of the same account and Region, the only ones that can use it at all. A queue it does not allow gets `InvalidParameterValue` from `CreateQueue` and `SetQueueAttributes`, also when it names itself; it is then held to the policy the same request gives it, if any. A source that already named the queue keeps its `RedrivePolicy` when the queue stops allowing it, also when a stack update that took it off is rolled back, but its messages stay in the source and are delivered past `maxReceiveCount` until it is allowed again. `StartMessageMoveTask` does not look at the policy.
+
+A `RedriveAllowPolicy` that is not a JSON object, has another `redrivePermission`, or gives `sourceQueueArns` as something other than a list of strings fails with `InvalidAttributeValue`. `byQueue` without an ARN or with more than 10, and an ARN with another permission, fail with `InvalidParameterValue`. An empty value removes the policy. A queue saved by an earlier Floci version with a policy that has none of the three permissions lets no further queue in until its policy is set again, and still takes the messages of the queues that name it already.
 
 A `maxReceiveCount` sent as a string, such as `"3"`, reads back from `GetQueueAttributes` as the number `3`, as on AWS. Terraform compares the two and times out on a string, so give it a number. A queue saved with a string by an earlier Floci version keeps returning the string until its `RedrivePolicy` is set again.
 

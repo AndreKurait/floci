@@ -1,6 +1,8 @@
 package io.floci.aws.config;
 
+import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
+import io.floci.aws.core.storage.EmulatorStorageSettings;
 import io.floci.aws.lifecycle.ResetPreservedPaths;
 import io.floci.aws.services.ec2.SecurityGroupFirewallManager;
 import io.floci.aws.services.pricing.PricingService;
@@ -17,10 +19,12 @@ import java.util.stream.Stream;
 public class AwsResetPreservedPaths implements ResetPreservedPaths {
 
     private final EmulatorConfig config;
+    private final EmulatorStorageSettings storage;
 
     @Inject
-    public AwsResetPreservedPaths(EmulatorConfig config) {
+    public AwsResetPreservedPaths(EmulatorConfig config, ServiceConfigAccess serviceConfigAccess) {
         this.config = config;
+        this.storage = new EmulatorStorageSettings(config, serviceConfigAccess);
     }
 
     @Override
@@ -56,6 +60,7 @@ public class AwsResetPreservedPaths implements ResetPreservedPaths {
                 .filter(value -> !value.isBlank())
                 .map(Path::of)
                 .forEach(paths::add);
+        paths.addAll(storage.filesOfServicesInMemory());
         return paths;
     }
 }

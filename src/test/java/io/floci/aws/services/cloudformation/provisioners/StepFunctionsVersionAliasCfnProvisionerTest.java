@@ -5,6 +5,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.cloudformation.CfnResourceAccesses;
 import io.floci.aws.services.cloudformation.model.StackEvent;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.kms.KmsService;
@@ -146,6 +147,28 @@ class StepFunctionsVersionAliasCfnProvisionerTest {
         assertEquals("first", published.getFirst().getDescription());
     }
 
+    /** A change of the tags alone makes no revision, so neither it nor its rollback ends the initial one. */
+    @Test
+    void aMachinesRevisionStaysInitialThroughAChangeOfItsTagsAndItsRollback() {
+        StepFunctionsCfnProvisioner machines = new StepFunctionsCfnProvisioner(service, null, mapper);
+        ObjectNode before = mapper.createObjectNode().put("StateMachineName", "shipments").put("RoleArn", ROLE)
+                .put("DefinitionString", DEFINITION);
+        StackResource r = ProvisionContexts.resource("AWS::StepFunctions::StateMachine", null, Map.of());
+        machines.provision(r, before, create());
+        assertEquals("INITIAL", r.getAttributes().get("StateMachineRevisionId"));
+
+        ObjectNode tagged = before.deepCopy();
+        tagged.putArray("Tags").addObject().put("Key", "team").put("Value", "orders");
+        r = ProvisionContexts.provisionUpdate(machines, r, tagged,
+                ProvisionContexts.standalone(r.getPhysicalId(), before));
+        assertEquals("INITIAL", r.getAttributes().get("StateMachineRevisionId"));
+
+        assertTrue(machines.rollbackUpdate(r));
+
+        assertEquals("INITIAL", r.getAttributes().get("StateMachineRevisionId"));
+        assertEquals(Map.of(), service.describeStateMachine(r.getPhysicalId()).getTags());
+    }
+
     @Test
     void aVersionNeedsAStateMachine() {
         AwsException refused = assertThrows(AwsException.class,
@@ -165,6 +188,30 @@ class StepFunctionsVersionAliasCfnProvisionerTest {
         assertEquals(first.getPhysicalId(), initial.getPhysicalId(),
                 "publishing an unchanged revision again returns the version already published for it");
         assertEquals(1, service.listStateMachineVersions(machine).size());
+    }
+
+    /** A stack may have stored the ID of the machine's first revision, which its version was then published for. */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aVersionPublishedForTheStoredIdOfTheFirstRevisionIsKeptWhenThatIsInitial(boolean committed) {
+        ObjectNode before = versionProps().put("StateMachineRevisionId",
+                service.describeStateMachine(machine).getRevisionId());
+        StackResource r = version();
+        versions.provision(r, before, create());
+        String published = r.getPhysicalId();
+
+        r = ProvisionContexts.provisionUpdate(versions, r, versionProps().put("StateMachineRevisionId", "INITIAL"),
+                ProvisionContexts.standalone(published, before));
+        if (committed) {
+            versions.completeUpdate(r);
+        } else {
+            versions.rollbackUpdate(r);
+        }
+
+        assertEquals(published, r.getPhysicalId());
+        List<StateMachineVersion> left = service.listStateMachineVersions(machine);
+        assertEquals(1, left.size());
+        assertEquals(published, left.getFirst().getStateMachineVersionArn());
     }
 
     @Test
@@ -333,6 +380,33 @@ class StepFunctionsVersionAliasCfnProvisionerTest {
         aliases.provision(r, props, update(r, props.deepCopy()));
 
         assertEquals(machine + ":live", service.describeStateMachineAlias(r.getPhysicalId()).getStateMachineAliasArn());
+    }
+
+    /** A stack made before this type had a provisioner holds a stub in its place, whose ID names no alias. */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aStubBecomesAnAliasAndNeitherTheRollbackNorTheStacksDeleteAsksForTheStub(boolean committed) {
+        StackResource v = version();
+        versions.provision(v, versionProps(), create());
+        StackResource r = alias("Alias");
+        r.setPhysicalId("Alias-1a2b3c4d");
+        r.getAttributes().put("Arn", "arn:aws:stub:::Alias");
+        CfnResourceDispatcher dispatcher = new CfnResourceDispatcher(mapper,
+                new CloudFormationResourceRegistry(List.of(aliases)), null, null, CfnResourceAccesses.unchecked());
+        ObjectNode props = aliasProps("live", null, v.getPhysicalId());
+
+        aliases.provision(r, props, update(r, props.deepCopy()));
+        assertEquals(machine + ":live", r.getPhysicalId());
+        if (committed) {
+            aliases.completeUpdate(r);
+            assertEquals(1, service.listStateMachineAliases(machine).size());
+        } else {
+            assertTrue(aliases.rollbackUpdate(r));
+            assertEquals("Alias-1a2b3c4d", r.getPhysicalId());
+        }
+        dispatcher.delete(r, REGION);
+
+        assertTrue(service.listStateMachineAliases(machine).isEmpty());
     }
 
     /** "RoutingConfiguration and DeploymentPreference are mutually exclusive properties." */

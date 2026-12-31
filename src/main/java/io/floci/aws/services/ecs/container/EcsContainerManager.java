@@ -47,7 +47,6 @@ import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.InstanceState;
 import io.floci.aws.services.ec2.model.NetworkInterface;
 import io.floci.aws.services.ec2.model.Placement;
-import io.floci.aws.services.ec2.model.PrefixListEntry;
 import io.floci.aws.services.ec2.model.SecurityGroup;
 import io.floci.aws.services.ec2.net.VpcNetworkManager;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
@@ -2106,21 +2105,12 @@ public class EcsContainerManager implements DnsClientVpcSource {
             if (groups.size() != groupIds.size()) {
                 throw new IllegalStateException("An ECS task security group could not be resolved");
             }
-            Map<String, List<String>> prefixLists = new LinkedHashMap<>();
-            for (SecurityGroup group : groups) {
-                Stream.concat(group.getIpPermissions().stream(),
-                                group.getIpPermissionsEgress().stream())
-                        .flatMap(permission -> permission.getPrefixListIds().stream())
-                        .map(reference -> reference.getPrefixListId())
-                        .distinct()
-                        .forEach(id -> prefixLists.put(id, ec2Service.getManagedPrefixListEntries(region, id, null)
-                                .stream().map(PrefixListEntry::getCidr).toList()));
-            }
             firewallManager.register(new SecurityGroupNftCompiler.Endpoint(regionResolver.getAccountId(),
                     region, eni.getVpcId(), eniId, eni.getPrivateIpAddress(), eni.getIpv6Addresses(),
                     namespace.transportAddress(), namespace.transportIpv6Address(), Set.copyOf(groupIds), groups,
                     List.of(), false, privateAddresses, CallerRelay.listeners(namespace.transportAddress())),
-                    namespace.helperId(), prefixLists);
+                    namespace.helperId(),
+                    ec2Service.policyPrefixLists(regionResolver.getAccountId(), region, groups));
             task.setNetworkInterfaceId(eniId);
             task.setPrivateIpAddress(eni.getPrivateIpAddress());
             return new PreparedNetwork(eni, namespace, attached);

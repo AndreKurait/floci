@@ -37,7 +37,8 @@ import java.util.Map;
  *   {@code DynamoDbCrossAccountBucketIntegrationTest},
  *   {@code CodeBuildS3SourceCrossAccountIamIntegrationTest}, {@code ServiceRoleBucketOwnerIntegrationTest},
  *   {@code S3AccessPointIamOnlyIntegrationTest}, {@code S3TablesDataIamIntegrationTest},
- *   {@code TrailWithAKeyAndABucketElsewhereIntegrationTest} and
+ *   {@code TrailWithAKeyAndABucketElsewhereIntegrationTest},
+ *   {@code RedshiftSpectrumRoleChainIamOnlyIntegrationTest} and
  *   {@code AccountRootAcrossAccountsEnforcementIntegrationTest}, which use another account's bucket, rely on
  *   it.</li>
  *   <li>{@code floci.services.ec2.image-catalog-path} names
@@ -59,7 +60,8 @@ import java.util.Map;
  * </ul>
  *
  * <p>Each service setting is inert for the other classes: none of them calls RDS, DocumentDB or DSQL
- * or runs a function, the only S3 call outside the S3, layer, import, export and bulk classes is the function's ListBuckets in
+ * or runs a function, the only S3 call outside the S3, layer, import, export, bulk and Redshift classes is the
+ * function's ListBuckets in
  * {@code LambdaExecutionRoleDockerIntegrationTest}, which its execution role denies whichever way
  * bucket names resolve, and only the kubelet class launches an instance or looks up an image.
  *

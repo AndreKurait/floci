@@ -23,7 +23,6 @@ import io.floci.aws.services.ec2.SecurityGroupFirewallManager;
 import io.floci.aws.services.ec2.SecurityGroupNftCompiler;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.NetworkInterface;
-import io.floci.aws.services.ec2.model.PrefixListEntry;
 import io.floci.aws.services.ec2.model.SecurityGroup;
 import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.ec2.net.InterfaceLaunches;
@@ -317,17 +316,11 @@ public class ElbClassicFrontendManager implements ContainerTeardown, AccountPurg
                     .map(SecurityGroup::getGroupId).collect(Collectors.toSet()))) {
                 throw new IllegalStateException("A Classic frontend's security group disappeared");
             }
-            Map<String, List<String>> prefixLists = new LinkedHashMap<>();
-            groups.stream().flatMap(group -> Stream.concat(
-                            group.getIpPermissions().stream(), group.getIpPermissionsEgress().stream()))
-                    .flatMap(permission -> permission.getPrefixListIds().stream())
-                    .map(reference -> reference.getPrefixListId()).distinct()
-                    .forEach(id -> prefixLists.put(id, ec2.getManagedPrefixListEntries(region, id, null)
-                            .stream().map(PrefixListEntry::getCidr).toList()));
             firewall.register(new SecurityGroupNftCompiler.Endpoint(account, region, eni.getVpcId(),
                     eni.getNetworkInterfaceId(), eni.getPrivateIpAddress(), namespace.transportAddress(),
                     Set.copyOf(loadBalancer.getSecurityGroups()), groups, List.of(), false,
-                    Set.of(eni.getPrivateIpAddress())), namespace.helperId(), prefixLists);
+                    Set.of(eni.getPrivateIpAddress())), namespace.helperId(),
+                    ec2.policyPrefixLists(account, region, groups));
             Map<String, String> addresses = backendAddresses(loadBalancer, eni);
             List<ElbClassicProxyConfig.Backend> backends = addresses.entrySet().stream()
                     .map(entry -> new ElbClassicProxyConfig.Backend(entry.getKey(), entry.getValue())).toList();

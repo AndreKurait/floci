@@ -405,16 +405,8 @@ public class KinesisCfnProvisioner extends UntaggedCfnLifecycle {
         if (name == null) {
             return null;
         }
-        try {
-            return kinesisService.describeStream(name, region);
-        } catch (AwsException notFound) {
-            if (!"ResourceNotFoundException".equals(notFound.getErrorCode())) {
-                throw notFound;
-            }
-            // Expected when the resource was deleted out of band since the prior update.
-            LOG.debugv(notFound, "No existing {0} found on file, falling back to create", name);
-            return null;
-        }
+        return CfnLookups.findOrNull("Kinesis stream", name,
+                () -> kinesisService.describeStream(name, region), "ResourceNotFoundException");
     }
 
     /** Nothing: the create removes the stream it made itself, and another one may have its name by then. */

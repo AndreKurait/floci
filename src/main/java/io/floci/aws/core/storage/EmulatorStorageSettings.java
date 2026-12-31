@@ -3,13 +3,21 @@ package io.floci.aws.core.storage;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.core.config.ConfigStorageSettings;
+import io.floci.core.storage.StorageException;
 import io.floci.core.storage.StorageSettings;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
+import java.util.stream.Stream;
 
 /**
  * floci-core's {@link StorageSettings}: core's storage keys ({@code floci.storage.*}), with each service's mode and
@@ -57,8 +65,34 @@ public final class EmulatorStorageSettings extends ConfigStorageSettings {
     }
 
     /**
-     * The mode of the service that a file or directory at the top of the data directory belongs to, which the start of
-     * its name tells. {@link #mode()} for the services whose names tell nothing: they have no mode of their own.
+     * What lies in the data directory for the services that keep their state in memory. They write no store file, so a
+     * run with another storage mode left it there, or it is a memory seed file. The directory of
+     * {@link MemoryRunDirectory} counts by the global mode.
+     */
+    public Set<Path> filesOfServicesInMemory() {
+        Path directory = Path.of(persistentPath());
+        Path regional = directory.resolve(StorageFactory.REGIONAL_DIRECTORY);
+        Set<Path> files = new HashSet<>();
+        for (Path file : entries(directory)) {
+            if (!file.equals(regional) && isInMemory(file.getFileName().toString())) {
+                files.add(file);
+            }
+        }
+        for (Path file : entries(regional)) {
+            if (isInMemory(StorageFactory.regionalFile(file.getFileName().toString()))) {
+                files.add(file);
+            }
+        }
+        return files;
+    }
+
+    private boolean isInMemory(String file) {
+        return StorageSettings.MEMORY.equals(modeOfFile(file));
+    }
+
+    /**
+     * The mode of the service whose store file {@code name} is, which the start of the name tells. {@link #mode()} for
+     * the services whose names tell nothing: they have no mode of their own.
      */
     String modeOfFile(String name) {
         Map<String, String> modes = new HashMap<>(serviceConfigAccess.storageModes());
@@ -73,5 +107,16 @@ public final class EmulatorStorageSettings extends ConfigStorageSettings {
                 .max(Comparator.comparingInt(service -> service.getKey().length()))
                 .map(Map.Entry::getValue)
                 .orElseGet(this::mode);
+    }
+
+    private static List<Path> entries(Path directory) {
+        if (!Files.isDirectory(directory)) {
+            return List.of();
+        }
+        try (Stream<Path> entries = Files.list(directory)) {
+            return entries.toList();
+        } catch (IOException e) {
+            throw new StorageException("Failed to list the stores in " + directory, e);
+        }
     }
 }

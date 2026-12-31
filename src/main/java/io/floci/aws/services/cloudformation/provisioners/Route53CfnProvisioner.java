@@ -967,14 +967,7 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
     }
 
     private HealthCheck findHealthCheck(String id) {
-        try {
-            return route53Service.getHealthCheck(id);
-        } catch (AwsException e) {
-            if (!"NoSuchHealthCheck".equals(e.getErrorCode())) {
-                throw e;
-            }
-            return null;
-        }
+        return CfnLookups.findOrNull("health check", id, () -> route53Service.getHealthCheck(id), "NoSuchHealthCheck");
     }
 
     private MovedTags.Calls healthCheckTagCalls(String id, String region) {

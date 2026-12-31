@@ -36,7 +36,7 @@ public class ServiceConfigAccess {
         return catalog.all().stream()
                 .filter(ServiceDescriptor::supportsStorage)
                 .collect(Collectors.toMap(ServiceDescriptor::storageKey, ServiceDescriptor::storageMode,
-                        (first, last) -> last));
+                        (first, last) -> first));
     }
 
     public long storageFlushInterval(String storageKey) {

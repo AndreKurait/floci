@@ -39,7 +39,7 @@ final class RestApiOpenApiExporter {
         ObjectNode info = document.putObject("info");
         info.put("title", snapshot.api().getName());
         info.put("version", "1.0");
-        put(info, "description", snapshot.api().getDescription());
+        JsonNodes.putIfPresent(info, "description", snapshot.api().getDescription());
         ObjectNode components = swagger ? document : document.putObject("components");
         ObjectNode schemas = components.putObject(swagger ? "definitions" : "schemas");
         for (Model model : snapshot.models()) {
@@ -71,10 +71,10 @@ final class RestApiOpenApiExporter {
             if (authorizers) {
                 ObjectNode definition = scheme.putObject("x-amazon-apigateway-authorizer");
                 definition.put("type", authorizer.getType().toLowerCase(Locale.ROOT));
-                put(definition, "authorizerUri", authorizer.getAuthorizerUri());
-                put(definition, "authorizerCredentials", authorizer.getAuthorizerCredentials());
-                put(definition, "identitySource", source);
-                put(definition, "identityValidationExpression", authorizer.getIdentityValidationExpression());
+                JsonNodes.putIfPresent(definition, "authorizerUri", authorizer.getAuthorizerUri());
+                JsonNodes.putIfPresent(definition, "authorizerCredentials", authorizer.getAuthorizerCredentials());
+                JsonNodes.putIfPresent(definition, "identitySource", source);
+                JsonNodes.putIfPresent(definition, "identityValidationExpression", authorizer.getIdentityValidationExpression());
                 if (authorizer.getAuthorizerResultTtlInSeconds() != null) {
                     definition.put("authorizerResultTtlInSeconds",
                             Integer.parseInt(authorizer.getAuthorizerResultTtlInSeconds()));
@@ -136,7 +136,8 @@ final class RestApiOpenApiExporter {
                 if (!requirement.isEmpty()) {
                     operation.putArray("security").add(requirement);
                 }
-                put(operation, "x-amazon-apigateway-request-validator", validators.get(method.getRequestValidatorId()));
+                JsonNodes.putIfPresent(operation, "x-amazon-apigateway-request-validator",
+                        validators.get(method.getRequestValidatorId()));
                 if (integrations && method.getMethodIntegration() != null) {
                     operation.set("x-amazon-apigateway-integration", exportIntegration(method.getMethodIntegration()));
                 }
@@ -157,7 +158,7 @@ final class RestApiOpenApiExporter {
             for (GatewayResponse response : snapshot.gatewayResponses()) {
                 if (!response.isDefaultResponse()) {
                     ObjectNode definition = responses.putObject(response.getResponseType());
-                    put(definition, "statusCode", response.getStatusCode());
+                    JsonNodes.putIfPresent(definition, "statusCode", response.getStatusCode());
                     definition.set("responseParameters", JSON.valueToTree(response.getResponseParameters()));
                     definition.set("responseTemplates", JSON.valueToTree(response.getResponseTemplates()));
                 }
@@ -232,22 +233,22 @@ final class RestApiOpenApiExporter {
     private static ObjectNode exportIntegration(Integration integration) {
         ObjectNode node = JSON.createObjectNode();
         node.put("type", integration.getType().toLowerCase(Locale.ROOT));
-        put(node, "uri", integration.getUri());
-        put(node, "httpMethod", integration.getHttpMethod());
-        put(node, "credentials", integration.getCredentials());
-        put(node, "passthroughBehavior", integration.getPassthroughBehavior() != null
+        JsonNodes.putIfPresent(node, "uri", integration.getUri());
+        JsonNodes.putIfPresent(node, "httpMethod", integration.getHttpMethod());
+        JsonNodes.putIfPresent(node, "credentials", integration.getCredentials());
+        JsonNodes.putIfPresent(node, "passthroughBehavior", integration.getPassthroughBehavior() != null
                 ? integration.getPassthroughBehavior().toLowerCase(Locale.ROOT) : null);
-        put(node, "contentHandling", integration.getContentHandling());
-        put(node, "connectionType", integration.getConnectionType());
-        put(node, "connectionId", integration.getConnectionId());
-        put(node, "cacheNamespace", integration.getCacheNamespace());
+        JsonNodes.putIfPresent(node, "contentHandling", integration.getContentHandling());
+        JsonNodes.putIfPresent(node, "connectionType", integration.getConnectionType());
+        JsonNodes.putIfPresent(node, "connectionId", integration.getConnectionId());
+        JsonNodes.putIfPresent(node, "cacheNamespace", integration.getCacheNamespace());
         node.set("cacheKeyParameters", JSON.valueToTree(integration.getCacheKeyParameters()));
         node.set("requestParameters", JSON.valueToTree(integration.getRequestParameters()));
         node.set("requestTemplates", JSON.valueToTree(integration.getRequestTemplates()));
         if (integration.getTimeoutInMillis() != null) {
             node.put("timeoutInMillis", integration.getTimeoutInMillis());
         }
-        put(node, "responseTransferMode", integration.getResponseTransferMode());
+        JsonNodes.putIfPresent(node, "responseTransferMode", integration.getResponseTransferMode());
         if (integration.getTlsConfig() != null) {
             node.putObject("tlsConfig").put("insecureSkipVerification", integration.getTlsConfig().isInsecureSkipVerification());
         }
@@ -267,7 +268,7 @@ final class RestApiOpenApiExporter {
             definition.put("statusCode", response.statusCode());
             definition.set("responseParameters", JSON.valueToTree(response.responseParameters()));
             definition.set("responseTemplates", JSON.valueToTree(response.responseTemplates()));
-            put(definition, "contentHandling", response.contentHandling());
+            JsonNodes.putIfPresent(definition, "contentHandling", response.contentHandling());
         }
         return node;
     }
@@ -293,11 +294,5 @@ final class RestApiOpenApiExporter {
             name = preferred + "_" + suffix++;
         }
         return name;
-    }
-
-    private static void put(ObjectNode node, String field, String value) {
-        if (value != null) {
-            node.put(field, value);
-        }
     }
 }
