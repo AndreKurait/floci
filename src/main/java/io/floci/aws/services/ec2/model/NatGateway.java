@@ -134,9 +134,16 @@ public class NatGateway {
     public void setAvailabilityMode(String availabilityMode) { this.availabilityMode = availabilityMode; }
 
     public String getAutoProvisionZones() { return autoProvisionZones; }
-    public void setAutoProvisionZones(String autoProvisionZones) { this.autoProvisionZones = autoProvisionZones; }
+    /** A record may hold it as a truth value, and then has none for the Elastic IPs, which follow the zones. */
+    public void setAutoProvisionZones(String autoProvisionZones) {
+        this.autoProvisionZones = switch (autoProvisionZones) {
+            case "true" -> "enabled";
+            case "false" -> "disabled";
+            case null, default -> autoProvisionZones;
+        };
+    }
 
-    public String getAutoScalingIps() { return autoScalingIps; }
+    public String getAutoScalingIps() { return autoScalingIps == null ? autoProvisionZones : autoScalingIps; }
     public void setAutoScalingIps(String autoScalingIps) { this.autoScalingIps = autoScalingIps; }
 
     public String getRouteTableId() { return routeTableId; }
@@ -146,5 +153,7 @@ public class NatGateway {
     public boolean regional() { return "regional".equals(availabilityMode); }
 
     /** Whether the gateway has an Elastic IP of its own in each zone where its VPC has a network interface. */
-    public boolean followsItsVpc() { return "enabled".equals(autoProvisionZones); }
+    public boolean followsItsVpc() {
+        return regional() && "enabled".equals(autoProvisionZones) && !"failed".equals(state);
+    }
 }

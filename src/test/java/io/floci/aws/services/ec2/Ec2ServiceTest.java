@@ -5010,6 +5010,45 @@ class Ec2ServiceTest {
     }
 
     @Test
+    void anAutomaticRegionalNatGatewayNeedsAnAddressPerZoneToBeCreatedAndExpandsWhenItCan() {
+        Ec2Service service = mockModeService();
+        String region = "us-east-1";
+        String vpcId = service.createVpc(region, "10.241.0.0/16", false).getVpcId();
+        service.attachInternetGateway(region, service.createInternetGateway(region).getInternetGatewayId(), vpcId);
+        networkInterfaceIn(service, service.createSubnet(region, vpcId, "10.241.1.0/24", region + "a"));
+        networkInterfaceIn(service, service.createSubnet(region, vpcId, "10.241.2.0/24", region + "b"));
+        List<Address> allocated = new ArrayList<>();
+        for (int i = 0; i < 253; i++) {
+            allocated.add(service.allocateAddress(region));
+        }
+        int tables = service.describeRouteTables(region, List.of(), Map.of()).size();
+
+        AwsException full = assertThrows(AwsException.class,
+                () -> service.createRegionalNatGateway(region, vpcId, List.of(), List.of(), null, false));
+        assertEquals("AddressLimitExceeded", full.getErrorCode());
+        assertEquals(253, service.describeAddresses(region, List.of(), Map.of()).size());
+        assertEquals(tables, service.describeRouteTables(region, List.of(), Map.of()).size());
+        assertTrue(service.describeNatGateways(region, List.of(), List.of()).isEmpty());
+
+        service.releaseAddress(region, allocated.getFirst().getAllocationId());
+        NatGateway natGateway = service.createRegionalNatGateway(region, vpcId, List.of(), List.of(), null, false);
+        assertEquals(2, natGateway.getNatGatewayAddresses().size());
+
+        // The interface is made though its zone gets no address, and the gateway catches up once there is one.
+        networkInterfaceIn(service, service.createSubnet(region, vpcId, "10.241.3.0/24", region + "c"));
+        assertEquals(2, service.describeNatGateways(region, List.of(natGateway.getNatGatewayId()), List.of())
+                .getFirst().getNatGatewayAddresses().size());
+        service.releaseAddress(region, allocated.get(1).getAllocationId());
+        assertEquals(3, service.describeNatGateways(region, List.of(natGateway.getNatGatewayId()), List.of())
+                .getFirst().getNatGatewayAddresses().size());
+    }
+
+    private static void networkInterfaceIn(Ec2Service service, Subnet subnet) {
+        service.createNetworkInterface(subnet.getRegion(), subnet.getSubnetId(), null, null, List.of(), List.of(),
+                List.of());
+    }
+
+    @Test
     void anInstanceAddressIsNeverAllocatedAsAnElasticIp() {
         Ec2Service service = mockModeService();
         String region = "us-east-1";

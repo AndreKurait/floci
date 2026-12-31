@@ -2522,7 +2522,7 @@ Security groups are checked for OpenSearch domains, [while they are enforced](op
 
 | Action | Description |
 |--------|-------------|
-| CreateNatGateway | Creates a NAT gateway record. A retry with the same `ClientToken` returns the gateway the first call created, while that gateway exists, and the response echoes the token; the same token with another subnet of the same Availability Zone, Elastic IP, connectivity type, private address, secondary address or `TagSpecification` tag set fails with `IdempotentParameterMismatch` (tags added later with `CreateTags` do not count). Once the gateway is deleted its token can create a new one. `DryRun=true` is answered with `DryRunOperation` once the subnet and every Elastic IP the request names exist, as AWS answers it: an unknown subnet or Elastic IP keeps its error, but the rest of the request is not checked (an Elastic IP on a private gateway, a secondary address count, a private address outside the subnet), and nothing is created. |
+| CreateNatGateway | Creates a NAT gateway record. A retry with the same `ClientToken` returns the gateway the first call created, while that gateway exists, and the response echoes the token; the same token with another subnet of the same Availability Zone, Elastic IP, connectivity type, private address, secondary address or `TagSpecification` tag set fails with `IdempotentParameterMismatch` (tags added later with `CreateTags` do not count). Once the gateway is deleted its token can create a new one. `DryRun=true` creates nothing. For a zonal gateway it is answered with `DryRunOperation` once the subnet and every Elastic IP the request names exist, as AWS answers it: an unknown subnet or Elastic IP keeps its error, but the rest of the request is not checked (an Elastic IP on a private gateway, a secondary address count, a private address outside the subnet). For a regional gateway the whole request is checked first, so a parameter it cannot take, such as `SubnetId`, `ConnectivityType=private` or a secondary address count, a zone without an `AllocationId`, and an unknown VPC or Elastic IP keep their error (not measured on AWS); a VPC with no internet gateway or an Elastic IP in use, which make the real call's gateway `failed`, get `DryRunOperation`. |
 | DescribeNatGateways | Lists or returns stored NAT gateways. `DryRun=true` is answered with `DryRunOperation` before any id is looked up, so a well-formed id that names nothing still gets it. Every documented filter name is answered from what the gateway stores (`nat-gateway-id`, `state`, `subnet-id`, `vpc-id`, `tag:<key>`, `tag-key`), and so is `connectivity-type`, which AWS does not list; any other name is refused with `InvalidParameterValue` instead of matching every gateway. |
 | DeleteNatGateway | Deletes the gateway. `DescribeRouteTables` shows routes to it as `blackhole` until you replace or delete them. Each route keeps its destination and gateway ID; listener notifications derive blackhole state from committed gateway state. Other routes stay unchanged. `DryRun=true` is answered with `DryRunOperation` before the gateway is looked up, as AWS answers it: an unknown one still gets it, and the gateway stays. |
 
@@ -2546,15 +2546,17 @@ is one of the VPC that `VpcId` names, in no subnet, with addresses in one or mor
 reported with its zone. Without `AvailabilityZoneAddresses` it has one Elastic IP of its own in each zone where
 the VPC has a network interface; `DescribeAddresses` lists it with `serviceManaged` `rnat`. It follows the
 interfaces whenever it is described, while AWS takes up to an hour, and it has no address while the VPC has no
-interface. With `AvailabilityZoneAddresses` it has the Elastic IPs given for each zone, up to 32, and
-`autoProvisionZones` and `autoScalingIps` are `disabled`. An `AWS::EC2::NatGateway` whose
-`AvailabilityZoneAddresses` change keeps its ID, and one that drops them follows its VPC.
+interface. When no public address is free for one of the zones, `CreateNatGateway` fails with `AddressLimitExceeded`; a
+zone that comes later stays without one until an address is free. With `AvailabilityZoneAddresses` it has the Elastic
+IPs given for each zone, up to 32, and `autoProvisionZones` and `autoScalingIps` are `disabled`. An
+`AWS::EC2::NatGateway` whose `AvailabilityZoneAddresses` change keeps its ID, and one that drops them follows its VPC.
 
-A regional gateway has a route table of its own, `routeTableId`, with a route to the internet gateway that is
-attached to the VPC when the gateway is created; add the route yourself if one is attached later. The table cannot
-be associated with a subnet or deleted, and goes with the gateway. The members of a zonal gateway (`SubnetId`,
-`AllocationId`, `PrivateIpAddress` and the `Secondary*` ones) and `ConnectivityType=private` fail with
-`InvalidParameterCombination`, as does `AvailabilityZoneAddresses` for a zonal one. The
+A regional gateway has a route table of its own, `routeTableId`, with a route to the VPC's internet gateway. Routes
+can be added to the table, but it cannot be associated with a subnet or deleted, and goes with the gateway. In a VPC
+with no internet gateway attached the gateway is created in state `failed` with `Gateway.NotAttached`. The members of
+a zonal gateway (`SubnetId`, `AllocationId`, `PrivateIpAddress` and the `Secondary*` ones) and
+`ConnectivityType=private` fail with `InvalidParameterCombination`, as does `AvailabilityZoneAddresses` for a zonal
+one; a zone or an Elastic IP that `AvailabilityZoneAddresses` lists twice fails with `InvalidParameterValue`. The
 [opt-in packet runtime](#opt-in-nat-packet-runtime-limits) has zonal gateways only and answers
 `AvailabilityMode=regional` with `UnsupportedOperation`.
 
