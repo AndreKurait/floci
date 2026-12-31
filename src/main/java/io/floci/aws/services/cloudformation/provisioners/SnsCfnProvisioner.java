@@ -9,6 +9,7 @@ import io.floci.aws.services.cloudformation.CfnResourceAccess;
 import io.floci.aws.services.cloudformation.CloudFormationDriftSnapshot;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.PropertyChanges.Kind;
+import io.floci.aws.services.sns.SnsMessageArchive;
 import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.services.sns.model.Subscription;
 import io.floci.aws.services.sns.model.Topic;
@@ -563,6 +564,13 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
         if (snapshotTopic) {
             desired.keySet().forEach(name -> priorAttributes.put(name, topic.getAttributes().get(name)));
         }
+        // The last change: a rollback does not bring back the archived messages, and a tag or a subscription can be
+        // refused. The policy itself was checked above, with the rest of what CreateTopic takes.
+        Map<String, String> last = new HashMap<>();
+        if (desired.containsKey("ArchivePolicy") && SnsMessageArchive.keepsLess(
+                topic.getAttributes().get("ArchivePolicy"), desired.get("ArchivePolicy"))) {
+            last.put("ArchivePolicy", desired.remove("ArchivePolicy"));
+        }
         // The topic is written from here on, so what is still to be undone of an update before is not any more.
         r.getAttributes().remove(PRIOR_INLINE_ATTR);
         r.getAttributes().remove(TOPIC_SNAPSHOT_ATTR);
@@ -601,6 +609,7 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
                         reconcileInlineSubscriptions(r, topic.getTopicArn(), ctx.region(),
                                 desiredSubscriptions, existing, peers, inline, ctx.takesFormerValues());
                     }
+                    applyTopicAttributes(topic.getTopicArn(), ctx.region(), last);
                 });
         if (!leavesSubscriptions) {
             // The topic names these now, so a resource of the stack that named one before does not take it with it.

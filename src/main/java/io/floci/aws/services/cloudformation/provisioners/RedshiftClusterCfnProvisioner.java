@@ -277,8 +277,15 @@ public class RedshiftClusterCfnProvisioner implements CfnResourceProvisioner {
             requireDisplacedCluster(r, ctx, id, prior, attributesBefore);
         }
         requireKey(id, props, ctx, settings.kmsKeyId(), snapshotIdentifier != null);
+        ShorterRetention shorter = ShorterRetention.NONE;
         if (ctx.reusesPriorEntity(id)) {
             resourceAction = requireResourceAction(r, props, ctx, id);
+            if (prior != null) {
+                shorter = shorterRetention(props, ctx, prior, modifies);
+                if (!ctx.takesFormerValues()) {
+                    requireLastChanges(id, props, ctx, prior, modifies, shorter, resourceAction);
+                }
+            }
             if (RESUME_CLUSTER.equals(resourceAction)) {
                 // A paused cluster refuses every other change, so it is brought back first.
                 redshiftService.resumeCluster(id);
@@ -326,7 +333,7 @@ public class RedshiftClusterCfnProvisioner implements CfnResourceProvisioner {
                             null, parameterGroup, securityGroups);
                 }
             }
-            cluster = reconcileCluster(id, props, ctx, cluster, settings, modifies);
+            cluster = reconcileCluster(id, props, ctx, cluster, settings, modifies, shorter);
             if (ctx.reusesPriorEntity(id) && ctx.changesTagsAlone(r)) {
                 // The only update of a cluster whose rollback puts everything back.
                 MovedTags.move(r, tags, ctx, redshiftService.clusterArn(id), this::tagCalls);
@@ -335,6 +342,8 @@ public class RedshiftClusterCfnProvisioner implements CfnResourceProvisioner {
             } else {
                 giveTags(redshiftService.clusterArn(id), tags);
             }
+            // After what can be refused, since no rollback brings back a snapshot. A paused cluster takes no change.
+            cluster = shortenRetention(id, shorter, cluster);
             cluster = carryOutResourceAction(id, resourceAction, cluster);
             if (made != null) {
                 redshiftService.requireCreated(made);
@@ -434,6 +443,59 @@ public class RedshiftClusterCfnProvisioner implements CfnResourceProvisioner {
         return cluster;
     }
 
+    /** The periods an update shortens, of the automated snapshots and of their copies; null for one it does not. */
+    private record ShorterRetention(Integer snapshots, Integer copies) {
+
+        private static final ShorterRetention NONE = new ShorterRetention(null, null);
+    }
+
+    /** What an update of {@code held} shortens. A new DestinationRegion has no copies whose period could be shorter. */
+    private static ShorterRetention shorterRetention(JsonNode props, ProvisionContext ctx, Cluster held,
+                                                     boolean modifies) {
+        Integer days = modifies ? retentionOfAnUpdate(props, ctx) : null;
+        Integer copyDays = null;
+        Integer heldCopyDays = held.getSnapshotCopyRetentionPeriod();
+        String region = blankToNull(ctx.resolveOptional(props, "DestinationRegion"));
+        if (heldCopyDays != null && region != null && region.equals(held.getSnapshotCopyDestinationRegion())
+                && writesSnapshotCopy(props, ctx, held.getClusterIdentifier())) {
+            copyDays = copyRetention(props, ctx);
+            if (copyDays == null && targetsSnapshotCopy(props, ctx, held.getClusterIdentifier())
+                    && !Objects.equals(snapshotCopyGrant(props, ctx), held.getSnapshotCopyGrantName())) {
+                copyDays = RedshiftService.DEFAULT_SNAPSHOT_COPY_RETENTION_DAYS;
+            }
+        }
+        return new ShorterRetention(days != null && days < held.getAutomatedSnapshotRetentionPeriod() ? days : null,
+                copyDays != null && copyDays < heldCopyDays ? copyDays : null);
+    }
+
+    /** Refuses before the first change what the last ones would refuse: a shorter period, and the pause. */
+    private void requireLastChanges(String id, JsonNode props, ProvisionContext ctx, Cluster held, boolean modifies,
+                                    ShorterRetention shorter, String resourceAction) {
+        if (shorter.snapshots() != null) {
+            String nodeType = blankToNull(ctx.resolveOptional(props, "NodeType"));
+            RedshiftService.validateAutomatedRetention(nodeType == null ? held.getNodeType() : nodeType,
+                    shorter.snapshots());
+        }
+        if (shorter.copies() != null) {
+            RedshiftService.validateSnapshotCopyRetention(shorter.copies());
+        }
+        if (PAUSE_CLUSTER.equals(resourceAction)) {
+            redshiftService.requirePausable(id, modifies ? retentionOfAnUpdate(props, ctx)
+                    : held.getAutomatedSnapshotRetentionPeriod());
+        }
+    }
+
+    private Cluster shortenRetention(String id, ShorterRetention shorter, Cluster cluster) {
+        Cluster current = cluster;
+        if (shorter.copies() != null) {
+            current = redshiftService.modifySnapshotCopyRetentionPeriod(id, shorter.copies(), false);
+        }
+        if (shorter.snapshots() != null) {
+            current = redshiftService.modifyCluster(id, null, null, null, null, null, null, shorter.snapshots(), null);
+        }
+        return current;
+    }
+
     /** Whoever the stack acts as is asked for the key a new cluster has, or an update gives the one it keeps. */
     private void requireKey(String id, JsonNode props, ProvisionContext ctx, String key, boolean restored) {
         String operation = restored ? "RestoreFromClusterSnapshot" : "CreateCluster";
@@ -478,14 +540,14 @@ public class RedshiftClusterCfnProvisioner implements CfnResourceProvisioner {
      * Brings the cluster to what the template says, for each setting it gives. A setting the template leaves
      * out is left as it is, except where the property's page names a default and the cluster has moved off it.
      * What the update leaves is not written: the settings of ModifyCluster unless it {@code modifies} any, and
-     * each of the others, which have actions of their own.
+     * each of the others, which have actions of their own. A {@code shorter} retention is left to the caller.
      */
     private Cluster reconcileCluster(String id, JsonNode props, ProvisionContext ctx, Cluster cluster,
-                                     RedshiftClusterSettings settings, boolean modifies) {
+                                     RedshiftClusterSettings settings, boolean modifies, ShorterRetention shorter) {
         boolean reused = ctx.reusesPriorEntity(id);
         Cluster current = cluster;
         if (modifies) {
-            current = reconcileModifiable(id, props, ctx, cluster, reused);
+            current = reconcileModifiable(id, props, ctx, cluster, reused, shorter);
             RedshiftClusterSettings effective = reused ? withDefaults(settings, current) : settings;
             if (!effective.isEmpty()) {
                 current = redshiftService.applyClusterSettings(id, effective);
@@ -497,11 +559,8 @@ public class RedshiftClusterCfnProvisioner implements CfnResourceProvisioner {
         if (writes(CLUSTER, props, ctx, id, "LoggingProperties")) {
             current = reconcileLogging(id, props, ctx, current);
         }
-        boolean targets = writes(CLUSTER, props, ctx, id, "DestinationRegion")
-                || writes(CLUSTER, props, ctx, id, "SnapshotCopyGrantName");
-        if (targets || Stream.of("SnapshotCopyManual", "SnapshotCopyRetentionPeriod", "ManualSnapshotRetentionPeriod")
-                .anyMatch(property -> writes(CLUSTER, props, ctx, id, property))) {
-            current = reconcileSnapshotCopy(id, props, ctx, current, targets);
+        if (writesSnapshotCopy(props, ctx, id)) {
+            current = reconcileSnapshotCopy(id, props, ctx, current, shorter);
         }
         if (writes(CLUSTER, props, ctx, id, "NamespaceResourcePolicy")) {
             reconcileResourcePolicy(id, props, ctx);
@@ -514,14 +573,41 @@ public class RedshiftClusterCfnProvisioner implements CfnResourceProvisioner {
         return !ctx.reusesPriorEntity(id) || !ctx.leaves(type, props, property);
     }
 
+    /** Whether the provision writes where the snapshots are copied to, or the grant for it. */
+    private static boolean targetsSnapshotCopy(JsonNode props, ProvisionContext ctx, String id) {
+        return writes(CLUSTER, props, ctx, id, "DestinationRegion")
+                || writes(CLUSTER, props, ctx, id, "SnapshotCopyGrantName");
+    }
+
+    private static boolean writesSnapshotCopy(JsonNode props, ProvisionContext ctx, String id) {
+        return targetsSnapshotCopy(props, ctx, id)
+                || Stream.of("SnapshotCopyManual", "SnapshotCopyRetentionPeriod", "ManualSnapshotRetentionPeriod")
+                        .anyMatch(property -> writes(CLUSTER, props, ctx, id, property));
+    }
+
+    private static String snapshotCopyGrant(JsonNode props, ProvisionContext ctx) {
+        return blankToNull(ctx.resolveOptional(props, "SnapshotCopyGrantName"));
+    }
+
+    /** The period of the copies of automated snapshots, null where SnapshotCopyManual makes it that of manual ones. */
+    private static Integer copyRetention(JsonNode props, ProvisionContext ctx) {
+        return Boolean.TRUE.equals(ctx.resolveOptionalBoolean(props, "SnapshotCopyManual")) ? null
+                : ctx.resolveOptionalInt(props, "SnapshotCopyRetentionPeriod");
+    }
+
+    /** AutomatedSnapshotRetentionPeriod as an update sets it. */
+    private static Integer retentionOfAnUpdate(JsonNode props, ProvisionContext ctx) {
+        Integer days = ctx.resolveOptionalInt(props, "AutomatedSnapshotRetentionPeriod");
+        return days == null ? Integer.valueOf(DEFAULT_AUTOMATED_RETENTION_DAYS) : days;
+    }
+
     /** One modification for what the cluster's retention, Multi-AZ and public access need changed. */
     private Cluster reconcileModifiable(String id, JsonNode props, ProvisionContext ctx, Cluster cluster,
-                                        boolean reused) {
-        Integer retention = ctx.resolveOptionalInt(props, "AutomatedSnapshotRetentionPeriod");
-        if (retention == null && reused) {
-            retention = DEFAULT_AUTOMATED_RETENTION_DAYS;
-        }
-        if (retention != null && retention == cluster.getAutomatedSnapshotRetentionPeriod()) {
+                                        boolean reused, ShorterRetention shorter) {
+        Integer retention = reused ? retentionOfAnUpdate(props, ctx)
+                : ctx.resolveOptionalInt(props, "AutomatedSnapshotRetentionPeriod");
+        if (shorter.snapshots() != null
+                || retention != null && retention == cluster.getAutomatedSnapshotRetentionPeriod()) {
             retention = null;
         }
         // A template without the property means a single-AZ, private cluster, on an update too.
@@ -593,28 +679,33 @@ public class RedshiftClusterCfnProvisioner implements CfnResourceProvisioner {
     /**
      * Copies snapshots to DestinationRegion, with the retention the template gives: SnapshotCopyManual says the
      * SnapshotCopyRetentionPeriod is for manual snapshots, and ManualSnapshotRetentionPeriod is theirs otherwise.
-     * An update that changes only a retention does not turn the copy on or point it elsewhere ({@code targets}).
+     * An update that changes only a retention does not turn the copy on or point it elsewhere. Where the copies are to
+     * be kept {@code shorter}, they have the period they had until the caller shortens it.
      */
     private Cluster reconcileSnapshotCopy(String id, JsonNode props, ProvisionContext ctx, Cluster cluster,
-                                          boolean targets) {
+                                          ShorterRetention shorter) {
+        boolean targets = targetsSnapshotCopy(props, ctx, id);
         String region = blankToNull(ctx.resolveOptional(props, "DestinationRegion"));
         Integer retention = ctx.resolveOptionalInt(props, "SnapshotCopyRetentionPeriod");
         boolean manual = Boolean.TRUE.equals(ctx.resolveOptionalBoolean(props, "SnapshotCopyManual"));
         Integer manualRetention = ctx.resolveOptionalInt(props, "ManualSnapshotRetentionPeriod");
-        String grant = blankToNull(ctx.resolveOptional(props, "SnapshotCopyGrantName"));
+        String grant = snapshotCopyGrant(props, ctx);
         if (region == null) {
             if (retention != null || manualRetention != null || grant != null) {
                 LOG.warnv("Cluster {0}: snapshot copy settings ignored, no DestinationRegion", id);
             }
             return cluster;
         }
-        Integer automatedDays = manual ? null : retention;
+        Integer automatedDays = shorter.copies() != null ? cluster.getSnapshotCopyRetentionPeriod()
+                : copyRetention(props, ctx);
         Integer manualDays = manual && retention != null ? retention : manualRetention;
         Cluster current = cluster;
         boolean retargeted = targets && current.getSnapshotCopyDestinationRegion() != null
                 && (!region.equals(current.getSnapshotCopyDestinationRegion())
                 || !Objects.equals(grant, current.getSnapshotCopyGrantName()));
         if (retargeted) {
+            // Nothing turns the copy on again, so a refused target leaves the one it has, on a way back as well.
+            redshiftService.requireSnapshotCopyTarget(id, region, automatedDays, manualDays, grant);
             current = redshiftService.disableSnapshotCopy(id);
         }
         if (targets && current.getSnapshotCopyDestinationRegion() == null) {

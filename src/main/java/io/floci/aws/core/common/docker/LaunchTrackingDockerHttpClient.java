@@ -12,7 +12,7 @@ import java.util.regex.Pattern;
 final class LaunchTrackingDockerHttpClient implements DockerHttpClient {
 
     private static final Pattern LAUNCH_ROUTE = Pattern.compile(
-            "(/v[0-9.]+)?/(containers/(create|[^/]+/start)|networks/(create|[^/]+/connect))");
+            "(/v[0-9.]+)?/(containers/(create|[^/]+/(start|restart))|networks/(create|[^/]+/connect))");
 
     private final DockerHttpClient delegate;
     private final LaunchActivity activity;

@@ -1410,7 +1410,7 @@ tags the update started from.
 | `FLOCI_SERVICES_LAMBDA_CONTAINER_IDLE_TIMEOUT_SECONDS` | `300` | Idle container shutdown timeout (seconds) |
 | `FLOCI_SERVICES_LAMBDA_INIT_TIMEOUT_SECONDS` | `10` | Time a newly started runtime has to finish its init and request its first invocation (seconds). A function whose `Timeout` plus 2 seconds is longer waits that long instead. See [Slow cold starts](#slow-cold-starts) |
 | `FLOCI_SERVICES_LAMBDA_WARM_POOL_MAX_PER_FUNCTION` | `max(4, cpus)` | Maximum idle (warm) containers kept per function |
-| `FLOCI_SERVICES_LAMBDA_WARM_POOL_MAX_TOTAL` | `128` | Maximum idle (warm) containers kept across all functions, LRU-evicted beyond it. `0` = unbounded. See the note below |
+| `FLOCI_SERVICES_LAMBDA_WARM_POOL_MAX_TOTAL` | `128` | Maximum idle (warm) containers kept across all functions, LRU-evicted beyond it once no container starts. `0` = unbounded. See the note below |
 | `FLOCI_SERVICES_LAMBDA_MAX_PROVISIONED_ENVIRONMENTS` | *(unset)* | Most environments started per function for provisioned concurrency, whatever number is configured. `0` starts none. Unset starts all |
 | `FLOCI_SERVICES_LAMBDA_PROVISIONED_CONCURRENCY_IN_BACKGROUND` | `false` | Start the environments of provisioned concurrency behind all other container launches; the configurations are `READY` at once |
 | `FLOCI_SERVICES_LAMBDA_PRE_INITIALIZED_FUNCTIONS` | *(unset)* | Comma-separated functions whose environments start when they are deployed. See [Environments ahead of calls](#environments-ahead-of-calls) |
@@ -1585,20 +1585,29 @@ happens when none is available: "Lambda creates a new execution environment inst
     a modest memory allocation that is enough to have Floci OOM-killed. `ephemeral: true` avoids
     it by cold-starting every invocation, at a large latency cost.
 
-    `warm-pool-max-total` bounds the idle containers across all functions, 128 by default. When a
-    release would exceed it, the least-recently-used idle container of any function is stopped
-    first, so the function that just ran (the most likely to run again) keeps its container. Lower
-    it on a small Docker host:
+    `warm-pool-max-total` bounds the idle containers across all functions, 128 by default. Beyond
+    it, the least-recently-used idle containers of any function are stopped, so the function that
+    just ran (the most likely to run again) keeps its container. Docker takes containers into and
+    out of a network one after the other, so these stops let every container that is starting go
+    first, whichever service it belongs to, for up to 30 seconds, and then go on four at a time.
+    Until then a call can still take the container. Meanwhile the pool can hold a quarter more than
+    the cap, 64 at most; one more than that is stopped at once. Lower the cap on a small Docker host:
 
     ```bash
     FLOCI_SERVICES_LAMBDA_WARM_POOL_MAX_TOTAL=24
     ```
 
+    With 24, up to 30 idle containers can be there while others start. A cap below 4 is never
+    exceeded.
+
     This bounds idle containers only, emulator-wide. Busy containers do not count toward it;
     their ceiling is `region-concurrency-limit`, which applies independently in each account and region, so
-    peak container count is `warm-pool-max-total` plus the in-flight invocations across every
-    active account and region. A cap that is smaller than the number of functions invoked in a tight loop
-    trades some warm hits for the memory bound. A negative value is ignored with a warning and
+    peak container count is `warm-pool-max-total` and a quarter of it, 64 at most, plus the in-flight invocations
+    across every active account and region. When no Runtime API port is free or Lambda's Docker
+    budget is full, a launch for provisioned concurrency or of an [environment ahead of
+    calls](#environments-ahead-of-calls) ends an idle container that is over the cap, but none within
+    it. A cap that is smaller than the number of functions invoked in a tight loop trades some warm
+    hits for the memory bound. A negative value is ignored with a warning and
     leaves the total unbounded, like `0`, which turns the bound off.
 
 ### Ephemeral storage (`/tmp`)

@@ -1731,6 +1731,10 @@ An update changes only the properties of the table that the template changed. A 
 time to live or another setting that was changed outside the stack stays as it is until the template changes that
 property. A vector index that the table lacks is made again.
 
+An update that turns point-in-time recovery off or shortens its `RecoveryPeriodInDays` does so after everything else it
+changes in the table, so one that is refused there has dropped no history. When another resource fails later, the
+rollback puts the setting back, but the table cannot be restored to a time that the update has given up.
+
 ## A DynamoDB table imported from S3
 
 An `AWS::DynamoDB::Table` with an
@@ -2167,6 +2171,10 @@ With IAM enforcement on, [giving a tag and taking one away](#permissions-for-a-s
   fails.
 - Floci cannot roll back an update in place of an `AWS::Redshift::Cluster` or an `AWS::RedshiftServerless::Workgroup`,
   except one that changed nothing but the tags.
+  An update that shortens the `AutomatedSnapshotRetentionPeriod` or the `SnapshotCopyRetentionPeriod` of a cluster does
+  so after everything else it changes in the cluster but a pause, so one that is refused there has removed no snapshot.
+  A shorter period the cluster cannot have, and a pause it cannot take, are refused before the first change.
+  A new `DestinationRegion` or `SnapshotCopyGrantName` that is refused leaves the cluster copying to the one it had.
 
 ## Updates With Nothing to Change
 

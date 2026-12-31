@@ -3282,13 +3282,14 @@ class Ec2ContainerManagerTest {
     @Test
     void aStopEndsTheWaitForAFailedRestart() throws Exception {
         FailedRestart failed = new FailedRestart();
-        Instance instance = failed.launch("i-stop-after-reboot");
+        // Before the launch, whose own thread still calls the client once the instance runs.
         StopContainerCmd stop = mock(StopContainerCmd.class, RETURNS_SELF);
         when(failed.harness.dockerClient.stopContainerCmd(TEST_CONTAINER_ID)).thenReturn(stop);
         when(stop.exec()).thenAnswer(invocation -> {
             failed.end(143);
             return null;
         });
+        Instance instance = failed.launch("i-stop-after-reboot");
         AtomicInteger waits = new AtomicInteger();
         failed.meanwhile = waited -> {
             if (waits.incrementAndGet() == 1) {

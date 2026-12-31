@@ -728,7 +728,9 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
             if (ttlApplies && currentTtl != null) {
                 reconcileTimeToLive(scope, tableName, currentTtl, desiredTtl);
             }
-            if (pitrManaged && currentPitr != null && !left.test("PointInTimeRecoverySpecification")) {
+            boolean pitrApplies = pitrManaged && currentPitr != null && !left.test("PointInTimeRecoverySpecification");
+            boolean dropsHistory = pitrApplies && dropsHistory(currentPitr, desiredPitr);
+            if (pitrApplies && !dropsHistory) {
                 reconcilePointInTimeRecovery(scope, tableName, currentPitr, desiredPitr);
             }
 
@@ -757,9 +759,13 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
             if (protectionManaged && !left.test("DeletionProtectionEnabled")) {
                 reconcileDeletionProtection(scope, tableName, table, desiredProtection);
             }
-            // The last change, as nothing puts a disassociated table back.
+            // After what can be refused, as nothing puts a disassociated table back.
             if (globalTable) {
                 membership.apply(r, scope, tableName, member.ofTable(inPlaceUpdate));
+            }
+            // The last change: a rollback does not bring back the history, and the disassociation can be refused.
+            if (dropsHistory) {
+                reconcilePointInTimeRecovery(scope, tableName, currentPitr, desiredPitr);
             }
             // Only a live stream has an ARN worth handing to Fn::GetAtt. Publishing one unconditionally
             // resolved to nothing on a streamless table; publishing the retained ARN of a stream that
@@ -1405,6 +1411,12 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
         if (value != null && value.isContainer()) {
             throw CfnPropertyTypes.templateMismatch(member, type, value.isArray() ? "JSONArray" : "JSONObject");
         }
+    }
+
+    /** Whether {@code desired} gives up times that {@code current} can restore the table to. */
+    private static boolean dropsHistory(PointInTimeRecovery current, PointInTimeRecovery desired) {
+        return current.enabled() && (!desired.enabled()
+                || desired.recoveryPeriodInDays() < current.recoveryPeriodInDays());
     }
 
     /** Calls UpdateContinuousBackups only when the table's recovery setting differs from the desired one. */
