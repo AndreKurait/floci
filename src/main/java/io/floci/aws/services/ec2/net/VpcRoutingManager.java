@@ -324,15 +324,17 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
 
     /** The subnet of the native interface {@code identity} names, which must be the one it describes. */
     private String nativeSubnet(SecurityGroupNftCompiler.Endpoint identity) {
-        return RequestScopes.callAs(identity.accountId(), identity.region(), () -> {
-            NetworkInterface eni = ec2.describeNetworkInterfaces(identity.accountId(), identity.region(),
-                    List.of(identity.eniId()), Map.of()).networkInterfaces().getFirst();
-            if (!identity.vpcId().equals(eni.getVpcId())
-                    || !identity.logicalAddress().equals(eni.getPrivateIpAddress())) {
-                throw new IllegalStateException("Protected namespace does not match its native network interface");
-            }
-            return eni.getSubnetId();
-        });
+        return RequestScopes.callAs(identity.accountId(), identity.region(), () -> subnetOf(identity,
+                ec2.describeNetworkInterfaces(identity.accountId(), identity.region(), List.of(identity.eniId()),
+                        Map.of()).networkInterfaces().getFirst()));
+    }
+
+    private static String subnetOf(SecurityGroupNftCompiler.Endpoint identity, NetworkInterface eni) {
+        if (!identity.vpcId().equals(eni.getVpcId())
+                || !identity.logicalAddress().equals(eni.getPrivateIpAddress())) {
+            throw new IllegalStateException("Protected namespace does not match its native network interface");
+        }
+        return eni.getSubnetId();
     }
 
     /**
@@ -430,8 +432,10 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
         if (endpoint == null) {
             throw new IllegalStateException("Interface " + primary.eniId() + " has no routed namespace");
         }
+        String subnet = RequestScopes.callAs(attached.accountId(), attached.region(), () -> subnetOf(attached,
+                ec2.attachedInterfaceAsStored(attached.accountId(), attached.region(), attached.eniId())));
         AttachedInterface previous = endpoint.attached.put(attached.eniId(),
-                new AttachedInterface(attached, nativeSubnet(attached), device));
+                new AttachedInterface(attached, subnet, device));
         ClosedDevices closedBefore = recordClosed(endpoint.helper, closed);
         try {
             reconcileFor(endpoint);
