@@ -34,6 +34,7 @@ import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -45,8 +46,8 @@ import static org.mockito.Mockito.*;
 class Ec2LifecycleBackpressureTest {
 
     @ParameterizedTest
-    @CsvSource({"1, 4", "4, 4", "12, 12", "96, 16"})
-    void asManyLaunchesRunAtOnceAsThereAreCpusFromFourToSixteen(int cpus, int atOnce) throws InterruptedException {
+    @CsvSource({"1, 8", "4, 8", "12, 12", "96, 16"})
+    void asManyLaunchesRunAtOnceAsThereAreCpusFromEightToSixteen(int cpus, int atOnce) throws InterruptedException {
         CountDownLatch running = new CountDownLatch(atOnce);
         CountDownLatch release = new CountDownLatch(1);
         try (ThreadPoolExecutor launches = Ec2ContainerManager.createLaunchExecutor(cpus)) {
@@ -63,6 +64,8 @@ class Ec2LifecycleBackpressureTest {
                 }
                 assertTrue(running.await(10, TimeUnit.SECONDS));
                 assertEquals(1, launches.getQueue().size(), "one more waits");
+                assertTrue(launches.allowsCoreThreadTimeOut(), "a thread without a launch ends");
+                assertEquals(60, launches.getKeepAliveTime(TimeUnit.SECONDS));
             } finally {
                 release.countDown();
             }
@@ -71,8 +74,7 @@ class Ec2LifecycleBackpressureTest {
 
     @Test
     void pendingNativeRebootCompletesWhileEveryLaunchWorkerAndQueueSlotIsOccupied() throws Exception {
-        ThreadPoolExecutor executor = new ThreadPoolExecutor(1, 1, 1, TimeUnit.SECONDS,
-                new ArrayBlockingQueue<>(1), Ec2ContainerManager.BLOCKING_BACKPRESSURE);
+        ThreadPoolExecutor executor = new ThreadPoolExecutor(1, 1, 1, TimeUnit.SECONDS, new ArrayBlockingQueue<>(1));
         DockerClient docker = mock(DockerClient.class, RETURNS_DEEP_STUBS);
         EmulatorConfig config = StateDirectories.config();
         when(config.port()).thenReturn(4566);
@@ -146,9 +148,8 @@ class Ec2LifecycleBackpressureTest {
     }
 
     @Test
-    void fullLaunchQueueCannotDeadlockWorkersSchedulingTheirSuccessors() throws Exception {
-        ThreadPoolExecutor executor = new ThreadPoolExecutor(2, 2, 1, TimeUnit.SECONDS,
-                new ArrayBlockingQueue<>(2), Ec2ContainerManager.BLOCKING_BACKPRESSURE);
+    void aNextOperationOfAnInstanceRunsBehindTheLaunchesThatWait() throws Exception {
+        ThreadPoolExecutor executor = new ThreadPoolExecutor(2, 2, 1, TimeUnit.SECONDS, new LinkedBlockingQueue<>());
         DockerClient docker = mock(DockerClient.class);
         Ec2ContainerManager manager = new Ec2ContainerManager(
                 mock(ContainerBuilder.class), mock(ContainerLifecycleManager.class),
@@ -183,11 +184,11 @@ class Ec2LifecycleBackpressureTest {
             instances.forEach(manager::stop);
             executor.submit(queuedLaunchesFinished::countDown);
             executor.submit(queuedLaunchesFinished::countDown);
-            assertEquals(2, executor.getQueue().size(), "Launch queue must be full before completion");
+            assertEquals(2, executor.getQueue().size(), "Both launches wait before completion");
             finishFirst.countDown();
 
             assertTrue(successorsFinished.await(5, TimeUnit.SECONDS),
-                    "Workers must return to the launch queue instead of blocking while enqueueing successors");
+                    "The next operation of each instance follows its first");
             assertTrue(queuedLaunchesFinished.await(1, TimeUnit.SECONDS));
             for (Instance instance : instances) {
                 verify(docker.stopContainerCmd(instance.getDockerContainerId()), times(2)).exec();

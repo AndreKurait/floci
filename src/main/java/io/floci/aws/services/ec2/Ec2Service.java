@@ -8926,6 +8926,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      * Waits for a container-backed EC2 instance to reach a terminal launch state.
      * CloudFormation uses this to avoid reporting a stack success when the asynchronous
      * Docker launch has already failed. Mock-mode instances do not launch containers.
+     * The timeout counts from the launch's own start, not while it waits behind the launches of other instances.
      * On timeout, cancellation marks the launch terminal and the container manager prevents any
      * in-flight Docker phase from later publishing a running instance.
      *
@@ -8942,9 +8943,15 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         }
 
         long deadline = launchDeadline.nanoTime() + timeout.toNanos();
+        boolean queued = false;
         while (true) {
             synchronized (instance) {
                 String state = instance.getState() != null ? instance.getState().getName() : null;
+                boolean stillQueued = containerManager.awaitsLaunchTurn(instance);
+                if (queued || stillQueued) {
+                    deadline = launchDeadline.nanoTime() + timeout.toNanos();
+                }
+                queued = stillQueued;
                 long remaining = deadline - launchDeadline.nanoTime();
                 // One whose guest is still to start may yet fail.
                 if ("running".equals(state) && (remaining <= 0 || !containerManager.isBooting(instance))) {

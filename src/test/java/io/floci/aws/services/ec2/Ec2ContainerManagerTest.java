@@ -154,6 +154,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Answers.RETURNS_DEEP_STUBS;
 import static org.mockito.Answers.RETURNS_SELF;
@@ -1217,9 +1218,8 @@ class Ec2ContainerManagerTest {
     }
 
     /**
-     * The start runs on a launch-executor worker. Handing the IMDS setup to that same executor
-     * while its queue is full blocks the worker in backpressure, and with every worker doing so
-     * nothing drains the queue: here one worker and a one-slot queue stand in for eight and 64.
+     * The start runs on a launch-executor worker. The IMDS setup is not for that same executor, where it
+     * would wait behind every launch: here one worker and a one-slot queue, which work waits in.
      */
     @Test
     void startHandsTheImdsSetupOffWithoutBlockingALaunchWorkerOnAFullQueue() throws Exception {
@@ -1233,8 +1233,7 @@ class Ec2ContainerManagerTest {
         InspectContainerResponse response = vpcAttachedInspectResponse("10.0.1.10", "172.17.0.9");
         when(inspect.exec()).thenReturn(response);
         when(response.getHostConfig()).thenReturn(HostConfig.newHostConfig().withPrivileged(true));
-        ThreadPoolExecutor executor = new ThreadPoolExecutor(1, 1, 60L, TimeUnit.SECONDS,
-                new ArrayBlockingQueue<>(1), Ec2ContainerManager.BLOCKING_BACKPRESSURE);
+        ThreadPoolExecutor executor = new ThreadPoolExecutor(1, 1, 60L, TimeUnit.SECONDS, new ArrayBlockingQueue<>(1));
         try {
             Ec2ContainerManager manager = new Ec2ContainerManager(mock(ContainerBuilder.class), lifecycle,
                     mock(ContainerLogStreamer.class), mock(ContainerDetector.class), mock(DockerHostResolver.class),
@@ -6488,37 +6487,53 @@ class Ec2ContainerManagerTest {
                 "launch must pass the guest logging wrapper to the user-data exec");
     }
 
+    // Catches: a launch that waits for a place in the queue, and with it the lock of the Auto Scaling group it is for;
+    // and one that still makes its container after its instance was terminated.
     @Test
-    void launchAppliesBackpressureWhenDockerLaunchesAreSaturated() throws Exception {
-        ThreadPoolExecutor launchExecutor = new ThreadPoolExecutor(
-                1, 1, 0, TimeUnit.MILLISECONDS, new ArrayBlockingQueue<>(1),
-                Ec2ContainerManager.BLOCKING_BACKPRESSURE);
-        LaunchHarness harness = launchHarness(launchExecutor, Duration.ofSeconds(1));
-        ExecutorService callerExecutor = Executors.newSingleThreadExecutor();
-        CountDownLatch createEntered = new CountDownLatch(1);
-        CountDownLatch releaseCreate = new CountDownLatch(1);
+    void launchesAreAcceptedAtOnceAndThoseOfTerminatedInstancesLeaveTheQueue() throws Exception {
+        ThreadPoolExecutor launches = Ec2ContainerManager.createLaunchExecutor(1);
+        LaunchHarness harness = launchHarness(launches, Duration.ofSeconds(1));
+        int running = launches.getMaximumPoolSize();
+        CountDownLatch entered = new CountDownLatch(running);
+        CountDownLatch release = new CountDownLatch(1);
+        AtomicInteger created = new AtomicInteger();
         when(harness.lifecycleManager().create(any(ContainerSpec.class))).thenAnswer(invocation -> {
-            createEntered.countDown();
-            releaseCreate.await(2, TimeUnit.SECONDS);
+            created.incrementAndGet();
+            entered.countDown();
+            release.await(30, TimeUnit.SECONDS);
             throw new RuntimeException("test launch failure");
         });
-
+        List<Instance> waiting = new ArrayList<>();
         try {
-            harness.manager().launch(instance("i-backpressure-1"), "ubuntu:24.04", null, "us-west-2");
-            harness.manager().launch(instance("i-backpressure-2"), "ubuntu:24.04", null, "us-west-2");
-            Future<?> waitingLaunch = callerExecutor.submit(() ->
-                    harness.manager().launch(instance("i-backpressure-3"), "ubuntu:24.04", null, "us-west-2"));
+            for (int i = 0; i < running; i++) {
+                harness.manager().launch(instance("i-first-" + i), "ubuntu:24.04", null, "us-west-2");
+            }
+            assertTrue(entered.await(10, TimeUnit.SECONDS));
+            assertTimeoutPreemptively(Duration.ofSeconds(20), () -> {
+                for (int i = 0; i < 200; i++) {
+                    Instance instance = instance("i-waiting-" + i);
+                    waiting.add(instance);
+                    harness.manager().launch(instance, "ubuntu:24.04", null, "us-west-2");
+                }
+            });
+            assertEquals(200, launches.getQueue().size());
+            assertTrue(waiting.stream().allMatch(harness.manager()::awaitsLaunchTurn));
 
-            assertTrue(createEntered.await(2, TimeUnit.SECONDS), "worker launch should enter Docker launch");
-            assertFalse(waitingLaunch.isDone(), "saturated launch should wait for queue capacity");
+            List<Runnable> before = List.copyOf(launches.getQueue());
+            for (Instance instance : waiting) {
+                harness.manager().terminate(instance);
+            }
 
-            releaseCreate.countDown();
-            waitingLaunch.get(2, TimeUnit.SECONDS);
+            assertTrue(launches.getQueue().stream().noneMatch(before::contains), "their places are free at once");
+            assertTrue(waiting.stream().noneMatch(harness.manager()::isLaunching));
+            assertTrue(waiting.stream().noneMatch(harness.manager()::awaitsLaunchTurn));
+            release.countDown();
+            awaitUntil(() -> waiting.stream().allMatch(instance -> "terminated".equals(instance.getState().getName())),
+                    Duration.ofSeconds(20));
+            assertEquals(running, created.get(), "no container for an instance terminated before its turn");
         } finally {
-            releaseCreate.countDown();
+            release.countDown();
             harness.manager().stop();
-            callerExecutor.shutdownNow();
-            launchExecutor.shutdownNow();
         }
     }
 

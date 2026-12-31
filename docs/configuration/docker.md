@@ -218,8 +218,9 @@ floci:
 
 Environment variables: `FLOCI_DOCKER_MAX_CONCURRENT_LAUNCHES`, `FLOCI_DOCKER_LAUNCH_SLOT_TIMEOUT_SECONDS`
 
-Within that limit, EC2 launches, starts and terminates as many instances at once as Floci sees CPUs, from 4 to 16. The others wait
-for one of them to finish, however long that takes.
+Within that limit, EC2 launches and starts as many instances at once as Floci sees CPUs, from 8 to 16, and terminates as many beside
+them, from 4 to 16. The others wait for one of them to finish, however long that takes; a launched instance is `pending` meanwhile. No request
+waits for that, and terminating an instance whose launch still waits ends the launch at once.
 
 ### Per-service container budgets
 
