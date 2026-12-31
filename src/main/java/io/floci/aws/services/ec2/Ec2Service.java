@@ -18,6 +18,7 @@ import io.floci.aws.core.common.PlannedResources;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.XmlBuilder;
@@ -123,6 +124,7 @@ import io.floci.core.docker.ContainerTeardown;
 import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageBackend;
+import io.floci.core.storage.StorageSettings;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -543,6 +545,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     // Only the CDI constructor receives it; null on the hand-built constructors, which seed every account.
     private jakarta.enterprise.inject.Instance<ClosedAccountLookup> closedAccountLookup;
     private AccountRegions accountRegions;
+    // Null on the hand-built constructors but the longest one, which a test of the storage mode uses.
+    private ServiceConfigAccess serviceConfigAccess;
 
     public void addRouteTableListener(VpcRouteTableListener listener) {
         if (listener != null && !this.routeTableListeners.contains(listener)) {
@@ -964,10 +968,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                       Ec2InstanceTypeCatalog instanceTypeCatalog, StorageFactory storageFactory,
                       jakarta.enterprise.inject.Instance<RequestContext> requestContextInstance,
                       VpcNetworkManager vpcNetworkManager, IamService iamService,
-                      jakarta.enterprise.inject.Instance<ClusterNodeInstanceProvider> clusterNodeInstanceProviders,
-                      Ec2VolumeBlockDeviceManager volumeBlockDeviceManager) {
+                      jakarta.enterprise.inject.Instance<ClusterNodeInstanceProvider> clusterNodeInstanceProviders) {
         this(config, containerManager, portForwardManager, amiImageResolver, imageCatalog,
-                instanceTypeCatalog, storageFactory, requestContextInstance, iamService, volumeBlockDeviceManager);
+                instanceTypeCatalog, storageFactory, requestContextInstance, iamService);
         this.vpcNetworkManager = vpcNetworkManager;
         this.clusterNodeInstanceProviders = clusterNodeInstanceProviders;
     }
@@ -992,10 +995,10 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                       VpcPeeringRouters peeringRouters, TransitGatewayRouters transitGatewayRouters,
                       jakarta.enterprise.inject.Instance<Ec2TaggableResourceProvider> taggableResourceProviders,
                       jakarta.enterprise.inject.Instance<ClosedAccountLookup> closedAccountLookup,
-                      AccountRegions accountRegions) {
+                      AccountRegions accountRegions, ServiceConfigAccess serviceConfigAccess) {
         this(config, containerManager, portForwardManager, amiImageResolver, imageCatalog,
                 instanceTypeCatalog, storageFactory, requestContextInstance, iamService, volumeBlockDeviceManager,
-                ramService);
+                ramService, serviceConfigAccess);
         this.peeringRouters = peeringRouters;
         this.transitGatewayRouters = transitGatewayRouters;
         this.vpcNetworkManager = vpcNetworkManager;
@@ -1030,7 +1033,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                       jakarta.enterprise.inject.Instance<RequestContext> requestContextInstance,
                       RamService ramService) {
         this(config, containerManager, portForwardManager, amiImageResolver, imageCatalog,
-                instanceTypeCatalog, storageFactory, requestContextInstance, null, null, ramService);
+                instanceTypeCatalog, storageFactory, requestContextInstance, null, null, ramService, null);
     }
 
     public Ec2Service(EmulatorConfig config, Ec2ContainerManager containerManager,
@@ -1040,18 +1043,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                       jakarta.enterprise.inject.Instance<RequestContext> requestContextInstance,
                       IamService iamService) {
         this(config, containerManager, portForwardManager, amiImageResolver, imageCatalog,
-                instanceTypeCatalog, storageFactory, requestContextInstance, iamService, null);
-    }
-
-    public Ec2Service(EmulatorConfig config, Ec2ContainerManager containerManager,
-                      Ec2PortForwardManager portForwardManager,
-                      AmiImageResolver amiImageResolver, Ec2ImageCatalog imageCatalog,
-                      Ec2InstanceTypeCatalog instanceTypeCatalog, StorageFactory storageFactory,
-                      jakarta.enterprise.inject.Instance<RequestContext> requestContextInstance,
-                      IamService iamService,
-                      Ec2VolumeBlockDeviceManager volumeBlockDeviceManager) {
-        this(config, containerManager, portForwardManager, amiImageResolver, imageCatalog, instanceTypeCatalog,
-                storageFactory, requestContextInstance, iamService, volumeBlockDeviceManager, null);
+                instanceTypeCatalog, storageFactory, requestContextInstance, iamService, null, null, null);
     }
 
     public Ec2Service(EmulatorConfig config, Ec2ContainerManager containerManager,
@@ -1061,7 +1053,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                       jakarta.enterprise.inject.Instance<RequestContext> requestContextInstance,
                       IamService iamService,
                       Ec2VolumeBlockDeviceManager volumeBlockDeviceManager,
-                      RamService ramService) {
+                      RamService ramService, ServiceConfigAccess serviceConfigAccess) {
         this(config, containerManager, portForwardManager, amiImageResolver, imageCatalog, instanceTypeCatalog,
                 storageFactory.create("ec2", "ec2-vpcs.json", new TypeReference<Map<String, Vpc>>() {}),
                 storageFactory.create("ec2", "ec2-subnets.json", new TypeReference<Map<String, Subnet>>() {}),
@@ -1111,6 +1103,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                         new TypeReference<Map<String, InstanceConnectEndpoint>>() {}), ramService,
                 storageFactory.create("ec2", "ec2-deleted-transit-gateways.json",
                         new TypeReference<Map<String, TransitGateway>>() {}));
+        this.serviceConfigAccess = serviceConfigAccess;
     }
 
     // Package-private for hermetic tests (pass in-memory or temp-dir-backed StorageBackends directly).
@@ -1638,6 +1631,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     @PostConstruct
     void restoreMetadataRegistrations() {
+        reportSeededVolumes();
         migrateTagsToRegionKeys();
         Consumer<Instance> persister = inst -> {
             if (inst != null && inst.getRegion() != null && inst.getInstanceId() != null) {
@@ -2511,6 +2505,12 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     // ─── Default resource seeding ──────────────────────────────────────────────
+
+    /** Once more, with what was made since the teardown: the records are gone when the volume manager clears. */
+    @Override
+    public void beforeReset() {
+        reportStoredVolumes();
+    }
 
     // Storage is wiped before clear() runs, so the seeded-scope memory must go too or the default
     // VPC and subnets would never come back.
@@ -8038,6 +8038,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             // A reset: the copies started so far belong to the state it wipes. Before the helper is removed (its
             // teardown runs after this one), which cuts short the copies still running.
             ebsDataCopyEpoch.incrementAndGet();
+            reportStoredVolumes();
         }
         if (config.services().ec2().mock()) {
             return;
@@ -8063,8 +8064,44 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             }
         }
         if (shuttingDown.get() && volumeBlockDeviceManager != null) {
+            reportStoredVolumes();
+            if (keepsRecordsInMemory()) {
+                volumeBlockDeviceManager.forgottenAtShutdown();
+            }
             reportAttachedVolumesForShutdown();
         }
+    }
+
+    /** Tells the volume manager which volumes and snapshots of its storage are this Floci's: those with a record. */
+    private void reportStoredVolumes() {
+        if (volumeBlockDeviceManager != null && blockDevicesConfigured()) {
+            volumeBlockDeviceManager.stored(storedVolumeIds(), storedSnapshotIds());
+        }
+    }
+
+    /** Before this run stores any: records that EC2 has in memory now are those of seed files, which outlive it. */
+    private void reportSeededVolumes() {
+        if (volumeBlockDeviceManager != null && blockDevicesConfigured() && keepsRecordsInMemory()) {
+            volumeBlockDeviceManager.seeded(storedVolumeIds(), storedSnapshotIds());
+        }
+    }
+
+    private boolean keepsRecordsInMemory() {
+        return StorageSettings.MEMORY.equals(serviceConfigAccess.storageMode("ec2"));
+    }
+
+    /** The IDs of every account's volumes. */
+    private List<String> storedVolumeIds() {
+        return entriesOfEveryAccount(volumes).stream().map(AccountAwareStorageBackend.AccountEntry::value)
+                .filter(Objects::nonNull).map(Volume::getVolumeId).toList();
+    }
+
+    /** The IDs of every account's snapshots, and those of deleted ones whose file a copy still reads. */
+    private List<String> storedSnapshotIds() {
+        return Stream.concat(
+                entriesOfEveryAccount(snapshots).stream().map(AccountAwareStorageBackend.AccountEntry::value)
+                        .filter(Objects::nonNull).map(Snapshot::getSnapshotId),
+                snapshotFileHolds.deletedWhileHeld().stream()).toList();
     }
 
     /**
@@ -14012,7 +14049,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      * A file read without a pin is left to its last reader to delete.
      */
     private void deleteSnapshotData(Snapshot snapshot) {
-        if ((snapshot.isHoldsData() || !"completed".equals(snapshot.getState())) && blockDevicesAvailable()) {
+        if ((snapshot.isHoldsData() || !"completed".equals(snapshot.getState())) && volumeBlockDeviceManager != null) {
             if (snapshotFileHolds.deferDelete(snapshot.getSnapshotId())) {
                 return;
             }
@@ -21452,11 +21489,13 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 throw new AwsException("VolumeInUse",
                         "Volume " + volumeId + " is currently attached to an instance", 400);
             }
-            if (volumeBlockDeviceManager != null && volumeBlockDeviceManager.isAvailable()) {
+            if (blockDevicesAvailable()) {
                 if (!deleteVolumeFile(volumeId)) {
                     throw new AwsException("InternalError",
                             "Failed to delete backing storage for volume " + volumeId, 500);
                 }
+            } else if (volumeBlockDeviceManager != null) {
+                deleteGoneVolumeFile(volumeId);
             }
             volumes.delete(key(region, volumeId));
             removeTags(region, volumeId);
