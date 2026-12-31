@@ -488,7 +488,8 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable {
         groupStore.put(key, group);
     }
 
-    private static void validateRetentionInDays(int days) {
+    /** Refuses a retention that {@code PutRetentionPolicy} does not offer. */
+    public static void validateRetentionInDays(int days) {
         if (!RETENTION_DAYS.contains(days)) {
             throw new AwsException("InvalidParameterException",
                     "Invalid retentionInDays: " + days + ". Allowed values are " + RETENTION_DAYS + ".", 400);

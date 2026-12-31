@@ -186,9 +186,25 @@ public class LogsCfnProvisioner implements CfnResourceProvisioner {
                                Boolean deletionProtection) {
         ObjectNode snapshot = snapshot(group, ctx.region());
         r.getAttributes().put(SNAPSHOT_ATTR, snapshot.toString());
-        CfnRollback.guarded(r, ctx, false, () -> { }, () -> restore(snapshot),
-                () -> reconcileLogGroup(group.getLogGroupName(), retentionInDays, kmsKeyId, dropKmsKey, tags,
-                        deletionProtection, ctx.region()));
+        String name = group.getLogGroupName();
+        boolean shorter = isShorter(retentionInDays, group.getRetentionInDays());
+        CfnRollback.guarded(r, ctx, false, () -> { }, () -> restore(snapshot), () -> {
+            if (shorter) {
+                CloudWatchLogsService.validateRetentionInDays(retentionInDays);
+            } else {
+                reconcileRetention(name, retentionInDays, ctx.region());
+            }
+            reconcileSettings(name, kmsKeyId, dropKmsKey, tags, deletionProtection, ctx.region());
+            if (shorter) {
+                // Last, since a rollback does not bring back an event that the shorter retention has dropped.
+                reconcileRetention(name, retentionInDays, ctx.region());
+            }
+        });
+    }
+
+    /** Whether {@code retentionInDays} is shorter than {@code current}; null keeps the events for ever. */
+    private static boolean isShorter(Integer retentionInDays, Integer current) {
+        return retentionInDays != null && (current == null || retentionInDays < current);
     }
 
     /** What an in-place update can change on {@code group}, for {@link #restore} to put back. */
@@ -204,11 +220,12 @@ public class LogsCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private void restore(JsonNode snapshot) {
+        String name = CfnRollback.snapshotText(snapshot, "name");
+        String region = CfnRollback.snapshotText(snapshot, "region");
         JsonNode retention = snapshot.path("retentionInDays");
-        reconcileLogGroup(CfnRollback.snapshotText(snapshot, "name"), retention.isNull() ? null : retention.intValue(),
-                CfnRollback.snapshotText(snapshot, "kmsKeyId"), true, CfnRollback.snapshotTags(snapshot),
-                snapshot.path("deletionProtectionEnabled").booleanValue(),
-                CfnRollback.snapshotText(snapshot, "region"));
+        reconcileRetention(name, retention.isNull() ? null : retention.intValue(), region);
+        reconcileSettings(name, CfnRollback.snapshotText(snapshot, "kmsKeyId"), true,
+                CfnRollback.snapshotTags(snapshot), snapshot.path("deletionProtectionEnabled").booleanValue(), region);
     }
 
     /**
@@ -225,14 +242,17 @@ public class LogsCfnProvisioner implements CfnResourceProvisioner {
         }
     }
 
-    private void reconcileLogGroup(String name, Integer retentionInDays, String kmsKeyId,
-                                   boolean dropKmsKey, Map<String, String> tags, Boolean deletionProtection,
-                                   String region) {
+    private void reconcileRetention(String name, Integer retentionInDays, String region) {
         if (retentionInDays != null) {
             logsService.putRetentionPolicy(name, retentionInDays, region);
         } else {
             logsService.deleteRetentionPolicy(name, region);
         }
+    }
+
+    /** What an update changes beside the retention. */
+    private void reconcileSettings(String name, String kmsKeyId, boolean dropKmsKey, Map<String, String> tags,
+                                   Boolean deletionProtection, String region) {
         if (kmsKeyId != null) {
             logsService.associateKmsKey(name, kmsKeyId, region);
         } else if (dropKmsKey) {

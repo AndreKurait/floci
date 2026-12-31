@@ -19,12 +19,18 @@ import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
 
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
+import static io.floci.aws.testing.AwsRefusals.assertRefused;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.spy;
 
 class KinesisCfnServiceTest {
 
@@ -34,21 +40,22 @@ class KinesisCfnServiceTest {
     @TempDir
     Path tempDir;
 
-    @Test
-    void updateReconcilesRetentionAndTagsBeforeChangingStreamMode() throws Exception {
+    /** A stream that is UPDATING takes neither tags nor a retention period, so the change of the mode is no hindrance. */
+    @ParameterizedTest
+    @CsvSource({"24, 48", "48, 24"})
+    void updateReconcilesRetentionAndTagsBesideTheStreamMode(int before, int after) throws Exception {
         MutableClock clock = new MutableClock();
         KinesisService service = new KinesisService(new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new RegionResolver(REGION, "000000000000"), clock, 0, 60_000);
-        KinesisStream stream = service.createStream("s", 1, REGION);
-        service.addTagsToStream("s", Map.of("stale", "1"), REGION);
+        KinesisStream stream = service.createStream("s", 1, null, null, Map.of("stale", "1"), before, REGION);
 
         provision(service, """
-                {"Name": "s", "RetentionPeriodHours": "48",
+                {"Name": "s", "RetentionPeriodHours": "%d",
                  "StreamModeDetails": {"StreamMode": "ON_DEMAND"},
                  "Tags": [{"Key": "fresh", "Value": "2"}]}
-                """, "s");
+                """.formatted(after), "s");
 
-        assertEquals(48, stream.getRetentionPeriodHours());
+        assertEquals(after, stream.getRetentionPeriodHours());
         assertEquals(Map.of("fresh", "2"), stream.getTags());
         assertEquals("ON_DEMAND", stream.getStreamMode());
         assertEquals("UPDATING", stream.getStreamStatus(clock.instant()));
@@ -192,6 +199,43 @@ class KinesisCfnServiceTest {
         assertEquals("ResourceInUseException", error.getErrorCode());
         assertEquals(24, stream.getRetentionPeriodHours());
         assertEquals("CREATING", stream.getStreamStatus(clock.instant()));
+    }
+
+    /** The stream drops what is too old at its next write or read, so a rollback cannot bring it back. */
+    @Test
+    void anUpdateThatIsRefusedHasDroppedNoRecord() {
+        MutableClock clock = new MutableClock();
+        KinesisService service = spy(new KinesisService(new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new RegionResolver(REGION, "000000000000"), clock));
+        KinesisStream stream = service.createStream("s", 1, null, null, Map.of(), 48, REGION);
+        service.putRecord("s", "old".getBytes(StandardCharsets.UTF_8), "key", REGION);
+        clock.advance(Duration.ofHours(30));
+        doThrow(new AwsException("LimitExceededException", "Rate exceeded", 400)).when(service)
+                .addTagsToStream("s", Map.of("new", "1"), REGION);
+
+        assertRefused("LimitExceededException", "Rate exceeded", () -> provision(service, """
+                {"Name": "s", "RetentionPeriodHours": 24, "Tags": [{"Key": "new", "Value": "1"}]}
+                """, "s"));
+        service.putRecord("s", "new".getBytes(StandardCharsets.UTF_8), "key", REGION);
+
+        assertEquals(List.of("old", "new"), stream.getShards().getFirst().getRecords().stream()
+                .map(record -> new String(record.getData(), StandardCharsets.UTF_8)).toList());
+        assertEquals(48, stream.getRetentionPeriodHours());
+    }
+
+    @Test
+    void aRetentionBelowTheMinimumIsRefusedBeforeAnythingChanges() {
+        KinesisService service = new KinesisService(new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new RegionResolver(REGION, "000000000000"));
+        KinesisStream stream = service.createStream("s", 1, null, null, Map.of("old", "1"), 48, REGION);
+
+        assertRefused("InvalidArgumentException", "Retention period must not be less than 24 hours",
+                () -> provision(service, """
+                        {"Name": "s", "RetentionPeriodHours": 12, "Tags": [{"Key": "new", "Value": "2"}]}
+                        """, "s"));
+
+        assertEquals(48, stream.getRetentionPeriodHours());
+        assertEquals(Map.of("old", "1"), stream.getTags());
     }
 
     @Test
