@@ -1426,7 +1426,12 @@ create, and neither does one that asks for a tag of the resource (`aws:ResourceT
 has one. The instances of a deployment that exists are checked by their ARNs and with their tags. A delete needs its
 action with and without `DeleteTarget`, and after a switchover too, when `Target` is the production instance: the guide
 makes no exception. The guide names the actions; on which of the instances each is checked is Floci's reading of what
-the operation does to them. What it lists for DB clusters is not checked, as Floci refuses a cluster as `Source`.
+the operation does to them.
+
+Floci refuses a DB cluster or a global cluster as `Source`. Such a create is still checked first, on `*`, for the
+actions the Aurora user guide
+[lists for it](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/blue-green-deployments-authorizing-access.html):
+`rds:CreateDBCluster`, `rds:CreateDBClusterEndpoint` and `rds:CreateDBInstance`.
 
 ## Engine catalogue
 

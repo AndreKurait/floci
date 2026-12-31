@@ -11,6 +11,7 @@ import io.floci.aws.services.neptune.model.NeptuneClusterSettings;
 import io.floci.aws.services.neptune.model.NeptuneClusterSnapshot;
 import io.floci.aws.services.neptune.model.NeptuneInstance;
 import io.floci.aws.services.rds.export.RdsExportTaskService;
+import io.floci.aws.services.rds.model.BlueGreenDeployment;
 import io.floci.aws.services.rds.model.DatabaseEngine;
 import io.floci.aws.services.rds.model.DbCluster;
 import io.floci.aws.services.rds.model.DbClusterSnapshot;
@@ -303,8 +304,9 @@ class RdsStoredResourceArnsTest {
     /**
      * A DB cluster is recorded as DescribeDBClusters reports what a point-in-time restore or a read replica of it
      * takes: the class of its instances, as the cluster's and the instance's member, its storage and its Provisioned
-     * IOPS, none of them for an Aurora cluster holding none. One on a storage type carrying IOPS that has none recorded
-     * records Iops with no value.
+     * IOPS, none of them for an Aurora cluster holding none; and what a blue/green deployment's copy of it keeps, its
+     * engine and its encryption, and no database name or Multi-AZ setting. One on a storage type carrying IOPS that has
+     * none recorded records Iops with no value.
      */
     @Test
     void aClusterIsRecordedAsWhatARestoreOrAReplicaOfItTakes() {
@@ -321,6 +323,13 @@ class RdsStoredResourceArnsTest {
         assertEquals(Map.of("DBClusterInstanceClass", List.of("db.m6gd.large"), "DBInstanceClass",
                 List.of("db.m6gd.large"), "AllocatedStorage", List.of("200"), "Iops", List.of("3000")),
                 lookup.recordedValues(arn, members));
+        cluster.setEngineIdentifier("aurora-postgresql");
+        cluster.setStorageEncrypted(true);
+        cluster.setDatabaseName("orders");
+        cluster.setMultiAz(true);
+        List<String> copied = List.of("Engine", "DBName", "MultiAZ", "StorageEncrypted");
+        assertEquals(Map.of("Engine", List.of("aurora-postgresql"), "StorageEncrypted", List.of("true")),
+                lookup.recordedValues(arn, copied));
         cluster.setStorageType("io1");
         cluster.setIops(null);
         assertEquals(List.of(), lookup.recordedValues(arn, members).get("Iops"));
@@ -328,6 +337,25 @@ class RdsStoredResourceArnsTest {
         assertEquals(Map.of(), lookup.recordedValues(arn, members));
         when(rds.storedCluster(arn)).thenReturn(Optional.empty());
         assertEquals(Map.of(), lookup.recordedValues(arn, members));
+    }
+
+    /**
+     * A blue/green deployment is recorded as the Source DescribeBlueGreenDeployments reports, the database a switchover
+     * or a deletion of it acts on beside the deployment.
+     */
+    @Test
+    void aBlueGreenDeploymentIsRecordedAsTheDatabaseItWasMadeFrom() {
+        String arn = "arn:aws:rds:us-east-1:000000000000:deployment:bgd-1";
+        RdsService rds = mock(RdsService.class);
+        RdsStoredResourceArns lookup = new RdsStoredResourceArns(rds, mock(DocDbService.class),
+                mock(NeptuneService.class), mock(RdsExportTaskService.class), mock(RegionResolver.class));
+        BlueGreenDeployment deployment = new BlueGreenDeployment();
+        deployment.setSource("arn:aws:rds:us-east-1:000000000000:db:blue");
+        when(rds.storedBlueGreenDeployment(arn)).thenReturn(Optional.of(deployment));
+        assertEquals(Map.of("Source", List.of("arn:aws:rds:us-east-1:000000000000:db:blue")),
+                lookup.recordedValues(arn, List.of("Source")));
+        when(rds.storedBlueGreenDeployment(arn)).thenReturn(Optional.empty());
+        assertEquals(Map.of(), lookup.recordedValues(arn, List.of("Source")));
     }
 
     /**

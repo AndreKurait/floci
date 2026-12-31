@@ -816,6 +816,12 @@ BEDROCK_GUARDRAIL_CONDITION_KEYS = REPO_ROOT / "tools/aws/sources/bedrock-guardr
 # The requests the Instance Scheduler on AWS implementation guide says were refused for a permission, each with the
 # operation and the action missing, as tools/aws/fetch_instance_scheduler_permissions.py copies them.
 INSTANCE_SCHEDULER_PERMISSIONS = REPO_ROOT / "tools/aws/sources/instance-scheduler-permissions.json"
+# The lists of actions the user guides of a namespace say one deed needs, each with the paragraph leading it, their
+# sentences saying a request changing a setting also authorizes an action, and the pages' paragraphs saying only
+# wildcards name what such a deed acts on, as tools/aws/fetch_guide_permissions.py copies them.
+GUIDE_PERMISSIONS = REPO_ROOT / "tools/aws/sources/guide-permissions.json"
+# The requests the user guides' and the AWS CLI's examples make, as tools/aws/fetch_cli_examples.py copies them.
+CLI_EXAMPLES = REPO_ROOT / "tools/aws/sources/cli-examples.json"
 # The Service Authorization Reference's description of every API Gateway action, the action the developer guide says
 # updating a resource's tags needs, and the OpenAPI extension giving a REST API's resource policy, as
 # tools/aws/fetch_apigateway_authorization.py copies them.
@@ -4619,6 +4625,18 @@ def load_bedrock_permissions(source: Path) -> dict:
     (`BEDROCK_PROMPT_PERMISSIONS`), its guardrail permissions (`BEDROCK_GUARDRAIL_PERMISSIONS`) or the members naming
     an inference request's guardrail (`BEDROCK_GUARDRAIL_CONDITIONS`). A missing file fails the generation rather than
     leaving out the actions it gives."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
+def load_guide_permissions(source: Path = GUIDE_PERMISSIONS) -> dict:
+    """The vendored user guides' lists of actions and sentences authorizing one (`GUIDE_PERMISSIONS`). A missing file
+    fails the generation rather than leaving out the actions they give."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
+def load_cli_examples(source: Path = CLI_EXAMPLES) -> dict:
+    """The vendored examples' requests (`CLI_EXAMPLES`). A missing file fails the generation rather than leaving out
+    the resources they show a guide's deeds are of."""
     return json.loads(source.read_text(encoding="utf-8"))
 
 
@@ -12223,7 +12241,8 @@ def companions(documents: list[dict], page: dict | None,
                global_tables: dict | None = None, broker: dict | None = None,
                cross_account: dict | None = None, deployments: dict | None = None,
                blue_green: dict | None = None, vaults: dict | None = None,
-               stack_policies: dict | None = None) -> dict[str, dict[str, list[dict]]]:
+               stack_policies: dict | None = None,
+               guide_lists: tuple[dict, dict, dict] | None = None) -> dict[str, dict[str, list[dict]]]:
     """The actions an operation needs beside its own only when it sets a value, from the IAM user guide's page on source
     identity (`page`, `load_source_identity`): for each operation the page names the request member passing the value
     in, the action the page says setting one needs, where the reference lists it among the operation's actions, with
@@ -12270,7 +12289,10 @@ def companions(documents: list[dict], page: dict | None,
     `DYNAMODB_GLOBAL_TABLES_PERMISSIONS`, `destination_region_companions`), and those these pages say one needs in
     every Region its table has a replica in (`held_region_companions`).
     And the action a request publishing a message with a flag set needs (`broker`, `IOT_BROKER_PERMISSIONS`,
-    `published_flag_companions`).
+    `published_flag_companions`). And the actions a user guide lists a user doing what an operation does must have
+    (`guide_lists`, the lists of `GUIDE_PERMISSIONS`, the examples of `CLI_EXAMPLES` and the request resources table,
+    `guide_list_companions`), and the action a guide's sentence says a request changing a setting authorizes on each
+    thing the operation's resource holds (`guide_sentence_companions`).
     And the actions botocore's documentation of an operation says it needs, for a member or on every request
     (`documented_companions`), those the operation is not itself checked as, and those a request asks for by a
     boolean member named after them, where it sets it to true, or one named after their opposite, where it sets it to
@@ -12314,7 +12336,12 @@ def companions(documents: list[dict], page: dict | None,
                                   *data_exports_companions(documents, exports).items(),
                                   *destination_region_companions(documents, global_tables, models).items(),
                                   *held_region_companions(documents, global_tables, models).items(),
-                                  *published_flag_companions(documents, broker, models).items()]:
+                                  *published_flag_companions(documents, broker, models).items(),
+                                  *left_to(guide_list_companions(documents, *(guide_lists or (None, None, None)),
+                                                                 models),
+                                           blue_green_companions(documents, blue_green, models)).items(),
+                                  *guide_sentence_companions(documents, (guide_lists or (None,))[0],
+                                                             models).items()]:
         for operation, needed in operations.items():
             found.setdefault(namespace, {}).setdefault(operation, []).extend(needed)
     for reading in (documented_companions, member_flag_companions, passed_name_companions, kind_companions,
@@ -12996,6 +13023,162 @@ def refused_companions(documents: list[dict], source: dict | None,
     return found
 
 
+def _guide_member_types(examples: list[dict], guide: str, operation: str, formats: dict[str, str]
+                        ) -> dict[str, list[str]]:
+    """The types of the ARNs the guide's examples of the operation give each top-level member of its request, by
+    member, as the examples' pages are the guide's (`guide`, the address its pages are under)."""
+    from regen_iam_request_resources import _example_arn
+    typed: dict[str, set[str]] = {}
+    for example in examples:
+        if example["operation"] != operation or not example["page"].startswith(guide):
+            continue
+        for member, value in example["request"].items():
+            kinds = {kind for kind, _ in _example_arn(value, formats)}
+            if kinds:
+                typed.setdefault(member, set()).update(kinds)
+    return {member: sorted(kinds) for member, kinds in sorted(typed.items())}
+
+
+def _described_members(requests: list[tuple[dict, dict]]) -> set[str]:
+    """The members of each structure botocore's response of the operation describes its resource in, of any of its
+    clients: a SwitchoverBlueGreenDeployment's `BlueGreenDeployment`, holding the deployment's `Source`."""
+    found: set[str] = set()
+    for shapes, spec in requests:
+        for described in shapes[spec["output"]["shape"]].get("members", {}).values() if "output" in spec else ():
+            if shapes[described["shape"]]["type"] == "structure":
+                found |= set(shapes[described["shape"]].get("members", {}))
+    return found
+
+
+def guide_list_companions(documents: list[dict], source: dict | None, examples: dict | None, table: dict | None,
+                          models: dict[str, dict] | None = None) -> dict[str, dict[str, list[dict]]]:
+    """The actions a user guide's list says a user doing something must have, of no condition (its `deed`: "The
+    user who creates a blue/green deployment must have permissions to perform the following RDS operations:") on a
+    page saying a policy names what the deed acts on by wildcards alone ("Only wildcards (*) are supported"), from the
+    lists and paragraphs of `source` (`load_guide_permissions`). The deed is the operation the reference authorizes by
+    every action of the list, one of them its own, in botocore's model of each client the reference lists it for
+    (`models` by client, botocore's own unless given); each other action of the list the reference lists for it, not
+    tagging, which the tag-on-create table checks, is needed on `*`, where what the request does is of the guide: the
+    guides of one namespace are each of some types of what such a deed is made on, those of the ARNs the guide's own
+    examples of the operation give a member of its request (`examples`, `load_cli_examples`): Aurora's blue/green
+    deployments are made on a `cluster` or a `global-cluster`, Amazon RDS's on a `db`. A request naming such a resource
+    in that member needs the action (`memberTypes`). An operation acting on a resource a request of another operation
+    makes (the request resources table's `made` rows, `table`) needs it where botocore's description of that resource
+    in its response holds such a resource in that member (`held`): a SwitchoverBlueGreenDeployment of a deployment
+    whose `Source` is a `db` needs rds:ModifyDBInstance and rds:PromoteReadReplica, as the Amazon RDS guide lists them.
+    A list naming no such operation, or whose deed the guide's examples show of no types, or of more than one member,
+    is left unread (Aurora's lists for an Aurora Global Database, which name no action of their deed's own)."""
+    if not source or not examples or not table:
+        return {}
+    found: dict[str, dict[str, list[dict]]] = {}
+    for namespace, actions, name, listed, requests in _extra_requests(documents, models):
+        entry = (source.get("namespaces") or {}).get(namespace) or {}
+        wild = {paragraph["page"] for paragraph in entry.get("wildcards") or []}
+        authorized = {(namespace, action) for action in [name, *listed]}
+        formats = (table.get("arnFormats") or {}).get(namespace) or {}
+        shown = ((examples.get("namespaces") or {}).get(namespace) or {}).get("examples") or []
+        needed: dict[str, dict] = {}
+        for each in entry.get("lists") or []:
+            pairs = {tuple(action.split(":", 1)) for action in each["actions"]}
+            if not each.get("deed") or each["page"] not in wild or (namespace, name) not in pairs \
+                    or not pairs <= authorized:
+                continue
+            guide = each["page"].rsplit("/", 1)[0] + "/"
+            typed = _guide_member_types(shown, guide, name, formats)
+            if not typed:
+                own = [resource["Name"] for resource in (actions.get(name) or {}).get("Resources") or []]
+                makers = sorted({operation.split(":", 1)[1] for operation, spec in (table.get("operations") or {})
+                                 .items() if operation.startswith(namespace + ":") and len(own) == 1
+                                 and any(row.get("made") and row.get("type") == own[0]
+                                         for row in spec.get("resources") or [])})
+                typed = _guide_member_types(shown, guide, makers[0], formats) if len(makers) == 1 else {}
+                described = _described_members(requests)
+                typed = {member: kinds for member, kinds in typed.items() if member in described}
+                if len(typed) != 1:
+                    continue
+                ((member, kinds),) = typed.items()
+                where = {"held": member, "types": kinds}
+            elif len(typed) == 1:
+                ((member, kinds),) = typed.items()
+                where = {"member": member, "memberTypes": kinds}
+            else:
+                continue
+            for other in sorted(action for service, action in pairs if service == namespace and action != name):
+                if other not in listed or _tagging(actions, other):
+                    continue
+                key = f"{namespace}:{other}"
+                kinds = "types" if "held" in where else "memberTypes"
+                if key in needed:
+                    if {field: needed[key].get(field) for field in where if field != kinds} \
+                            != {field: value for field, value in where.items() if field != kinds}:
+                        raise ValueError(f"the guides say {namespace}:{name} needs {key} for two members")
+                    needed[key] = {**needed[key], kinds: sorted(set(needed[key][kinds]) | set(where[kinds]))}
+                    continue
+                needed[key] = {"action": key, **where, "anyResource": True, "keys": {},
+                               "callerPolicyWhenChained": False}
+        if needed:
+            found.setdefault(namespace, {})[name] = [needed[key] for key in sorted(needed)]
+    return found
+
+
+def left_to(listed: dict[str, dict[str, list[dict]]],
+            named: dict[str, dict[str, list[dict]]]) -> dict[str, dict[str, list[dict]]]:
+    """The actions a guide lists for a deed (`listed`, `guide_list_companions`), each for the types of what the deed is
+    made on alone that no other reading (`named`, `blue_green_companions`) needs the same action on: a deployment made
+    from a DB instance needs rds:ModifyDBInstance on the two databases it names, which a policy naming them grants, one
+    made from a DB cluster needs the Aurora guide's actions on `*`."""
+    found: dict[str, dict[str, list[dict]]] = {}
+    for namespace, operations in listed.items():
+        for operation, companions_of in operations.items():
+            for entry in companions_of:
+                kinds = "types" if "held" in entry else "memberTypes"
+                read = {kind for other in named.get(namespace, {}).get(operation, [])
+                        if other["action"] == entry["action"] for kind in other["types"]}
+                if left := [kind for kind in entry[kinds] if kind not in read]:
+                    found.setdefault(namespace, {}).setdefault(operation, []).append({**entry, kinds: left})
+    return found
+
+
+def guide_sentence_companions(documents: list[dict], source: dict | None,
+                              models: dict[str, dict] | None = None) -> dict[str, dict[str, list[dict]]]:
+    """The action a user guide's sentence says a request of an operation changing a setting also authorizes on each
+    thing of a kind (`source`, `load_guide_permissions`: "A ModifyDBClusterGroup call that changes the engine version
+    also authorizes rds:ModifyDBCluster on each member cluster"), where the reference lists it among the operation's
+    actions and does not mark it as tagging, which the tag-on-create table checks, in botocore's model of each client
+    the reference lists the operation for (`models` by client, botocore's own unless given): needed where the request
+    gives the member the setting's words name, as the generators' names go (`stem`: the engine version is
+    `EngineVersion`), on each thing botocore's description of the operation's resource, in its response, lists of what
+    the action acts on (`_held_path`: a DB cluster group's `DBClusterGroupMembers.DBClusterArn`), of the action's types.
+    Words naming no member or more than one, or a response listing no such thing, fail the generation: the guide says
+    when the action is needed, and the file would not say it."""
+    if not source:
+        return {}
+    from regen_iam_request_resources import stem
+    said = {(entry["action"].split(":", 1)[0], entry["operation"]): entry
+            for entry in (each for namespaced in (source.get("namespaces") or {}).values()
+                          for each in namespaced.get("sentences") or [])}
+    found: dict[str, dict[str, list[dict]]] = {}
+    for namespace, actions, name, listed, requests in _extra_requests(documents, models):
+        entry = said.get((namespace, name))
+        each = entry["action"].split(":", 1)[1] if entry else None
+        if entry is None or each not in listed or _tagging(actions, each):
+            continue
+        named = sorted({member for shapes, spec in requests
+                        for member in shapes[spec["input"]["shape"]].get("members", {})
+                        if stem(member) == stem(entry["setting"])})
+        held = _held_path(requests, each)
+        types, _ = _own_types(actions, each, name)
+        if len(named) != 1 or held is None or not types:
+            raise ValueError(f"{entry['page']} says {namespace}:{name} changing the {entry['setting']} also authorizes "
+                             f"{entry['action']} on each {entry['each']}, but its request in botocore has "
+                             f"{named or 'no member'} for the setting, its response lists {held or 'nothing'} of what "
+                             f"the action acts on, and the reference gives the action {types or 'no type'}")
+        found.setdefault(namespace, {}).setdefault(name, []).append(
+            {"action": entry["action"], "member": named[0], "held": held, "types": types,
+             "callerPolicyWhenChained": False})
+    return found
+
+
 def documented_companions(documents: list[dict], models: dict[str, dict] | None = None,
                           given: dict[str, dict[str, list[dict]]] | None = None) -> dict[str, dict[str, list[dict]]]:
     """The actions botocore's documentation of an operation (step 2.2) says it needs beside its own, for each action
@@ -13400,7 +13583,9 @@ def vendored_companions(documents: list[dict], source_identity: dict | None, req
         global_tables=load_dynamodb_global_tables_permissions(), broker=load_iot_broker_permissions(),
         cross_account=load_secretsmanager_cross_account(), deployments=load_codedeploy_deployment_permissions(),
         blue_green=load_rds_blue_green_permissions(), vaults=load_backup_kms_permissions(),
-        stack_policies=load_stack_policy_permissions())
+        stack_policies=load_stack_policy_permissions(),
+        guide_lists=(load_guide_permissions(), load_cli_examples(),
+                     json.loads(REQUEST_RESOURCES.read_text(encoding="utf-8"))))
 
 
 def _required_permission_companions(documents: list[dict], source: dict | None,
@@ -15438,8 +15623,18 @@ def _companion_source_holds(namespace: str, companion: dict) -> bool:
     # replica's replication does.
     # And what the record holds may stand in for a member the request leaves out (`without`): a CodeDeploy
     # CreateDeployment giving no deploymentConfigName needs codedeploy:GetDeploymentConfig on its deployment group's.
+    # Or one checked on `*` where what the record holds there is of `types` (a SwitchoverBlueGreenDeployment of a
+    # deployment whose `Source` is a DB cluster needs rds:PromoteReadReplicaDBCluster).
+    if fields == {"held", "types", "anyResource", "keys"}:
+        types = companion["types"]
+        return bool(NAME_RE.match(str(companion["held"]))) and _anywhere_holds(companion) \
+            and isinstance(types, list) and bool(types) and types == sorted(set(types)) \
+            and all(isinstance(kind, str) and RESOURCE_TYPE_RE.fullmatch(kind) for kind in types)
+    # Or, with a member alone, by a request giving it any value (a ModifyDBClusterGroup changing the engine version
+    # needs rds:ModifyDBCluster on each member cluster).
     if fields in ({"held"}, {"held", "keys"}, {"held", "types"}, {"held", "types", "namesRegion"},
-                  {"held", "types", "member", "values"}, {"held", "types", "without"}):
+                  {"held", "types", "member", "values"}, {"held", "types", "without"}) \
+            or fields == {"held", "types", "member"} and companion["held"] != companion["member"]:
         types = companion.get("types", ["Held"])
         values = companion.get("values", ["true"])
         held = str(companion["held"]).split(".")
@@ -15778,6 +15973,7 @@ def main(argv: list[str] | None = None) -> int:
                 import fetch_s3tables_kms_permissions
                 import fetch_neptune_kms_permissions
                 import fetch_rds_kms_permissions
+                import fetch_guide_permissions
                 import fetch_s3_api_permissions
                 import fetch_s3_encryption_context
                 import fetch_s3_object_lambda
@@ -15876,6 +16072,8 @@ def main(argv: list[str] | None = None) -> int:
                     (SERVICE_PRINCIPAL_GRANTS, principal_grants, fetch_service_principal_grants,
                      lambda: (fetch_service_principal_grants.fetch_all(),),
                      "IAM user guide and Amazon SES developer guide"),
+                    (GUIDE_PERMISSIONS, load_guide_permissions(), fetch_guide_permissions,
+                     lambda: (fetch_guide_permissions.fetch_all(),), "user guides"),
                 )
                 for source, vendored_source, fetcher, fetch, authority in permission_sources:
                     if vendored_source is not None and fetcher.stale(vendored_source, *fetch()):

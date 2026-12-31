@@ -126,10 +126,61 @@ class RequestChecksTest {
                 checks("rds:CreateBlueGreenDeployment", "{\"Source\":\"" + source + "\"}").stream()
                         .filter(check -> !"rds:CreateBlueGreenDeployment".equals(check.action()))
                         .map(check -> check.action() + " " + check.resource()).toList());
-        // The deployment of a DB cluster needs other actions, and Floci makes none.
-        assertEquals(List.of("rds:CreateBlueGreenDeployment"), checks("rds:CreateBlueGreenDeployment",
-                "{\"Source\":\"" + source.replace(":db:", ":cluster:") + "\"}").stream()
-                .map(RequestChecks.Check::action).distinct().toList());
+        // The deployment of a DB cluster needs what the Aurora guide lists, on every resource.
+        assertEquals(List.of("rds:CreateDBCluster *", "rds:CreateDBClusterEndpoint *", "rds:CreateDBInstance *"),
+                checks("rds:CreateBlueGreenDeployment",
+                        "{\"Source\":\"" + source.replace(":db:", ":cluster:") + "\"}").stream()
+                        .filter(check -> !"rds:CreateBlueGreenDeployment".equals(check.action()))
+                        .map(check -> check.action() + " " + check.resource()).toList());
+    }
+
+    @Test
+    void aSwitchoverIsCheckedOnTheInstancesOfItsDeploymentOrOnEveryResourceForAClusters() throws Exception {
+        String prefix = "arn:aws:rds:us-east-1:000000000000:";
+        assertEquals(List.of("rds:ModifyDBInstance " + prefix + "db:blue",
+                        "rds:ModifyDBInstance " + prefix + "db:green", "rds:PromoteReadReplica " + prefix + "db:green"),
+                heldChecks("rds:SwitchoverBlueGreenDeployment", "{\"BlueGreenDeploymentIdentifier\":\"bgd-1\"}",
+                        Map.of("Source", List.of(prefix + "db:blue"), "Target", List.of(prefix + "db:green"))));
+        assertEquals(List.of("rds:ModifyDBCluster *", "rds:PromoteReadReplicaDBCluster *"),
+                heldChecks("rds:SwitchoverBlueGreenDeployment", "{\"BlueGreenDeploymentIdentifier\":\"bgd-1\"}",
+                        Map.of("Source", List.of(prefix + "cluster:blue"))));
+    }
+
+    @Test
+    void aClusterGroupsEngineVersionIsCheckedOnEachClusterOfTheGroup() throws Exception {
+        String prefix = "arn:aws:rds:us-east-1:000000000000:cluster:";
+        Map<String, List<String>> members = Map.of("DBClusterGroupMembers.DBClusterArn",
+                List.of(prefix + "a", prefix + "b"));
+        assertEquals(List.of("rds:ModifyDBCluster " + prefix + "a", "rds:ModifyDBCluster " + prefix + "b"),
+                heldChecks("rds:ModifyDBClusterGroup",
+                        "{\"DBClusterGroupIdentifier\":\"g\",\"EngineVersion\":\"17.5\"}", members));
+        assertEquals(List.of(), heldChecks("rds:ModifyDBClusterGroup",
+                "{\"DBClusterGroupIdentifier\":\"g\",\"DeletionProtection\":true}", members));
+    }
+
+    /** The checks beside the operation's own of a request for a resource whose record holds {@code recorded}. */
+    private static List<String> heldChecks(String operation, String body, Map<String, List<String>> recorded)
+            throws Exception {
+        StoredResourceArns stored = new StoredResourceArns() {
+            @Override
+            public String namespace() {
+                return "rds";
+            }
+
+            @Override
+            public Optional<String> find(String type, List<String> names, String region) {
+                return Optional.empty();
+            }
+
+            @Override
+            public Map<String, List<String>> recordedValues(String arn, Collection<String> members) {
+                return recorded;
+            }
+        };
+        return RequestChecks.of(operation, MAPPER.readTree(body), "aws", "us-east-1", "000000000000", stored,
+                        new PassedRoleLookups(null, List.of())).stream()
+                .filter(check -> !operation.equals(check.action()))
+                .map(check -> check.action() + " " + check.resource()).sorted().toList();
     }
 
     private static List<String> clusterDelete(String cluster, String instances, StoredResourceArns stored)

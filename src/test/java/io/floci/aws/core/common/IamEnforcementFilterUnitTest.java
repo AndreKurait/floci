@@ -12,6 +12,8 @@ import java.util.function.Function;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -27,6 +29,9 @@ class IamEnforcementFilterUnitTest {
     private static final String PORTAL = "arn:aws:apigateway:us-east-1:123456789012:/portals/p1";
     private static final String PRODUCT = "arn:aws:apigateway:us-east-1:123456789012:/portalproducts/pp1";
     private static final String CLUSTER = "arn:aws:rds:eu-west-1:123456789012:cluster:c1";
+    private static final String DEPLOYMENT = "arn:aws:rds:eu-west-1:123456789012:deployment:bgd-1";
+    private static final String CLUSTER_DEPLOYMENT = "arn:aws:rds:eu-west-1:123456789012:deployment:bgd-2";
+    private static final String DB = "arn:aws:rds:eu-west-1:123456789012:db:blue";
 
     /** API Gateway as it would keep a domain holding mutual TLS settings and a portal including a product. */
     private static final StoredResourceArns RECORDS = new StoredResourceArns() {
@@ -48,7 +53,10 @@ class IamEnforcementFilterUnitTest {
             return PORTAL.equals(arn) ? Map.of("includedPortalProductArns", List.of(PRODUCT, PLAIN_DOMAIN)) : Map.of();
         }
     };
-    /** RDS as it would keep a cluster holding two DB instances, named by their identifiers. */
+    /**
+     * RDS as it would keep a cluster holding two DB instances, named by their identifiers, and the blue/green
+     * deployments of a DB instance and of that cluster.
+     */
     private static final StoredResourceArns CLUSTERS = new StoredResourceArns() {
         @Override
         public String namespace() {
@@ -62,6 +70,12 @@ class IamEnforcementFilterUnitTest {
 
         @Override
         public Map<String, List<String>> recordedValues(String arn, Collection<String> members) {
+            if (DEPLOYMENT.equals(arn)) {
+                return Map.of("Source", List.of(DB));
+            }
+            if (CLUSTER_DEPLOYMENT.equals(arn)) {
+                return Map.of("Source", List.of(CLUSTER));
+            }
             return CLUSTER.equals(arn) ? Map.of("DBClusterMembers.DBInstanceIdentifier", List.of("i1", "i2"))
                     : Map.of();
         }
@@ -135,6 +149,18 @@ class IamEnforcementFilterUnitTest {
         assertEquals(Map.of("cn-north-1", replica.get("cn-north-1"), "eu-west-1", List.of(table)),
                 IamEnforcementFilter.heldIn(ttl, "dynamodb:Other", checkedOn, each -> tables, "aws"));
         assertEquals(Map.of(), IamEnforcementFilter.heldIn(ttl, ttl.action(), checkedOn, each -> null, "aws"));
+    }
+
+    @Test
+    void aCompanionNeededOnAnyResourceIsCalledForWhereTheRecordHoldsAResourceOfItsTypes() {
+        IamAuthorizedActions.Companion cluster = companion("rds:SwitchoverBlueGreenDeployment",
+                "rds:ModifyDBCluster");
+        assertTrue(cluster.anyResource());
+        assertEquals("Source", cluster.held());
+        assertEquals(List.of(CLUSTER), IamEnforcementFilter.heldBy(cluster, List.of(CLUSTER_DEPLOYMENT), SERVICES));
+        // A deployment made from a DB instance calls for no action on a cluster, and for one on the instances it names.
+        assertEquals(List.of(), IamEnforcementFilter.heldBy(cluster, List.of(DEPLOYMENT), SERVICES));
+        assertFalse(companion("rds:SwitchoverBlueGreenDeployment", "rds:ModifyDBInstance").anyResource());
     }
 
     private static IamAuthorizedActions.Companion companion(String operation, String action) {
