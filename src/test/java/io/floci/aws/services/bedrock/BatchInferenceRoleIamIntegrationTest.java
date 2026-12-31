@@ -1,5 +1,6 @@
 package io.floci.aws.services.bedrock;
 
+import io.floci.aws.testing.AwsSdkErrors;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcedServiceSettingsProfile;
@@ -11,6 +12,7 @@ import org.junit.jupiter.api.AutoClose;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import software.amazon.awssdk.awscore.exception.AwsServiceException;
 import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.bedrock.BedrockClient;
@@ -147,6 +149,30 @@ class BatchInferenceRoleIamIntegrationTest {
         assertCompleted(run(role, r -> r.modelId(profile)));
     }
 
+    @Test
+    void aJobOverACustomModelTakesItsCallersGrantOnThatModel() {
+        String model = "arn:aws:bedrock:us-east-1:" + ACCOUNT + ":custom-model/" + MODEL + "/abcdefghijkl";
+        String role = role(serviceTrust(BEDROCK), list + "," + read + "," + write);
+        String create = "bedrock:CreateModelInvocationJob";
+        String others = statement("Allow", create, "arn:aws:bedrock:us-east-1:" + ACCOUNT + ":model-invocation-job/*")
+                + "," + statement("Allow", create, "arn:aws:bedrock:*::foundation-model/*")
+                + "," + statement("Allow", "iam:PassRole", role);
+        EnforcementFixtures.UserCredentials user = EnforcementFixtures.createUser(cleanup, RestAssured.port,
+                auth(ACCOUNT, "iam"), name);
+        iam.putUserPolicy(r -> r.userName(name).policyName("p").policyDocument(policyOf(others)));
+        try (BedrockClient caller = AwsTestClients.create(BedrockClient.builder(), user.accessKeyId(),
+                user.secretAccessKey(), Region.US_EAST_1)) {
+            AwsServiceException refused = AwsSdkErrors.assertAwsError("AccessDeniedException", 403,
+                    () -> create(caller, role, r -> r.modelId(model)));
+            assertTrue(refused.getMessage().contains("on resource: " + model), refused.getMessage());
+            create(caller, role, r -> { });
+
+            iam.putUserPolicy(r -> r.userName(name).policyName("p")
+                    .policyDocument(policyOf(others + "," + statement("Allow", create, model))));
+            create(caller, role, r -> r.modelId(model));
+        }
+    }
+
     // Catches: only a profile Floci holds is asked for, while the runtime answers for the ARN of any other.
     @Test
     void anInferenceProfilesArnOfAnotherRegionOrAccountTakesTheRolesGrantToo() {
@@ -238,17 +264,21 @@ class BatchInferenceRoleIamIntegrationTest {
 
     /** The job of {@code role} once it has ended: over this test's bucket and its model, unless changed. */
     private GetModelInvocationJobResponse run(String role, Consumer<CreateModelInvocationJobRequest.Builder> change) {
-        String arn = bedrock.createModelInvocationJob(r -> {
-            r.jobName("batch-role").roleArn(role).modelId(MODEL)
-                    .inputDataConfig(i -> i.s3InputDataConfig(s -> s.s3Uri("s3://" + name + "/in/")))
-                    .outputDataConfig(o -> o.s3OutputDataConfig(s -> s.s3Uri("s3://" + name + "/out/")));
-            change.accept(r);
-        }).jobArn();
+        String arn = create(bedrock, role, change);
         return await("Batch inference job " + arn)
                 .pollDelay(Duration.ZERO)
                 .pollInterval(Duration.ofMillis(20))
                 .atMost(Duration.ofSeconds(30))
                 .until(() -> bedrock.getModelInvocationJob(r -> r.jobIdentifier(arn)), job -> job.endTime() != null);
+    }
+
+    private String create(BedrockClient client, String role, Consumer<CreateModelInvocationJobRequest.Builder> change) {
+        return client.createModelInvocationJob(r -> {
+            r.jobName("batch-role").roleArn(role).modelId(MODEL)
+                    .inputDataConfig(i -> i.s3InputDataConfig(s -> s.s3Uri("s3://" + name + "/in/")))
+                    .outputDataConfig(o -> o.s3OutputDataConfig(s -> s.s3Uri("s3://" + name + "/out/")));
+            change.accept(r);
+        }).jobArn();
     }
 
     private static void put(S3Client client, String bucket) {

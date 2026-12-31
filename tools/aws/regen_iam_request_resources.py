@@ -513,7 +513,9 @@ of CodePipeline's PollForJobs, by its `actionTypeId`). Else it names one by each
 that type's ARN (`with_documented_arn_value`: the application of IAM Identity Center OIDC's CreateTokenWithIAM, whose
 `clientId` "is an application ARN"), or else by each of its identifiers whose botocore
 pattern takes the ARN of one type the action acts on and no other's (`with_patterned_identifiers`: the keys of Payment
-Cryptography's TranslateKeyMaterial). One that names none of the one type its action acts on, and whose answer holds
+Cryptography's TranslateKeyMaterial). A member naming a resource by its id or its ARN whose pattern also takes the ARN
+of another type the action acts on names that one by its ARN (`with_patterned_arns`: the custom model in the `modelId`
+of Bedrock's CreateModelInvocationJob). One that names none of the one type its action acts on, and whose answer holds
 the ARN of that type beside a member the request requires, names it `through` that member (`with_answered_through`:
 the approval team associated with the `Action` of Payment Cryptography's DisassociateMpaTeam).
 A request checked as another operation's action, giving a list of what that operation names one of, names each of them
@@ -12845,6 +12847,7 @@ def read_resources(operation: str, types: list[str], formats: dict[str, str], mo
     resources = with_identifying_structure(resources, types, formats, models, name)
     resources = with_documented_arn_value(resources, types, formats, models, name)
     resources = with_patterned_identifiers(resources, types, formats, models, name)
+    resources = with_patterned_arns(resources, types, formats, models, name)
     resources = with_answered_through(resources, types, formats, models, name)
     resources = with_got_by(resources, name, types, members)
     resources = with_named_for_an_arn(resources, formats, identified_members(models) - {
@@ -13087,6 +13090,31 @@ def with_patterned_identifiers(resources: list[dict], types: list[str], formats:
             row = {"type": named[0][0], "fill": {named[0][1]: path}}
             added += [row] if row not in added else []
     return added
+
+
+def with_patterned_arns(resources: list[dict], types: list[str], formats: dict[str, str], models: dict[str, dict],
+                        operation: str) -> list[dict]:
+    """The resources, and beside one a member names by its id or its ARN, each other type the action acts on whose ARN
+    the member's botocore pattern takes and no row reads, by that ARN: the `modelId` of Bedrock's
+    CreateModelInvocationJob gives a `foundation-model` by its id or its ARN, and a `custom-model` by its ARN."""
+    patterns = {}
+    for model in models.values():
+        spec = model["operations"].get(operation)
+        if spec is not None and "input" in spec and _reading(model) == "all":
+            for name, member in model["shapes"][spec["input"]["shape"]].get("members", {}).items():
+                patterns[name] = model["shapes"][member["shape"]].get("pattern") or ""
+    read = {kind for resource in resources if "fill" in resource
+            for kind in resource.get("types", [resource.get("type")])}
+    words = {part.group(1): kind for kind in types
+             if (part := RESOURCE_PART_RE.match(formats.get(kind, ""))) is not None}
+    added: list[dict] = []
+    for resource in resources:
+        for path in resource.get("fill", {}).values() if set(resource) == {"type", "fill"} else ():
+            pattern = patterns.get(path, "")
+            named = {words[word] for word in re.findall(r":([a-z][a-z-]*)\\?/", pattern) if word in words}
+            if "arn:" in pattern and resource["type"] in named:
+                added += [{"types": [kind], "arn": path} for kind in sorted(named - read)]
+    return resources + added
 
 
 def _identifiers(models: dict[str, dict], operation: str) -> list[tuple[str, str]]:

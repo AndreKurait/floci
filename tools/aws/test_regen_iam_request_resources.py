@@ -12963,6 +12963,31 @@ def test_identifiers_inside_a_requests_structures_name_the_type_their_pattern_ta
                                             "Translate") == [], pattern
 
 
+def test_a_member_naming_one_type_by_id_names_another_its_pattern_takes_by_its_arn(tmp_path):
+    types = ["custom-model", "foundation-model", "job"]
+    formats = {"custom-model": "arn:${Partition}:svc:${Region}:${Account}:custom-model/${ResourceId}",
+               "foundation-model": "arn:${Partition}:svc:${Region}::foundation-model/${ResourceId}",
+               "job": "arn:${Partition}:svc:${Region}:${Account}:job/${JobId}"}
+    arn = "(arn:aws(-[^:]+)?:svc:[a-z0-9-]{1,20}:"
+    foundation = [{"type": "foundation-model", "fill": {"ResourceId": "modelId"}}]
+    custom = [{"types": ["custom-model"], "arn": "modelId"}]
+
+    def named(name: str, resources: list[dict], pattern: str) -> list[dict]:
+        service = model({"Start": {"modelId": "ModelId"}}, "rest-json")
+        service["shapes"]["ModelId"] = {"type": "string", "pattern": pattern}
+        write_models(tmp_path / name, {"svc": service})
+        return r.with_patterned_arns(resources, types, formats, r.load_models(tmp_path / name, {"svc"}), "Start")
+
+    both = arn + "(([0-9]{12}:custom-model/[a-z]+)|(:foundation-model/[a-z]+)))|([a-z.]+)"
+    assert named("both", foundation, both) == foundation + custom
+    # A row reading the custom model stays the one that does, and a pattern taking one type's ARN names no other.
+    read = foundation + [{"type": "custom-model", "fill": {"ResourceId": "customModelId"}}]
+    assert named("read", read, both) == read
+    assert named("one", foundation, arn + ":foundation-model/[a-z]+)|([a-z.]+)") == foundation
+    assert named("other", foundation, arn + "[0-9]{12}:custom-model/[a-z]+)|([a-z.]+)") == foundation
+    assert named("bare", foundation, "custom-model/[a-z]+|foundation-model/[a-z]+") == foundation
+
+
 def team_association_model(team: str = "arn:aws(-[^:]+)?:mpa:[a-z0-9-]{1,20}:[0-9]{12}:approval-team/[a-zA-Z0-9._-]+",
                       required: tuple[str, ...] = ("Action",)) -> dict:
     """A model of Payment Cryptography's DisassociateMpaTeam, answering the association it ends."""

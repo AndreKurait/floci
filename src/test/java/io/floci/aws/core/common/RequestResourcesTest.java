@@ -280,6 +280,19 @@ class RequestResourcesTest {
         assertEquals(missing, of("ec2:DetachNetworkInterface", json("{\"AttachmentId\":\"eni-attach-missing\"}"), stored));
     }
 
+    /** CreateModelInvocationJob's {@code modelId} is a foundation model's id or ARN, or a custom model's ARN. */
+    @Test
+    void aBatchInferenceJobNamesTheFoundationModelByIdOrArnAndACustomModelByItsArnAlone() {
+        String job = "arn:aws:bedrock:us-east-1:000000000000:model-invocation-job/*";
+        String foundation = "arn:aws:bedrock:us-east-1::foundation-model/amazon.nova-micro-v1:0";
+        String custom = "arn:aws:bedrock:us-east-1:000000000000:custom-model/amazon.nova-micro-v1:0/abcdefghijkl";
+        for (Map.Entry<String, String> named : Map.of("amazon.nova-micro-v1:0", foundation, foundation, foundation,
+                custom, custom).entrySet()) {
+            assertEquals(Set.of(job, named.getValue()), Set.copyOf(of("bedrock:CreateModelInvocationJob",
+                    json("{\"modelId\":\"" + named.getKey() + "\"}"))), named.getKey());
+        }
+    }
+
     /**
      * RestoreDBClusterFromSnapshot's {@code SnapshotIdentifier} gives a DB cluster snapshot by its name or its ARN
      * and a DB snapshot by its ARN alone, as its documentation says: a name and a cluster snapshot's ARN name that
