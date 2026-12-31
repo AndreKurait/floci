@@ -168,6 +168,7 @@ public class RdsQueryHandler {
                 case "ModifyCertificates" -> handleModifyCertificates(params, region);
                 case "CreateEventSubscription" -> handleCreateEventSubscription(params, region);
                 case "DescribeEventSubscriptions" -> handleDescribeEventSubscriptions(params, region);
+                case "DescribeEventCategories" -> handleDescribeEventCategories(params);
                 case "ModifyEventSubscription" -> handleModifyEventSubscription(params, region);
                 case "DeleteEventSubscription" -> handleDeleteEventSubscription(params, region);
                 case "CreateDBClusterEndpoint" -> handleCreateDbClusterEndpoint(params, region);
@@ -787,6 +788,21 @@ public class RdsQueryHandler {
             xml.elem("Marker", page.marker());
         }
         return Response.ok(AwsQueryResponse.envelope("DescribeEventSubscriptions", AwsNamespaces.RDS,
+                xml.build())).build();
+    }
+
+    private Response handleDescribeEventCategories(MultivaluedMap<String, String> params) {
+        XmlBuilder xml = new XmlBuilder().start("EventCategoriesMapList");
+        service.describeEventCategories(params.getFirst("SourceType")).forEach((sourceType, categories) -> {
+            xml.start("EventCategoriesMap")
+                    .elem("SourceType", sourceType)
+                    .start("EventCategories");
+            categories.forEach(category -> xml.elem("EventCategory", category));
+            xml.end("EventCategories")
+                    .end("EventCategoriesMap");
+        });
+        xml.end("EventCategoriesMapList");
+        return Response.ok(AwsQueryResponse.envelope("DescribeEventCategories", AwsNamespaces.RDS,
                 xml.build())).build();
     }
 
@@ -2660,14 +2676,16 @@ public class RdsQueryHandler {
             Boolean publiclyAccessible = parseOptionalBoolean(params, "PubliclyAccessible");
             String caCertificate = params.getFirst("CACertificateIdentifier");
             String kmsKeyId = params.getFirst("KmsKeyId");
-            service.requireSnapshotEngine(params.getFirst("Engine"), snapshotId, clusterSnapshotId, region);
+            String engine = params.getFirst("Engine");
             DbInstance instance = ofCluster
                     ? service.restoreDbInstanceFromDbClusterSnapshot(instanceId, clusterSnapshotId, dbInstanceClass,
                             availabilityZone, multiAz, dbSubnetGroupName, vpcSecurityGroupIds, tags, region,
-                            requestedPort, iamEnabled, storage, caCertificate, publiclyAccessible, kmsKeyId, caller)
+                            requestedPort, iamEnabled, storage, caCertificate, publiclyAccessible, kmsKeyId, caller,
+                            engine)
                     : service.restoreDbInstanceFromDbSnapshot(instanceId, snapshotId, dbInstanceClass,
                             availabilityZone, multiAz, dbSubnetGroupName, vpcSecurityGroupIds, tags, region,
-                            requestedPort, iamEnabled, storage, caCertificate, publiclyAccessible, kmsKeyId, caller);
+                            requestedPort, iamEnabled, storage, caCertificate, publiclyAccessible, kmsKeyId, caller,
+                            engine);
             if (!backupTags.isEmpty()) {
                 instance = service.tagNewInstanceBackups(region, instanceId, backupTags);
             }
@@ -3593,7 +3611,8 @@ public class RdsQueryHandler {
                     parseOptionalBoolean(params, "DeletionProtection"),
                     parseTags(params), params.getFirst("StorageType"), params.getFirst("CACertificateIdentifier"),
                     parseIntegerParam(params, "AllocatedStorage"), parseIntegerParam(params, "Iops"),
-                    parseIntegerParam(params, "StorageThroughput"), parseOptionalBoolean(params, "DedicatedLogVolume"));
+                    parseIntegerParam(params, "StorageThroughput"), parseOptionalBoolean(params, "DedicatedLogVolume"),
+                    params.getFirst("Engine"));
             DbInstance instance = service.restoreDbInstanceToPointInTime(request, region,
                     params.getFirst("KmsKeyId"), caller);
             if (!backupTags.isEmpty()) {
@@ -4830,6 +4849,8 @@ public class RdsQueryHandler {
         return switch (baseName) {
             case "SubnetIds" -> "SubnetIdentifier";
             case "VpcSecurityGroupIds" -> "VpcSecurityGroupId";
+            case "SourceIds" -> "SourceId";
+            case "EventCategories" -> "EventCategory";
             case "OptionsToRemove" -> "OptionName";
             case "ValuesToAdd", "ValuesToRemove" -> "AttributeValue";
             default -> {

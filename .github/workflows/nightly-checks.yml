@@ -211,12 +211,13 @@ jobs:
           python3 .github/ci/maven_compile.py package -B -q -DskipTests
           docker build -q -f docker/Dockerfile.jvm-package -t floci/floci:nightly-check .
 
-      # Ec2ControlNetworkRestartDockerNightlyIntegrationTest kills Floci and starts it again, as a process of its own that
-      # runs the packaged application.
+      # Ec2ControlNetworkRestartDockerNightlyIntegrationTest and the *SeededMemoryRunDockerNightlyIntegrationTest classes
+      # end Floci and start it again, as a process of its own that runs the packaged application.
       - name: Package Floci
         if: >-
           matrix.group == 'docker-e2e' &&
-          contains(matrix.classes, 'Ec2ControlNetworkRestartDockerNightlyIntegrationTest')
+          (contains(matrix.classes, 'Ec2ControlNetworkRestartDockerNightlyIntegrationTest') ||
+          contains(matrix.classes, 'SeededMemoryRunDockerNightlyIntegrationTest'))
         run: python3 .github/ci/maven_compile.py package -B -q -DskipTests
 
       # DynamoDbLocalBackendDockerNightlyIntegrationTest serves the DynamoDB API from an external DynamoDB Local, the

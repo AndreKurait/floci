@@ -6,6 +6,7 @@ import io.netty.handler.ssl.SslContext;
 import io.vertx.core.http.ClientAuth;
 import io.vertx.core.net.JdkSSLEngineOptions;
 import io.vertx.core.net.NetServerOptions;
+import io.vertx.core.net.SSLEngineOptions;
 import io.vertx.core.net.TrustOptions;
 import io.vertx.core.spi.tls.SslContextFactory;
 
@@ -37,33 +38,33 @@ final class ElbV2ClientCertificates {
         static final Request NONE = new Request(false, List.of());
     }
 
+    /** The engine options the server has already go on deciding all else, such as whether to negotiate HTTP/2. */
     static void configure(NetServerOptions options, Supplier<Request> wanted) {
-        options.setSslEngineOptions(new AskingEngineOptions(wanted))
+        SSLEngineOptions own = options.getSslEngineOptions();
+        options.setSslEngineOptions(new AskingEngineOptions(own == null ? new JdkSSLEngineOptions() : own, wanted))
                 .setClientAuth(ClientAuth.REQUEST)
                 .setTrustOptions(TrustOptions.wrap(new PresentedCertificates(wanted)));
     }
 
     private static final class AskingEngineOptions extends JdkSSLEngineOptions {
 
+        private final SSLEngineOptions engine;
         private final Supplier<Request> wanted;
 
-        private AskingEngineOptions(Supplier<Request> wanted) {
+        private AskingEngineOptions(SSLEngineOptions engine, Supplier<Request> wanted) {
+            this.engine = engine;
             this.wanted = wanted;
-        }
-
-        private AskingEngineOptions(AskingEngineOptions other) {
-            super(other);
-            this.wanted = other.wanted;
+            setUseWorkerThread(engine.getUseWorkerThread());
         }
 
         @Override
         public AskingEngineOptions copy() {
-            return new AskingEngineOptions(this);
+            return new AskingEngineOptions(engine.copy(), wanted);
         }
 
         @Override
         public SslContextFactory sslContextFactory() {
-            return new AskingContextFactory(super.sslContextFactory(), super.sslContextFactory(), wanted);
+            return new AskingContextFactory(engine.sslContextFactory(), engine.sslContextFactory(), wanted);
         }
     }
 
