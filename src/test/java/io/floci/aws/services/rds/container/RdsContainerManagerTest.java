@@ -305,6 +305,46 @@ class RdsContainerManagerTest {
         assertFalse(manager.refusedParameterGroup(runtimeId));
     }
 
+    @ParameterizedTest
+    @EnumSource(value = DatabaseEngine.class, names = {"MYSQL", "MARIADB"})
+    void waitsUntilTheServerAcceptsConnections(DatabaseEngine engine) {
+        DockerClient dockerClient = databaseDockerClient("container-id");
+        InspectExecCmd inspectExec = mock(InspectExecCmd.class);
+        InspectExecResponse inspected = mock(InspectExecResponse.class);
+        when(inspected.getExitCodeLong()).thenReturn(1L, 1L, 0L);
+        when(inspectExec.exec()).thenReturn(inspected);
+        when(dockerClient.inspectExecCmd(anyString())).thenReturn(inspectExec);
+
+        managerOn(dockerClient, 3306).awaitListening("container-id", engine, () -> true);
+
+        verify(dockerClient, times(3)).execCreateCmd("container-id");
+    }
+
+    @Test
+    void aServerThatStopsWhileStartingIsReportedWithItsError() {
+        DockerClient dockerClient = databaseDockerClient("another");
+        stubStoppedServer(dockerClient, "container-id",
+                "2026-10-23T10:00:01Z [ERROR] [MY-010119] [Server] Aborting\n");
+
+        IllegalStateException stopped = assertThrows(IllegalStateException.class,
+                () -> managerOn(dockerClient, 3306).awaitListening("container-id", DatabaseEngine.MYSQL, () -> true));
+
+        assertTrue(stopped.getMessage().contains("[Server] Aborting"), stopped.getMessage());
+    }
+
+    @Test
+    void asksDockerNothingWhenThereIsNothingToWaitFor() {
+        DockerClient dockerClient = mock(DockerClient.class);
+        RdsContainerManager manager = managerOn(dockerClient, 5432);
+
+        manager.awaitListening("container-id", DatabaseEngine.POSTGRES, () -> true);
+        manager.awaitListening(null, DatabaseEngine.MYSQL, () -> true);
+        manager.awaitListening("container-id", DatabaseEngine.MYSQL, () -> false);
+
+        verify(dockerClient, never()).execCreateCmd(anyString());
+        verify(dockerClient, never()).inspectContainerCmd(anyString());
+    }
+
     @Test
     void sqlServerUsesPersistentDataDirectory() {
         assertEquals("/var/opt/mssql",
