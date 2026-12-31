@@ -52,6 +52,7 @@ import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.Comparator;
 import java.util.HashSet;
@@ -258,8 +259,30 @@ class IamServiceTest {
         assertNull(service.findSourceIdentity("absent", "token"));
         assertEquals("original", service.resolveCallerArns("ASIASOURCE").orElseThrow().sourceIdentity());
         clock.advance(Duration.ofSeconds(901));
-        assertNull(service.findSourceIdentity("ASIASOURCE", "token"));
+        assertEquals("original", service.findSourceIdentity("ASIASOURCE", "token"));
         assertTrue(service.resolveCallerArns("ASIASOURCE").isEmpty());
+        assertNull(service.findSourceIdentity("ASIASOURCE", "token"));
+    }
+
+    @Test
+    void aSessionHasEndedFromItsExpiryOnWhetherOrNotItIsStillStored() {
+        MutableClock clock = new MutableClock();
+        IamService service = iamServiceOn(clock);
+        IamRole role = service.createRole("live-role", "/", EMPTY_POLICY_DOCUMENT, null, 3600, null);
+        service.registerSession("ASIALIVES", "secret", "token", role.getArn(), clock.instant().plusSeconds(900), null,
+                "000000000000", "live", role.getRoleId() + ":live", Map.of(), Map.of(), null);
+        assertFalse(service.sessionEnded("ASIALIVES"));
+
+        clock.advance(Duration.ofSeconds(901));
+        assertTrue(service.isKnownAccessKey("ASIALIVES"));
+        assertTrue(service.sessionEnded("ASIALIVES"));
+        assertTrue(service.resolveCallerArns("ASIALIVES").isEmpty());
+        assertFalse(service.isKnownAccessKey("ASIALIVES"));
+        assertTrue(service.sessionEnded("ASIALIVES"));
+
+        for (String noSession : Arrays.asList("AKIAUSER", "000000000000", "test", "", null)) {
+            assertFalse(service.sessionEnded(noSession), noSession);
+        }
     }
 
     @Test
@@ -5478,7 +5501,8 @@ class IamServiceTest {
         assertNull(service.findSourceIdentity("absent", "token"));
         assertEquals("original", service.resolveCallerArns("ASIASOURCE").orElseThrow().sourceIdentity());
         clock.advance(Duration.ofSeconds(901));
-        assertNull(service.findSourceIdentity("ASIASOURCE", "token"));
+        assertEquals("original", service.findSourceIdentity("ASIASOURCE", "token"));
         assertTrue(service.resolveCallerArns("ASIASOURCE").isEmpty());
+        assertNull(service.findSourceIdentity("ASIASOURCE", "token"));
     }
 }

@@ -210,8 +210,12 @@ class VpcNetworkManagerTest {
         conflicting.put("floci_vpc_owner_port", "beta/4650");
         existingNetwork("conflicting-owner", "10.6.0.0/16", conflicting);
         existingNetwork("user-network", "10.7.0.0/16", Map.of());
+        List<String> left = new ArrayList<>();
+        manager.setIpv6RouterLeaves((network, name) -> left.add(name));
 
         manager.resetNetworks();
+
+        assertEquals(removedNetworks, left, "the IPv6 router leaves each, as a later one can have the same name");
 
         assertEquals(List.of("native-owned", "legacy-owned",
                 "floci-aws-alpha-vpc-4650-us-east-1-vpc-upgrade"), removedNetworks);
@@ -239,6 +243,22 @@ class VpcNetworkManagerTest {
         assertTrue(manager.effectiveSubnetCidr(OTHER_ACCOUNT, REGION, "subnet-a").isEmpty());
         assertTrue(manager.effectiveVpcCidr(ACCOUNT, REGION, "vpc-1").isPresent());
         verify(docker, never()).removeNetworkCmd(manager.networkName(ACCOUNT, REGION, "vpc-1"));
+    }
+
+    @Test
+    void theIpv6RouterLeavesANetworkBeforeItIsRemoved() {
+        manager.declareVpc(ACCOUNT, REGION, "vpc-1", "10.0.0.0/16");
+        manager.declareSubnet(ACCOUNT, REGION, "vpc-1", "subnet-a", "10.0.1.0/24");
+        String address = manager.allocatePrivateIp(ACCOUNT, REGION, "subnet-a").orElseThrow();
+        String name = manager.attach(ACCOUNT, REGION, "vpc-1", "subnet-a", "container-1", address).orElseThrow();
+        List<String> left = new ArrayList<>();
+        manager.setIpv6RouterLeaves((network, itsName) -> {
+            assertEquals(List.of(), removedNetworks);
+            left.add(itsName);
+        });
+        manager.deleteVpcNetwork(ACCOUNT, REGION, "vpc-1");
+        assertEquals(List.of(name), left);
+        assertEquals(List.of(name), removedNetworks);
     }
 
     @Test
