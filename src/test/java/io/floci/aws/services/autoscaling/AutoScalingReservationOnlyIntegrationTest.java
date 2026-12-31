@@ -155,7 +155,8 @@ class AutoScalingReservationOnlyIntegrationTest {
                 }
             } finally {
                 if (groupCreated) {
-                    service.deleteAutoScalingGroup(REGION, groupName, true);
+                    // Waits until its instance has ended, as the next case counts those of the account.
+                    service.deleteAutoScalingGroupIfPresent(REGION, groupName);
                 }
                 if (template != null) {
                     ec2.deleteLaunchTemplate(REGION, template.getLaunchTemplateId(), null);
