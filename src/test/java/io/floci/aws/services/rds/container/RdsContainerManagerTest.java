@@ -320,11 +320,7 @@ class RdsContainerManagerTest {
         when(response.getState()).thenReturn(state);
         when(inspect.exec()).thenReturn(response);
         when(dockerClient.inspectContainerCmd("container-id")).thenReturn(inspect);
-        InspectExecCmd inspectExec = mock(InspectExecCmd.class);
-        InspectExecResponse inspected = mock(InspectExecResponse.class);
-        when(inspected.getExitCodeLong()).thenReturn(127L);
-        when(inspectExec.exec()).thenReturn(inspected);
-        when(dockerClient.inspectExecCmd(anyString())).thenReturn(inspectExec);
+        stubExitCodes(dockerClient, 127L);
         RdsContainerManager manager = managerOn(dockerClient, 3306);
         String runtimeId = "arn:aws:rds:us-east-1:000000000000:db:db1";
 
@@ -338,11 +334,7 @@ class RdsContainerManagerTest {
     @EnumSource(value = DatabaseEngine.class, names = {"MYSQL", "MARIADB"})
     void waitsUntilTheServerAcceptsConnections(DatabaseEngine engine) {
         DockerClient dockerClient = databaseDockerClient("container-id");
-        InspectExecCmd inspectExec = mock(InspectExecCmd.class);
-        InspectExecResponse inspected = mock(InspectExecResponse.class);
-        when(inspected.getExitCodeLong()).thenReturn(1L, 1L, 0L);
-        when(inspectExec.exec()).thenReturn(inspected);
-        when(dockerClient.inspectExecCmd(anyString())).thenReturn(inspectExec);
+        stubExitCodes(dockerClient, 1L, 1L, 0L);
 
         managerOn(dockerClient, 3306).awaitListening("container-id", engine, () -> true);
 
@@ -375,6 +367,35 @@ class RdsContainerManagerTest {
         assertEquals("The database container was removed while its server was starting", removed.getMessage());
     }
 
+    @Test
+    void tellsWhetherTheServerListenedInTime() {
+        DockerClient dockerClient = databaseDockerClient("container-id");
+        stubExitCodes(dockerClient, 1L, 0L);
+        RdsContainerManager manager = managerOn(dockerClient, 3306);
+        manager.serverStartLimit = Duration.ZERO;
+
+        assertFalse(manager.awaitListening("container-id", DatabaseEngine.MYSQL, () -> true));
+        assertTrue(manager.awaitListening("container-id", DatabaseEngine.MYSQL, () -> true));
+    }
+
+    /** Its database may be an old one that takes long to start: one failed ping at the end of the wait is no reason. */
+    @Test
+    void aSlowServerWithAParameterGroupIsLeftToFinishWhateverDockerSays() {
+        DockerClient dockerClient = databaseDockerClient("container-id");
+        stubExitCodes(dockerClient, 1L);
+        ContainerLifecycleManager lifecycleManager = mock(ContainerLifecycleManager.class);
+        RdsContainerManager manager = managerOn(dockerClient, 3306, lifecycleManager);
+        manager.serverStartLimit = Duration.ZERO;
+        when(lifecycleManager.isDockerReachable()).thenReturn(false);
+        String runtimeId = "arn:aws:rds:us-east-1:000000000000:db:db1";
+
+        RdsContainerHandle started = manager.tryStart(runtimeId, "db1", "db1", "floci-rds-db1", DatabaseEngine.MYSQL,
+                "mysql:8.0.36", "root", "password", "db", Map.of("sql_mode", "STRICT_TRANS_TABLES"));
+
+        assertEquals("container-id", started.getContainerId());
+        assertFalse(manager.refusedParameterGroup(runtimeId));
+    }
+
     /** Only the parameter group stops a server for good; without its container there is none to blame. */
     @Test
     void aContainerRemovedWhileItsServerStartsWithAParameterGroupIsNoRefusedGroup() {
@@ -399,11 +420,7 @@ class RdsContainerManagerTest {
         InspectContainerCmd inspect = mock(InspectContainerCmd.class);
         when(inspect.exec()).thenThrow(new IllegalStateException("Read timed out"));
         when(dockerClient.inspectContainerCmd("container-id")).thenReturn(inspect);
-        InspectExecCmd inspectExec = mock(InspectExecCmd.class);
-        InspectExecResponse inspected = mock(InspectExecResponse.class);
-        when(inspected.getExitCodeLong()).thenReturn(1L, 1L, 0L);
-        when(inspectExec.exec()).thenReturn(inspected);
-        when(dockerClient.inspectExecCmd(anyString())).thenReturn(inspectExec);
+        stubExitCodes(dockerClient, 1L, 1L, 0L);
 
         managerOn(dockerClient, 3306).awaitListening("container-id", DatabaseEngine.MYSQL, () -> true);
 
@@ -414,11 +431,7 @@ class RdsContainerManagerTest {
     @ValueSource(longs = {126, 127})
     void aServerWhoseImageHasNoBashIsNotWaitedFor(long exitCode) {
         DockerClient dockerClient = databaseDockerClient("container-id");
-        InspectExecCmd inspectExec = mock(InspectExecCmd.class);
-        InspectExecResponse inspected = mock(InspectExecResponse.class);
-        when(inspected.getExitCodeLong()).thenReturn(exitCode);
-        when(inspectExec.exec()).thenReturn(inspected);
-        when(dockerClient.inspectExecCmd(anyString())).thenReturn(inspectExec);
+        stubExitCodes(dockerClient, exitCode);
 
         assertTimeoutPreemptively(Duration.ofSeconds(10), () -> managerOn(dockerClient, 3306)
                 .awaitListening("container-id", DatabaseEngine.MYSQL, () -> true));
@@ -431,9 +444,9 @@ class RdsContainerManagerTest {
         DockerClient dockerClient = mock(DockerClient.class);
         RdsContainerManager manager = managerOn(dockerClient, 5432);
 
-        manager.awaitListening("container-id", DatabaseEngine.POSTGRES, () -> true);
-        manager.awaitListening(null, DatabaseEngine.MYSQL, () -> true);
-        manager.awaitListening("container-id", DatabaseEngine.MYSQL, () -> false);
+        assertTrue(manager.awaitListening("container-id", DatabaseEngine.POSTGRES, () -> true));
+        assertTrue(manager.awaitListening(null, DatabaseEngine.MYSQL, () -> true));
+        assertTrue(manager.awaitListening("container-id", DatabaseEngine.MYSQL, () -> false));
 
         verify(dockerClient, never()).execCreateCmd(anyString());
         verify(dockerClient, never()).inspectContainerCmd(anyString());
@@ -3130,18 +3143,26 @@ class RdsContainerManagerTest {
             return callback;
         });
         when(dockerClient.execStartCmd(anyString())).thenReturn(startCmd);
+        stubExitCodes(dockerClient, 0L);
+        return dockerClient;
+    }
+
+    private static void stubExitCodes(DockerClient dockerClient, Long first, Long... later) {
         InspectExecCmd inspectExec = mock(InspectExecCmd.class);
         InspectExecResponse inspected = mock(InspectExecResponse.class);
-        when(inspected.getExitCodeLong()).thenReturn(0L);
+        when(inspected.getExitCodeLong()).thenReturn(first, later);
         when(inspectExec.exec()).thenReturn(inspected);
         when(dockerClient.inspectExecCmd(anyString())).thenReturn(inspectExec);
-        return dockerClient;
     }
 
     /** A manager whose backend, {@code container-id}, listens on {@code port} and runs on {@code dockerClient}. */
     private RdsContainerManager managerOn(DockerClient dockerClient, int port) {
+        return managerOn(dockerClient, port, mock(ContainerLifecycleManager.class));
+    }
+
+    private RdsContainerManager managerOn(DockerClient dockerClient, int port,
+                                          ContainerLifecycleManager lifecycleManager) {
         EmulatorConfig config = config(tempDir.resolve("host-root"));
-        ContainerLifecycleManager lifecycleManager = mock(ContainerLifecycleManager.class);
         stubStarts(lifecycleManager, new ContainerLifecycleManager.ContainerInfo(
                 "container-id", Map.of(port, new ContainerLifecycleManager.EndpointInfo("db1", port))));
         when(lifecycleManager.getDockerClient()).thenReturn(dockerClient);
@@ -3174,11 +3195,7 @@ class RdsContainerManagerTest {
             return callback;
         });
         when(dockerClient.execStartCmd(anyString())).thenReturn(startCmd);
-        InspectExecCmd inspectExec = mock(InspectExecCmd.class);
-        InspectExecResponse inspected = mock(InspectExecResponse.class);
-        when(inspected.getExitCodeLong()).thenReturn(0L);
-        when(inspectExec.exec()).thenReturn(inspected);
-        when(dockerClient.inspectExecCmd(anyString())).thenReturn(inspectExec);
+        stubExitCodes(dockerClient, 0L);
         CopyArchiveToContainerCmd copyCmd = mock(CopyArchiveToContainerCmd.class, RETURNS_SELF);
         List<InputStream> archives = new ArrayList<>();
         when(copyCmd.withTarInputStream(any())).thenAnswer(invocation -> {

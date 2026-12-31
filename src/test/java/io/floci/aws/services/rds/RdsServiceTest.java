@@ -357,7 +357,7 @@ class RdsServiceTest {
         doAnswer(call -> {
             waiting.countDown();
             listening.await(10, TimeUnit.SECONDS);
-            return null;
+            return true;
         }).when(containerManager).awaitListening(eq("cont-id"), eq(DatabaseEngine.POSTGRES), any());
         try {
             beginStandaloneCreate("not-listening");
@@ -396,7 +396,7 @@ class RdsServiceTest {
             while (wanted.getAsBoolean() && !end.await(20, TimeUnit.MILLISECONDS)) {
                 waiting.countDown();
             }
-            return null;
+            return true;
         }).when(containerManager).awaitListening(any(), any(), any());
         try {
             beginStandaloneCreate("never-listening");
@@ -488,7 +488,7 @@ class RdsServiceTest {
                 assertDoesNotThrow(() -> service.deleteDbInstance("of-a-stack"));
                 assertEquals(DbInstanceStatus.DELETING, service.getDbInstance("of-a-stack").getStatus());
             }
-            return null;
+            return true;
         }).when(containerManager).awaitListening(any(), any(), any());
 
         AwsRefusals.assertRefused("DBInstanceNotFound", 404, "DB instance of-a-stack not found.",
