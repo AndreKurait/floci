@@ -729,6 +729,10 @@ public class RedshiftServerlessService implements Resettable, AccountPurgeable, 
     public synchronized Namespace deleteNamespace(String namespaceName, String region, Caller caller,
                                                   String finalSnapshotName, Integer finalSnapshotRetentionPeriod) {
         Namespace current = getNamespace(namespaceName, region);
+        if (finalSnapshotName != null) {
+            validateSnapshotName(finalSnapshotName, "finalSnapshotName");
+            validateRetentionPeriod(finalSnapshotRetentionPeriod, "finalSnapshotRetentionPeriod");
+        }
         Namespace deleted = new Namespace(current);
         // A workgroup cannot outlive its namespace; the model lists ConflictException for this call
         // but not its trigger, so this guard is the single place to relax if AWS turns out to differ.
@@ -739,8 +743,7 @@ public class RedshiftServerlessService implements Resettable, AccountPurgeable, 
             requireAdminSecrets().requireCallerMayGiveUp(current, caller);
         }
         String key = storageKey(region, namespaceName);
-        boolean takesFinalSnapshot = finalSnapshotName != null && !finalSnapshotName.isBlank();
-        if (takesFinalSnapshot) {
+        if (finalSnapshotName != null) {
             createSnapshot(finalSnapshotName, namespaceName, finalSnapshotRetentionPeriod, new LinkedHashMap<>(),
                     region);
         }
@@ -751,7 +754,8 @@ public class RedshiftServerlessService implements Resettable, AccountPurgeable, 
             }
         } catch (RuntimeException failure) {
             compensate(() -> namespaces.put(key, current), failure, "restore namespace after failed deletion");
-            if (takesFinalSnapshot) {
+            if (finalSnapshotName != null) {
+                // Left behind, it would refuse the retry of this deletion as a name already in use.
                 compensate(() -> deleteSnapshot(finalSnapshotName, region), failure,
                         "remove the final snapshot after failed deletion");
             }
@@ -774,7 +778,7 @@ public class RedshiftServerlessService implements Resettable, AccountPurgeable, 
                                                                   Integer retentionPeriod,
                                                                   Map<String, String> tags, String region) {
         validateSnapshotName(snapshotName);
-        Integer retentionDays = validateRetentionPeriod(retentionPeriod);
+        Integer retentionDays = validateRetentionPeriod(retentionPeriod, "retentionPeriod");
         Namespace namespace = getNamespace(namespaceName, region);
         String key = storageKey(region, snapshotName);
         if (snapshots.get(key).isPresent()) {
@@ -800,12 +804,13 @@ public class RedshiftServerlessService implements Resettable, AccountPurgeable, 
         return snapshot;
     }
 
-    private static Integer validateRetentionPeriod(Integer retentionPeriod) {
+    private static Integer validateRetentionPeriod(Integer retentionPeriod, String memberName) {
         if (retentionPeriod == null || retentionPeriod == -1) {
             return null;
         }
         if (retentionPeriod < 1 || retentionPeriod > MAX_RETENTION_DAYS) {
-            throw ServerlessSupport.validation("retentionPeriod must be -1 (indefinite) or between 1 and " + MAX_RETENTION_DAYS + ".");
+            throw ServerlessSupport.validation(
+                    memberName + " must be -1 (indefinite) or between 1 and " + MAX_RETENTION_DAYS + ".");
         }
         return retentionPeriod;
     }
@@ -1009,7 +1014,7 @@ public class RedshiftServerlessService implements Resettable, AccountPurgeable, 
         RedshiftServerlessSnapshot snapshot = new RedshiftServerlessSnapshot(getSnapshot(snapshotName, region));
         requireAvailableSnapshot(snapshot);
         if (retentionPeriod != null) {
-            snapshot.setRetentionPeriod(validateRetentionPeriod(retentionPeriod));
+            snapshot.setRetentionPeriod(validateRetentionPeriod(retentionPeriod, "retentionPeriod"));
             snapshots.put(storageKey(region, snapshotName), snapshot);
         }
         return snapshot;
@@ -2136,15 +2141,18 @@ public class RedshiftServerlessService implements Resettable, AccountPurgeable, 
     }
 
     private static void requireSnapshotName(String snapshotName) {
-        if (snapshotName == null || snapshotName.isBlank()) {
-            throw ServerlessSupport.validation("snapshotName is required.");
-        }
+        ServerlessSupport.requireText(snapshotName, "snapshotName");
     }
 
     static void validateSnapshotName(String snapshotName) {
-        requireSnapshotName(snapshotName);
+        validateSnapshotName(snapshotName, "snapshotName");
+    }
+
+    private static void validateSnapshotName(String snapshotName, String memberName) {
+        ServerlessSupport.requireText(snapshotName, memberName);
         if (snapshotName.length() < 3 || snapshotName.length() > 255 || !SNAPSHOT_NAME.matcher(snapshotName).matches()) {
-            throw ServerlessSupport.validation("snapshotName must be 3-255 characters of lowercase letters, numbers, and hyphens.");
+            throw ServerlessSupport.validation(
+                    memberName + " must be 3-255 characters of lowercase letters, numbers, and hyphens.");
         }
     }
 
