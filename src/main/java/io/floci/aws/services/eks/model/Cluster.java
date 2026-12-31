@@ -93,7 +93,8 @@ public class Cluster {
 
     /**
      * In-memory marker that the k3s container was replaced while the cluster stayed ACTIVE, as a
-     * first node group changing the node's capacity does, so the readiness poller still has to
+     * first node group changing the node's capacity does, or started for a cluster that was on
+     * record as ACTIVE without its certificate data, so the readiness poller still has to
      * verify the new API server and finalize the cluster against it.
      */
     @JsonIgnore
