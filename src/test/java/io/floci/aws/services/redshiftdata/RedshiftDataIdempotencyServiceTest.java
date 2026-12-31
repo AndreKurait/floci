@@ -274,6 +274,7 @@ class RedshiftDataIdempotencyServiceTest {
             fixture.clock.advance(Duration.ofHours(2));
             fixture.statements.sweep();
             assertNull(fixture.statements.get(first.path("Id").asString()));
+            assertEquals("FINISHED", first.remove("Status").asString());
             assertEquals(first, fixture.service.executeStatement(request, "us-east-1", SIGNER));
             assertEquals(1, fixture.count());
             fixture.clock.advance(Duration.ofHours(6));

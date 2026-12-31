@@ -3045,6 +3045,7 @@ public class IamQueryHandler {
     private String reportReader() {
         IamService.CallerArns caller = iamService.resolveCallerArns(requestContext.getAccessKeyId()).orElse(null);
         if (caller == null) {
+            iamService.refuseEndedSession(requestContext.getAccessKeyId());
             return regionResolver.getAccountId();
         }
         if (caller.userId() == null) {

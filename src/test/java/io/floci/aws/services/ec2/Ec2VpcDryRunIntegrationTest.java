@@ -212,6 +212,7 @@ class Ec2VpcDryRunIntegrationTest {
                 new String[] {"CreateNatGateway", "SubnetId={freeSubnet} ConnectivityType=private"},
                 new String[] {"CreateNatGateway", "SubnetId={freeSubnet} AllocationId={address} "
                         + TAG.formatted("natgateway")},
+                new String[] {"CreateNatGateway", "VpcId={vpc} AvailabilityMode=regional"},
                 new String[] {"DeleteNatGateway", "NatGatewayId={natGateway}"},
                 new String[] {"CreateFlowLogs", FLOW_LOG},
                 new String[] {"CreateFlowLogs", FLOW_LOG + " " + TAG.formatted("vpc-flow-log")},

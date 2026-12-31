@@ -2522,7 +2522,7 @@ Security groups are checked for OpenSearch domains, [while they are enforced](op
 
 | Action | Description |
 |--------|-------------|
-| CreateNatGateway | Creates a NAT gateway record. A retry with the same `ClientToken` returns the gateway the first call created, while that gateway exists, and the response echoes the token; the same token with another subnet of the same Availability Zone, Elastic IP, connectivity type, private address, secondary address or `TagSpecification` tag set fails with `IdempotentParameterMismatch` (tags added later with `CreateTags` do not count). Once the gateway is deleted its token can create a new one. `DryRun=true` is answered with `DryRunOperation` once the subnet and every Elastic IP the request names exist, as AWS answers it: an unknown subnet or Elastic IP keeps its error, but the rest of the request is not checked (an Elastic IP on a private gateway, a secondary address count, a private address outside the subnet), and nothing is created. |
+| CreateNatGateway | Creates a NAT gateway record. A retry with the same `ClientToken` returns the gateway the first call created, while that gateway exists, and the response echoes the token; the same token with another subnet of the same Availability Zone, Elastic IP, connectivity type, private address, secondary address or `TagSpecification` tag set fails with `IdempotentParameterMismatch` (tags added later with `CreateTags` do not count). Once the gateway is deleted its token can create a new one. `DryRun=true` creates nothing. For a zonal gateway it is answered with `DryRunOperation` once the subnet and every Elastic IP the request names exist, as AWS answers it: an unknown subnet or Elastic IP keeps its error, but the rest of the request is not checked (an Elastic IP on a private gateway, a secondary address count, a private address outside the subnet). For a regional gateway the whole request is checked first, so a parameter it cannot take, such as `SubnetId`, `ConnectivityType=private` or a secondary address count, a zone without an `AllocationId`, and an unknown VPC or Elastic IP keep their error (not measured on AWS); a VPC with no internet gateway or an Elastic IP in use, which make the real call's gateway `failed`, get `DryRunOperation`. |
 | DescribeNatGateways | Lists or returns stored NAT gateways. `DryRun=true` is answered with `DryRunOperation` before any id is looked up, so a well-formed id that names nothing still gets it. Every documented filter name is answered from what the gateway stores (`nat-gateway-id`, `state`, `subnet-id`, `vpc-id`, `tag:<key>`, `tag-key`), and so is `connectivity-type`, which AWS does not list; any other name is refused with `InvalidParameterValue` instead of matching every gateway. |
 | DeleteNatGateway | Deletes the gateway. `DescribeRouteTables` shows routes to it as `blackhole` until you replace or delete them. Each route keeps its destination and gateway ID; listener notifications derive blackhole state from committed gateway state. Other routes stay unchanged. `DryRun=true` is answered with `DryRunOperation` before the gateway is looked up, as AWS answers it: an unknown one still gets it, and the gateway stays. |
 
@@ -2546,15 +2546,17 @@ is one of the VPC that `VpcId` names, in no subnet, with addresses in one or mor
 reported with its zone. Without `AvailabilityZoneAddresses` it has one Elastic IP of its own in each zone where
 the VPC has a network interface; `DescribeAddresses` lists it with `serviceManaged` `rnat`. It follows the
 interfaces whenever it is described, while AWS takes up to an hour, and it has no address while the VPC has no
-interface. With `AvailabilityZoneAddresses` it has the Elastic IPs given for each zone, up to 32, and
-`autoProvisionZones` and `autoScalingIps` are `disabled`. An `AWS::EC2::NatGateway` whose
-`AvailabilityZoneAddresses` change keeps its ID, and one that drops them follows its VPC.
+interface. When no public address is free for one of the zones, `CreateNatGateway` fails with `AddressLimitExceeded`; a
+zone that comes later stays without one until an address is free. With `AvailabilityZoneAddresses` it has the Elastic
+IPs given for each zone, up to 32, and `autoProvisionZones` and `autoScalingIps` are `disabled`. An
+`AWS::EC2::NatGateway` whose `AvailabilityZoneAddresses` change keeps its ID, and one that drops them follows its VPC.
 
-A regional gateway has a route table of its own, `routeTableId`, with a route to the internet gateway that is
-attached to the VPC when the gateway is created; add the route yourself if one is attached later. The table cannot
-be associated with a subnet or deleted, and goes with the gateway. The members of a zonal gateway (`SubnetId`,
-`AllocationId`, `PrivateIpAddress` and the `Secondary*` ones) and `ConnectivityType=private` fail with
-`InvalidParameterCombination`, as does `AvailabilityZoneAddresses` for a zonal one. The
+A regional gateway has a route table of its own, `routeTableId`, with a route to the VPC's internet gateway. Routes
+can be added to the table, but it cannot be associated with a subnet or deleted, and goes with the gateway. In a VPC
+with no internet gateway attached the gateway is created in state `failed` with `Gateway.NotAttached`. The members of
+a zonal gateway (`SubnetId`, `AllocationId`, `PrivateIpAddress` and the `Secondary*` ones) and
+`ConnectivityType=private` fail with `InvalidParameterCombination`, as does `AvailabilityZoneAddresses` for a zonal
+one; a zone or an Elastic IP that `AvailabilityZoneAddresses` lists twice fails with `InvalidParameterValue`. The
 [opt-in packet runtime](#opt-in-nat-packet-runtime-limits) has zonal gateways only and answers
 `AvailabilityMode=regional` with `UnsupportedOperation`.
 
@@ -3448,7 +3450,7 @@ With volume block devices on (see [Volumes](#volumes)), a snapshot keeps a copy 
 
 - **Taking a snapshot**: `CreateSnapshot` answers at once and copies the volume's backing file into `snapshots/<snapshot id>.raw.zst` in the same storage in the background, compressed with zstd (level 3, every core), so unused space, all zeros, costs next to nothing. The copy reads the whole volume and is not frozen in time: what an instance writes to the volume while it runs may or may not be in the snapshot, so stop writing, or unmount, first for a consistent one. `CreateSnapshot` pins the volume's file with a hard link before it answers, so deleting the volume afterwards does not take the data away; where the storage allows no hard link, the snapshot is in `error` at once, rather than read later from a file a delete may have taken. A volume in `error` fails with `IncorrectState`; one still `creating` from a snapshot is accepted (a dry run measured on AWS), and its snapshot takes the data of the snapshot it is being made from. A copy that fails leaves the snapshot in `error`, with the reason as its `StateMessage`. A volume never attached since it was created has only zeros, and so has its snapshot.
 - **Making a volume from one**: `CreateVolume` answers `creating` and writes the snapshot's data back into the volume's backing file in the background, as a sparse file grown to the volume's size, then reports it `available`; a copy that fails leaves it in `error`, and so does a `ModifyVolume` that grew it while it was `creating` if its file cannot then be grown. The snapshot's file is pinned the same way, so deleting the snapshot afterwards does not affect the volume; where the storage allows no hard link, the file is kept until the copy has read it. A volume a launch makes from a snapshot has the snapshot's file pinned by the launch and gets its data while the instance starts, before its block device is created, or at an `AttachVolume` to another instance if it was detached before then; a `ModifyVolume` that grows it before then grows its file once the data is in. A `CreateVolume` (a dry run included, as measured on AWS) or a launch naming a snapshot still `pending`, or in `error`, fails with `IncorrectState`.
-- **Copying and deleting**: `CopySnapshot` gives the copy the same data, as a hard link where the storage allows one, since a snapshot's data never changes; where it allows none it copies the file, and a `DeleteSnapshot` of the source meanwhile does not wait for the copy. `DeleteSnapshot`, and `DeregisterImage` with `DeleteAssociatedSnapshots=true`, delete it. A reset deletes every snapshot's data with the volumes', and cuts short the copies started before it: one still queued does not run, and one running records nothing once it ends.
+- **Copying and deleting**: `CopySnapshot` gives the copy the same data, as a hard link where the storage allows one, since a snapshot's data never changes; where it allows none it copies the file, and a `DeleteSnapshot` of the source meanwhile does not wait for the copy. `DeleteSnapshot`, and `DeregisterImage` with `DeleteAssociatedSnapshots=true`, delete it. A reset deletes the data of this Floci's own snapshots, as it does its volumes' ([Volumes](#volumes) says what stays), and cuts short the copies started before it: one still queued does not run, and one running records nothing once it ends.
 - **Restarts**: a snapshot still `pending` when Floci stops is in `error` after the restart, as the volume may have changed since it was taken. A volume still `creating` starts its copy again, as the snapshot does not change; if Docker does not answer at the restart, the copy fails and the volume is in `error`, while its snapshot keeps the data.
 - **Snapshots without data**: a snapshot taken without volume block devices (mock mode, `floci.services.ec2.volume-block-devices` off, Docker unavailable), with a helper image that has no `zstd` (Floci logs a warning once), of an instance's root volume, whose data is the container's own file system, of a volume an image mounts ([Image-owned data-volume mounts](#image-owned-data-volume-mounts)) or one attached to a guest VM, whose emulator keeps the disk elsewhere, or by `CreateImage`, and every snapshot stored before snapshots held data, holds none: it is `completed` at once, and a volume made from it gets its size and encryption but starts empty. A snapshot that holds data needs `zstd` in the helper to be restored: a volume made from it with a helper image without it ends in `error`.
 - **Volumes that start empty all the same**: a launch volume its image mounts is formatted, and one attached to a guest VM gets an empty disk, whatever the snapshot it is made from holds.
@@ -4283,10 +4285,13 @@ address spaces. With it, Floci:
   subnet's reserved base + 3 address (in an isolated address space, at a Docker transport address), drops its IPv4 there, holds `fe80:ec2::1`, the link-local address the VPC User Guide lists as reserved for the VPC router ("The link-local IPv6 address FE80:ec2::1", "Subnet CIDR blocks"), and routes that VPC's IPv6 block.
   With VPC networks it also joins the VPC of each internet-facing `dualstack` load balancer and routes the one address of each
   node there, see [Elastic Load Balancing](elb.md).
-  IPv6 therefore reaches instances in other dual-stack VPCs, these nodes and nothing else: the router has no
-  default route, and the host gets no IPv6 address or route.
+  IPv6 therefore reaches instances in other dual-stack VPCs, these nodes and nothing else: the router drops all but what
+  goes between public blocks that one VPC alone has, between such a block and one of these nodes, and within one VPC.
+  The host gets no IPv6 address or route.
   It drops a packet whose sender is not where the route back leads. That needs nftables' `fib` expression in the
   kernel and in the helper image. Without it the router does not start, and neither do instances with guest IPv6.
+  An instance whose IPv6 cannot be set up again after a restart of Floci goes on without it, and takes in IPv6 from its
+  own VPC only.
 
 An instance can get no answer over IPv6 on a host that filters IPv6 on its bridges. A host does so while the kernel
 module `br_netfilter` is loaded and
@@ -4332,9 +4337,17 @@ read that: on the Docker host itself, or in a container with the host's network.
 
 Docker networks stay IPv4-only, and the Docker daemon needs no IPv6 setting. With security-group enforcement, the
 instance's groups filter its IPv6 traffic by their IPv6 ranges, and IPv6 neighbor discovery is exempt, as DHCP is.
-Not modelled: instances in two VPCs reach each other without an internet gateway or a `::/0` route, or not at
-all when `floci.network.vpc-routing.enabled` is on, and a rule that
-references a security group admits only its members' IPv4 addresses.
+With `floci.network.vpc-routing.enabled`, instances in two VPCs reach each other as on AWS: by the routes of
+their own subnets, of which the most specific decides, also when it is a blackhole. A route to an attached
+internet gateway lets either end open the connection, one to an egress-only internet gateway only the instance
+itself, and any other target neither. Both ends need such a route, what an instance sends stops with it, also
+on a connection that stands, and a private IPv6 block has no way out of its VPC ("Private IPv6 addresses are
+automatically dropped at the internet gateway edge", VPC User Guide).
+Not modelled: without VPC routing, instances in two VPCs reach each other without an internet gateway or a
+`::/0` route, though not from or to a private block. Only a VPC's first IPv6 block is routed to other VPCs, and none
+that overlaps another VPC's.
+IPv6 over a VPC peering connection or a transit gateway is not routed. A rule that references a security group
+admits only its members' IPv4 addresses.
 With the setting off (the default), addresses are assigned and reported, and no namespace changes.
 
 ## Requirements

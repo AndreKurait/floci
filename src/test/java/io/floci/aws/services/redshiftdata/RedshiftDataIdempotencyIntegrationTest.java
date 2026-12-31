@@ -62,13 +62,8 @@ class RedshiftDataIdempotencyIntegrationTest {
         }
         factory = StubbedMocks.installThrowing(RedshiftDataConnectionFactory.class,
                 mock -> when(mock.open(any())).thenAnswer(invocation -> JdbcConnections.open(jdbcUrl)));
-        resolver = StubbedMocks.install(RedshiftDataResourceResolver.class,
-                mock -> when(mock.resolve(any(), any(), any(), any())).thenAnswer(invocation -> {
-                    String arn = AwsArnUtils.Arn.of("redshift", invocation.getArgument(1), regions.getAccountId(),
-                            "cluster:wh").toString();
-                    return new RedshiftDataResourceResolver.DatabaseTarget(arn, "localhost", 5439, "dev", "admin",
-                            "password");
-                }));
+        resolver = RedshiftDataIntegrationFixture.installResolver((request, region) ->
+                AwsArnUtils.Arn.of("redshift", region, regions.getAccountId(), "cluster:wh").toString());
         data = RedshiftDataClient.builder().endpointOverride(endpoint).region(Region.US_EAST_1)
                 .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create("test", "test"))).build();
         RestAssuredJsonUtils.configureAwsContentTypes();
@@ -112,6 +107,16 @@ class RedshiftDataIdempotencyIntegrationTest {
         assertEquals(id, data.batchExecuteStatement(request).id());
         finished(id);
         assertEquals(2L, count());
+    }
+
+    @Test
+    void sdkReadsTheStatusFromTheExecuteResponse() {
+        ExecuteStatementRequest request = ExecuteStatementRequest.builder().clusterIdentifier("wh").dbUser("admin")
+                .database("dev").clientToken(UUID.randomUUID().toString()).sql("SELECT 1").waitTimeSeconds(10).build();
+        assertEquals("FINISHED", data.executeStatement(request).statusAsString());
+        assertEquals("FINISHED", data.executeStatement(request).statusAsString());
+        assertEquals("FAILED", data.batchExecuteStatement(r -> r.clusterIdentifier("wh").dbUser("admin").database("dev")
+                .sqls("SELECT 1", "SELECT * FROM missing_table").waitTimeSeconds(10)).statusAsString());
     }
 
     @Test

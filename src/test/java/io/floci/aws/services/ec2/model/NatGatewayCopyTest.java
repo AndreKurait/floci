@@ -1,6 +1,9 @@
 package io.floci.aws.services.ec2.model;
 
+import io.floci.aws.core.common.JacksonConfig;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -12,6 +15,26 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 
 class NatGatewayCopyTest {
+
+    /** A record holds the setting as a word with one for the Elastic IPs, or as a truth value alone. */
+    @ParameterizedTest
+    @CsvSource(textBlock = """
+            '"availabilityMode":"regional","autoProvisionZones":"enabled","autoScalingIps":"enabled"',   enabled,  true
+            '"availabilityMode":"regional","autoProvisionZones":true',                                   enabled,  true
+            '"availabilityMode":"regional","autoProvisionZones":true,"state":"failed"',                  enabled,  false
+            '"availabilityMode":"regional","autoProvisionZones":"disabled","autoScalingIps":"disabled"', disabled, false
+            '"availabilityMode":"regional","autoProvisionZones":false',                                  disabled, false
+            '"availabilityMode":null,"autoProvisionZones":false',                                        disabled, false
+            '"state":"available"',                                                                       ,         false
+            """)
+    void eitherStoredFormOfTheZoneSettingIsRead(String members, String setting, boolean follows) {
+        NatGateway stored = JacksonConfig.jsonMapper().readValue("{" + members + "}", NatGateway.class);
+
+        assertEquals(setting, stored.getAutoProvisionZones());
+        assertEquals(setting, stored.getAutoScalingIps());
+        assertEquals(follows, stored.followsItsVpc());
+        assertEquals(follows, new NatGateway(stored).followsItsVpc());
+    }
 
     @Test
     void copiedGatewayRetainsItsCreationFingerprints() {

@@ -29,6 +29,7 @@ import tools.jackson.databind.node.ObjectNode;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -63,6 +64,7 @@ public class DynamoDbTableKeyAuthorizer {
     private static final String SSE_TYPE_KMS = "KMS";
     private static final String SSE = "SSESpecification";
     private static final String SSE_OVERRIDE = "SSESpecificationOverride";
+    private static final String REPLICAS = "ReplicaUpdates";
     private static final String KEY_MEMBER = "KMSMasterKeyId";
     private static final String CREATE_GRANT = "kms:CreateGrant";
     /** The AWS managed key of a table encrypted with KMS that names no key. */
@@ -191,14 +193,39 @@ public class DynamoDbTableKeyAuthorizer {
     /** "If you change the encryption key ... AWS will still need the original key to decrypt the data". */
     private Call updating(Caller caller, List<Forwarded> uses, Call call) {
         String name = text(call.body(), "TableName");
-        if (call.body().path(SSE).isObject()) {
-            Optional<TableDefinition> table = table(call.scope(), name);
-            if (table.isEmpty()) {
-                return call;
-            }
-            TableKey.of(table.get()).ifPresent(this::requireUsable);
+        boolean encryption = call.body().path(SSE).isObject();
+        if (!encryption && call.body().path(REPLICAS).isEmpty()) {
+            return call;
         }
+        Optional<TableDefinition> table = table(call.scope(), name);
+        if (table.isEmpty()) {
+            return call;
+        }
+        if (!encryption) {
+            return updatingHomeReplica(caller, uses, call, table.get());
+        }
+        TableKey.of(table.get()).ifPresent(this::requireUsable);
         return choosing(caller, uses, call, name, SSE);
+    }
+
+    /**
+     * An {@code Update} of the table's home Region gives the table itself another key, which the caller chooses as with
+     * an {@code SSESpecification}. The key of another replica encrypts nothing here: the table has one key.
+     */
+    private Call updatingHomeReplica(Caller caller, List<Forwarded> uses, Call call, TableDefinition table) {
+        for (int i = 0; i < call.body().path(REPLICAS).size(); i++) {
+            JsonNode update = call.body().path(REPLICAS).path(i).path("Update");
+            String key = text(update, KEY_MEMBER);
+            if (key != null && table.isSseEnabled()
+                    && Objects.equals(table.getGlobalTableHomeRegion(), text(update, "RegionName"))) {
+                TableKey.of(table).ifPresent(this::requireUsable);
+                String chosen = chosen(caller, uses, key, table.getTableArn());
+                ObjectNode body = (ObjectNode) call.body().deepCopy();
+                ((ObjectNode) body.path(REPLICAS).path(i).path("Update")).put(KEY_MEMBER, chosen);
+                return with(call, body);
+            }
+        }
+        return call;
     }
 
     /**
@@ -236,15 +263,24 @@ public class DynamoDbTableKeyAuthorizer {
             return call;
         }
         String key = text(specification, KEY_MEMBER);
+        String chosen = chosen(caller, uses, key, tableArn);
+        if (Objects.equals(key, chosen)) {
+            return call;
+        }
+        ObjectNode body = (ObjectNode) call.body().deepCopy();
+        ((ObjectNode) at(body, path)).put(KEY_MEMBER, chosen);
+        return with(call, body);
+    }
+
+    /** {@code key} as the table is to keep it, once {@code caller} may choose it: its ARN, or as sent for AWS's own. */
+    private String chosen(Caller caller, List<Forwarded> uses, String key, String tableArn) {
         if (key == null || AWS_MANAGED_KEY.equals(key)) {
             requireChoosable(caller, uses.stream().filter(use -> CREATE_GRANT.equals(use.action())).toList(),
                     AWS_MANAGED_KEY, tableArn);
-            return call;
+            return key;
         }
         requireChoosable(caller, uses, key, tableArn);
-        ObjectNode body = (ObjectNode) call.body().deepCopy();
-        ((ObjectNode) at(body, path)).put(KEY_MEMBER, chosenArn(key, tableArn));
-        return with(call, body);
+        return chosenArn(key, tableArn);
     }
 
     /**

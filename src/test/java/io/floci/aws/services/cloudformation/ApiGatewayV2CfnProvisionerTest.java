@@ -12,7 +12,6 @@ import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.ApiGatewayV2CfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CfnResourceDispatcher;
 import io.floci.aws.services.cloudformation.provisioners.CfnRollback;
-import io.floci.aws.services.cloudformation.provisioners.CloudFormationResourceRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -95,6 +94,53 @@ class ApiGatewayV2CfnProvisionerTest {
         assertEquals("route-1", provisioner.publicPhysicalId("AWS::ApiGatewayV2::Route", API_ID + "/route-1"));
         assertEquals("route-1", provisioner.publicPhysicalId("AWS::ApiGatewayV2::Route", "route-1"));
         assertEquals(API_ID, provisioner.publicPhysicalId("AWS::ApiGatewayV2::Api", API_ID));
+    }
+
+    @Test
+    void corsConfigurationTakesListsAndNumbersFromIntrinsics() throws Exception {
+        provisioner.provision("HttpApi", "AWS::ApiGatewayV2::Api", mapper.readTree("""
+                        {"CorsConfiguration": {
+                          "AllowOrigins": {"Fn::Split": [",", "https://a.example,https://b.example"]},
+                          "AllowMethods": {"Fn::If": ["Restricted", ["GET"], ["*"]]},
+                          "AllowHeaders": {"Fn::If": ["Restricted", {"Ref": "AWS::NoValue"}, ["*"]]},
+                          "MaxAge": {"Fn::Sub": "600"},
+                          "AllowCredentials": true}}
+                        """),
+                engine(Map.of("Restricted", true)), REGION, "000000000000", "test-stack", null, Map.of());
+
+        ArgumentCaptor<Map<String, Object>> request = requestCaptor();
+        verify(apiGatewayV2Service).createApi(eq(REGION), request.capture());
+        assertEquals(Map.of("allowOrigins", List.of("https://a.example", "https://b.example"),
+                "allowMethods", List.of("GET"), "maxAge", 600, "allowCredentials", true),
+                request.getValue().get("corsConfiguration"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"\"https://a.example,https://b.example\"", "{\"Fn::Sub\": \"https://a.example\"}",
+            "{\"Fn::Select\": [0, [\"https://a.example\"]]}"})
+    void corsListWrittenAsAStringIsRefusedBeforeTheApiIsCreated(String origins) throws Exception {
+        StackResource api = provision(mapper.readTree("{\"CorsConfiguration\": {\"AllowOrigins\": " + origins + "}}"),
+                null, Map.of());
+
+        assertEquals("CREATE_FAILED", api.getStatus());
+        assertTrue(api.getStatusReason().contains("Property [AllowOrigins] expected type: JSONArray, found: String"),
+                api.getStatusReason());
+        verify(apiGatewayV2Service, never()).createApi(anyString(), anyMap());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void conditionalCorsConfigurationTakesTheSelectedBranch(boolean restricted) throws Exception {
+        provisioner.provision("HttpApi", "AWS::ApiGatewayV2::Api", mapper.readTree("""
+                        {"CorsConfiguration": {"Fn::If": ["Restricted",
+                          {"AllowMethods": ["GET"]}, {"Ref": "AWS::NoValue"}]}}
+                        """),
+                engine(Map.of("Restricted", restricted)), REGION, "000000000000", "test-stack", null, Map.of());
+
+        ArgumentCaptor<Map<String, Object>> request = requestCaptor();
+        verify(apiGatewayV2Service).createApi(eq(REGION), request.capture());
+        assertEquals(restricted ? Map.of("allowMethods", List.of("GET")) : null,
+                request.getValue().get("corsConfiguration"));
     }
 
     @Test

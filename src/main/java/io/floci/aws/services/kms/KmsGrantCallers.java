@@ -39,7 +39,8 @@ public class KmsGrantCallers {
      * assumed-role ARN and its role's ARN; and the account root, which also stands for an
      * account-id access key that names no IAM identity. A request whose partition nothing set is in the deployment's
      * partition, as {@link RequestContext#getPartition} says, so the root a grant names in a deployment outside
-     * {@code aws} (an {@code aws-us-gov} or {@code aws-cn} one) still admits its account.
+     * {@code aws} (an {@code aws-us-gov} or {@code aws-cn} one) still admits its account. A session that has ended
+     * since IAM enforcement let its request in is refused.
      */
     public KmsService.GrantCaller current() {
         RequestContext context = requestContext.get();
@@ -49,6 +50,9 @@ public class KmsGrantCallers {
         Set<String> principals = new LinkedHashSet<>();
         Optional<CallerArns> arns = iamService.isResolvable()
                 ? iamService.get().resolveCallerArns(context.getAccessKeyId()) : Optional.empty();
+        if (arns.isEmpty() && iamService.isResolvable()) {
+            iamService.get().refuseEndedSession(context.getAccessKeyId());
+        }
         arns.ifPresent(a -> {
             principals.add(a.callerArn());
             if (a.principalArn() != null) {

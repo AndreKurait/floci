@@ -21,6 +21,7 @@ import java.util.stream.IntStream;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -63,6 +64,28 @@ class RedshiftRoleAccessTest {
 
         assertThat(exception.sqlState(), equalTo("42501"));
         assertThat(exception.getMessage(), containsString("S3 access denied"));
+    }
+
+    /** COPY with temporary keys whose session ends between two of its reads: no condition on the caller is decided. */
+    @Test
+    void authorizeSessionActionRefusesASessionThatHasEnded() {
+        S3Service s3 = mock(S3Service.class);
+        when(s3.checksAccess()).thenReturn(true);
+        IamService iamService = mock(IamService.class);
+        CallerContext allowed = CallerContext.of(List.of("""
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:GetObject","Resource":"*"}]}"""));
+        when(iamService.resolveCallerContext("ASIAENDED")).thenReturn(allowed);
+        RedshiftRoleAccess.RoleSession session = new RedshiftRoleAccess.RoleSession("ASIAENDED", "secret", "token");
+        assertDoesNotThrow(() -> RedshiftRoleAccess.authorizeSessionAction(s3, iamService, session, null,
+                "s3:GetObject", "arn:aws:s3:::bucket/key"));
+
+        when(iamService.sessionEnded("ASIAENDED")).thenReturn(true);
+
+        S3CopySimulator.S3TransferException refused = assertThrows(S3CopySimulator.S3TransferException.class,
+                () -> RedshiftRoleAccess.authorizeSessionAction(s3, iamService, session, null, "s3:GetObject",
+                        "arn:aws:s3:::bucket/key"));
+        assertThat(refused.sqlState(), equalTo("42501"));
+        assertThat(refused.getMessage(), containsString("S3 access denied"));
     }
 
     private static final String ACCOUNT = "111111111111";

@@ -93,6 +93,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.atMost;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.lenient;
@@ -1691,6 +1692,74 @@ class IamEnforcementFilterTest {
         assertEquals(400, response.getValue().getStatus());
         assertTrue(entityString(response.getValue()).contains("<Code>ExpiredToken</Code>"),
                 entityString(response.getValue()));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"lambda,lambda:ListFunctions,403,ExpiredTokenException", "s3,s3:GetObject,400,ExpiredToken"})
+    void aSessionThatEndsOnceItsPoliciesAreReadIsRefusedAsExpired(String service, String action, int status,
+                                                                  String code) {
+        // Catches: a request decided without the keys that name its caller, where a Deny reading one does not apply
+        ContainerRequestContext containerRequest = mock(ContainerRequestContext.class);
+        String auth = signedWithASessionThatEnded(service);
+        when(containerRequest.getHeaderString("Authorization")).thenReturn(auth);
+        when(actionRegistry.resolve(service, containerRequest)).thenReturn(action);
+        when(iamService.resolveCallerContext(eq("ASIAENDED"), any())).thenReturn(CallerContext.of(List.of()));
+
+        newFilter().filter(containerRequest);
+
+        ArgumentCaptor<Response> response = ArgumentCaptor.captor();
+        verify(containerRequest).abortWith(response.capture());
+        assertEquals(status, response.getValue().getStatus());
+        assertTrue(entityString(response.getValue()).contains(code), entityString(response.getValue()));
+        verifyNoInteractions(evaluator);
+    }
+
+    /** A lookup of the caller removes a session it finds expired, before or after its policies are read. */
+    @ParameterizedTest
+    @CsvSource({"kms:Decrypt,true,ExpiredTokenException,403", "kms:Decrypt,false,ExpiredTokenException,403",
+            "s3:GetObject,true,ExpiredToken,400", "s3:GetObject,false,ExpiredToken,400",
+            "ec2:CreateTags,true,RequestExpired,400", "ec2:CreateTags,false,RequestExpired,400"})
+    void aLaterCheckOfARequestRefusesASessionThatEndedSinceItWasLetIn(String action, boolean policiesRead,
+                                                                     String code, int status) {
+        // Catches: the second resource of a request allowed because its caller reads as a key with nothing to check
+        String auth = signedWithASessionThatEnded("s3");
+        when(iamService.resolveCallerContext(eq("ASIAENDED"), any()))
+                .thenReturn(policiesRead ? CallerContext.of(List.of()) : null);
+        IamEnforcementFilter filter = newFilter();
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> filter.authorizeAdditionalResource(auth, action, "*"));
+
+        assertEquals(code, refused.getErrorCode());
+        assertEquals(status, refused.getHttpStatus());
+        assertTrue(filter.checksCaller(auth));
+        verifyNoInteractions(evaluator);
+    }
+
+    /** The form's credential is checked here first, so a key no session is stored for is left to S3's own check. */
+    @Test
+    void aBrowserUploadWithATemporaryKeyIamDoesNotKnowIsLeftToS3() {
+        String auth = signedWithASessionThatEnded("s3");
+        IamEnforcementFilter filter = newFilter();
+        assertDoesNotThrow(() -> filter.authorizePostObject(auth, "arn:aws:s3:::bucket/key", "us-east-1"));
+
+        when(iamService.isKnownAccessKey("ASIAENDED")).thenReturn(true);
+        AwsException refused = assertThrows(AwsException.class,
+                () -> filter.authorizePostObject(auth, "arn:aws:s3:::bucket/key", "us-east-1"));
+        assertEquals("ExpiredToken", refused.getErrorCode());
+    }
+
+    /** A request for {@code service} signed with a session IAM removed as ended while the request was checked. */
+    private String signedWithASessionThatEnded(String service) {
+        String auth = "AWS4-HMAC-SHA256 Credential=ASIAENDED/20260629/us-east-1/" + service + "/aws4_request, "
+                + "SignedHeaders=host, Signature=abc";
+        requestContext.setAccountId("000000000000");
+        when(accountResolver.extractAccessKeyId(auth)).thenReturn("ASIAENDED");
+        when(iamService.sessionEnded("ASIAENDED")).thenReturn(true);
+        when(evaluator.evaluateResolvedResourcePolicy(any(), any(), any(), any(), any(), any()))
+                .thenReturn(IamPolicyEvaluator.Decision.ALLOW);
+        clearInvocations(evaluator);
+        return auth;
     }
 
     @Test
@@ -4410,7 +4479,7 @@ class IamEnforcementFilterTest {
 
     /** The ways a key ends between two of the requests a service makes for its caller. */
     private enum EndedKey {
-        DELETED, DEACTIVATED, API_KEY_ID, EXPIRED_SESSION
+        DELETED, DEACTIVATED, API_KEY_ID, EXPIRED_SESSION, SESSION_ENDED_MEANWHILE
     }
 
     @ParameterizedTest
@@ -4424,6 +4493,7 @@ class IamEnforcementFilterTest {
         when(iamService.isInactiveAccessKey(akid)).thenReturn(ended == EndedKey.DEACTIVATED);
         when(iamService.isApiKeyId(akid)).thenReturn(ended == EndedKey.API_KEY_ID);
         when(iamService.isExpiredSession(eq(akid), any())).thenReturn(ended == EndedKey.EXPIRED_SESSION);
+        when(iamService.sessionEnded(akid)).thenReturn(ended == EndedKey.SESSION_ENDED_MEANWHILE);
         // An inactive key still resolves to the policies of its user, which is how it was let through.
         when(iamService.isKnownAccessKey(akid)).thenReturn(ended != EndedKey.DELETED);
         when(iamService.resolveCallerContext(eq(akid), any()))
@@ -4431,7 +4501,8 @@ class IamEnforcementFilterTest {
         IamEnforcementFilter filter = newFilter();
         BiFunction<String, String, Optional<String>> check = filter.serviceRequestCheck(ServicePrincipals.of("athena"));
 
-        String told = ended == EndedKey.EXPIRED_SESSION ? IamEnforcementFilter.EXPIRED_TOKEN
+        String told = ended == EndedKey.EXPIRED_SESSION || ended == EndedKey.SESSION_ENDED_MEANWHILE
+                ? IamEnforcementFilter.EXPIRED_TOKEN
                 : IamEnforcementFilter.unrecognizedClientException("glue").getMessage();
         assertEquals(Optional.of(told), check.apply("glue:GetTable", "arn:aws:glue:us-east-1:111122223333:table/d/t"));
         assertEquals(Optional.of(told), filter.serviceRequestRefusal(ServicePrincipals.of("athena"), "glue:GetTable",

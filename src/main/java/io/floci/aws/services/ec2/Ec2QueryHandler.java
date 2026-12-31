@@ -56,7 +56,7 @@ import io.floci.aws.services.ec2.model.LaunchTemplateData;
 import io.floci.aws.services.ec2.model.ManagedPrefixList;
 import io.floci.aws.services.ec2.model.NatGateway;
 import io.floci.aws.services.ec2.model.NatGatewayAddress;
-import io.floci.aws.services.ec2.model.NatGatewayZone;
+import io.floci.aws.services.ec2.model.NatGatewayZoneAddress;
 import io.floci.aws.services.ec2.model.NetworkAcl;
 import io.floci.aws.services.ec2.model.NetworkAclAssociation;
 import io.floci.aws.services.ec2.model.NetworkAclEntry;
@@ -6124,11 +6124,11 @@ public class Ec2QueryHandler {
     // ─── NAT Gateway handlers ─────────────────────────────────────────────────
 
     /** The {@code AvailabilityZoneAddress.N} structures up to the first number that has none. */
-    private static List<NatGatewayZone> parseNatGatewayZones(MultivaluedMap<String, String> p) {
-        List<NatGatewayZone> zones = new ArrayList<>();
+    private static List<NatGatewayZoneAddress> parseNatGatewayZones(MultivaluedMap<String, String> p) {
+        List<NatGatewayZoneAddress> zones = new ArrayList<>();
         for (int i = 1; ; i++) {
             String prefix = "AvailabilityZoneAddress." + i;
-            NatGatewayZone zone = new NatGatewayZone(p.getFirst(prefix + ".AvailabilityZone"),
+            NatGatewayZoneAddress zone = new NatGatewayZoneAddress(p.getFirst(prefix + ".AvailabilityZone"),
                     p.getFirst(prefix + ".AvailabilityZoneId"), getList(p, prefix + ".AllocationId"));
             if (zone.availabilityZone() == null && zone.availabilityZoneId() == null
                     && zone.allocationIds().isEmpty()) {
@@ -6139,20 +6139,21 @@ public class Ec2QueryHandler {
     }
 
     private Response handleCreateNatGateway(MultivaluedMap<String, String> p, String region) {
-        List<NatGatewayZone> zones = parseNatGatewayZones(p);
+        List<NatGatewayZoneAddress> zones = parseNatGatewayZones(p);
         List<String> secondaryAllocationIds = getList(p, "SecondaryAllocationId");
         List<String> secondaryPrivateIps = getList(p, "SecondaryPrivateIpAddress");
         Map<String, Boolean> givenLists = Map.of("AvailabilityZoneAddresses", !zones.isEmpty(),
                 "SecondaryAllocationIds", !secondaryAllocationIds.isEmpty(),
                 "SecondaryPrivateIpAddresses", !secondaryPrivateIps.isEmpty());
-        boolean regional = Ec2Service.isRegionalNatGateway(p.getFirst("AvailabilityMode"), name ->
-                givenLists.getOrDefault(name, p.getFirst(name) != null && !p.getFirst(name).isBlank()));
+        boolean regional = Ec2Service.isRegionalNatGateway(p.getFirst("AvailabilityMode"),
+                p.getFirst("ConnectivityType"), name ->
+                        givenLists.getOrDefault(name, p.getFirst(name) != null && !p.getFirst(name).isBlank()));
         List<Tag> resourceTags = parseTagsForResource(p, Ec2ResourceType.NAT_GATEWAY.typeName());
         String vpcId = p.getFirst("VpcId");
         NatGateway natGateway;
         if (regional) {
-            natGateway = service.createRegionalNatGateway(region, vpcId, p.getFirst("ConnectivityType"), zones,
-                    resourceTags, p.getFirst("ClientToken"), dryRun(p));
+            natGateway = service.createRegionalNatGateway(region, vpcId, zones, resourceTags,
+                    p.getFirst("ClientToken"), dryRun(p));
         } else {
             service.requireVpcOfSubnet(region, vpcId, p.getFirst("SubnetId"));
             natGateway = service.createNatGateway(
@@ -8064,10 +8065,12 @@ public class Ec2QueryHandler {
                 .elem("connectivityType", natGateway.getConnectivityType())
                 // The Terraform AWS provider reads network_interface_id, private_ip and public_ip only from a
                 // gateway reported as zonal.
-                .elem("availabilityMode", natGateway.regional() ? natGateway.getAvailabilityMode() : "zonal")
-                .elem("autoProvisionZones", natGateway.getAutoProvisionZones())
-                .elem("autoScalingIps", natGateway.getAutoScalingIps())
-                .elem("routeTableId", natGateway.getRouteTableId());
+                .elem("availabilityMode", natGateway.regional() ? natGateway.getAvailabilityMode() : "zonal");
+        if (natGateway.regional()) {
+            xml.elem("autoProvisionZones", natGateway.getAutoProvisionZones())
+                    .elem("autoScalingIps", natGateway.getAutoScalingIps())
+                    .elem("routeTableId", natGateway.getRouteTableId());
+        }
         if (natGateway.getCreateTime() != null) {
             xml.elem("createTime", ISO_FMT.format(natGateway.getCreateTime()));
         }

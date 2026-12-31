@@ -15,7 +15,7 @@ import io.floci.aws.services.ec2.model.InternetGateway;
 import io.floci.aws.services.ec2.model.ManagedPrefixList;
 import io.floci.aws.services.ec2.model.NatGateway;
 import io.floci.aws.services.ec2.model.NatGatewayAddress;
-import io.floci.aws.services.ec2.model.NatGatewayZone;
+import io.floci.aws.services.ec2.model.NatGatewayZoneAddress;
 import io.floci.aws.services.ec2.model.PrefixListEntry;
 import io.floci.aws.services.ec2.model.Route;
 import io.floci.aws.services.ec2.model.RouteTable;
@@ -76,6 +76,7 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
     private static final String TAKE_NAT_ADDRESS = "ec2:DisassociateNatGatewayAddress";
     /** The attributes for the Elastic IPs that a regional NAT gateway holds; an EIP's physical ID is its public IP. */
     private static final String ZONE_EIPS = CfnRollback.USES_ATTR_PREFIX + "ZonePublicIp.";
+    private static final String NAT_VPC = CfnRollback.USES_ATTR_PREFIX + "VpcId";
     private static final String EIP = "AWS::EC2::EIP";
     private static final String PREFIX_LIST = "AWS::EC2::PrefixList";
     private static final String SUBNET_ROUTE_TABLE_ASSOCIATION = "AWS::EC2::SubnetRouteTableAssociation";
@@ -261,9 +262,10 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
             ec2Service.updateNatGatewaySecondaryAddresses(region, entityId, eips, ips, null);
         }
         if (prior.has("natZones")) {
-            List<NatGatewayZone> before = new ArrayList<>();
-            prior.get("natZones").forEach(zone -> before.add(new NatGatewayZone(JsonNodes.asText(zone.path("zone")),
-                    null, zone.path("allocationIds").valueStream().map(JsonNodes::asText).toList())));
+            List<NatGatewayZoneAddress> before = new ArrayList<>();
+            prior.get("natZones").forEach(zone -> before.add(new NatGatewayZoneAddress(
+                    JsonNodes.asText(zone.path("zone")), null,
+                    zone.path("allocationIds").valueStream().map(JsonNodes::asText).toList())));
             ec2Service.updateNatGatewayZones(region, entityId, before);
         }
         if (prior.has("eipAssociation")) {
@@ -652,24 +654,15 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /** The template's {@code AvailabilityZoneAddresses}, each zone by its name. */
-    private static List<NatGatewayZone> natGatewayZones(JsonNode props, ProvisionContext ctx) {
-        List<NatGatewayZone> zones = new ArrayList<>();
+    private static List<NatGatewayZoneAddress> natGatewayZones(JsonNode props, ProvisionContext ctx) {
+        List<NatGatewayZoneAddress> zones = new ArrayList<>();
         if (props != null && props.hasNonNull("AvailabilityZoneAddresses")) {
             for (JsonNode zone : ctx.engine().resolveNode(props.get("AvailabilityZoneAddresses"))) {
-                zones.add(new NatGatewayZone(ctx.resolveOptional(zone, "AvailabilityZone"),
+                zones.add(new NatGatewayZoneAddress(ctx.resolveOptional(zone, "AvailabilityZone"),
                         ctx.resolveOptional(zone, "AvailabilityZoneId"), ctx.resolveStringList(zone, "AllocationIds")));
             }
         }
         return zones;
-    }
-
-    /** The Elastic IPs that the zones name, by the name of the zone; an unknown zone is refused. */
-    private static Map<String, List<String>> eipsByZone(List<NatGatewayZone> zones, String region) {
-        Map<String, List<String>> eips = new LinkedHashMap<>();
-        zones.forEach(zone -> eips.computeIfAbsent(zone.availabilityZone() != null ? zone.availabilityZone()
-                : Ec2Service.zoneNameForZoneId(region, zone.availabilityZoneId()), ignored -> new ArrayList<>())
-                .addAll(zone.allocationIds()));
-        return eips;
     }
 
     /** The Elastic IPs that the account gave a regional gateway, by zone; none for one that follows its VPC. */
@@ -1139,14 +1132,12 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
      * A gateway of the VPC. VpcId, AvailabilityMode and ConnectivityType are createOnly; the zones and their Elastic
      * IPs change in place. The template's zones are the gateway's: without any it follows the VPC.
      */
-    private void provisionRegionalNatGateway(StackResource r, JsonNode props, List<NatGatewayZone> zones,
+    private void provisionRegionalNatGateway(StackResource r, JsonNode props, List<NatGatewayZoneAddress> zones,
                                              ProvisionContext ctx) {
         String vpcId = ctx.resolveOptional(props, "VpcId");
-        String connectivityType = ctx.resolveOptional(props, "ConnectivityType");
         require(NAT_GATEWAY, "VpcId", vpcId);
         NatGateway existing = ctx.isUpdate() ? findNatGateway(ctx.priorPhysicalId(), ctx.region()) : null;
-        boolean reuse = existing != null && existing.regional() && vpcId.equals(existing.getVpcId())
-                && !"private".equalsIgnoreCase(connectivityType);
+        boolean reuse = existing != null && existing.regional() && vpcId.equals(existing.getVpcId());
         NatGateway[] nat = {existing};
         if (reuse) {
             CfnRollback.guarded(r, ctx, false, () -> { }, () -> undoInPlace(r), () -> {
@@ -1157,8 +1148,8 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
             });
         } else {
             ctx.requireCreate(r, props, existing != null);
-            nat[0] = ec2Service.createRegionalNatGateway(ctx.region(), vpcId, connectivityType, zones,
-                    tagList(props, ctx), null, false);
+            nat[0] = ec2Service.createRegionalNatGateway(ctx.region(), vpcId, zones, tagList(props, ctx), null,
+                    false);
             if ("failed".equals(nat[0].getState())) {
                 ec2Service.deleteNatGateway(ctx.region(), nat[0].getNatGatewayId());
                 throw new AwsException(nat[0].getFailureCode(), nat[0].getFailureMessage(), 400);
@@ -1174,6 +1165,7 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
         r.getAttributes().put("AutoProvisionZones", nat[0].getAutoProvisionZones());
         r.getAttributes().put("AutoScalingIps", nat[0].getAutoScalingIps());
         r.getAttributes().put("RouteTableId", nat[0].getRouteTableId());
+        attributes.put(NAT_VPC, vpcId);
         if (!nat[0].followsItsVpc()) {
             List<String> publicIps = nat[0].getNatGatewayAddresses().stream().map(NatGatewayAddress::getPublicIp)
                     .toList();
@@ -1184,9 +1176,10 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /** Gives the gateway the template's zones, with the requests on its Elastic IPs that this and its undo take. */
-    private NatGateway updateZones(StackResource r, NatGateway nat, List<NatGatewayZone> zones, ProvisionContext ctx) {
+    private NatGateway updateZones(StackResource r, NatGateway nat, List<NatGatewayZoneAddress> zones,
+                                   ProvisionContext ctx) {
         Map<String, List<String>> held = givenEipsByZone(nat);
-        Map<String, List<String>> wanted = eipsByZone(zones, ctx.region());
+        Map<String, List<String>> wanted = Ec2Service.natGatewayZones(ctx.region(), zones);
         if (wanted.equals(held) && wanted.isEmpty() == nat.followsItsVpc()) {
             return nat;
         }
@@ -1213,13 +1206,14 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
     private void provisionNatGateway(StackResource r, JsonNode props, ProvisionContext ctx) {
         List<String> secondaryAllocationIds = ctx.resolveStringList(props, "SecondaryAllocationIds");
         List<String> secondaryPrivateIps = ctx.resolveStringList(props, "SecondaryPrivateIpAddresses");
-        List<NatGatewayZone> zones = natGatewayZones(props, ctx);
-        if (Ec2Service.isRegionalNatGateway(ctx.resolveOptional(props, "AvailabilityMode"), name -> switch (name) {
-            case "AvailabilityZoneAddresses" -> !zones.isEmpty();
-            case "SecondaryAllocationIds" -> !secondaryAllocationIds.isEmpty();
-            case "SecondaryPrivateIpAddresses" -> !secondaryPrivateIps.isEmpty();
-            default -> nonBlank(ctx.resolveOptional(props, name)) != null;
-        })) {
+        List<NatGatewayZoneAddress> zones = natGatewayZones(props, ctx);
+        if (Ec2Service.isRegionalNatGateway(ctx.resolveOptional(props, "AvailabilityMode"),
+                ctx.resolveOptional(props, "ConnectivityType"), name -> switch (name) {
+                    case "AvailabilityZoneAddresses" -> !zones.isEmpty();
+                    case "SecondaryAllocationIds" -> !secondaryAllocationIds.isEmpty();
+                    case "SecondaryPrivateIpAddresses" -> !secondaryPrivateIps.isEmpty();
+                    default -> nonBlank(ctx.resolveOptional(props, name)) != null;
+                })) {
             provisionRegionalNatGateway(r, props, zones, ctx);
             return;
         }
@@ -1264,7 +1258,7 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
             // must not inherit the keys recorded for the gateway it displaces.
             Ec2Tags.recordKeys(r, TAG_KEYS_ATTR, ctx.resolveTags(props, "Tags"));
         }
-        List.of("AutoProvisionZones", "AutoScalingIps", "RouteTableId").forEach(r.getAttributes()::remove);
+        List.of("AutoProvisionZones", "AutoScalingIps", "RouteTableId", NAT_VPC).forEach(r.getAttributes()::remove);
         r.getAttributes().keySet().removeIf(k -> k.startsWith(ZONE_EIPS));
         NatGateway[] current = {nat};
         int secondaryCountValue = Ec2Service.secondaryPrivateIpCount(secondaryCount, "private".equals(connectivityType));

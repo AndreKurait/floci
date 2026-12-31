@@ -160,14 +160,20 @@ public class ContainerLogStreamer {
     public Closeable attachBeforeStartForAccount(
             String accountId, String containerId, String logGroup, String logStream,
             String region, String logPrefix, Duration readinessTimeout) {
+        return attachBeforeStartForAccount(accountId, containerId, logGroup, logStream, region, logPrefix,
+                readinessTimeout, line -> { });
+    }
+
+    /**
+     * Like {@link #attachBeforeStartForAccount(String, String, String, String, String, String, Duration)}, and also
+     * hands {@code observer} each line forwarded. It runs on Docker's reader thread, so it must not block.
+     */
+    public Closeable attachBeforeStartForAccount(
+            String accountId, String containerId, String logGroup, String logStream,
+            String region, String logPrefix, Duration readinessTimeout, Consumer<String> observer) {
         ensureLogGroupAndStreamForAccount(accountId, logGroup, logStream, region);
-        LogReassemblyCallback callback = new LogReassemblyCallback(line -> {
-            String trimmed = line.stripTrailing();
-            if (!trimmed.isEmpty()) {
-                LOG.infov("[{0}] {1}", logPrefix, trimmed);
-                forwardToCloudWatchLogs(accountId, logGroup, logStream, region, trimmed);
-            }
-        });
+        LogReassemblyCallback callback = new LogReassemblyCallback(
+                lineEmitter(accountId, logGroup, logStream, region, logPrefix, observer));
         try {
             dockerClient.attachContainerCmd(containerId)
                     .withStdOut(true).withStdErr(true).withFollowStream(true).withLogs(false)
@@ -203,10 +209,16 @@ public class ContainerLogStreamer {
     /** Fans each reassembled line that is not blank out to the console logger and CloudWatch Logs. */
     private Consumer<String> lineEmitter(String accountId, String logGroup, String logStream, String region,
                                          String logPrefix) {
+        return lineEmitter(accountId, logGroup, logStream, region, logPrefix, line -> { });
+    }
+
+    private Consumer<String> lineEmitter(String accountId, String logGroup, String logStream, String region,
+                                         String logPrefix, Consumer<String> observer) {
         return line -> {
             String logged = logToConsole(logPrefix, line);
             if (logged != null) {
                 forwardToCloudWatchLogs(accountId, logGroup, logStream, region, logged);
+                observer.accept(logged);
             }
         };
     }
@@ -494,6 +506,19 @@ public class ContainerLogStreamer {
     }
 
     /**
+     * Like {@link #execLineCallbackForAccount(String, String, String, String, String)}, and also hands
+     * {@code observer} each line forwarded, and runs {@code ended} once Docker ends the exec's output, after its last
+     * line. Both run on Docker's reader thread, so they must not block for long.
+     */
+    public ResultCallback.Adapter<Frame> execLineCallbackForAccount(
+            String accountId, String logGroup, String logStream, String region, String logPrefix,
+            Consumer<String> observer, Runnable ended) {
+        Consumer<String> emitter = lineEmitter(accountId, logGroup, logStream, region, logPrefix, observer);
+        return new LogReassemblyCallback(LogReassemblyCallback.DEFAULT_CLOSE_GRACE_MILLIS,
+                (stream, line) -> emitter.accept(line), () -> { }, ended);
+    }
+
+    /**
      * Returns an exec callback that always forwards to CloudWatch Logs.
      *
      * @param logToConsole whether to also write each frame to the Floci console at INFO level
@@ -642,6 +667,8 @@ public class ContainerLogStreamer {
         // Runs once the lines pending at a time have all gone to lineConsumer, on the thread that emitted them, which
         // is still the only one emitting; a consumer that gathers lines sends them on from here.
         private final Runnable drained;
+        /** Runs when Docker ends the stream, once its last line went to {@code lineConsumer}. */
+        private final Runnable ended;
         private final long closeGraceMillis;
         private final ScheduledExecutorService closeScheduler;
         private final CompletableFuture<Void> attachment = new CompletableFuture<>();
@@ -671,18 +698,24 @@ public class ContainerLogStreamer {
         }
 
         LogReassemblyCallback(long closeGraceMillis, BiConsumer<StreamType, String> lineConsumer, Runnable drained) {
-            this(closeGraceMillis, lineConsumer, drained, CLOSE_DRAIN_SCHEDULER);
+            this(closeGraceMillis, lineConsumer, drained, () -> { });
+        }
+
+        LogReassemblyCallback(long closeGraceMillis, BiConsumer<StreamType, String> lineConsumer, Runnable drained,
+                              Runnable ended) {
+            this(closeGraceMillis, lineConsumer, drained, ended, CLOSE_DRAIN_SCHEDULER);
         }
 
         private LogReassemblyCallback(long closeGraceMillis, BiConsumer<StreamType, String> lineConsumer,
                                       ScheduledExecutorService closeScheduler) {
-            this(closeGraceMillis, lineConsumer, () -> { }, closeScheduler);
+            this(closeGraceMillis, lineConsumer, () -> { }, () -> { }, closeScheduler);
         }
 
         private LogReassemblyCallback(long closeGraceMillis, BiConsumer<StreamType, String> lineConsumer,
-                                      Runnable drained, ScheduledExecutorService closeScheduler) {
+                                      Runnable drained, Runnable ended, ScheduledExecutorService closeScheduler) {
             this.lineConsumer = lineConsumer;
             this.drained = drained;
+            this.ended = ended;
             this.closeGraceMillis = closeGraceMillis;
             this.closeScheduler = closeScheduler;
         }
@@ -761,6 +794,7 @@ public class ContainerLogStreamer {
                 attachment.completeExceptionally(attachmentFailure);
                 flush();
                 super.onComplete();
+                ended.run();
             } finally {
                 callbackGate.readLock().unlock();
             }
@@ -774,6 +808,7 @@ public class ContainerLogStreamer {
                 attachment.completeExceptionally(throwable);
                 flush();
                 super.onError(throwable);
+                ended.run();
             } finally {
                 callbackGate.readLock().unlock();
             }

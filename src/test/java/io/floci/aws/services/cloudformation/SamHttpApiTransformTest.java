@@ -376,11 +376,11 @@ class SamHttpApiTransformTest {
 
     @ParameterizedTest
     @CsvSource(delimiter = '|', quoteCharacter = '`', value = {
-        "\"DefinitionUri\":\"s3://b/k\",\"CorsConfiguration\":true | | CorsConfiguration works only with inline",
+        "\"DefinitionUri\":\"s3://b/k\",\"CorsConfiguration\":true | | Cors works only with inline",
         "\"DefinitionUri\":\"s3://b/k\",\"Tags\":{\"a\":\"b\"} | | Tags works only with inline",
         "\"DefinitionUri\":\"s3://b/k\",\"DisableExecuteApiEndpoint\":true | | DisableExecuteApiEndpoint works only",
         "\"CorsConfiguration\":{\"AllowOrigin\":\"*\"} | | Invalid key 'AllowOrigin' for 'Cors'",
-        "\"CorsConfiguration\":[\"*\"] | | Invalid value for 'Cors'",
+        "\"CorsConfiguration\":[\"*\"] | | Type of property 'CorsConfiguration'",
         "\"CorsConfiguration\":{\"AllowOrigins\":[\"*\"],\"AllowCredentials\":true} | | 'AllowCredentials' can not be",
         "\"RouteSettings\":{\"Fn::If\":[\"On\",{},{}]} | \"RouteSettings\":{\"ThrottlingBurstLimit\":1} "
                 + "| Property 'RouteSettings' should be a map",

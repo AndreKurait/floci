@@ -2,6 +2,7 @@ package io.floci.aws.services.ec2.net;
 
 import io.floci.aws.core.common.CidrCanonicalizer;
 import io.floci.aws.services.ec2.SecurityGroupPolicy;
+import io.floci.aws.services.ec2.model.EgressOnlyInternetGateway;
 import io.floci.aws.services.ec2.model.InternetGateway;
 import io.floci.aws.services.ec2.model.Route;
 
@@ -25,6 +26,11 @@ record VpcFrontendIngress(String address, String device, Set<Integer> ports, Lis
      * one it also serves the load balancer's own VPC, whose clients need no internet gateway.
      */
     record Ipv6(String address, Map<String, Boolean> prefixes, Vpc vpc) {
+        /** The route for {@code block} when two that were read name different targets for it. */
+        interface Conflict {
+            Route of(String block, Route first, Route second);
+        }
+
         record Vpc(String device, Map<String, Boolean> prefixes) {
             Vpc {
                 device = VpcRoutingCommands.device(device);
@@ -59,12 +65,12 @@ record VpcFrontendIngress(String address, String device, Set<Integer> ports, Lis
 
         /** Whether the most specific of the client's routes to {@code address} leads out of its VPC to the internet. */
         static boolean reaches(String address, String vpc, List<Route> routes, List<InternetGateway> gateways,
-                               Function<String, List<String>> prefixLists) {
+                               List<EgressOnlyInternetGateway> egressOnly, Function<String, List<String>> prefixLists) {
             return byPrefix(routes, prefixLists).entrySet().stream()
                     .filter(entry -> SecurityGroupPolicy.inCidr(address, entry.getKey()))
                     .max(Comparator.comparingInt(entry -> prefixLength(entry.getKey()))).map(Map.Entry::getValue)
                     .filter(route -> VpcRouteSelection.internet(route, vpc, gateways)
-                            || VpcRouteSelection.egressOnly(route)).isPresent();
+                            || VpcRouteSelection.egressOnly(route, vpc, egressOnly)).isPresent();
         }
 
         private static Map<String, Boolean> decide(Map<String, Route> selected, Predicate<Route> allowed) {
@@ -73,6 +79,13 @@ record VpcFrontendIngress(String address, String device, Set<Integer> ports, Lis
         }
 
         private static Map<String, Route> byPrefix(List<Route> routes, Function<String, List<String>> prefixLists) {
+            return byPrefix(routes, prefixLists, (block, first, second) -> {
+                throw new IllegalStateException("Conflicting IPv6 frontend routes for " + block);
+            });
+        }
+
+        static Map<String, Route> byPrefix(List<Route> routes, Function<String, List<String>> prefixLists,
+                                           Conflict conflict) {
             Map<String, Route> selected = new LinkedHashMap<>();
             for (Route route : routes) {
                 List<String> destinations;
@@ -88,7 +101,7 @@ record VpcFrontendIngress(String address, String device, Set<Integer> ports, Lis
                         String canonical = CidrCanonicalizer.canonicalize(cidr).orElseThrow();
                         Route previous = selected.putIfAbsent(canonical, route);
                         if (previous != null && !VpcRouteSelection.sameTarget(previous, route)) {
-                            throw new IllegalStateException("Conflicting IPv6 frontend routes for " + canonical);
+                            selected.put(canonical, conflict.of(canonical, previous, route));
                         }
                     }
                 }
@@ -172,7 +185,7 @@ record VpcFrontendIngress(String address, String device, Set<Integer> ports, Lis
         rules.append(destination).append(" counter drop\n");
     }
 
-    private static int prefixLength(String prefix) {
+    static int prefixLength(String prefix) {
         return Integer.parseInt(prefix.substring(prefix.lastIndexOf('/') + 1));
     }
 
