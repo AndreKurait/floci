@@ -42,7 +42,7 @@ class AutoScalingTemplateGroupNamesIntegrationTest {
         AutoScalingClient groups = AwsTestClients.create(AutoScalingClient.builder(), ACCOUNT, REGION);
         cleanup.register(groups::close);
         String web = ec2.createSecurityGroup(request -> request.groupName(GROUP).description(GROUP)).groupId();
-        cleanup.register(() -> ec2.deleteSecurityGroup(request -> request.groupId(web)));
+        cleanup.register(() -> DeletedGroups.onceGone(() -> ec2.deleteSecurityGroup(request -> request.groupId(web))));
         String template = ec2.createLaunchTemplate(request -> request.launchTemplateName(GROUP)
                 .launchTemplateData(data -> data.imageId("ami-12345678").instanceType(InstanceType.T3_SMALL)
                         .securityGroups(GROUP))).launchTemplate().launchTemplateId();

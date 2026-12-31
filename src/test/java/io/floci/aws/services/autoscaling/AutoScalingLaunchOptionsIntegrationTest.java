@@ -55,7 +55,8 @@ class AutoScalingLaunchOptionsIntegrationTest {
         groups.createLaunchConfiguration(request -> request.launchConfigurationName(name).imageId("ami-12345678")
                 .instanceType("m5.large").kernelId("aki-0a1b2c3d").ramdiskId("ari-0a1b2c3d").ebsOptimized(true)
                 .placementTenancy("dedicated").instanceMonitoring(monitoring -> monitoring.enabled(false)));
-        cleanup.register(() -> groups.deleteLaunchConfiguration(request -> request.launchConfigurationName(name)));
+        cleanup.register(() -> DeletedGroups.onceGone(() ->
+                groups.deleteLaunchConfiguration(request -> request.launchConfigurationName(name))));
 
         Instance launched = launch(group -> group.launchConfigurationName(name));
 
@@ -70,7 +71,8 @@ class AutoScalingLaunchOptionsIntegrationTest {
     void anInstanceHasDetailedMonitoringUnlessTheLaunchConfigurationSaysOtherwise() {
         groups.createLaunchConfiguration(request -> request.launchConfigurationName(name).imageId("ami-12345678")
                 .instanceType("m5.large"));
-        cleanup.register(() -> groups.deleteLaunchConfiguration(request -> request.launchConfigurationName(name)));
+        cleanup.register(() -> DeletedGroups.onceGone(() ->
+                groups.deleteLaunchConfiguration(request -> request.launchConfigurationName(name))));
 
         Instance launched = launch(group -> group.launchConfigurationName(name));
 

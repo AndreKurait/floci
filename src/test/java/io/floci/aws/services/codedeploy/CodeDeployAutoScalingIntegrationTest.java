@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.autoscaling.AutoScalingReconciler;
 import io.floci.aws.services.autoscaling.AutoScalingService;
+import io.floci.aws.services.autoscaling.DeletedGroups;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.quarkus.test.junit.QuarkusTest;
@@ -252,7 +253,8 @@ class CodeDeployAutoScalingIntegrationTest {
         cleanup.addFirst(iam::close);
         scaling.createLaunchConfiguration(request -> request.launchConfigurationName(name)
                 .imageId("ami-amazonlinux2023").instanceType("t3.micro"));
-        cleanup.addFirst(() -> scaling.deleteLaunchConfiguration(request -> request.launchConfigurationName(name)));
+        cleanup.addFirst(() -> DeletedGroups.onceGone(() ->
+                scaling.deleteLaunchConfiguration(request -> request.launchConfigurationName(name))));
         scaling.createAutoScalingGroup(request -> request.autoScalingGroupName(name).launchConfigurationName(name)
                 .minSize(0).maxSize(3).desiredCapacity(desired).availabilityZones(region + "a"));
         cleanup.addFirst(() -> scaling.deleteAutoScalingGroup(request -> request.autoScalingGroupName(name).forceDelete(true)));

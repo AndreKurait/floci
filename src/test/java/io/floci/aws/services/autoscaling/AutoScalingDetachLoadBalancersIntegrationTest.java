@@ -49,8 +49,8 @@ class AutoScalingDetachLoadBalancersIntegrationTest {
         try (AutoCloseable loadBalancer = () -> classic.deleteLoadBalancer(request -> request.loadBalancerName(name))) {
             scaling.createLaunchConfiguration(request -> request.launchConfigurationName(name)
                     .imageId("ami-12345678").instanceType("t3.micro"));
-            try (AutoCloseable launchConfiguration = () -> scaling.deleteLaunchConfiguration(
-                    request -> request.launchConfigurationName(name))) {
+            try (AutoCloseable launchConfiguration = () -> DeletedGroups.onceGone(() ->
+                    scaling.deleteLaunchConfiguration(request -> request.launchConfigurationName(name)))) {
                 createGroup(scaling, name, name);
                 try (AutoCloseable group = () -> scaling.deleteAutoScalingGroup(
                         request -> request.autoScalingGroupName(name).forceDelete(true))) {

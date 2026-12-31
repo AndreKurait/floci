@@ -39,7 +39,8 @@ class AutoScalingTerminationIntegrationTest {
         cleanup.register(client::close);
         client.createLaunchConfiguration(request -> request.launchConfigurationName(name)
                 .imageId("ami-amazonlinux2023").instanceType("t3.micro"));
-        cleanup.register(() -> client.deleteLaunchConfiguration(request -> request.launchConfigurationName(name)));
+        cleanup.register(() -> DeletedGroups.onceGone(() ->
+                client.deleteLaunchConfiguration(request -> request.launchConfigurationName(name))));
         client.createAutoScalingGroup(request -> request.autoScalingGroupName(name).launchConfigurationName(name)
                 .minSize(1).maxSize(2).desiredCapacity(1).availabilityZones("us-east-1a"));
         cleanup.register(() -> client.deleteAutoScalingGroup(request -> request.autoScalingGroupName(name)

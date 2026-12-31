@@ -66,7 +66,8 @@ class AutoScalingStandbyLifecycleIntegrationTest {
                 .post("/").then().statusCode(200));
         client.createLaunchConfiguration(request -> request.launchConfigurationName(name)
                 .imageId("ami-amazonlinux2023").instanceType("t3.micro"));
-        cleanup.register(() -> client.deleteLaunchConfiguration(request -> request.launchConfigurationName(name)));
+        cleanup.register(() -> DeletedGroups.onceGone(() ->
+                client.deleteLaunchConfiguration(request -> request.launchConfigurationName(name))));
         client.createAutoScalingGroup(request -> request.autoScalingGroupName(name).launchConfigurationName(name)
                 .minSize(0).maxSize(4).desiredCapacity(2).availabilityZones(REGION + "a")
                 .targetGroupARNs(targetGroup).loadBalancerNames(name));

@@ -40,8 +40,8 @@ class AutoScalingEventReconciliationIntegrationTest {
                             assertReady(second, name, "222222222222", "us-gov-west-1");
                         });
                 first.deleteAutoScalingGroup(request -> request.autoScalingGroupName(name).forceDelete(true));
-                assertTrue(first.describeAutoScalingGroups(request -> request.autoScalingGroupNames(name))
-                        .autoScalingGroups().isEmpty());
+                DeletedGroups.onceGone(() -> assertTrue(first.describeAutoScalingGroups(request -> request
+                        .autoScalingGroupNames(name)).autoScalingGroups().isEmpty()));
                 assertReady(second, name, "222222222222", "us-gov-west-1");
             } finally {
                 for (AutoScalingClient client : List.of(first, second)) {
@@ -49,7 +49,8 @@ class AutoScalingEventReconciliationIntegrationTest {
                             .autoScalingGroups().isEmpty()) {
                         client.deleteAutoScalingGroup(request -> request.autoScalingGroupName(name).forceDelete(true));
                     }
-                    client.deleteLaunchConfiguration(request -> request.launchConfigurationName(name));
+                    DeletedGroups.onceGone(() ->
+                            client.deleteLaunchConfiguration(request -> request.launchConfigurationName(name)));
                 }
             }
         }

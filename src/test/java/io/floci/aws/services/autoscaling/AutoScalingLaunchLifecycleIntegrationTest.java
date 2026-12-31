@@ -148,7 +148,8 @@ class AutoScalingLaunchLifecycleIntegrationTest {
     private void createGroup(AutoScalingClient client, String name, String region) {
         client.createLaunchConfiguration(request -> request.launchConfigurationName(name)
                 .imageId("ami-amazonlinux2023").instanceType("t3.micro"));
-        cleanup.register(() -> client.deleteLaunchConfiguration(request -> request.launchConfigurationName(name)));
+        cleanup.register(() -> DeletedGroups.onceGone(() ->
+                client.deleteLaunchConfiguration(request -> request.launchConfigurationName(name))));
         client.createAutoScalingGroup(request -> request.autoScalingGroupName(name).launchConfigurationName(name)
                 .minSize(0).maxSize(2).desiredCapacity(0).availabilityZones(region + "a"));
         cleanup.register(() -> client.deleteAutoScalingGroup(request -> request.autoScalingGroupName(name)
