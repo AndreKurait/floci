@@ -16,12 +16,15 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.function.Function;
 import java.util.function.Predicate;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /** Selects a native subnet route before any local packet path is admitted. */
 public final class VpcRouteSelection {
@@ -44,10 +47,14 @@ public final class VpcRouteSelection {
 
     /**
      * The active route {@code subnet} takes to every address of {@code range}, one to a transit gateway included:
-     * the most specific that holds all of it, unless a more specific one sends part of it elsewhere.
+     * the most specific that holds all of it, unless a more specific one sends part of it elsewhere. None where the
+     * subnet's routes are {@link #unreadable}. {@code prefixLists} gives null for a list that no account has.
      */
     public static Optional<Route> toAll(Cidr4 range, String vpc, String subnet, List<RouteTable> tables,
                                         Function<String, List<String>> prefixLists) {
+        if (unreadable(vpc, subnet, tables, prefixLists).isPresent()) {
+            return Optional.empty();
+        }
         List<Entry> entries = entries(subnetRoutes(vpc, subnet, tables), prefixLists);
         Optional<Entry> whole = entries.stream().filter(entry -> entry.destination().contains(range)).findFirst();
         return whole.filter(selected -> "active".equals(selected.route().getState()) && entries.stream()
@@ -76,6 +83,45 @@ public final class VpcRouteSelection {
             out = route;
         }
         return Optional.ofNullable(out);
+    }
+
+    /**
+     * Why nobody knows where the routes of {@code subnet} lead, where that is so: it has more than one route table, or
+     * its table has a route whose block is none, or whose prefix list no account has or has an entry that is no block.
+     * {@code prefixLists} gives null for a list that no account has. Any address may be one of that route's
+     * destination, so none is certain to take another route of the table.
+     */
+    static Optional<String> unreadable(String vpc, String subnet, List<RouteTable> tables,
+                                       Function<String, List<String>> prefixLists) {
+        List<RouteTable> own = associatedTables(vpc, subnet, tables);
+        if (own.size() > 1) {
+            return Optional.of("it has the route tables " + own.stream().map(RouteTable::getRouteTableId)
+                    .collect(Collectors.joining(", ")));
+        }
+        return subnetRoutes(vpc, subnet, tables).stream().filter(route -> unreadable(route, prefixLists)).findFirst()
+                .map(route -> "its route table has a route to " + Stream.of(route.getDestinationCidrBlock(),
+                                route.getDestinationIpv6CidrBlock(), route.getDestinationPrefixListId())
+                        .filter(Objects::nonNull).collect(Collectors.joining(", "))
+                        + ", which is no CIDR block and no prefix list of CIDR blocks that an account has");
+    }
+
+    private static boolean unreadable(Route route, Function<String, List<String>> prefixLists) {
+        String ipv4 = route.getDestinationCidrBlock();
+        String ipv6 = route.getDestinationIpv6CidrBlock();
+        if (ipv4 != null || ipv6 != null) {
+            return ipv4 != null && !isBlock(ipv4, false) || ipv6 != null && !isBlock(ipv6, true);
+        }
+        if (route.getDestinationPrefixListId() == null) {
+            return false;
+        }
+        List<String> blocks = prefixLists.apply(route.getDestinationPrefixListId());
+        return blocks == null
+                || !blocks.stream().allMatch(block -> block != null && isBlock(block, block.contains(":")));
+    }
+
+    private static boolean isBlock(String value, boolean ipv6) {
+        return ipv6 ? value.contains(":") && CidrCanonicalizer.canonicalize(value).isPresent()
+                : Cidr4.parse(value).isPresent();
     }
 
     private static List<Entry> entries(List<Route> routes, Function<String, List<String>> prefixLists) {
@@ -136,23 +182,25 @@ public final class VpcRouteSelection {
     }
 
     static List<Route> subnetRoutes(String vpc, String subnet, List<RouteTable> tables) {
-        return effectiveTables(vpc, subnet, tables).stream().flatMap(table -> table.getRoutes().stream()).toList();
+        return effectiveTable(vpc, subnet, tables).map(RouteTable::getRoutes).orElse(List.of());
     }
 
-    private static List<RouteTable> effectiveTables(String vpc, String subnet, List<RouteTable> tables) {
+    /** The one table whose routes the subnet takes, none where it has two. */
+    private static Optional<RouteTable> effectiveTable(String vpc, String subnet, List<RouteTable> tables) {
+        List<RouteTable> own = associatedTables(vpc, subnet, tables);
+        return own.size() == 1 ? Optional.of(own.getFirst()) : Optional.empty();
+    }
+
+    private static List<RouteTable> associatedTables(String vpc, String subnet, List<RouteTable> tables) {
         List<RouteTable> owned = tables.stream().filter(table -> vpc.equals(table.getVpcId())).toList();
         List<RouteTable> explicit = owned.stream().filter(table -> table.getAssociations().stream()
                 .anyMatch(association -> !association.isMain() && subnet.equals(association.getSubnetId())
                         && "associated".equals(association.getAssociationState()))).toList();
-        List<RouteTable> selected = explicit.isEmpty()
+        return explicit.isEmpty()
                 ? owned.stream().filter(table -> table.getAssociations().stream()
                         .anyMatch(association -> association.isMain()
                                 && "associated".equals(association.getAssociationState()))).toList()
                 : explicit;
-        if (selected.size() > 1) {
-            throw new IllegalStateException("Subnet has ambiguous native route-table associations: " + subnet);
-        }
-        return selected;
     }
 
     /**
@@ -162,8 +210,7 @@ public final class VpcRouteSelection {
      */
     public static Set<String> gatewayServices(String region, String vpc, String subnet, List<RouteTable> tables,
                                               List<VpcEndpoint> endpoints) {
-        List<RouteTable> selected = effectiveTables(vpc, subnet, tables);
-        String table = selected.isEmpty() ? null : selected.getFirst().getRouteTableId();
+        String table = effectiveTable(vpc, subnet, tables).map(RouteTable::getRouteTableId).orElse(null);
         Set<String> services = new TreeSet<>();
         for (VpcEndpoint endpoint : table == null ? List.<VpcEndpoint>of() : endpoints) {
             if ("Gateway".equalsIgnoreCase(endpoint.getVpcEndpointType()) && "available".equals(endpoint.getState())

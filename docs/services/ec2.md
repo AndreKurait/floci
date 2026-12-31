@@ -2057,7 +2057,7 @@ With `floci.services.ec2.vpc-route-programming` on (`FLOCI_SERVICES_EC2_VPC_ROUT
 - **Each program reconciles**: it reads the instance's routes as they are then and brings its namespace to them. Instances of a VPC that has had no route to an instance, a network interface or a peering connection since Floci started are left alone.
 - **Not programmed**: the default route (`0.0.0.0/0`), which stays the instance's way out through Docker; routes to internet, NAT and egress-only gateways to a destination outside the VPC's own CIDR blocks, which Docker's networking already covers; routes to a Gateway Load Balancer endpoint to such a destination, whose traffic isn't inspected; a route whose target is the instance itself; and transit gateways (no transit gateway forwards packets yet) and prefix lists, which are kept as route table data only.
 
-Transit gateway targets are also excluded from native VPC longest-prefix selection. They remain visible as route-table data without suppressing existing native internet or NAT gateway paths. Native transit-gateway packet forwarding is not implemented.
+Transit gateway targets are also excluded from native VPC longest-prefix selection, before the routes to one block are put in order. They remain visible as route-table data without suppressing existing native internet or NAT gateway paths. Native transit-gateway packet forwarding is not implemented.
 
 ### VPC Peering Connections
 
@@ -2168,7 +2168,7 @@ With VPC networks (`floci.services.ec2.vpc-networks.enabled`) and `floci.service
 | DescribeManagedPrefixLists | Lists customer-managed and AWS-managed prefix lists. Every documented filter name (`owner-id`, `prefix-list-id`, `prefix-list-name`, `tag-key` and `tag:<key>`) is answered from what the list stores, and so is `tag-value`, which AWS does not list; a filter with no values matches no list, and any other name is refused with `InvalidParameterValue` instead of matching every list. `DryRun=true` is answered with `DryRunOperation` before any id is looked up, so a well-formed id that names nothing still gets it. |
 | GetManagedPrefixListEntries | Returns the entries of a prefix list, optionally at an earlier version. `DryRun=true` is answered with `DryRunOperation` once `PrefixListId` is given, before anything is looked up, as AWS answers it. |
 | ModifyManagedPrefixList | Adds or removes entries, renames the list, or raises its entry limit. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once `PrefixListId` is given and its numbers parse; as on AWS, the prefix list isn't looked up first. |
-| DeleteManagedPrefixList | Deletes a customer-managed prefix list. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once `PrefixListId` is given; as on AWS, the prefix list isn't looked up first. |
+| DeleteManagedPrefixList | Deletes a customer-managed prefix list. While a security group rule or a route names it, it is refused with `DependencyViolation`: [references are removed first](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_DeleteManagedPrefixList.html). `DryRun=true` is answered with `DryRunOperation` and changes nothing, once `PrefixListId` is given; as on AWS, the prefix list isn't looked up first. |
 
 Two AWS-managed prefix lists exist in every region without being created —
 `com.amazonaws.<region>.s3` (`pl-63a5400a`) and `com.amazonaws.<region>.dynamodb`
@@ -2245,14 +2245,15 @@ is not limited to the accounts of the owner's organization.
   a rule that names the list keeps naming it, and applies the list's latest ranges, after the share has ended: the
   account can still read the rule and revoke it, but a new rule or a rule updated to name the list gets
   `InvalidPrefixListID.NotFound`. The firewall policies of the account's guests follow a change of the owner's list.
-- **Owner:** `DeleteManagedPrefixList` answers `DependencyViolation` while a security group of any account names
-  the list, also after the share ended, and `ModifyManagedPrefixList` that raises `MaxEntries` is held to the rule quota
-  of the groups of every account that name the list. The `DependencyViolation` for another account's rule is inferred
-  from the AWS documentation and not checked against AWS.
+- **Routes:** a route of the account that names the list follows its latest ranges, also after the share has ended.
+- **Owner:** `DeleteManagedPrefixList` answers `DependencyViolation` while a security group or a route table of any
+  account names the list, also after the share ended, and `ModifyManagedPrefixList` that raises `MaxEntries` is held to
+  the rule quota of the groups of every account that name the list. The `DependencyViolation` for another account's rule
+  or route is inferred from the AWS documentation and not checked against AWS.
 - **IAM:** with enforcement on, the shared list is named by the owner's ARN in `Resource`, and the tags that
   `ec2:ResourceTag/<key>` and `aws:ResourceTag/<key>` read are the owner's: a Deny written with the owner's ARN is
   met, and an Allow needs it.
-- **Not done yet:** a route, a network ACL or a transit gateway route of the account that names a shared list, and
+- **Not done yet:** a network ACL or a transit gateway route of the account that names a shared list, and
   `GetManagedPrefixListAssociations`, which would tell the owner who names the list.
 
 A security group rule can take a prefix list as its source instead of a CIDR. Pass it as

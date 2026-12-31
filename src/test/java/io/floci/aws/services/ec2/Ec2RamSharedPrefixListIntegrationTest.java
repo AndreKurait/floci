@@ -23,6 +23,7 @@ import software.amazon.awssdk.services.ram.RamClient;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 
 import static io.floci.aws.testing.AwsSdkErrors.assertAwsError;
@@ -228,6 +229,33 @@ class Ec2RamSharedPrefixListIntegrationTest {
         assertEquals(list, describe(ownerEc2, list).prefixListId());
 
         consumerEc2.revokeSecurityGroupIngress(request -> request.groupId(group).ipPermissions(httpsFrom(list)));
+        ownerEc2.deleteManagedPrefixList(request -> request.prefixListId(list));
+        assertAwsError(NOT_FOUND, 400, () -> describe(ownerEc2, list));
+    }
+
+    /** As with a rule: a reference that is there before the share ends goes on, and holds the owner. */
+    @Test
+    void aRouteOfAnotherAccountFollowsTheListAfterTheShareEndedAndKeepsItsOwnerFromDeletingIt() {
+        String list = ownersList();
+        String share = shareWithConsumer(list);
+        accept(share);
+        String vpc = consumerEc2.createVpc(request -> request.cidrBlock("10.77.0.0/16")).vpc().vpcId();
+        String gateway = consumerEc2.createInternetGateway().internetGateway().internetGatewayId();
+        consumerEc2.attachInternetGateway(request -> request.vpcId(vpc).internetGatewayId(gateway));
+        String table = consumerEc2.createRouteTable(request -> request.vpcId(vpc)).routeTable().routeTableId();
+        consumerEc2.createRoute(request -> request.routeTableId(table).destinationPrefixListId(list)
+                .gatewayId(gateway));
+
+        ownerRam.deleteResourceShare(request -> request.resourceShareArn(share));
+
+        assertAwsError(NOT_FOUND, 400, () -> entries(consumerEc2, list));
+        assertEquals(Optional.of(List.of("10.0.0.0/8", "192.168.0.0/16")), RequestScopes.callAs(consumer.id(), REGION,
+                () -> service.blocksOfRoutedPrefixList(REGION, list)));
+        assertAwsError("DependencyViolation", 400, () -> ownerEc2.deleteManagedPrefixList(request -> request
+                .prefixListId(list)));
+        assertEquals(list, describe(ownerEc2, list).prefixListId());
+
+        consumerEc2.deleteRoute(request -> request.routeTableId(table).destinationPrefixListId(list));
         ownerEc2.deleteManagedPrefixList(request -> request.prefixListId(list));
         assertAwsError(NOT_FOUND, 400, () -> describe(ownerEc2, list));
     }

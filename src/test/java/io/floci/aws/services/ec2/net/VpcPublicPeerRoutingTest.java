@@ -35,14 +35,16 @@ import io.floci.aws.services.ec2.model.NatGateway;
 import io.floci.aws.services.ec2.model.NatGatewayAddress;
 import io.floci.aws.services.ec2.model.NetworkInterface;
 import io.floci.aws.services.ec2.model.NetworkInterfaceListResult;
-import io.floci.aws.services.ec2.model.PrefixListEntry;
 import io.floci.aws.services.ec2.model.Route;
 import io.floci.aws.services.ec2.model.RouteTable;
 import io.floci.aws.services.ec2.model.RouteTableAssociation;
+import io.floci.aws.services.ec2.model.Vpc;
+import io.floci.aws.services.ec2.model.VpcIpv6CidrBlockAssociation;
 import io.floci.aws.testutil.LogCapture;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.ObjectMapper;
 
@@ -52,6 +54,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -69,6 +72,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Predicate;
 import java.util.logging.Level;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -2129,15 +2133,8 @@ class VpcPublicPeerRoutingTest {
     private List<Route> installPrivateSubnet() throws Exception {
         prepareNamespace("nat-helper", 9, true);
         List<Route> own = new ArrayList<>(List.of(route("10.0.0.0/16", "local", "active"), toNat("0.0.0.0/0")));
-        RouteTable table = new RouteTable();
-        table.setVpcId("vpc");
-        table.setRoutes(own);
-        RouteTableAssociation explicit = new RouteTableAssociation();
-        explicit.setSubnetId("private-subnet");
-        explicit.setAssociationState("associated");
-        table.setAssociations(List.of(explicit));
         List<RouteTable> tables = new ArrayList<>(ec2.describeRouteTables(REGION, List.of(), Map.of()));
-        tables.add(table);
+        tables.add(table("rtb-private", "vpc", "private-subnet", own));
         when(ec2.describeRouteTables(REGION, List.of(), Map.of())).thenReturn(tables);
         NatGateway nat = new NatGateway();
         nat.setNatGatewayId("nat");
@@ -2151,6 +2148,18 @@ class VpcPublicPeerRoutingTest {
         when(ec2.natGatewaysAsStored(REGION)).thenReturn(List.of(nat));
         installRuntime(ACCOUNT, "vpc", "subnet", "10.0.9.10", "203.0.113.20");
         return own;
+    }
+
+    private static RouteTable table(String id, String vpc, String subnet, List<Route> routes) {
+        RouteTableAssociation explicit = new RouteTableAssociation();
+        explicit.setSubnetId(subnet);
+        explicit.setAssociationState("associated");
+        RouteTable table = new RouteTable();
+        table.setRouteTableId(id);
+        table.setVpcId(vpc);
+        table.setRoutes(routes);
+        table.setAssociations(List.of(explicit));
+        return table;
     }
 
     private static Route toNat(String destination) {
@@ -2205,7 +2214,7 @@ class VpcPublicPeerRoutingTest {
                 Route route = toNat(null);
                 route.setDestinationPrefixListId("pl-1");
                 own.add(route);
-                when(ec2.getManagedPrefixListEntries(REGION, "pl-1", null)).thenReturn(List.of());
+                when(ec2.blocksOfRoutedPrefixList(REGION, "pl-1")).thenReturn(Optional.of(List.of()));
             }
             case "transit gateway" -> {
                 Route route = route("172.31.0.0/16", null, "active");
@@ -2319,15 +2328,8 @@ class VpcPublicPeerRoutingTest {
         other.setAttachments(List.of(new InternetGatewayAttachment("other-vpc", "available")));
         when(ec2.describeInternetGateways(REGION, List.of(), Map.of())).thenReturn(List.of(gateway, other));
         List<Route> own = new ArrayList<>(List.of(route("0.0.0.0/0", "other-igw", "active")));
-        RouteTableAssociation explicit = new RouteTableAssociation();
-        explicit.setSubnetId("other-subnet");
-        explicit.setAssociationState("associated");
-        RouteTable table = new RouteTable();
-        table.setVpcId("other-vpc");
-        table.setRoutes(own);
-        table.setAssociations(List.of(explicit));
         List<RouteTable> tables = new ArrayList<>(ec2.describeRouteTables(REGION, List.of(), Map.of()));
-        tables.add(table);
+        tables.add(table("rtb-stranger", "other-vpc", "other-subnet", own));
         when(ec2.describeRouteTables(REGION, List.of(), Map.of())).thenReturn(tables);
         manager.register(new SecurityGroupNftCompiler.Endpoint(account, REGION, "other-vpc", "stranger", "10.0.7.10",
                 ipv6 ? List.of("2001:db8::7") : List.of(), "172.18.0.7", null, Set.of("sg"), List.of(), List.of(), true,
@@ -2340,10 +2342,132 @@ class VpcPublicPeerRoutingTest {
     private Route listed(String prefixList, Route route, String block) {
         route.setDestinationCidrBlock(null);
         route.setDestinationPrefixListId(prefixList);
-        PrefixListEntry entry = new PrefixListEntry();
-        entry.setCidr(block);
-        when(ec2.getManagedPrefixListEntries(REGION, prefixList, null)).thenReturn(List.of(entry));
+        when(ec2.blocksOfRoutedPrefixList(REGION, prefixList)).thenReturn(Optional.of(List.of(block)));
         return route;
+    }
+
+    /**
+     * What a store can hold that leaves nobody knowing where a subnet's routes lead: a second table, or a route to no
+     * block, to a prefix list that no account has, or to one with an entry that is no block.
+     */
+    static List<String> unknownRoutes() {
+        return List.of("tables", "198.51.100.0/33", "2001:db8::/129", "pl-gone", "pl-ipv4", "pl-ipv6", "pl-null",
+                "pl-empty");
+    }
+
+    /** Stores that for the subnet, whose table has the routes {@code own}, and gives what takes it away again. */
+    private Runnable unknown(String what, String vpc, String subnet, List<Route> own) {
+        if ("tables".equals(what)) {
+            List<RouteTable> tables = ec2.describeRouteTables(REGION, List.of(), Map.of());
+            List<RouteTable> more = Stream.of("rtb-a", "rtb-b").map(id -> table(id, vpc, subnet, own)).toList();
+            tables.addAll(more);
+            return () -> tables.removeAll(more);
+        }
+        when(ec2.blocksOfRoutedPrefixList(REGION, "pl-ipv4"))
+                .thenReturn(Optional.of(List.of("203.0.113.0/24", "203.0.113.0")));
+        when(ec2.blocksOfRoutedPrefixList(REGION, "pl-ipv6"))
+                .thenReturn(Optional.of(List.of("203.0.113.0/24", "2001:db8::/129")));
+        when(ec2.blocksOfRoutedPrefixList(REGION, "pl-null"))
+                .thenReturn(Optional.of(Arrays.asList("203.0.113.0/24", null)));
+        when(ec2.blocksOfRoutedPrefixList(REGION, "pl-empty"))
+                .thenReturn(Optional.of(List.of("203.0.113.0/24", "")));
+        boolean list = what.startsWith("pl-");
+        boolean ipv6 = what.contains(":");
+        Route route = route(list || ipv6 ? null : what, "igw", "active");
+        route.setDestinationIpv6CidrBlock(ipv6 ? what : null);
+        route.setDestinationPrefixListId(list ? what : null);
+        own.add(route);
+        return () -> own.remove(route);
+    }
+
+    // Catches: a pass that fails for such a subnet and so closes every account's namespaces, one that takes another
+    // route of its instead, and a warning in each pass or in none.
+    @ParameterizedTest
+    @MethodSource("unknownRoutes")
+    void aSubnetWhoseRoutesLeadNobodyKnowsWhereIsClosedAloneUntilTheyAreKnown(String what) throws Exception {
+        List<Route> own = installPrivateSubnet();
+        String address = frontend("frontend", 3);
+        registerPrivate("private", 4);
+        stranger(false);
+        String open = latest("private");
+        assertTrue(open.contains("egress ip daddr 10.0.0.0/16 counter accept"), open);
+        Map<String, Integer> written = Map.of("frontend", scripts.get("frontend").size(),
+                "nat-helper", scripts.get("nat-helper").size(), "stranger", scripts.get("stranger").size());
+        Runnable known = unknown(what, "vpc", "private-subnet", own);
+
+        List<String> logged = LogCapture.formatted(VpcRoutingManager.class, () -> {
+            manager.reconcile();
+            manager.reconcile();
+        });
+
+        String shut = latest("private");
+        assertFalse(shut.contains(" via "), shut);
+        assertFalse(shut.contains("egress ip daddr 10.0.0.0/16"), shut);
+        assertTrue(shut.contains("egress ip daddr " + address + " counter drop"), shut);
+        assertEquals(List.of("Floci follows no route of subnet private-subnet for now: " + ("tables".equals(what)
+                        ? "it has the route tables rtb-private, rtb-a, rtb-b."
+                        : "its route table has a route to " + what
+                        + ", which is no CIDR block and no prefix list of CIDR blocks that an account has.")),
+                logged.stream().filter(line -> line.contains("route table")).toList());
+        written.forEach((helper, scriptsBefore) -> assertEquals(scriptsBefore, scripts.get(helper).size(), helper));
+
+        known.run();
+        manager.reconcile();
+
+        assertEquals(open, latest("private"));
+    }
+
+    // Catches: a NAT gateway that still carries what its own subnet's routes no longer say, or a pass that fails.
+    @ParameterizedTest
+    @MethodSource("unknownRoutes")
+    void aNatGatewayInSuchASubnetCarriesNothing(String what) throws Exception {
+        installPrivateSubnet();
+        String address = frontend("frontend", 3);
+        registerPrivate("private", 4);
+        stranger(false);
+        int written = scripts.get("stranger").size();
+        unknown(what, "vpc", "subnet", routes);
+
+        manager.reconcile();
+
+        assertFalse(latest("nat-helper").contains(address), latest("nat-helper"));
+        assertFalse(latest("private").contains(" via "), latest("private"));
+        assertTrue(latest("private").contains("egress ip daddr 10.0.0.0/16 counter accept"), "its own subnet is open");
+        assertFalse(latest("frontend").contains("egress ip daddr 10.0.0.0/16"), latest("frontend"));
+        assertEquals(written, scripts.get("stranger").size(), "nothing changes for another account");
+    }
+
+    // Catches: such routes that fail the pass, and a guest that keeps its VPC's IPv6 or another VPC's node.
+    @ParameterizedTest
+    @MethodSource("unknownRoutes")
+    void aGuestsIpv6IsClosedWhileItsRoutesLeadNobodyKnowsWhere(String what) throws Exception {
+        when(config.services().ec2().guestIpv6()).thenReturn(true);
+        VpcIpv6CidrBlockAssociation block = new VpcIpv6CidrBlockAssociation();
+        block.setIpv6CidrBlock("2001:db8:7::/56");
+        block.setIpv6CidrBlockState("associated");
+        Vpc vpc = new Vpc();
+        vpc.setIpv6CidrBlockAssociationSet(List.of(block));
+        when(ec2.describeVpcs(REGION, List.of("other-vpc"), Map.of())).thenReturn(List.of(vpc));
+        List<Route> own = stranger(true);
+        ipv6Namespace("node", 2, true);
+        publishOverIpv6("node", 2);
+        routeOthers();
+        Route everything = route(null, "other-igw", "active");
+        everything.setDestinationIpv6CidrBlock("::/0");
+        own.add(everything);
+        manager.reconcile();
+        for (String reached : List.of("fd00::2/128", "2001:db8:7::/56")) {
+            assertTrue(latest("stranger").contains(" ip6 daddr " + reached + " counter accept"), latest("stranger"));
+        }
+        String node = latest("node");
+        unknown(what, "other-vpc", "other-subnet", own);
+
+        manager.reconcile();
+
+        String shut = latest("stranger");
+        assertEquals(List.of(), shut.lines().filter(line -> line.contains(" egress ") && line.contains(" ip6 daddr ")
+                && line.endsWith("accept")).toList());
+        assertEquals(node, latest("node"));
     }
 
     @ParameterizedTest

@@ -138,6 +138,17 @@ class VpcAttachedInterfacePolicyTest {
     }
 
     @Test
+    void aRouteOfTheAttachedSubnetThatLeadsNobodyKnowsWhereClosesTheAttachedDeviceAlone() {
+        attach("172.30.0.0/16", "10.87.0.0/16");
+        customer.getRoutes().add(route("10.87.3.0/33", null, "eni-appliance", "active"));
+
+        manager.reconcile();
+
+        assertEquals("drop", leaving("eth3", "10.87.2.20"));
+        assertEquals("accept", leaving("eth1", "172.30.2.20"));
+    }
+
+    @Test
     void aDetachedInterfacesRulesGoWithItAndItsDeviceIsClosed() {
         attach("172.30.0.0/16", "10.87.0.0/16");
 

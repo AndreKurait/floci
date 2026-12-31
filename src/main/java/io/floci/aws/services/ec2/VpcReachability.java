@@ -4,7 +4,6 @@ import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.docker.RoutedVpcs;
 import io.floci.aws.core.common.docker.VpcNetworkOwner;
 import io.floci.aws.core.common.docker.VpcResource;
-import io.floci.aws.services.ec2.model.PrefixListEntry;
 import io.floci.aws.services.ec2.model.Route;
 import io.floci.aws.services.ec2.model.RouteTable;
 import io.floci.aws.services.ec2.model.Subnet;
@@ -126,8 +125,7 @@ public class VpcReachability implements RoutedVpcs {
 
     private Function<String, List<String>> prefixLists(VpcRouters.Side vpc) {
         return id -> RequestScopes.callAs(vpc.accountId(), vpc.region(),
-                () -> ec2.getManagedPrefixListEntries(vpc.region(), id, null).stream().map(PrefixListEntry::getCidr)
-                        .toList());
+                () -> ec2.blocksOfRoutedPrefixList(vpc.region(), id)).orElse(null);
     }
 
     private boolean substituted(VpcRouters.Side vpc) {

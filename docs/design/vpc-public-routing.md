@@ -35,7 +35,12 @@ association or the VPC's main table, then longest prefix match. Of the routes
 to one block, a static one counts before one by a prefix list, [as on
 AWS](https://docs.aws.amazon.com/vpc/latest/userguide/route-tables-priority.html).
 Where two prefix lists lead a block to different targets, AWS takes one of them
-at random; Floci then shuts that block alone and logs a warning. Unsupported
+at random; Floci then shuts that block alone and logs a warning. A route whose
+destination can't be told, as no account has its prefix list, or its block or an
+entry of its list is no CIDR block, may lead any address elsewhere. Its subnet
+then keeps no route at all, not even its VPC's own or one to a VPC endpoint,
+until that route is gone, and a warning names it once. So does a subnet that is
+stored with two route tables. Every other subnet keeps its routes. Unsupported
 targets and absent routes drop traffic instead of falling back to Docker's
 default internet route.
 

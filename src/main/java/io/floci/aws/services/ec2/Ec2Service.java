@@ -4622,6 +4622,10 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     throw new AwsException("DependencyViolation",
                             "The prefix list " + prefixListId + " is referenced by a security group.", 400);
                 }
+                if (aRouteNamesPrefixList(region, prefixListId)) {
+                    throw new AwsException("DependencyViolation",
+                            "The prefix list " + prefixListId + " is referenced by a route table.", 400);
+                }
                 managedPrefixLists.delete(key(region, prefixListId));
                 removeTags(region, prefixListId);
                 reconcileFirewallPolicies(region);
@@ -4660,11 +4664,33 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      */
     private ManagedPrefixList getRequiredReferencedManagedPrefixList(String region, String prefixListId) {
         requirePrefixListId(prefixListId);
+        return referencedManagedPrefixList(region, prefixListId).orElseThrow(() -> prefixListNotFound(prefixListId));
+    }
+
+    private Optional<ManagedPrefixList> referencedManagedPrefixList(String region, String prefixListId) {
         return ownManagedPrefixLists(region).stream()
                 .filter(list -> prefixListId.equals(list.getPrefixListId()))
                 .findFirst()
-                .or(() -> storedByAnyAccount(callerAccountId(), region, prefixListId))
-                .orElseThrow(() -> prefixListNotFound(prefixListId));
+                .or(() -> storedByAnyAccount(callerAccountId(), region, prefixListId));
+    }
+
+    /**
+     * The latest blocks of the prefix list that a route of the caller's names, empty when no account has it. A route
+     * keeps following a list whose share has ended, as a rule of a security group does.
+     *
+     * @see <a href="https://docs.aws.amazon.com/vpc/latest/userguide/work-with-shared-prefixes.html">Work with shared
+     *      prefix lists</a>
+     */
+    public Optional<List<String>> blocksOfRoutedPrefixList(String region, String prefixListId) {
+        return referencedManagedPrefixList(region, prefixListId)
+                .map(list -> list.currentEntries().stream().map(PrefixListEntry::getCidr).toList());
+    }
+
+    /** Whether a route table of any account in {@code region} has a route to {@code prefixListId}. */
+    private boolean aRouteNamesPrefixList(String region, String prefixListId) {
+        return entriesOnceInEveryAccount(routeTables, defaultAccountId, k -> k.startsWith(region + "::")).stream()
+                .flatMap(entry -> entry.value().getRoutes().stream())
+                .anyMatch(route -> prefixListId.equals(route.getDestinationPrefixListId()));
     }
 
     /** The customer-managed prefix list {@code prefixListId} in the account that stores it, whichever that is. */
@@ -25598,7 +25624,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             String sourceKey = key(region, sourceId);
             String targetKey = key(region, routeTableId);
             // Both tables at once, in the order replaceNetworkAclAssociation takes them. The new association is stored
-            // first: a subnet read in between has two tables, which is refused, and never falls back to the main one.
+            // first: a subnet read in between has two tables and so no route, and never falls back to the main one.
             synchronized (lowerLockOf(sourceKey, targetKey)) {
                 synchronized (higherLockOf(sourceKey, targetKey)) {
                     RouteTable source = getRequiredRouteTable(region, sourceId);

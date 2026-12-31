@@ -201,6 +201,18 @@ class VpcReachabilityTest {
         assertFalse(reaches("10.61.1.5", subnetB2));
     }
 
+    @Test
+    void aTableWithARouteToAPrefixListThatNoAccountHasReachesNothing() {
+        String pcx = peered(REGION, vpcA, REGION, vpcB);
+        route(tableA1, "10.62.0.0/16", pcx);
+        route(tableA2, "10.62.0.0/16", pcx);
+        route(tableB1, "10.61.0.0/16", pcx);
+        service.createRoute(REGION, tableA1, null, null, "pl-0123456789abcdef0", null, null, null, pcx);
+
+        assertFalse(reaches("10.61.1.5", subnetB1));
+        assertTrue(reaches("10.61.2.5", subnetB1));
+    }
+
     // Its containers have other addresses than the VPC declares, which no route of a peer's names.
     @Test
     void aVpcWhoseNetworkHasAnotherRangeIsNotReachedNorReaches() {
