@@ -156,6 +156,7 @@ class VpcNatStartTest {
             return declared.values().stream()
                     .filter(gateway -> ids.isEmpty() || ids.contains(gateway.getNatGatewayId())).toList();
         });
+        when(ec2.natGatewaysAsStored(REGION)).thenAnswer(call -> List.copyOf(declared.values()));
         when(ec2.describeNetworkInterfaces(eq(ACCOUNT), eq(REGION), anyList(), anyMap())).thenAnswer(call ->
                 new NetworkInterfaceListResult(List.of(eni(number(call.<List<String>>getArgument(2).getFirst()))), null));
         when(lifecycle.createAndStart(any(ContainerSpec.class))).thenAnswer(call -> start(call.getArgument(0)));

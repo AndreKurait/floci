@@ -1530,7 +1530,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
      * ready, also one that another call is making.
      */
     private void makeNats(String account, String region, String vpc, Set<String> subnets) {
-        List<NatGateway> missing = ec2.describeNatGateways(region, List.of(), Map.of()).stream()
+        List<NatGateway> missing = ec2.natGatewaysAsStored(region).stream()
                 .filter(gateway -> lacksRuntime(account, region, vpc, gateway)).toList();
         if (missing.isEmpty()) {
             return;
@@ -1552,7 +1552,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
         try {
             createNat(account, region, gateway);
         } catch (RuntimeException failure) {
-            if (ec2.describeNatGateways(region, List.of(), Map.of()).stream()
+            if (ec2.natGatewaysAsStored(region).stream()
                     .filter(current -> gateway.getNatGatewayId().equals(current.getNatGatewayId()))
                     .anyMatch(current -> lacksRuntime(account, region, vpc, current))) {
                 throw failure;
@@ -2706,7 +2706,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
 
     private Topology topology(String region) {
         return new Topology(ec2.describeRouteTables(region, List.of(), Map.of()),
-                ec2.describeNatGateways(region, List.of(), Map.of()),
+                ec2.natGatewaysAsStored(region),
                 ec2.describeInternetGateways(region, List.of(), Map.of()),
                 ec2.describeVpcEndpoints(region, List.of(), Map.of()));
     }
