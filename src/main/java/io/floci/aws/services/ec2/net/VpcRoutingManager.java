@@ -133,6 +133,8 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
     private final Set<String> failedWrites = ConcurrentHashMap.newKeySet();
     /** Includes exact namespaces whose owners have begun removal but Docker still reports as running. */
     private final Set<String> unavailableNamespaces = ConcurrentHashMap.newKeySet();
+    /** Those of them that a pass has withdrawn from every other namespace since their owners began removal. */
+    private final Set<String> withdrawnNamespaces = ConcurrentHashMap.newKeySet();
     /** By helper, for each namespace that has any. */
     private final Map<String, ClosedDevices> closedDevices = new ConcurrentHashMap<>();
     /** TEST-NET-2, from which every public frontend address comes. */
@@ -215,6 +217,14 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
      */
     public Set<String> publicInstanceAddresses() {
         return publicInstances;
+    }
+
+    /** Whether one of the interfaces belongs to an instance with a public address of its own. Read without the monitor. */
+    public boolean anyPublicInstance(List<String> enis) {
+        synchronized (endpoints) {
+            return endpoints.values().stream().anyMatch(endpoint -> endpoint.publicAddress != null
+                    && enis.contains(endpoint.identity.eniId()));
+        }
     }
 
     /** Called with the monitor held, after any change to the endpoints, their public addresses or their availability. */
@@ -531,10 +541,14 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
      */
     public void unregisterRest(String account, String region, List<String> enis) {
         List<String> keys = enis.stream().map(eni -> key(account, region, eni)).toList();
-        if (enabled() && (passFailed || keys.stream()
-                .anyMatch(key -> endpoints.containsKey(key) || publicAddresses.containsKey(key)))) {
+        if (needsDeparture(keys)) {
             share(new Departure(() -> keys));
         }
+    }
+
+    private boolean needsDeparture(List<String> keys) {
+        return enabled() && (passFailed || keys.stream()
+                .anyMatch(key -> endpoints.containsKey(key) || publicAddresses.containsKey(key)));
     }
 
     /** {@link #unregister(String, String, String)} for interfaces whose namespaces left together, in one pass. */
@@ -550,6 +564,44 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
         if (enabled() && !keysOf(enis, left).isEmpty()) {
             share(new Departure(() -> keysOf(enis, left)));
         }
+    }
+
+    /**
+     * {@link #unregisterAll(List, Predicate)} for interfaces that their owner deletes and never routes again. It does
+     * not wait for the pass that takes their addresses out of the other namespaces once their own have left and every
+     * other one refuses them. Until that pass their addresses stay taken, so that no new interface gets one that is
+     * still refused.
+     */
+    public void unregisterForGood(List<String> enis, Predicate<String> left) {
+        if (enabled() && !keysOf(enis, left).isEmpty()) {
+            leaveForGood(new Departure(() -> keysOf(enis, left)));
+        }
+    }
+
+    /** {@link #unregisterRest} for interfaces that their owner deletes, as {@link #unregisterForGood} does. */
+    public void unregisterRestForGood(String account, String region, List<String> enis) {
+        List<String> keys = enis.stream().map(eni -> key(account, region, eni)).toList();
+        if (needsDeparture(keys)) {
+            leaveForGood(new Departure(() -> keys));
+        }
+    }
+
+    private void leaveForGood(Departure departure) {
+        if (!departure.isRefusedEverywhere()) {
+            share(departure);
+            return;
+        }
+        departure.ended.thenRun(() -> {
+            if (departure.failure != null && departure.failure == departure.refused) {
+                LOG.warnv(departure.failure, "An interface that has left keeps its public address");
+            } else if (departure.failure != null) {
+                // The pass is repeated, and the next one that succeeds writes what this one was to write.
+                LOG.warnv("The routes to interfaces that have left could not be taken away yet: {0}",
+                        departure.failure.getMessage());
+            }
+        });
+        changes.add(departure);
+        takeUpChangesSoon();
     }
 
     private List<String> keysOf(List<String> enis, Predicate<String> left) {
@@ -951,9 +1003,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
             makeWaitingChanges();
         } else {
             long asked = System.nanoTime();
-            if (changesQueued.compareAndSet(false, true)) {
-                Thread.ofVirtual().name("vpc-route-changes").start(this::takeUpChanges);
-            }
+            takeUpChangesSoon();
             own.ended.join();
             // That thread counts nothing for this start.
             StartTimes.spent(StartTimes.Step.ROUTES, own.passNanos);
@@ -961,6 +1011,12 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
         }
         if (own.failure != null) {
             throw own.failure;
+        }
+    }
+
+    private void takeUpChangesSoon() {
+        if (changesQueued.compareAndSet(false, true)) {
+            Thread.ofVirtual().name("vpc-route-changes").start(this::takeUpChanges);
         }
     }
 
@@ -1131,6 +1187,14 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
         Set<String> helpers() {
             return helpers;
         }
+
+        @Override
+        void written() {
+            // A pass that a shutdown or a reset left out, and one that closed a namespace, has not written them all.
+            if (lastPassFinished) {
+                withdrawnNamespaces.addAll(owned);
+            }
+        }
     }
 
     /** Interfaces whose namespaces have left: they give up their routes and public addresses. */
@@ -1151,6 +1215,24 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
                     gone.add(address);
                 }
             }
+        }
+
+        /**
+         * Whether nothing can reach the interfaces any more, and nothing serves at their addresses. One without a
+         * record here is not known to be refused, and an instance's own public address concerns its peers' policies,
+         * too. Called without the monitor.
+         */
+        boolean isRefusedEverywhere() {
+            List<String> leaving = keys.get();
+            return !leaving.isEmpty() && leaving.stream().allMatch(key -> {
+                Endpoint endpoint = endpoints.get(key);
+                PublicAddress address = publicAddresses.get(key);
+                return (endpoint != null || address != null)
+                        && (address == null || gone.contains(address)
+                                && withdrawnNamespaces.contains(address.namespace.id()))
+                        && (endpoint == null || endpoint.publicAddress == null
+                                && withdrawnNamespaces.contains(endpoint.helper) && !exists(endpoint.helper));
+            });
         }
 
         /** What is not gone yet is asked for again when it is released, which then says why it stays. */
@@ -2107,6 +2189,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
                 && publicAddresses.values().stream().noneMatch(value -> helper.equals(value.namespace.id()))
                 && nats.values().stream().noneMatch(value ->
                         value.namespace != null && helper.equals(value.namespace.id())));
+        withdrawnNamespaces.retainAll(unavailableNamespaces);
     }
 
     private List<Endpoint> activeEndpoints() {
@@ -2990,6 +3073,8 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
     }
 
     private synchronized void retireManagedContainers() {
+        // Nobody waits for the departures among them, and their addresses keep the public network.
+        makeWaitingChanges();
         // Each NAT owns its namespace, so only their Docker calls run together; the map stays with this thread.
         Set<String> retired = ConcurrentHashMap.newKeySet();
         ContainerTeardowns.stopEach(List.copyOf(nats.entrySet()), entry -> {
@@ -3016,12 +3101,15 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
 
     @Override
     public synchronized void clear() {
+        // Nobody waits for the departures among them.
+        makeWaitingChanges();
         removeEmptyPublicNetwork();
         if (!endpoints.isEmpty() || !nats.isEmpty() || !natStarts.isEmpty() || !publicAddresses.isEmpty()
                 || publicNetwork != null) {
             throw new IllegalStateException("VPC packet resources have not finished retirement");
         }
         unavailableNamespaces.clear();
+        withdrawnNamespaces.clear();
         deletingNats.clear();
     }
 

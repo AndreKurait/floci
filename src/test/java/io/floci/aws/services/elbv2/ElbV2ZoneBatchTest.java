@@ -242,7 +242,7 @@ class ElbV2ZoneBatchTest {
         manager.release(balancer, () -> persisted.add(List.copyOf(balancer.getBackendNetworkInterfaceIds())));
 
         InOrder ordered = inOrder(firewall, ec2);
-        ordered.verify(firewall).unregisterAll(List.of("eni-a", "eni-b", "eni-c"));
+        ordered.verify(firewall).unregisterForGood(List.of("eni-a", "eni-b", "eni-c"));
         for (String zone : ZONES) {
             ordered.verify(ec2).releaseNetworkInterfaceFromService(REGION, "eni-" + zone);
             ordered.verify(ec2).deleteNetworkInterface(REGION, "eni-" + zone);
@@ -261,8 +261,8 @@ class ElbV2ZoneBatchTest {
         manager.release(balancer, () -> { });
 
         InOrder ordered = inOrder(firewall, routing, ec2);
-        ordered.verify(firewall).unregisterAll(List.of("eni-a", "eni-b", "eni-c"));
-        ordered.verify(routing).unregisterRest(ACCOUNT, REGION, List.of("eni-a", "eni-b", "eni-c"));
+        ordered.verify(firewall).unregisterForGood(List.of("eni-a", "eni-b", "eni-c"));
+        ordered.verify(routing).unregisterRestForGood(ACCOUNT, REGION, List.of("eni-a", "eni-b", "eni-c"));
         ordered.verify(ec2).releaseNetworkInterfaceFromService(REGION, "eni-a");
         verify(routing, never()).unregister(anyString(), anyString(), anyString());
     }
@@ -275,8 +275,8 @@ class ElbV2ZoneBatchTest {
 
         manager.release(balancer, () -> { });
 
-        verify(firewall).unregister("eni-a");
-        verify(routing).unregisterRest(ACCOUNT, REGION, List.of("eni-a"));
+        verify(firewall).unregisterForGood(List.of("eni-a"));
+        verify(routing).unregisterRestForGood(ACCOUNT, REGION, List.of("eni-a"));
         verify(routing, never()).unregister(anyString(), anyString(), anyString());
         assertEquals(List.of(), balancer.getBackendNetworkInterfaceIds());
     }
@@ -333,13 +333,13 @@ class ElbV2ZoneBatchTest {
         CompletableFuture<Void> release = CompletableFuture.runAsync(
                 () -> manager.release(balancer, () -> { }), Thread::startVirtualThread);
         assertThrows(TimeoutException.class, () -> release.get(200, TimeUnit.MILLISECONDS));
-        verify(firewall, never()).unregisterAll(any());
+        verify(firewall, never()).unregisterForGood(any());
 
         proceed.countDown();
         connection.get(10, TimeUnit.SECONDS);
         release.get(10, TimeUnit.SECONDS);
 
-        verify(firewall).unregisterAll(List.of("eni-a", "eni-b", "eni-c"));
+        verify(firewall).unregisterForGood(List.of("eni-a", "eni-b", "eni-c"));
         assertEquals(List.of(), balancer.getBackendNetworkInterfaceIds());
         assertTrue(frontends.addresses(balancer, null).isEmpty());
         assertThrows(IllegalStateException.class, () -> manager.backendProxy(BALANCER));
@@ -369,7 +369,7 @@ class ElbV2ZoneBatchTest {
         proceed.countDown();
         assertEquals(Optional.empty(), ended.get(10, TimeUnit.SECONDS));
         release.get(10, TimeUnit.SECONDS);
-        verify(firewall).unregisterAll(List.of("eni-a", "eni-b", "eni-c"));
+        verify(firewall).unregisterForGood(List.of("eni-a", "eni-b", "eni-c"));
         assertEquals(List.of(), balancer.getBackendNetworkInterfaceIds());
     }
 
@@ -455,8 +455,9 @@ class ElbV2ZoneBatchTest {
     void aReleaseWhoseBatchFailsKeepsOnlyTheInterfacesFromTheOneThatFailsOn() {
         LoadBalancer balancer = balancer();
         manager.reconcile(balancer, () -> { });
-        doThrow(new IllegalStateException("batch refresh failed")).when(firewall).unregisterAll(any());
-        doThrow(new IllegalStateException("still in use")).when(firewall).unregister("eni-b");
+        doThrow(new IllegalStateException("batch refresh failed")).when(firewall)
+                .unregisterForGood(List.of("eni-a", "eni-b", "eni-c"));
+        doThrow(new IllegalStateException("still in use")).when(firewall).unregisterForGood(List.of("eni-b"));
 
         assertEquals("still in use", assertThrows(IllegalStateException.class,
                 () -> manager.release(balancer, () -> { })).getMessage());
