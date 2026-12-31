@@ -8,6 +8,7 @@ import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
+import io.floci.aws.services.autoscaling.DeletedGroups;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
 import io.floci.aws.services.cloudwatch.metrics.model.Dimension;
 import io.floci.aws.services.ec2.Ec2VolumeBlockDeviceManager.IoCounters;
@@ -629,7 +630,8 @@ class Ec2VolumeBlockDeviceDockerNightlyIntegrationTest {
                         .autoScalingGroups().isEmpty()) {
                     asg.deleteAutoScalingGroup(request -> request.autoScalingGroupName(name).forceDelete(true));
                 }
-                asg.deleteLaunchConfiguration(request -> request.launchConfigurationName(name));
+                DeletedGroups.onceGone(() ->
+                        asg.deleteLaunchConfiguration(request -> request.launchConfigurationName(name)));
                 await().atMost(Duration.ofSeconds(60)).until(() -> dockerClient.listContainersCmd()
                         .withShowAll(true).withAncestorFilter(List.of(image)).exec().isEmpty());
             }

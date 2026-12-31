@@ -479,7 +479,7 @@ class AutoScalingStandbyServiceTest {
         String activityId = beginTransition(action);
         switch (superseding) {
             case "terminate" -> service.terminateInstanceInAutoScalingGroup(REGION, INSTANCE, false);
-            case "delete" -> service.deleteAutoScalingGroup(REGION, GROUP, true);
+            case "delete" -> service.deleteAutoScalingGroupIfPresent(REGION, GROUP);
             case "refresh" -> service.startInstanceRefresh(REGION, GROUP, new InstanceRefresh());
             default -> fail("Unknown test action: " + superseding);
         }

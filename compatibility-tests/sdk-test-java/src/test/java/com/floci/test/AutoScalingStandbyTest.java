@@ -61,7 +61,8 @@ class AutoScalingStandbyTest {
                 autoScaling.deleteAutoScalingGroup(request -> request.autoScalingGroupName(name).forceDelete(true));
             }
             if (configurationCreated) {
-                autoScaling.deleteLaunchConfiguration(request -> request.launchConfigurationName(name));
+                DeletedGroups.onceGone(() ->
+                        autoScaling.deleteLaunchConfiguration(request -> request.launchConfigurationName(name)));
             }
             if (targetGroup != null) {
                 elb.deleteTargetGroup(request -> request.targetGroupArn(targetGroup));

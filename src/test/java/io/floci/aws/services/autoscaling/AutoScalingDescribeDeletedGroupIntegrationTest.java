@@ -69,7 +69,8 @@ class AutoScalingDescribeDeletedGroupIntegrationTest {
             for (AutoScalingGroup left : client.describeAutoScalingGroups().autoScalingGroups()) {
                 client.deleteAutoScalingGroup(r -> r.autoScalingGroupName(left.autoScalingGroupName()));
             }
-            client.deleteLaunchConfiguration(r -> r.launchConfigurationName(LAUNCH_CONFIGURATION));
+            DeletedGroups.onceGone(() ->
+                    client.deleteLaunchConfiguration(r -> r.launchConfigurationName(LAUNCH_CONFIGURATION)));
         }
     }
 

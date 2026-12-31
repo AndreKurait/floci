@@ -163,7 +163,7 @@ class AutoScalingTerminationTest {
     @Test
     void groupDeletionCancelsThePendingActivity() {
         ScalingActivity response = service.terminateInstanceInAutoScalingGroup(REGION, INSTANCE, true);
-        service.deleteAutoScalingGroup(REGION, GROUP, true);
+        service.deleteAutoScalingGroupIfPresent(REGION, GROUP);
         assertTrue(service.describeAutoScalingGroups(REGION, List.of(GROUP)).isEmpty());
         ScalingActivity cancelled = activity(response.getActivityId());
         assertEquals("Cancelled", cancelled.getStatusCode());

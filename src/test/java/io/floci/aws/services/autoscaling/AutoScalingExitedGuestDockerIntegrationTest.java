@@ -113,7 +113,8 @@ class AutoScalingExitedGuestDockerIntegrationTest {
                 });
             } finally {
                 asg.deleteAutoScalingGroup(request -> request.autoScalingGroupName(name).forceDelete(true));
-                asg.deleteLaunchConfiguration(request -> request.launchConfigurationName(name));
+                DeletedGroups.onceGone(() ->
+                        asg.deleteLaunchConfiguration(request -> request.launchConfigurationName(name)));
                 await().atMost(Duration.ofSeconds(30)).until(() -> docker.listContainersCmd()
                         .withShowAll(true).withAncestorFilter(List.of(image)).exec().isEmpty());
             }

@@ -232,6 +232,29 @@ class EcrRegistryDataPlaneTest {
     }
 
     @Test
+    void anAwsRegistryHostIsServedAsTheHost() {
+        EcrRegistryDataPlane.RegistryRequest request = EcrRegistryDataPlane.requestFor(
+                "111122223333.dkr.ecr.eu-west-1.amazonaws.com", "/v2/team/app/manifests/v1", null, "hostname")
+                .orElseThrow();
+
+        assertEquals("111122223333", request.accountId());
+        assertEquals("eu-west-1", request.region());
+        assertEquals("team/app", request.repositoryName());
+        assertEquals("v1", request.tag());
+        assertEquals("/v2/111122223333/eu-west-1/team/app/manifests/v1", request.backendUri());
+
+        assertTrue(EcrRegistryDataPlane.requestFor("111122223333.dkr.ecr.eu-west-1.amazonaws.com",
+                "/v2/", null, "hostname").isPresent(), "a client's version check");
+        assertTrue(EcrRegistryDataPlane.requestFor("111122223333.dkr.ecr.cn-north-1.amazonaws.com.cn",
+                "/v2/app/manifests/v1", null, "hostname").isPresent());
+        // A region under another partition's suffix names no registry, and another AWS host is not a registry.
+        assertFalse(EcrRegistryDataPlane.requestFor("111122223333.dkr.ecr.cn-north-1.amazonaws.com",
+                "/v2/app/manifests/v1", null, "hostname").isPresent());
+        assertFalse(EcrRegistryDataPlane.requestFor("s3.eu-west-1.amazonaws.com",
+                "/v2/app/manifests/v1", null, "hostname").isPresent());
+    }
+
+    @Test
     void malformedAccountOrNonEcrHostIsRejected() {
         // Less than 12 digits
         assertFalse(EcrRegistryDataPlane.requestFor(

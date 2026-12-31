@@ -1207,7 +1207,7 @@ class AutoScalingIntegrationTest {
     @Test
     @Order(39)
     void deleteLaunchConfiguration() {
-        given()
+        DeletedGroups.onceGone(() -> given()
                 .formParam("Action", "DeleteLaunchConfiguration")
                 .formParam("LaunchConfigurationName", "my-lc")
                 .header("Authorization", AUTH)
@@ -1215,7 +1215,7 @@ class AutoScalingIntegrationTest {
                 .post("/")
             .then()
                 .statusCode(200)
-                .body(containsString("DeleteLaunchConfigurationResponse"));
+                .body(containsString("DeleteLaunchConfigurationResponse")));
     }
 
     @Test

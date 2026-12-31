@@ -99,7 +99,8 @@ class AutoScalingTagPropagationTest {
                             ec2.terminateInstances(request -> request.instanceIds(instanceToTerminate));
                         }
                     } finally {
-                        autoScaling.deleteLaunchConfiguration(request -> request.launchConfigurationName(name));
+                        DeletedGroups.onceGone(() ->
+                                autoScaling.deleteLaunchConfiguration(request -> request.launchConfigurationName(name)));
                     }
                 }
             }

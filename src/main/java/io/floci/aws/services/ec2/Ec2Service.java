@@ -8272,6 +8272,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                             inst.setLaunchTime(clock.instant());
                             inst.setAmiLaunchIndex(i);
                             inst.setClientToken(clientToken);
+                            inst.setLaunchingGroupArn(LaunchingGroup.current());
                             inst.setReplayProtected(attempt != null);
                             if (!gpuDevices.get(i).isEmpty()) {
                                 inst.setGpuDevices(new ArrayList<>(gpuDevices.get(i)));
@@ -9033,6 +9034,25 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                         return;
                     }
                 }
+            }
+        }
+    }
+
+    /** Waits until these instances are terminated, for {@code timeout} at most, and answers with those that are not. */
+    public List<String> awaitTerminated(String region, List<String> instanceIds, Duration timeout) {
+        long deadline = launchDeadline.nanoTime() + timeout.toNanos();
+        List<String> ending = new ArrayList<>(instanceIds);
+        while (true) {
+            ending.removeIf(id -> instances.get(key(region, id))
+                    .map(instance -> "terminated".equals(instance.getState().getName())).orElse(true));
+            if (ending.isEmpty() || launchDeadline.nanoTime() >= deadline) {
+                return ending;
+            }
+            try {
+                Thread.sleep(TERMINATION_POLL);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return ending;
             }
         }
     }
@@ -13458,6 +13478,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         copy.setLaunchTime(source.getLaunchTime());
         copy.setAmiLaunchIndex(source.getAmiLaunchIndex());
         copy.setClientToken(source.getClientToken());
+        copy.setLaunchingGroupArn(source.getLaunchingGroupArn());
         copy.setRunInstancesRequest(source.getRunInstancesRequest());
         copy.setReservationId(source.getReservationId());
         copy.setMonitoring(source.getMonitoring());
@@ -23433,6 +23454,22 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         }
         ensureDefaultResources(region);
         deleteResourceTags(region, resourceIds, tagList);
+    }
+
+    /** Has the instances be their owner's from now on, as they leave the Auto Scaling group that launched them. */
+    public void releaseFromGroup(String region, List<String> instanceIds) {
+        for (String instanceId : instanceIds) {
+            operationAdmission.call(() -> {
+                instances.get(key(region, instanceId)).filter(inst -> inst.getLaunchingGroupArn() != null)
+                        .ifPresent(inst -> {
+                            synchronized (inst) {
+                                inst.setLaunchingGroupArn(null);
+                                storeInstance(region, inst);
+                            }
+                        });
+                return null;
+            });
+        }
     }
 
     /** Service-owned tag cleanup, separate from the public EC2 DeleteTags operation. */

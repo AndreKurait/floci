@@ -87,7 +87,7 @@ class AutoScalingInvalidNextTokenIntegrationTest {
                     client.deleteAutoScalingGroup(r -> r.autoScalingGroupName(name).forceDelete(true));
                 }
             } finally {
-                client.deleteLaunchConfiguration(r -> r.launchConfigurationName(name));
+                DeletedGroups.onceGone(() -> client.deleteLaunchConfiguration(r -> r.launchConfigurationName(name)));
             }
         }
     }

@@ -25,42 +25,39 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class RedshiftDataConnectionFactoryTest {
 
-    private static final String NO_SUCH_DATABASE = "3D000";
-
     @ParameterizedTest
-    @ValueSource(strings = {"dev", "dev?user=other&x=", "dev?PGPORT=1&x=", "my db+1%/caf\u00e9"})
-    void theBackendIsAskedForExactlyTheRequestedDatabaseAsTheTargetsUser(String database) throws Exception {
-        try (ServerSocket backend = new ServerSocket(0, 1, InetAddress.getLoopbackAddress());
+    @ValueSource(strings = {"analytics", "analytics?user=other", "dev?PGPORT=1&x=", "data + 100%/ café",
+            " ", "db\ud83d\ude00"})
+    void requestedDatabaseIsSentLiterallyAndPreservesBackendError(String database) throws Exception {
+        try (ServerSocket listener = new ServerSocket(0, 1, InetAddress.getLoopbackAddress());
                 ExecutorService executor = Executors.newSingleThreadExecutor()) {
-            backend.setSoTimeout(10_000);
-            Future<Map<String, String>> startup = executor.submit(() -> refuseLogin(backend));
+            listener.setSoTimeout(5000);
+            Future<Map<String, String>> startup = executor.submit(() -> {
+                try (Socket socket = listener.accept()) {
+                    socket.setSoTimeout(5000);
+                    PostgresWire.Startup packet = PostgresWire.readStartup(socket.getInputStream(), 10000, "startup");
+                    while (packet.code() == PostgresWire.GSSENC_REQUEST || packet.code() == PostgresWire.SSL_REQUEST) {
+                        socket.getOutputStream().write('N');
+                        packet = PostgresWire.readStartup(socket.getInputStream(), 10000, "startup");
+                    }
+                    assertEquals(PostgresWire.PROTOCOL_3, packet.code());
+                    Map<String, String> parameters = PostgresWire.startupParameters(packet.body());
+                    PostgresWire.write(socket.getOutputStream(), 'E', PostgresWire.fields(Map.of(
+                            'S', "FATAL", 'C', "3D000", 'M', "database does not exist")));
+                    return parameters;
+                }
+            });
             RedshiftDataResourceResolver.DatabaseTarget target = new RedshiftDataResourceResolver.DatabaseTarget(
-                    "arn:aws:redshift:us-east-1:000000000000:cluster:wh", backend.getInetAddress().getHostAddress(),
-                    backend.getLocalPort(), database, "admin", "Secret123");
-
-            SQLException refused = assertThrows(SQLException.class,
+                    "arn:aws:redshift-serverless:us-east-1:000000000000:workgroup/wg-id",
+                    listener.getInetAddress().getHostAddress(), listener.getLocalPort(),
+                    database, "root", "Secret123");
+            SQLException failure = assertThrows(SQLException.class,
                     () -> new RedshiftDataConnectionFactory().open(target));
-
-            assertEquals(NO_SUCH_DATABASE, refused.getSQLState());
-            Map<String, String> sent = startup.get(10, TimeUnit.SECONDS);
-            assertEquals(database, sent.get("database"));
-            assertEquals("admin", sent.get("user"));
-            assertTrue(RedshiftInternalAuth.consumeDataApiToken(sent.get("application_name")));
-        }
-    }
-
-    /** Reads one login's startup parameters and answers that its database does not exist. */
-    private static Map<String, String> refuseLogin(ServerSocket backend) throws Exception {
-        try (Socket client = backend.accept()) {
-            client.setSoTimeout(10_000);
-            PostgresWire.Startup packet = PostgresWire.readStartup(client.getInputStream(), 10_000, "startup");
-            while (packet.code() != PostgresWire.PROTOCOL_3) {
-                client.getOutputStream().write('N');
-                packet = PostgresWire.readStartup(client.getInputStream(), 10_000, "startup");
-            }
-            PostgresWire.write(client.getOutputStream(), 'E', PostgresWire.fields(Map.of(
-                    'S', "FATAL", 'C', NO_SUCH_DATABASE, 'M', "database does not exist")));
-            return PostgresWire.startupParameters(packet.body());
+            assertEquals("3D000", failure.getSQLState());
+            Map<String, String> parameters = startup.get(5, TimeUnit.SECONDS);
+            assertEquals(database, parameters.get("database"));
+            assertEquals("root", parameters.get("user"));
+            assertTrue(RedshiftInternalAuth.consumeDataApiToken(parameters.get("application_name")));
         }
     }
 }

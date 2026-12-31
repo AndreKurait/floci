@@ -2643,12 +2643,18 @@ public class RdsQueryHandler {
         String instanceId = params.getFirst("DBInstanceIdentifier");
         String snapshotId = params.getFirst("DBSnapshotIdentifier");
         String clusterSnapshotId = params.getFirst("DBClusterSnapshotIdentifier");
-        boolean ofCluster = clusterSnapshotId != null && !clusterSnapshotId.isBlank();
         if (instanceId == null || instanceId.isBlank()) {
             return AwsQueryResponse.error("InvalidParameterValue", "DBInstanceIdentifier is required.", AwsNamespaces.RDS, 400);
         }
-        if (!ofCluster && (snapshotId == null || snapshotId.isBlank())) {
-            return AwsQueryResponse.error("InvalidParameterValue", "DBSnapshotIdentifier is required.", AwsNamespaces.RDS, 400);
+        // Exactly one names the snapshot: DBSnapshotIdentifier "Can't be specified when DBClusterSnapshotIdentifier is
+        // specified. Must be specified when DBClusterSnapshotIdentifier isn't specified."
+        boolean fromSnapshot = snapshotId != null && !snapshotId.isBlank();
+        boolean fromClusterSnapshot = clusterSnapshotId != null && !clusterSnapshotId.isBlank();
+        if (fromSnapshot == fromClusterSnapshot) {
+            return AwsQueryResponse.error("InvalidParameterCombination", fromSnapshot
+                    ? "DBSnapshotIdentifier can't be specified when DBClusterSnapshotIdentifier is specified"
+                    : "DBSnapshotIdentifier must be specified when DBClusterSnapshotIdentifier isn't specified",
+                    AwsNamespaces.RDS, 400);
         }
         String dbInstanceClass = params.getFirst("DBInstanceClass");
         String availabilityZone = params.getFirst("AvailabilityZone");
@@ -2666,7 +2672,6 @@ public class RdsQueryHandler {
         Map<String, String> backupTags = parseBackupTags(params, RdsResourceType.AUTOMATED_BACKUP);
 
         try {
-            RdsService.requireOneSnapshot(snapshotId, clusterSnapshotId);
             RdsEngineOptions.refuseOnCopy(engineOptions(params, true));
             Integer requestedPort = parseIntegerParam(params, "Port");
             Boolean iamEnabled = parseOptionalBoolean(params, "EnableIAMDatabaseAuthentication");
@@ -2677,7 +2682,7 @@ public class RdsQueryHandler {
             String caCertificate = params.getFirst("CACertificateIdentifier");
             String kmsKeyId = params.getFirst("KmsKeyId");
             String engine = params.getFirst("Engine");
-            DbInstance instance = ofCluster
+            DbInstance instance = fromClusterSnapshot
                     ? service.restoreDbInstanceFromDbClusterSnapshot(instanceId, clusterSnapshotId, dbInstanceClass,
                             availabilityZone, multiAz, dbSubnetGroupName, vpcSecurityGroupIds, tags, region,
                             requestedPort, iamEnabled, storage, caCertificate, publiclyAccessible, kmsKeyId, caller,
@@ -3695,19 +3700,28 @@ public class RdsQueryHandler {
         return gateway;
     }
 
-    /** What a cluster restore request says about security groups, backup window and the backups' tags. */
-    private record RestoreSettings(List<String> securityGroupIds, String[] windows, Map<String, String> backupTags) {
+    /**
+     * What a cluster restore request says about security groups, backup window, the backups' tags and the instances of
+     * a Multi-AZ DB cluster.
+     */
+    private record RestoreSettings(List<String> securityGroupIds, String[] windows, Map<String, String> backupTags,
+                                   String instanceClass, String storageType, Integer iops) {
         // parsed before the restore so a malformed value leaves no cluster behind
         static RestoreSettings parse(MultivaluedMap<String, String> params) {
             return new RestoreSettings(
                     hasMemberKeys(params, "VpcSecurityGroupIds") ? vpcSecurityGroupIds(params) : null,
                     BackupWindows.effectiveWindows(true, params.getFirst("PreferredBackupWindow"), null, null, null),
-                    parseBackupTags(params, RdsResourceType.CLUSTER_AUTOMATED_BACKUP));
+                    parseBackupTags(params, RdsResourceType.CLUSTER_AUTOMATED_BACKUP),
+                    params.getFirst("DBClusterInstanceClass"), params.getFirst("StorageType"),
+                    parseIntegerParam(params, "Iops"));
         }
 
         DbCluster applyTo(RdsService service, String id, String region) {
             if (!backupTags.isEmpty()) {
                 service.tagNewClusterBackups(region, id, backupTags);
+            }
+            if (instanceClass != null || storageType != null || iops != null) {
+                service.setRestoredClusterInstances(region, id, instanceClass, storageType, iops);
             }
             return service.setDbClusterRequestSettings(id, region, securityGroupIds, windows[0], windows[1]);
         }
@@ -3970,6 +3984,9 @@ public class RdsQueryHandler {
                 .elem("AllocatedStorage", s.getAllocatedStorage())
                 .elem("Status", s.getStatus())
                 .elem("Port", s.getPort());
+        if (s.getStorageType() != null) {
+            xml.elem("StorageType", s.getStorageType());
+        }
         if (s.getVpcId() != null) xml.elem("VpcId", s.getVpcId());
         xml.elem("ClusterCreateTime", s.getClusterCreateTime() != null ? s.getClusterCreateTime().toString() : "")
                 .elem("MasterUsername", s.getMasterUsername())

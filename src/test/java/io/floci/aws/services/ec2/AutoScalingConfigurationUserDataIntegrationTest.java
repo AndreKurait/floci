@@ -16,6 +16,7 @@ import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 
 import java.net.http.HttpResponse;
+import java.time.Duration;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
@@ -23,6 +24,7 @@ import java.util.UUID;
 import java.util.stream.Stream;
 
 import static io.restassured.RestAssured.given;
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
@@ -100,6 +102,9 @@ class AutoScalingConfigurationUserDataIntegrationTest {
             } finally {
                 request("autoscaling", "DeleteAutoScalingGroup").formParam("AutoScalingGroupName", name)
                         .formParam("ForceDelete", true).post("/").then().statusCode(200);
+                // The group uses its configuration until its instances are terminated.
+                await().atMost(Duration.ofSeconds(30)).until(() -> !request("autoscaling", "DescribeAutoScalingGroups")
+                        .post("/").then().statusCode(200).extract().asString().contains(name));
             }
         } finally {
             deleteConfiguration(source, name);

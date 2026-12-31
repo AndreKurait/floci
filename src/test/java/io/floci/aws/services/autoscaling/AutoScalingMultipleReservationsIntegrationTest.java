@@ -99,7 +99,8 @@ class AutoScalingMultipleReservationsIntegrationTest {
                 if (created) {
                     client.deleteAutoScalingGroup(request -> request.autoScalingGroupName(name).forceDelete(true));
                 }
-                client.deleteLaunchConfiguration(request -> request.launchConfigurationName(name));
+                DeletedGroups.onceGone(() ->
+                        client.deleteLaunchConfiguration(request -> request.launchConfigurationName(name)));
             }
         }
     }
@@ -182,13 +183,13 @@ class AutoScalingMultipleReservationsIntegrationTest {
                 reconciler.reconcile(service.describeAutoScalingGroups(REGION, List.of(name)).getFirst());
                 assertEquals("capacity-reservations-first".equals(preference) ? 4 : 2,
                         service.describeAutoScalingGroups(REGION, List.of(name)).getFirst().getInstances().size());
-                service.deleteAutoScalingGroup(REGION, name, true);
+                service.deleteAutoScalingGroupIfPresent(REGION, name);
                 created = false;
                 assertEquals(1, available(ids.get(2)));
                 assertEquals(1, available(ids.get(3)));
             } finally {
                 if (created) {
-                    service.deleteAutoScalingGroup(REGION, name, true);
+                    service.deleteAutoScalingGroupIfPresent(REGION, name);
                 }
                 if (template != null) {
                     ec2.deleteLaunchTemplate(REGION, template.getLaunchTemplateId(), null);

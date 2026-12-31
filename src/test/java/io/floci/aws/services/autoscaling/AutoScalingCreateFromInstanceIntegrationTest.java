@@ -63,8 +63,8 @@ class AutoScalingCreateFromInstanceIntegrationTest {
                                 .formParam("AutoScalingGroupName", name)
                                 .formParam("ForceDelete", true).post("/").then().statusCode(200);
                     } finally {
-                        request(ACCOUNT, "autoscaling", "DeleteLaunchConfiguration")
-                                .formParam("LaunchConfigurationName", name).post("/").then().statusCode(200);
+                        DeletedGroups.onceGone(() -> request(ACCOUNT, "autoscaling", "DeleteLaunchConfiguration")
+                                .formParam("LaunchConfigurationName", name).post("/").then().statusCode(200));
                     }
                 }
             } finally {

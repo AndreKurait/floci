@@ -19,6 +19,7 @@ import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.ec2.model.InstanceStatus;
 
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.HashSet;
@@ -26,6 +27,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -71,6 +73,8 @@ class AutoScalingStatusCheckIntegrationTest {
         checks.checked(Set.of(), false, since);
         try (AutoScalingClient client = this.client) {
             client.deleteAutoScalingGroup(request -> request.autoScalingGroupName(name).forceDelete(true));
+            await().atMost(Duration.ofSeconds(30)).until(() -> client.describeAutoScalingGroups(
+                    request -> request.autoScalingGroupNames(name)).autoScalingGroups().isEmpty());
             client.deleteLaunchConfiguration(request -> request.launchConfigurationName(name));
         }
     }

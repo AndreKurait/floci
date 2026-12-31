@@ -52,7 +52,8 @@ class AutoScalingSuspensionReasonTest {
                     client.deleteAutoScalingGroup(request -> request.autoScalingGroupName(name).forceDelete(true));
                 }
             } finally {
-                client.deleteLaunchConfiguration(request -> request.launchConfigurationName(name));
+                DeletedGroups.onceGone(() ->
+                        client.deleteLaunchConfiguration(request -> request.launchConfigurationName(name)));
             }
         }
     }
