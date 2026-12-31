@@ -17,6 +17,11 @@ public final class CopyJobSql {
     private CopyJobSql() {
     }
 
+    /** The statement that runs the job {@code name}, for {@link #runName} to read. */
+    public static String run(String name) {
+        return "COPY JOB RUN \"" + name.replace("\"", "\"\"") + "\"";
+    }
+
     public static String runName(String sql) {
         if (sql == null || RedshiftAuditSql.statements(sql).size() != 1) {
             return null;

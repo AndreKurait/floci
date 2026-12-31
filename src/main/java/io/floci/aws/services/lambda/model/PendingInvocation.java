@@ -1,7 +1,6 @@
 package io.floci.aws.services.lambda.model;
 
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
 public class PendingInvocation {
@@ -10,30 +9,42 @@ public class PendingInvocation {
     private final byte[] payload;
     private final long timeoutMs;
     private volatile long deadlineMs;
+    private volatile long dispatchedAtMs;
     private final String functionArn;
     private final CompletableFuture<InvokeResult> resultFuture;
     private final CompletableFuture<Void> dispatchedFuture = new CompletableFuture<>();
+    private final InvocationTimer timer;
     private volatile CompletableFuture<Void> environmentFree = CompletableFuture.completedFuture(null);
     private volatile String clientContext;
     private volatile String traceId;
+    private volatile String tenantId;
     private volatile ResponseStreamListener responseStreamListener;
 
     public PendingInvocation(String requestId, byte[] payload, long deadlineMs,
                               String functionArn, CompletableFuture<InvokeResult> resultFuture) {
+        this(requestId, payload, deadlineMs, functionArn, resultFuture, InvocationTimer.SYSTEM);
+    }
+
+    /** As above, with the deadline measured and enforced on {@code timer}, so tests can control it. */
+    public PendingInvocation(String requestId, byte[] payload, long deadlineMs,
+                              String functionArn, CompletableFuture<InvokeResult> resultFuture,
+                              InvocationTimer timer) {
         this.requestId = requestId;
         this.payload = payload;
         this.deadlineMs = deadlineMs;
-        this.timeoutMs = Math.max(0, deadlineMs - System.currentTimeMillis());
+        this.timer = timer;
+        this.timeoutMs = Math.max(0, deadlineMs - timer.currentTimeMillis());
         this.functionArn = functionArn;
         this.resultFuture = resultFuture;
     }
 
     public void prepareForDispatch() {
-        deadlineMs = System.currentTimeMillis() + timeoutMs;
+        deadlineMs = timer.currentTimeMillis() + timeoutMs;
     }
 
     public void markDispatched() {
-        resultFuture.orTimeout(Math.max(0, deadlineMs - System.currentTimeMillis()), TimeUnit.MILLISECONDS);
+        dispatchedAtMs = timer.currentTimeMillis();
+        timer.failAfter(resultFuture, Math.max(0, deadlineMs - timer.currentTimeMillis()));
         dispatchedFuture.complete(null);
     }
 
@@ -50,7 +61,7 @@ public class PendingInvocation {
      * Dependents must be asynchronous: this runs under the runtime API server's lock.
      */
     public void releaseEnvironment() {
-        if (System.currentTimeMillis() < deadlineMs) {
+        if (timer.currentTimeMillis() < deadlineMs) {
             environmentFree.complete(null);
         } else {
             environmentFree.completeExceptionally(new TimeoutException("The deadline passed before the extensions "
@@ -65,8 +76,10 @@ public class PendingInvocation {
      */
     public CompletableFuture<Void> awaitEnvironmentFree() {
         CompletableFuture<Void> free = environmentFree;
-        return free.isDone() ? free
-                : free.orTimeout(Math.max(0, deadlineMs - System.currentTimeMillis()), TimeUnit.MILLISECONDS);
+        if (!free.isDone()) {
+            timer.failAfter(free, Math.max(0, deadlineMs - timer.currentTimeMillis()));
+        }
+        return free;
     }
 
     /** Whether the deadline passed before the runtime answered or before the extensions were done. */
@@ -77,11 +90,16 @@ public class PendingInvocation {
     public String getRequestId() { return requestId; }
     public byte[] getPayload() { return payload; }
     public long getDeadlineMs() { return deadlineMs; }
+    /** When the runtime took the invocation, on the timer's clock; meaningful once the dispatched future is done. */
+    public long getDispatchedAtMs() { return dispatchedAtMs; }
     public String getFunctionArn() { return functionArn; }
     public String getClientContext() { return clientContext; }
     public void setClientContext(String clientContext) { this.clientContext = clientContext; }
     public String getTraceId() { return traceId; }
     public void setTraceId(String traceId) { this.traceId = traceId; }
+    /** The tenant a function with tenant isolation is invoked for; null for any other function. */
+    public String getTenantId() { return tenantId; }
+    public void setTenantId(String tenantId) { this.tenantId = tenantId; }
     public ResponseStreamListener getResponseStreamListener() { return responseStreamListener; }
     public void setResponseStreamListener(ResponseStreamListener listener) { this.responseStreamListener = listener; }
     public CompletableFuture<InvokeResult> getResultFuture() { return resultFuture; }

@@ -3,11 +3,13 @@ package io.floci.aws.services.rolesanywhere;
 import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.Pem;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.StripedLocks;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.rolesanywhere.model.AttributeMapping;
@@ -93,8 +95,9 @@ public class RolesAnywhereService implements Resettable, AccountPurgeable {
             "AWS_ACM_PCA", "CERTIFICATE_BUNDLE", "SELF_SIGNED_REPOSITORY");
     private static final Set<String> NOTIFICATION_EVENTS = Set.of(EVENT_CA_EXPIRY, EVENT_EE_EXPIRY);
     private static final Set<String> NOTIFICATION_CHANNELS = Set.of(DEFAULT_CHANNEL);
-    private static final Set<String> CERTIFICATE_FIELDS = Set.of("x509Subject", "x509Issuer", "x509SAN");
-    private static final Set<String> TIP_STATUSES = Set.of("ENABLED", "DISABLED");
+    static final Set<String> CERTIFICATE_FIELDS = Set.of("x509Subject", "x509Issuer", "x509SAN");
+    static final String TIP_ENABLED = "ENABLED";
+    private static final Set<String> TIP_STATUSES = Set.of(TIP_ENABLED, "DISABLED");
     private static final Set<String> TIP_SUBJECT_TYPES = Set.of("workload", "user");
     private static final Set<String> TIP_SUBJECT_SOURCES = Set.of("x509Subject/CN", "x509SAN/URI");
 
@@ -156,7 +159,7 @@ public class RolesAnywhereService implements Resettable, AccountPurgeable {
         }
 
         String id = UUID.randomUUID().toString();
-        String arn = regionResolver.buildArn(SERVICE, region, "trust-anchor/" + id);
+        String arn = regionResolver.buildArn(SERVICE, region, RolesAnywhereResourceType.TRUST_ANCHOR.resource(id));
         String now = Instant.now().toString();
 
         TrustAnchor anchor = new TrustAnchor();
@@ -211,6 +214,15 @@ public class RolesAnywhereService implements Resettable, AccountPurgeable {
             anchor.setUpdatedAt(Instant.now().toString());
             trustAnchors.put(key(region, trustAnchorId), anchor);
             return withPreviousAlias(anchor, TrustAnchor.class, previousAliasName, TrustAnchor::setPreviousAliasName);
+        }
+    }
+
+    /** Gives a trust anchor what {@code earlier} has, the one read before an update, and leaves it its tags. */
+    public void restoreTrustAnchor(TrustAnchor earlier, String region) {
+        String id = earlier.getTrustAnchorId();
+        synchronized (resourceLock(region, "trust-anchor", id)) {
+            earlier.setTags(requireTrustAnchor(id, region).getTags());
+            trustAnchors.put(key(region, id), earlier);
         }
     }
 
@@ -317,7 +329,7 @@ public class RolesAnywhereService implements Resettable, AccountPurgeable {
         Map<String, String> tags = parseAndValidateTags(request.get("tags"));
 
         String id = UUID.randomUUID().toString();
-        String arn = regionResolver.buildArn(SERVICE, region, "profile/" + id);
+        String arn = regionResolver.buildArn(SERVICE, region, RolesAnywhereResourceType.PROFILE.resource(id));
         String now = Instant.now().toString();
 
         Profile profile = new Profile();
@@ -326,7 +338,7 @@ public class RolesAnywhereService implements Resettable, AccountPurgeable {
         profile.setName(name);
         profile.setRequireInstanceProperties(requireInstanceProperties);
         profile.setEnabled(enabled);
-        profile.setCreatedBy(regionResolver.buildGlobalArn("iam", "root"));
+        profile.setCreatedBy(regionResolver.buildGlobalArn("iam", IamResourceType.ROOT.prefix()));
         profile.setSessionPolicy(sessionPolicy);
         profile.setRoleArns(roleArns);
         profile.setManagedPolicyArns(managedPolicyArns);
@@ -405,6 +417,15 @@ public class RolesAnywhereService implements Resettable, AccountPurgeable {
             profile.setUpdatedAt(Instant.now().toString());
             profiles.put(key(region, profileId), profile);
             return withPreviousAlias(profile, Profile.class, previousAliasName, Profile::setPreviousAliasName);
+        }
+    }
+
+    /** Gives a profile what {@code earlier} has, the one read before an update, and leaves it its tags. */
+    public void restoreProfile(Profile earlier, String region) {
+        String id = earlier.getProfileId();
+        synchronized (resourceLock(region, "profile", id)) {
+            earlier.setTags(requireProfile(id, region).getTags());
+            profiles.put(key(region, id), earlier);
         }
     }
 
@@ -519,7 +540,7 @@ public class RolesAnywhereService implements Resettable, AccountPurgeable {
                 : null;
 
         String id = UUID.randomUUID().toString();
-        String arn = regionResolver.buildArn(SERVICE, region, "crl/" + id);
+        String arn = regionResolver.buildArn(SERVICE, region, RolesAnywhereResourceType.CRL.resource(id));
         String now = Instant.now().toString();
 
         Crl crl = new Crl();
@@ -569,6 +590,15 @@ public class RolesAnywhereService implements Resettable, AccountPurgeable {
             crl.setUpdatedAt(Instant.now().toString());
             crls.put(key(region, crlId), crl);
             return withPreviousAlias(crl, Crl.class, previousAliasName, Crl::setPreviousAliasName);
+        }
+    }
+
+    /** Gives a CRL what {@code earlier} has, the one read before an update, and leaves it its tags. */
+    public void restoreCrl(Crl earlier, String region) {
+        String id = earlier.getCrlId();
+        synchronized (resourceLock(region, "crl", id)) {
+            earlier.setTags(requireCrl(id, region).getTags());
+            crls.put(key(region, id), earlier);
         }
     }
 
@@ -723,7 +753,7 @@ public class RolesAnywhereService implements Resettable, AccountPurgeable {
             TaggedResource target = requireTaggedResource(resourceArn, parsed);
             Map<String, String> merged = new LinkedHashMap<>(target.tags());
             merged.putAll(incoming);
-            if (merged.size() > MAX_TAGS) {
+            if (SystemTags.counted(merged) > MAX_TAGS) {
                 throw tooManyTags();
             }
             target.save(merged);
@@ -1050,7 +1080,7 @@ public class RolesAnywhereService implements Resettable, AccountPurgeable {
                     : "";
             result.put(tagKey, tagValue);
         }
-        if (result.size() > MAX_TAGS) {
+        if (SystemTags.counted(result) > MAX_TAGS) {
             throw tooManyTags();
         }
         return result;
@@ -1101,7 +1131,8 @@ public class RolesAnywhereService implements Resettable, AccountPurgeable {
     private String aliasArn(String region, String resourceType, String aliasName) {
         return aliasName == null || aliasName.isEmpty()
                 ? null
-                : regionResolver.buildArn(SERVICE, region, "alias/" + resourceType + "/" + aliasName);
+                : regionResolver.buildArn(SERVICE, region,
+                        RolesAnywhereResourceType.ALIAS.resource(resourceType + "/" + aliasName));
     }
 
     /** The alias a resource had before this change, or null when an update leaves the alias as it was. */

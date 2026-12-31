@@ -2,7 +2,11 @@ package io.floci.aws.services.iam;
 
 import io.floci.aws.core.common.AwsArnShapes;
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.IamConditionContextResolver;
+import io.floci.aws.core.common.IamGlobalConditionKeys;
+import io.floci.aws.core.common.IamGlobalConditionKeys.ValueSource;
+import io.floci.aws.core.common.StsResourceType;
 import io.floci.aws.services.iam.model.IamRole;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -11,9 +15,12 @@ import java.security.SecureRandom;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.stream.Collectors;
 
 import static io.floci.aws.services.iam.AssumeRolePolicyEvaluator.ASSUME_ROLE_ACTION;
 
@@ -42,17 +49,21 @@ public class ServiceRoleSessions {
     }
 
     /**
-     * The session a service asks for. It gets no source identity and no session tags, though its role has to allow
-     * setting both.
+     * The session a service asks for. Its role has to allow setting a source identity and session tags. The session has
+     * a source identity and session tags whose values nothing here gives.
      *
      * @param servicePrincipal the principal the service assumes the role as
      * @param sourceArn the resource it assumes the role for, as {@code aws:SourceArn}
-     * @param sourceAccount the account of that resource, as {@code aws:SourceAccount}
+     * @param sourceAccount the account of that resource, which has to be the role's, as {@code aws:SourceAccount}
      * @param sessionPolicy the inline session policy, or null for none
+     * @param unknownTags the keys of those session tags, each whole or as its start followed by {@code *}
+     * @param unknownKeys other condition keys the service gives the session with values nothing here gives, each as
+     *         {@link IamPolicyEvaluator#UNKNOWN_KEYS} names it
      */
     public record Request(String roleArn, String sessionName, int durationSeconds,
                           String sessionPolicy, List<String> managedPolicyArns, String servicePrincipal,
-                          String sourceArn, String sourceAccount) {
+                          String sourceArn, String sourceAccount, List<String> unknownTags,
+                          List<String> unknownKeys) {
     }
 
     /** An opened session. {@code packedPolicySize} is the percentage AssumeRole answers for the same session. */
@@ -99,24 +110,40 @@ public class ServiceRoleSessions {
         String roleArn = AwsArnUtils.isArn(role.getArn()) ? role.getArn() : request.roleArn();
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(roleArn);
         String assumedRoleArn = AwsArnUtils.Arn.global(parsed.partition(), "sts", parsed.accountId(),
-                "assumed-role/" + role.getRoleName() + "/" + request.sessionName()).toString();
+                StsResourceType.ASSUMED_ROLE.prefix() + role.getRoleName() + "/" + request.sessionName()).toString();
         String assumedRoleId = StsQueryHandler.assumedRoleId(role, request.sessionName());
+        StsSessionPolicies.Resolved policies = sessionPolicies(request, roleArn);
         String accessKeyId = "ASIA" + StsQueryHandler.randomId(16);
         String secretAccessKey = StsQueryHandler.randomSecret(secureRandom, 40);
         String sessionToken = StsQueryHandler.randomSecret(secureRandom, StsQueryHandler.SESSION_TOKEN_LENGTH);
         Instant expiration = clock.instant().truncatedTo(ChronoUnit.SECONDS).plusSeconds(request.durationSeconds());
 
         iamService.registerSession(accessKeyId, secretAccessKey, sessionToken, roleArn, expiration,
-                request.sessionPolicy(), request.sourceAccount(), request.sessionName(), assumedRoleId);
-        iamService.recordManagedSessionPolicies(accessKeyId, request.managedPolicyArns());
+                policies.inline(), request.sourceAccount(), request.sessionName(), assumedRoleId, Map.of(),
+                Map.of(), null, policies.managedArns());
+        List<String> unknown = sessionKeys(request);
+        StsQueryHandler.sourceIdentityCompanion().ifPresent(companion -> unknown.add(companion.carried()));
+        iamService.recordUnknownKeys(accessKeyId, unknown);
         return new Session(accessKeyId, secretAccessKey, sessionToken, expiration, roleArn, assumedRoleArn,
                 assumedRoleId, assembled.utilization());
+    }
+
+    private StsSessionPolicies.Resolved sessionPolicies(Request request, String roleArn) {
+        try {
+            return StsSessionPolicies.resolve(request.sessionPolicy(), request.managedPolicyArns(), roleArn,
+                    iamService);
+        } catch (AwsException e) {
+            throw new RefusedException(e.getMessage());
+        }
     }
 
     /** The role, once its trust policy allows the service the assume and what it sets on the session. */
     private IamRole trustingRole(Request request) {
         AwsArnUtils.Arn arn = AwsArnUtils.parseOrThrow(request.roleArn(),
                 () -> new RefusedException("the role is not named by an ARN"));
+        if (!arn.accountId().equals(request.sourceAccount())) {
+            throw new RefusedException("the role is not in the account of " + request.sourceArn());
+        }
         Optional<IamRole> found = AwsArnShapes.roleName(arn)
                 .flatMap(name -> iamService.findRole(arn.accountId(), name))
                 .filter(role -> IamService.roleArnMatches(request.roleArn(), role));
@@ -140,7 +167,30 @@ public class ServiceRoleSessions {
     }
 
     private static Map<String, List<String>> requestKeys(Request request) {
-        return IamConditionContextResolver.withCarriedMember(Map.of(), ASSUME_ROLE_ACTION, "RoleSessionName",
+        Map<String, List<String>> keys = new HashMap<>();
+        // The service sets a source identity and tags whose values nothing here gives: no condition on them is decided.
+        List<String> unknown = sessionKeys(request);
+        if (!request.unknownTags().isEmpty()) {
+            unknown.addAll(tagKeys(ValueSource.REQUEST_TAG, request));
+            unknown.add(IamGlobalConditionKeys.key(ValueSource.REQUEST_TAG_KEYS));
+        }
+        StsQueryHandler.sourceIdentityCompanion().ifPresent(companion -> unknown.addAll(IamConditionContextResolver
+                .withCarriedMember(Map.of(), ASSUME_ROLE_ACTION, companion.member(), "").keySet()));
+        IamPolicyEvaluator.addUnknownKeys(keys, unknown);
+        return IamConditionContextResolver.withCarriedMember(keys, ASSUME_ROLE_ACTION, "RoleSessionName",
                 request.sessionName());
+    }
+
+    /** The condition keys the session has values as that nothing here gives, but its source identity's. */
+    private static List<String> sessionKeys(Request request) {
+        List<String> keys = tagKeys(ValueSource.PRINCIPAL_TAG, request);
+        keys.addAll(request.unknownKeys());
+        return keys;
+    }
+
+    /** The condition keys that read the request's unknown tags from {@code source}. */
+    private static List<String> tagKeys(ValueSource source, Request request) {
+        String prefix = IamGlobalConditionKeys.tagKeyPrefix(source);
+        return request.unknownTags().stream().map(prefix::concat).collect(Collectors.toCollection(ArrayList::new));
     }
 }

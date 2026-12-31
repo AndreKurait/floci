@@ -1,5 +1,7 @@
 package io.floci.aws.services.lambda.runtime;
 
+import io.floci.aws.core.common.docker.ConnectionAdmission;
+import io.floci.aws.services.appconfig.AppConfigAgent;
 import io.floci.aws.services.lambda.model.ExtensionEvent;
 import io.floci.aws.services.lambda.model.InvokeResult;
 import io.floci.aws.services.lambda.model.PendingInvocation;
@@ -7,9 +9,12 @@ import io.floci.aws.services.lambda.model.RegisteredExtension;
 import io.floci.aws.services.lambda.model.ResponseStreamListener;
 import io.netty.handler.codec.http.HttpHeaders;
 import io.vertx.core.Future;
+import io.vertx.core.Handler;
 import io.vertx.core.Vertx;
+import io.vertx.core.buffer.Buffer;
 import io.vertx.core.http.HttpServer;
 import io.vertx.core.http.HttpServerOptions;
+import io.vertx.core.http.HttpServerRequest;
 import io.vertx.core.http.HttpServerResponse;
 import io.vertx.core.json.JsonObject;
 import io.vertx.ext.web.Router;
@@ -21,6 +26,8 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.Collection;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -89,6 +96,9 @@ public class RuntimeApiServer {
     private static final String ERROR_PATH = "/" + RUNTIME_API_VERSION + "/runtime/invocation/:requestId/error";
     private static final String INIT_ERROR_PATH = "/" + RUNTIME_API_VERSION + "/runtime/init/error";
 
+    private static final String APPCONFIG_AGENT_PATH =
+            "/applications/:application/environments/:environment/configurations/:profile";
+
     private static final String RESPONSE_MODE_HEADER = "Lambda-Runtime-Function-Response-Mode";
     private static final String FUNCTION_ERROR_TYPE_TRAILER = "Lambda-Runtime-Function-Error-Type";
     private static final String FUNCTION_ERROR_BODY_TRAILER = "Lambda-Runtime-Function-Error-Body";
@@ -127,6 +137,15 @@ public class RuntimeApiServer {
     private static final Pattern REPORTED_ERROR_TYPE = Pattern.compile("(Runtime|Function)\\.[A-Z][a-zA-Z]+");
 
     private final Vertx vertx;
+    /** The addresses to listen on, the first for {@link #httpServer}. */
+    private final List<String> bindHosts;
+    /**
+     * Which connections a server on {@link #bindHosts} serves: on the bridge side, Docker networks' only, and of those
+     * only its own environment's ({@link #peers}).
+     */
+    private final ConnectionAdmission admission;
+    /** The addresses this server's environment connects from, which its launcher pins; null for a server without. */
+    private final RuntimeApiPeers peers;
     private final int port;
     private final ExtensionTelemetry telemetry;
 
@@ -134,6 +153,7 @@ public class RuntimeApiServer {
     // RegisteredExtension's pendingEvents/waitingContext. See class doc for the discipline.
     private final Object lock = new Object();
     private final CompletableFuture<Void> initialization = new CompletableFuture<>();
+    private final CompletableFuture<Void> runtimeFailure = new CompletableFuture<>();
     private boolean runtimeNextReceived;
     // When the launcher started this runtime's container, in epoch millis; 0 until then.
     private volatile long containerStartedAtMs;
@@ -157,6 +177,8 @@ public class RuntimeApiServer {
     private String faultErrorType;
 
     private volatile HttpServer httpServer;
+    /** The servers on {@link #bindHosts} after the first, which open and close with {@link #httpServer}. */
+    private volatile List<HttpServer> siblingServers = List.of();
     private boolean stopped;
     private CompletableFuture<Void> closeFuture;
 
@@ -298,15 +320,72 @@ public class RuntimeApiServer {
     private volatile String handler = "";
     private volatile String accountId = DEFAULT_ACCOUNT_ID;
 
+    private volatile Handler<RoutingContext> appConfigAgent = ctx -> ctx.fail(404);
+
+    /** A server on loopback, as in tests. */
     RuntimeApiServer(Vertx vertx, int port) {
+        this(vertx, port, "127.0.0.1");
+    }
+
+    RuntimeApiServer(Vertx vertx, int port, String bindHost) {
+        this(vertx, port, Collections.singletonList(bindHost));
+    }
+
+    /** Listens on {@code port} of each of {@code bindHosts}: one server per address, sharing every route. */
+    RuntimeApiServer(Vertx vertx, int port, List<String> bindHosts) {
+        this(vertx, port, bindHosts, ConnectionAdmission.ALL);
+    }
+
+    /** {@link #RuntimeApiServer(Vertx, int, List)}, serving only the connections {@code admission} admits. */
+    RuntimeApiServer(Vertx vertx, int port, List<String> bindHosts, ConnectionAdmission admission) {
+        this(vertx, port, bindHosts, admission, null);
+    }
+
+    /**
+     * As above, and of those only the ones from the addresses {@code peers} is pinned to, which its launcher pins
+     * once the environment runs; a connection before that waits for the pin.
+     */
+    RuntimeApiServer(Vertx vertx, int port, List<String> bindHosts, ConnectionAdmission admission,
+                     RuntimeApiPeers peers) {
+        if (bindHosts.isEmpty() || bindHosts.stream().anyMatch(host -> host == null || host.isBlank())) {
+            throw new IllegalArgumentException("Runtime API bind host must not be blank");
+        }
         this.vertx = vertx;
         this.port = port;
+        this.bindHosts = List.copyOf(bindHosts);
+        this.peers = peers;
+        this.admission = peers == null ? admission : ConnectionAdmission.both(admission, peers);
         this.telemetry = new ExtensionTelemetry(vertx);
+    }
+
+    /**
+     * Serves only the environment's runtime from now on: connections from {@code addresses}, the IP literals its
+     * runtime connects from. Only the first pin counts.
+     */
+    public void pinPeers(Collection<String> addresses) {
+        if (peers != null) {
+            peers.pin(addresses);
+        }
+    }
+
+    /** {@link #pinPeers} with this host's loopback alone: a runtime on this host, or addresses that could not be read. */
+    public void pinLoopbackOnly() {
+        if (peers != null) {
+            peers.pinLoopbackOnly();
+        }
     }
 
     /** Lets extensions subscribe to telemetry. Called before the container starts, by a launcher that can reach it. */
     public void enableTelemetry(TelemetrySource source) {
         telemetry.enable(source);
+    }
+
+    /**
+     * Sends no more telemetry, not what a listener refused either. Called before the container is stopped, as its
+     * address may be another container's from then on.
+     */
+    public void closeTelemetry() {
+        telemetry.close();
     }
 
     /** Passes one line the function printed to the telemetry subscribers. */
@@ -376,19 +455,30 @@ public class RuntimeApiServer {
         this.accountId = accountId != null && !accountId.isBlank() ? accountId : DEFAULT_ACCOUNT_ID;
     }
 
+    /** Answers the requests this environment makes to the AWS AppConfig agent, which its relay brings here. */
+    public void serveAppConfigAgent(AppConfigAgent agent, AppConfigAgent.Scope scope) {
+        appConfigAgent = ctx -> vertx.executeBlocking(() -> agent.get(scope, ctx.pathParam("application"),
+                ctx.pathParam("environment"), ctx.pathParam("profile"), ctx.queryParam("flag"),
+                ctx.request().getHeader("Accept")), false).onFailure(ctx::fail).onSuccess(answer -> {
+                    HttpServerResponse response = ctx.response().setStatusCode(answer.status());
+                    answer.headers().forEach(response::putHeader);
+                    response.end(Buffer.buffer(answer.body()));
+                });
+    }
+
     public int getPort() {
         return port;
     }
 
-    /**
-     * True if at least one extension has completed registration via
-     * {@code /extension/register}. Callers use this to pick the Shutdown-phase grace tier
-     * (see AWS's documented 0/500/2000ms limits): a container with a registered extension
-     * gets the 2s external-extensions budget, otherwise the runtime-only sub-budget.
-     */
-    public boolean hasRegisteredExtensions() {
+    /** Registration names and whether they receive SHUTDOWN, captured under the lifecycle lock. */
+    public Map<String, Boolean> extensionShutdownSubscriptions() {
         synchronized (lock) {
-            return !extensions.isEmpty();
+            Map<String, Boolean> subscriptions = new HashMap<>();
+            for (RegisteredExtension extension : extensions.values()) {
+                subscriptions.merge(extension.getName(),
+                        extension.isSubscribedTo(ExtensionEvent.Type.SHUTDOWN), Boolean::logicalOr);
+            }
+            return subscriptions;
         }
     }
 
@@ -399,6 +489,11 @@ public class RuntimeApiServer {
      */
     public boolean isFaulted() {
         return faulted;
+    }
+
+    /** Registers a one-shot failure signal, including a failure that preceded registration. */
+    public void onRuntimeFailure(Runnable listener) {
+        runtimeFailure.thenRun(listener);
     }
 
     /** Waits for runtime and extension initialization, without enqueuing an invocation. */
@@ -718,6 +813,8 @@ public class RuntimeApiServer {
             // else: parked — notifyExtensionsOfInvoke()/stop() will dispatch this ctx later.
         });
 
+        router.get(APPCONFIG_AGENT_PATH).handler(ctx -> appConfigAgent.handle(ctx));
+
         // POST /extension/init/error, /extension/exit/error — an extension reports it can't
         // continue. Floci doesn't restart the execution environment on this (unlike real AWS);
         // it's enough to unregister the extension so future event fan-out skips it.
@@ -734,7 +831,47 @@ public class RuntimeApiServer {
 
     private void tryListen(CompletableFuture<Void> started, Router router, long deadline) {
         if (started.isDone()) return;
-        httpServer = vertx.createHttpServer(new HttpServerOptions()
+        List<Future<HttpServer>> binds = new ArrayList<>();
+        try {
+            httpServer = createServer();
+            List<HttpServer> siblings = new ArrayList<>();
+            for (int index = 1; index < bindHosts.size(); index++) {
+                siblings.add(createServer());
+            }
+            siblingServers = List.copyOf(siblings);
+            Handler<HttpServerRequest> admitted = ConnectionAdmission.requests(vertx, admission, router);
+            binds.add(httpServer.requestHandler(admitted).listen(port, bindHosts.getFirst()));
+            for (int index = 1; index < bindHosts.size(); index++) {
+                binds.add(siblings.get(index - 1).requestHandler(admitted).listen(port, bindHosts.get(index)));
+            }
+        } catch (RuntimeException failure) {
+            // A server or bind that throws rather than failing its future leaves none of the others listening. One closed
+            // while it still binds would go on listening.
+            LOG.errorv(failure, "RuntimeApiServer failed to bind on port {0}", String.valueOf(port));
+            Future.join(binds).onComplete(bound -> closeAll());
+            started.completeExceptionally(failure);
+            return;
+        }
+        Future.join(binds).onComplete(result -> {
+            if (result.succeeded()) {
+                // The listener is ready; startup must not wait for a log sink.
+                started.complete(null);
+                LOG.infov("RuntimeApiServer started on port {0}", String.valueOf(port));
+            } else {
+                if (System.currentTimeMillis() < deadline) {
+                    LOG.debugv("RuntimeApiServer failed to bind on port {0}, retrying in 100ms...", String.valueOf(port));
+                    closeAll().onComplete(ar -> vertx.setTimer(100, id -> tryListen(started, router, deadline)));
+                } else {
+                    LOG.errorv(result.cause(), "RuntimeApiServer failed to bind on port {0}", String.valueOf(port));
+                    closeAll();
+                    started.completeExceptionally(result.cause());
+                }
+            }
+        });
+    }
+
+    private HttpServer createServer() {
+        HttpServer server = vertx.createHttpServer(new HttpServerOptions()
                 .setMaxFormAttributeSize(-1)
                 .setMaxHeaderSize(MAX_RUNTIME_API_HEADER_SIZE)
                 // Real AWS's Runtime/Extensions API is plain HTTP/1.1. Vert.x defaults to
@@ -748,21 +885,20 @@ public class RuntimeApiServer {
                 // automatically (no client-side change needed) and matches AWS's actual wire
                 // protocol.
                 .setHttp2ClearTextEnabled(false));
-        httpServer.connectionHandler(RequestTrailers::install);
-        httpServer.requestHandler(router).listen(port, "0.0.0.0").onComplete(result -> {
-            if (result.succeeded()) {
-                LOG.infov("RuntimeApiServer started on port {0}", String.valueOf(port));
-                started.complete(null);
-            } else {
-                if (System.currentTimeMillis() < deadline) {
-                    LOG.debugv("RuntimeApiServer failed to bind on port {0}, retrying in 100ms...", String.valueOf(port));
-                    httpServer.close().onComplete(ar -> vertx.setTimer(100, id -> tryListen(started, router, deadline)));
-                } else {
-                    LOG.errorv(result.cause(), "RuntimeApiServer failed to bind on port {0}", String.valueOf(port));
-                    started.completeExceptionally(result.cause());
-                }
-            }
-        });
+        server.connectionHandler(RequestTrailers::install);
+        return server;
+    }
+
+    /** Closes {@link #httpServer} and the servers on the other addresses. */
+    private Future<Void> closeAll() {
+        List<Future<Void>> closed = new ArrayList<>();
+        if (httpServer != null) {
+            closed.add(httpServer.close());
+        }
+        for (HttpServer sibling : siblingServers) {
+            closed.add(sibling.close());
+        }
+        return Future.all(closed).mapEmpty();
     }
 
     /**
@@ -879,6 +1015,10 @@ public class RuntimeApiServer {
      * chance to receive a Shutdown event before their sockets die.
      */
     public CompletableFuture<Void> close() {
+        if (peers != null) {
+            // A connection still waiting for the pin will get none: it is refused now, not when its wait runs out.
+            peers.close();
+        }
         CompletableFuture<Void> closed;
         CompletableFuture<Void> awaitWrites;
         synchronized (lock) {
@@ -897,7 +1037,7 @@ public class RuntimeApiServer {
         Runnable closeServer = () -> {
             telemetry.close();
             if (httpServer != null) {
-                httpServer.close().onComplete(ar -> {
+                closeAll().onComplete(ar -> {
                     if (ar.succeeded()) {
                         LOG.debugv("RuntimeApiServer on port {0} closed", String.valueOf(port));
                         closed.complete(null);
@@ -980,6 +1120,17 @@ public class RuntimeApiServer {
         telemetry.dispatch();
         for (Runnable dispatch : dispatches) {
             vertx.runOnContext(v -> dispatch.run());
+        }
+    }
+
+    /**
+     * Takes back an invocation that {@link #enqueue} has queued, for another environment to run.
+     *
+     * @return false when the runtime has it already, or when it was answered
+     */
+    public boolean withdraw(PendingInvocation invocation) {
+        synchronized (lock) {
+            return pendingQueue.remove(invocation);
         }
     }
 
@@ -1139,6 +1290,7 @@ public class RuntimeApiServer {
             inFlight.clear();
         }
         telemetry.drain();
+        runtimeFailure.complete(null);
         for (PendingInvocation invocation : stranded) {
             invocation.getResultFuture().complete(
                     new InvokeResult(200, "Unhandled", payload, null, invocation.getRequestId()));
@@ -1419,6 +1571,10 @@ public class RuntimeApiServer {
             if (invocation.getTraceId() != null) {
                 response.putHeader("Lambda-Runtime-Trace-Id", invocation.getTraceId());
             }
+            if (invocation.getTenantId() != null) {
+                // What the runtimes give the handler as its context's tenant ID.
+                response.putHeader("Lambda-Runtime-Aws-Tenant-Id", invocation.getTenantId());
+            }
             write = response.end(body);
         } catch (IllegalStateException alreadyEnded) {
             write = Future.failedFuture(alreadyEnded);
@@ -1513,7 +1669,9 @@ public class RuntimeApiServer {
             stranded.addAll(inFlight.values());
             inFlight.clear();
         }
-        telemetry.drain();
+        // Nobody listens in a container that has ended, and its address may be another's next: nothing is sent again.
+        telemetry.drain().thenRun(telemetry::close);
+        runtimeFailure.complete(null);
         if (!stranded.isEmpty()) {
             LOG.warnv("Lambda runtime process on port {0} exited unexpectedly (status {1}) "
                             + "with {2} invocation(s) pending",
@@ -1614,6 +1772,7 @@ public class RuntimeApiServer {
         }
 
         telemetry.drain();
+        runtimeFailure.complete(null);
         LOG.warnv("Extension {0} ({1}) reported {2} error ({3}) on port {4}; "
                         + "retiring execution environment",
                 removed.getName(), identifier, phase, errorType, String.valueOf(port));

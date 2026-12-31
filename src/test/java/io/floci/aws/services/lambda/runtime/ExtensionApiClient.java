@@ -49,6 +49,7 @@ record ExtensionApiClient(HttpClient client, RuntimeApiServer server) {
                 "the previous extension poll must complete before polling again");
         CompletableFuture<HttpResponse<String>> pending = next(extensionId);
         await().alias("extension poll reached the server").atMost(Duration.ofSeconds(5))
+                .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
                 .until(() -> server.isExtensionParked(extensionId) || pending.isDone());
         return pending;
     }

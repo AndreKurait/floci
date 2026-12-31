@@ -27,7 +27,7 @@ final class UniversalTargets {
     static final int MAX_INPUT_LENGTH = 262144;
     static final String INPUT_PATH = "invokeConfiguration.universalTargetParameters.input";
 
-    private static final String PREFIX = "aws-sdk";
+    private static final String PREFIX = EventBridgeV2ResourceType.AWS_SDK_TARGET.stem();
     private static final Pattern SERVICE = Pattern.compile("[a-z0-9-]+");
     private static final Pattern ACTION = Pattern.compile("[A-Za-z][A-Za-z0-9]*");
     private static final JsonMapper STRICT_JSON = JacksonConfig.jsonMapperBuilder()

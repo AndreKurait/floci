@@ -41,6 +41,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.LockSupport;
 
+import static io.floci.aws.services.eventbridgev2.EventBusV2TestChecks.UNCHECKED;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -81,7 +82,7 @@ class EventBridgeV2LambdaDeliveryTest {
         delivery = new EventBridgeV2Delivery(sqsService, mock(SnsService.class), lambdaService, config, clock,
                 new JsonataEvaluator(MAPPER), role, (duration, scope) -> false, () -> service);
         service = EventBridgeV2DeliveryFixture.service(delivery, clock);
-        bus = service.createEventBus(json("{\"Name\":\"orders\"}"), REGION).getArn();
+        bus = service.createEventBus(json("{\"Name\":\"orders\"}"), REGION, UNCHECKED).getArn();
         when(lambdaService.invoke(any(), any(), any(), any(), any(), any(), any()))
                 .thenReturn(new InvokeResult(200, null, new byte[0], null, "request"));
     }
@@ -89,7 +90,7 @@ class EventBridgeV2LambdaDeliveryTest {
     @Test
     void createSubscriber_lambdaTarget_isStoredAsGiven() {
         SubscriberV2 subscriber = service.createSubscriber(json(request("s", invoke(FUNCTION,
-                ",\"LambdaParameters\":{\"InvocationType\":\"EVENT\",\"InvocationTimeoutSeconds\":\"30\"}"))), REGION);
+                ",\"LambdaParameters\":{\"InvocationType\":\"EVENT\",\"InvocationTimeoutSeconds\":\"30\"}"))), REGION, UNCHECKED);
 
         assertEquals(FUNCTION, subscriber.getInvokeConfiguration().path("TargetArn").asString());
         assertEquals("EVENT", subscriber.getInvokeConfiguration().path("LambdaParameters").path("InvocationType")
@@ -104,15 +105,15 @@ class EventBridgeV2LambdaDeliveryTest {
             "arn:aws:lambda:us-east-1:000000000000:function:my.handler",
     })
     void createSubscriber_qualifiedOrDottedFunction_accepted(String target) {
-        service.createSubscriber(json(request("s", invoke(target, ""))), REGION);
+        service.createSubscriber(json(request("s", invoke(target, ""))), REGION, UNCHECKED);
     }
 
     @Test
     void createSubscriber_emptyLambdaParametersAndQualifierDifferentFromTheArn_accepted() {
-        service.createSubscriber(json(request("a", invoke(FUNCTION, ",\"LambdaParameters\":{}"))), REGION);
+        service.createSubscriber(json(request("a", invoke(FUNCTION, ",\"LambdaParameters\":{}"))), REGION, UNCHECKED);
         service.createSubscriber(json(request("b", invoke(FUNCTION + ":live",
                 ",\"LambdaParameters\":{\"Qualifier\":\"other\",\"TenantId\":\"t\",\"DurableExecutionName\":\"d\"}"))),
-                REGION);
+                REGION, UNCHECKED);
     }
 
     @ParameterizedTest
@@ -151,7 +152,7 @@ class EventBridgeV2LambdaDeliveryTest {
     })
     void createSubscriber_refusedTarget_awsMessage(String target, String message) {
         AwsException e = assertThrows(AwsException.class,
-                () -> service.createSubscriber(json(request("s", invoke(target, ""))), REGION));
+                () -> service.createSubscriber(json(request("s", invoke(target, ""))), REGION, UNCHECKED));
         assertEquals("InvalidInputException", e.getErrorCode());
         assertEquals(400, e.getHttpStatus());
         assertEquals(message, e.getMessage());
@@ -179,7 +180,7 @@ class EventBridgeV2LambdaDeliveryTest {
                 + "'aws'", "arn:aws-cn:sqs:eu-west-1:123456789012:dead");
         AwsException e = assertThrows(AwsException.class, () -> service.createSubscriber(json(request("s",
                 invoke("arn:aws-cn:sqs:us-east-1:000000000000:q", ""), "arn:aws-cn:sqs:us-east-1:000000000000:dead")),
-                REGION));
+                REGION, UNCHECKED));
         assertEquals("InvokeConfiguration.TargetArn: TargetArn must be in partition aws", e.getMessage());
     }
 
@@ -221,11 +222,11 @@ class EventBridgeV2LambdaDeliveryTest {
     @Test
     void updateSubscriber_slashedDeadLetterArn_refusedWithThePatternAndNothingChanges() {
         SubscriberV2 created = service.createSubscriber(json(request("s", invoke(FUNCTION, ""),
-                "arn:aws:sqs:us-east-1:000000000000:dead")), REGION);
+                "arn:aws:sqs:us-east-1:000000000000:dead")), REGION, UNCHECKED);
         String slashed = "arn:aws:sqs:us-east-1:000000000000:x/123456789012/victim";
 
         AwsException e = assertThrows(AwsException.class, () -> service.updateSubscriber(json("{\"SubscriberArn\":\""
-                + created.getArn() + "\",\"OnFailureConfiguration\":{\"Arn\":\"" + slashed + "\"}}"), REGION));
+                + created.getArn() + "\",\"OnFailureConfiguration\":{\"Arn\":\"" + slashed + "\"}}"), REGION, UNCHECKED));
         assertEquals("InvalidInputException", e.getErrorCode());
         assertEquals(400, e.getHttpStatus());
         assertEquals(patternMessage(slashed), e.getMessage());
@@ -245,7 +246,7 @@ class EventBridgeV2LambdaDeliveryTest {
     @ValueSource(ints = {80, 75})
     void createSubscriber_deadLetterQueueNameAtTheLimit_accepted(int length) {
         String arn = "arn:aws:sqs:us-east-1:000000000000:" + "q".repeat(length) + (length == 75 ? ".fifo" : "");
-        SubscriberV2 subscriber = service.createSubscriber(json(request("s", invoke(FUNCTION, ""), arn)), REGION);
+        SubscriberV2 subscriber = service.createSubscriber(json(request("s", invoke(FUNCTION, ""), arn)), REGION, UNCHECKED);
         assertEquals(arn, subscriber.getOnFailureConfiguration().path("Arn").asString());
     }
 
@@ -253,7 +254,7 @@ class EventBridgeV2LambdaDeliveryTest {
     void createSubscriber_theTargetComesBeforeTheDeadLetterQueue() {
         AwsException e = assertThrows(AwsException.class, () -> service.createSubscriber(json(request("s",
                 invoke("arn:aws:lambda:us-east-1:123456789012:function:f", ""),
-                "arn:aws:sqs:us-east-1:123456789012:dead")), REGION));
+                "arn:aws:sqs:us-east-1:123456789012:dead")), REGION, UNCHECKED));
         assertEquals("Target resource account (123456789012) must match the subscriber account (000000000000)",
                 e.getMessage());
     }
@@ -261,7 +262,7 @@ class EventBridgeV2LambdaDeliveryTest {
     @Test
     void createSubscriber_fifoOrMissingDeadLetterQueueOfTheCallersAccount_accepted() {
         SubscriberV2 subscriber = service.createSubscriber(json(request("s", invoke(FUNCTION, ""),
-                "arn:aws:sqs:us-east-1:000000000000:dead.fifo")), REGION);
+                "arn:aws:sqs:us-east-1:000000000000:dead.fifo")), REGION, UNCHECKED);
         assertEquals("arn:aws:sqs:us-east-1:000000000000:dead.fifo",
                 subscriber.getOnFailureConfiguration().path("Arn").asString());
     }
@@ -269,11 +270,11 @@ class EventBridgeV2LambdaDeliveryTest {
     @Test
     void updateSubscriber_deadLetterQueueOfAnotherAccount_refusedAndNothingChanges() {
         SubscriberV2 created = service.createSubscriber(json(request("s", invoke(FUNCTION, ""),
-                "arn:aws:sqs:us-east-1:000000000000:dead")), REGION);
+                "arn:aws:sqs:us-east-1:000000000000:dead")), REGION, UNCHECKED);
 
         AwsException e = assertThrows(AwsException.class, () -> service.updateSubscriber(json("{\"SubscriberArn\":\""
                 + created.getArn() + "\",\"OnFailureConfiguration\":{\"Arn\":"
-                + "\"arn:aws:sqs:us-east-1:123456789012:dead\"}}"), REGION));
+                + "\"arn:aws:sqs:us-east-1:123456789012:dead\"}}"), REGION, UNCHECKED));
         assertEquals("InvalidInputException", e.getErrorCode());
         assertEquals(400, e.getHttpStatus());
         assertEquals("OnFailureConfiguration.Arn account '123456789012' must match the caller's account "
@@ -327,14 +328,14 @@ class EventBridgeV2LambdaDeliveryTest {
     @CsvSource(delimiter = '|', value = {"1", "30", "{% $events.Data.detail.t %}"})
     void createSubscriber_timeoutInRangeOrAPath_accepted(String timeout) {
         service.createSubscriber(json(request("s", invoke(FUNCTION,
-                ",\"LambdaParameters\":{\"InvocationTimeoutSeconds\":\"" + timeout + "\"}"))), REGION);
+                ",\"LambdaParameters\":{\"InvocationTimeoutSeconds\":\"" + timeout + "\"}"))), REGION, UNCHECKED);
     }
 
     @ParameterizedTest
     @CsvSource(delimiter = '|', value = {"Qualifier", "TenantId", "DurableExecutionName", "InvocationTimeoutSeconds"})
     void createSubscriber_anyJsonataExpression_accepted(String member) {
         service.createSubscriber(json(request("s", invoke(FUNCTION, ",\"LambdaParameters\":{\"" + member
-                + "\":\"{% $uppercase($events.Data.source) %}\"}"))), REGION);
+                + "\":\"{% $uppercase($events.Data.source) %}\"}"))), REGION, UNCHECKED);
     }
 
     @ParameterizedTest
@@ -342,7 +343,7 @@ class EventBridgeV2LambdaDeliveryTest {
     void createSubscriber_expressionWithWhitespaceOrASyntaxError_refusedWithAwsWording(String member) {
         for (String value : List.of(" {% $x %}", "{% $x %} ", "{% %}", "{% 1 + %}")) {
             AwsException e = assertThrows(AwsException.class, () -> service.createSubscriber(json(request("s",
-                    invoke(FUNCTION, ",\"LambdaParameters\":{\"" + member + "\":\"" + value + "\"}"))), REGION));
+                    invoke(FUNCTION, ",\"LambdaParameters\":{\"" + member + "\":\"" + value + "\"}"))), REGION, UNCHECKED));
             assertEquals("InvalidInputException", e.getErrorCode());
             assertEquals("LambdaParameters." + member + " is not a valid JSONata expression. It must be wrapped in "
                     + "{% %} delimiters with no surrounding whitespace and parse as JSONata.", e.getMessage());
@@ -361,7 +362,7 @@ class EventBridgeV2LambdaDeliveryTest {
     void createSubscriber_timeoutExpression_ownWording(String value, String message) {
         AwsException e = assertThrows(AwsException.class, () -> service.createSubscriber(json(request("s",
                 invoke(FUNCTION, ",\"LambdaParameters\":{\"InvocationTimeoutSeconds\":\"" + value + "\"}"))),
-                REGION));
+                REGION, UNCHECKED));
 
         assertEquals("InvalidInputException", e.getErrorCode());
         assertEquals(message, e.getMessage());
@@ -369,17 +370,17 @@ class EventBridgeV2LambdaDeliveryTest {
 
     @Test
     void updateSubscriber_againstAStoredLambdaTarget_checksTheBlock() {
-        SubscriberV2 created = service.createSubscriber(json(request("s", invoke(FUNCTION, ""))), REGION);
+        SubscriberV2 created = service.createSubscriber(json(request("s", invoke(FUNCTION, ""))), REGION, UNCHECKED);
 
         AwsException e = assertThrows(AwsException.class, () -> service.updateSubscriber(json("{\"SubscriberArn\":\""
                 + created.getArn() + "\",\"InvokeConfiguration\":{\"RoleArn\":\"" + ROLE
-                + "\",\"SqsParameters\":{\"MessageGroupId\":\"g\"}}}"), REGION));
+                + "\",\"SqsParameters\":{\"MessageGroupId\":\"g\"}}}"), REGION, UNCHECKED));
         assertEquals("SqsParameters is not supported for target " + FUNCTION + ". Expected LambdaParameters",
                 e.getMessage());
 
         SubscriberV2 updated = service.updateSubscriber(json("{\"SubscriberArn\":\"" + created.getArn()
                 + "\",\"InvokeConfiguration\":{\"RoleArn\":\"" + ROLE
-                + "\",\"LambdaParameters\":{\"InvocationType\":\"EVENT\"}}}"), REGION);
+                + "\",\"LambdaParameters\":{\"InvocationType\":\"EVENT\"}}}"), REGION, UNCHECKED);
         assertEquals(FUNCTION, updated.getInvokeConfiguration().path("TargetArn").asString());
         assertEquals("EVENT", updated.getInvokeConfiguration().path("LambdaParameters").path("InvocationType").asString());
     }
@@ -463,6 +464,52 @@ class EventBridgeV2LambdaDeliveryTest {
         assertEquals("[{\"detail\":{\"n\":1}}]", payloads(1).getFirst());
         verify(lambdaService).invoke(eq(REGION), eq(FUNCTION), any(), any(), eq(InvocationType.RequestResponse),
                 any(), any());
+    }
+
+    @Test
+    void attempt_authorizationException_recordsFailureWithoutInvokingTheFunction() {
+        SubscriberV2 subscriber = lambdaSubscriber("", null);
+        when(role.mayCall(eq(subscriber), eq("lambda:Invoke"), any()))
+                .thenThrow(new AwsException("NoSuchEntity", "The delivery role was deleted", 404));
+
+        EventBridgeV2Delivery.Failure failure = delivery.attempt(
+                deliver(subscriber, List.of(event("1", "{}"))).getFirst());
+
+        assertNotNull(failure);
+        assertEquals("COMPUTE_EXECUTION_ERROR", failure.errorCode());
+        verify(lambdaService, never()).invoke(any(), any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void invoke_authorizationException_retriesBeforeInvokingTheFunction() {
+        SubscriberV2 subscriber = lambdaSubscriber("", null);
+        subscriber.setType("FIFO");
+        subscriber.setRetryPolicy(json("{\"MaxRetryAttempts\":1}"));
+        when(role.mayCall(eq(subscriber), eq("lambda:Invoke"), any()))
+                .thenThrow(new AwsException("NoSuchEntity", "The delivery role was deleted", 404))
+                .thenReturn(true);
+
+        invokeAll(deliver(subscriber, List.of(event("1", "{\"n\":1}"))));
+
+        verify(role, times(2)).mayCall(eq(subscriber), eq("lambda:Invoke"), any());
+        assertEquals(List.of("[{\"n\":1}]"), payloads(1));
+    }
+
+    @Test
+    void invoke_deadLetterAuthorizationException_keepsDeliveringFollowingSplitBatches() {
+        SubscriberV2 subscriber = jsonataLambdaSubscriber("{% $events.Data %}", 1);
+        subscriber.setType("FIFO");
+        subscriber.setRetryPolicy(json("{\"MaxRetryAttempts\":0}"));
+        subscriber.setOnFailureConfiguration(json("{\"Arn\":\"" + QUEUE + "\"}"));
+        when(role.mayCall(eq(subscriber), eq("lambda:Invoke"), any())).thenReturn(false, true);
+        when(role.mayPerform(eq(subscriber), eq("sqs:SendMessage"), eq(QUEUE)))
+                .thenThrow(new AwsException("NoSuchEntity", "The delivery role was deleted", 404));
+
+        delivery.invoke(deliver(subscriber,
+                List.of(event("1", "{\"n\":1}"), event("2", "{\"n\":2}"))).getFirst(), new OrderedQueue<>());
+
+        assertEquals(List.of("{\"n\":2}"), payloads(1));
+        verify(sqsService, never()).sendMessage(any(), any(), any(), any(), any(), any(), any());
     }
 
     @Test
@@ -810,7 +857,7 @@ class EventBridgeV2LambdaDeliveryTest {
 
     @Test
     void putEvents_returnsBeforeASlowSynchronousInvokeFinishes() {
-        service.createSubscriber(json(request("s", invoke(FUNCTION, ""))), REGION);
+        service.createSubscriber(json(request("s", invoke(FUNCTION, ""))), REGION, UNCHECKED);
         CountDownLatch release = new CountDownLatch(1);
         CountDownLatch entered = new CountDownLatch(1);
         when(lambdaService.invoke(any(), any(), any(), any(), any(), any(), any())).thenAnswer(call -> {
@@ -820,9 +867,9 @@ class EventBridgeV2LambdaDeliveryTest {
         });
 
         List<EventBridgeV2Service.PutEventsResult> results = service.putEvents(json("{\"EventBusArn\":\"" + bus
-                + "\",\"Entries\":[{\"Source\":\"a\",\"DetailType\":\"t\",\"Detail\":\"{}\"}]}"), REGION);
+                + "\",\"Entries\":[{\"Source\":\"a\",\"DetailType\":\"t\",\"Detail\":\"{}\"}]}"), REGION, UNCHECKED);
         List<EventBridgeV2Service.PutEventsResult> second = service.putEvents(json("{\"EventBusArn\":\"" + bus
-                + "\",\"Entries\":[{\"Source\":\"a\",\"DetailType\":\"t\",\"Detail\":\"{}\"}]}"), REGION);
+                + "\",\"Entries\":[{\"Source\":\"a\",\"DetailType\":\"t\",\"Detail\":\"{}\"}]}"), REGION, UNCHECKED);
 
         assertEquals(1, results.size());
         assertEquals(1, second.size());
@@ -835,12 +882,12 @@ class EventBridgeV2LambdaDeliveryTest {
 
     @Test
     void putEvents_oneCallWithThreeEvents_oneInvocation() {
-        service.createSubscriber(json(request("s", invoke(FUNCTION, ""))), REGION);
+        service.createSubscriber(json(request("s", invoke(FUNCTION, ""))), REGION, UNCHECKED);
 
         service.putEvents(json("{\"EventBusArn\":\"" + bus + "\",\"Entries\":["
                 + "{\"Source\":\"a\",\"DetailType\":\"t\",\"Detail\":\"{}\"},"
                 + "{\"Source\":\"a\",\"DetailType\":\"t\",\"Detail\":\"{}\"},"
-                + "{\"Source\":\"a\",\"DetailType\":\"t\",\"Detail\":\"{}\"}]}"), REGION);
+                + "{\"Source\":\"a\",\"DetailType\":\"t\",\"Detail\":\"{}\"}]}"), REGION, UNCHECKED);
 
         ArgumentCaptor<byte[]> payload = ArgumentCaptor.forClass(byte[].class);
         await().atMost(5, TimeUnit.SECONDS).untilAsserted(() -> verify(lambdaService).invoke(any(), any(), any(),
@@ -850,7 +897,7 @@ class EventBridgeV2LambdaDeliveryTest {
 
     @Test
     void clear_whileASlowInvocationRuns_dropsTheWaitingInvocations() {
-        SubscriberV2 subscriber = service.createSubscriber(json(request("s", invoke(FUNCTION, ""))), REGION);
+        SubscriberV2 subscriber = service.createSubscriber(json(request("s", invoke(FUNCTION, ""))), REGION, UNCHECKED);
         CountDownLatch release = blockInvocations();
         putOneEvent();
         awaitInvocations(1);
@@ -869,7 +916,7 @@ class EventBridgeV2LambdaDeliveryTest {
 
     @Test
     void deleteSubscriber_whileASlowInvocationRuns_dropsTheWaitingInvocations() {
-        SubscriberV2 subscriber = service.createSubscriber(json(request("s", invoke(FUNCTION, ""))), REGION);
+        SubscriberV2 subscriber = service.createSubscriber(json(request("s", invoke(FUNCTION, ""))), REGION, UNCHECKED);
         CountDownLatch release = blockInvocations();
         putOneEvent();
         awaitInvocations(1);
@@ -886,9 +933,35 @@ class EventBridgeV2LambdaDeliveryTest {
         verify(lambdaService, times(1)).invoke(any(), any(), any(), any(), any(), any(), any());
     }
 
+    // Catches: a closed account's waiting deliveries still invoke its functions, or another account's are dropped.
+    @Test
+    void purgeAccount_whileASlowInvocationRuns_dropsTheWaitingInvocationsOfThatAccountOnly() {
+        SubscriberV2 subscriber = service.createSubscriber(json(request("s", invoke(FUNCTION, ""))), REGION, UNCHECKED);
+        CountDownLatch release = blockInvocations();
+        putOneEvent();
+        awaitInvocations(1);
+        putOneEvent();
+        putOneEvent();
+        OrderedQueue<EventBridgeV2Delivery.Batch> waiting = service.waitingInvocations(subscriber.getArn());
+
+        service.purgeAccount("111111111111");
+
+        assertEquals(2, waiting.size());
+        assertFalse(waiting.isClosed());
+
+        service.purgeAccount(ACCOUNT);
+
+        assertEquals(0, waiting.size());
+        assertTrue(waiting.isClosed());
+        assertNull(service.waitingInvocations(subscriber.getArn()));
+        assertTrue(service.findSubscriber(subscriber.getArn(), REGION).isPresent());
+        release.countDown();
+        verify(lambdaService, times(1)).invoke(any(), any(), any(), any(), any(), any(), any());
+    }
+
     @Test
     void putEvents_manyPublishesBehindASlowFunction_neverRunTwoInvocationsAtOnce() {
-        service.createSubscriber(json(request("s", invoke(FUNCTION, ""))), REGION);
+        service.createSubscriber(json(request("s", invoke(FUNCTION, ""))), REGION, UNCHECKED);
         AtomicInteger running = new AtomicInteger();
         AtomicInteger highest = new AtomicInteger();
         when(lambdaService.invoke(any(), any(), any(), any(), any(), any(), any())).thenAnswer(call -> {
@@ -996,7 +1069,7 @@ class EventBridgeV2LambdaDeliveryTest {
     private void putOneEvent() {
         service.putEvents(json("{\"EventBusArn\":\"" + bus + "\",\"Entries\":["
                 + "{\"Source\":\"a\",\"DetailType\":\"t\",\"Detail\":\"{}\"}]}"),
-                REGION);
+                REGION, UNCHECKED);
     }
 
     private void awaitInvocations(int count) {
@@ -1038,7 +1111,7 @@ class EventBridgeV2LambdaDeliveryTest {
 
     private void assertMessage(String message, String target, String extra) {
         AwsException e = assertThrows(AwsException.class,
-                () -> service.createSubscriber(json(request("s", invoke(target, extra))), REGION));
+                () -> service.createSubscriber(json(request("s", invoke(target, extra))), REGION, UNCHECKED));
         assertEquals("InvalidInputException", e.getErrorCode());
         assertEquals(message, e.getMessage());
     }
@@ -1052,7 +1125,7 @@ class EventBridgeV2LambdaDeliveryTest {
 
     private void assertDeadLetterRefused(String message, String queueArn) {
         AwsException e = assertThrows(AwsException.class, () -> service.createSubscriber(
-                json(request("s", invoke(FUNCTION, ""), queueArn)), REGION));
+                json(request("s", invoke(FUNCTION, ""), queueArn)), REGION, UNCHECKED));
         assertEquals("InvalidInputException", e.getErrorCode());
         assertEquals(400, e.getHttpStatus());
         assertEquals(message, e.getMessage());

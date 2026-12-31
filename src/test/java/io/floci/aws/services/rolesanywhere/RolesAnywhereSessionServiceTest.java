@@ -19,6 +19,8 @@ import io.floci.aws.services.rolesanywhere.model.Profile;
 import io.floci.aws.services.rolesanywhere.model.Subject;
 import io.floci.aws.services.rolesanywhere.model.TrustAnchor;
 import io.floci.aws.testing.StorageFactories;
+import org.bouncycastle.asn1.DERUTF8String;
+import org.bouncycastle.asn1.x509.CRLDistPoint;
 import org.bouncycastle.asn1.x509.GeneralName;
 import org.bouncycastle.asn1.x509.GeneralNames;
 import org.bouncycastle.asn1.x509.KeyUsage;
@@ -76,9 +78,7 @@ class RolesAnywhereSessionServiceTest {
         service = new RolesAnywhereService(AccountAwareStorageBackend.inMemory(ACCOUNT),
                 AccountAwareStorageBackend.inMemory(ACCOUNT), AccountAwareStorageBackend.inMemory(ACCOUNT),
                 AccountAwareStorageBackend.inMemory(ACCOUNT), regionResolver);
-        EmulatorConfig config = StorageFactories.config(tempDir, ACCOUNT);
-        iam = new IamService(StorageFactories.open(config, "memory"), config, regionResolver, Clock.systemUTC());
-        sessions = sessionsAt(Clock.systemUTC());
+        useIamOf(ACCOUNT);
         iam.createRole(ROLE_NAME, "/app/", RolesAnywhereTestPki.trustPolicy(), null, 3600, Map.of());
         anchor = trustAnchor(CA.pem());
         profile = profile(3600, node -> node);
@@ -352,6 +352,42 @@ class RolesAnywhereSessionServiceTest {
         assertDenied("Certificate revoked", CLIENT);
     }
 
+    @ParameterizedTest
+    @CsvSource({"true,http://crl.example.com/ca.crl,false,false", "true,HTTPS://crl.example.com/ca.crl,false,false",
+            "true,ldap://crl.example.com/ca,false,true", "true,http://crl.example.com/ca.crl,true,true",
+            "false,http://crl.example.com/ca.crl,false,true"})
+    void distributionPointIsRefusedOnlyWhereTheTrustAnchorHasItChecked(boolean checked, String url, boolean indirect,
+                                                                      boolean taken) {
+        setDistributionPointsChecked(checked);
+        CRLDistPoint point = RolesAnywhereTestPki.distributionPoint(url, indirect);
+        Identity client = RolesAnywhereTestPki.issue(CA, Template.endEntity("CN=frank"), point);
+        Identity intermediate = RolesAnywhereTestPki.issue(CA, Template.authority("CN=Intermediate"), point);
+        Identity behind = RolesAnywhereTestPki.endEntity(intermediate, "CN=grace")
+                .withChain(intermediate.certificate());
+
+        for (Identity identity : List.of(client, behind)) {
+            if (taken) {
+                create(identity);
+            } else {
+                assertDenied("The revocation status of the certificate cannot be confirmed.", identity);
+            }
+        }
+        create(CLIENT);
+    }
+
+    @Test
+    void distributionPointsThatCannotBeReadAreRefusedAndTheTrustAnchorsOwnAreNotAsked() {
+        setDistributionPointsChecked(true);
+        assertDenied("The revocation status of the certificate cannot be confirmed.",
+                RolesAnywhereTestPki.issue(CA, Template.endEntity("CN=frank"), new DERUTF8String("none")));
+
+        Identity ca = RolesAnywhereTestPki.issue(null, Template.authority("CN=CA"),
+                RolesAnywhereTestPki.distributionPoint("http://crl.example.com/ca.crl", false));
+        anchor = trustAnchor(ca.pem());
+        setDistributionPointsChecked(true);
+        create(RolesAnywhereTestPki.endEntity(ca, "CN=heidi"));
+    }
+
     @Test
     void disabledOrMissingTrustAnchorAndProfileAreRefused() {
         service.disableTrustAnchor(anchor.getTrustAnchorId(), REGION);
@@ -393,6 +429,74 @@ class RolesAnywhereSessionServiceTest {
 
         assertEquals("AccessDeniedException", refused.getErrorCode());
         assertEquals("Requested Role isn't one of those listed in the Profile.", refused.getMessage());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"StringEquals,bob", "StringNotEquals,bob", "StringNotEqualsIfExists,bob", "Null,true", "Null,false"})
+    void trustPolicyConditionOnWhatTheCertificateGivesIsNotDecided(String operator, String value) {
+        for (String key : List.of("sts:SourceIdentity", "aws:PrincipalTag/x509Subject/CN",
+                "aws:PrincipalTag/x509Issuer/O", "aws:PrincipalTag/x509SAN/URI", "aws:RequestTag/x509Subject/CN",
+                "aws:RequestTag/x509Issuer/O", "aws:RequestTag/x509SAN/URI", "aws:TagKeys")) {
+            iam.updateAssumeRolePolicy(ROLE_NAME, RolesAnywhereTestPki.trustPolicyOn(operator, key, value));
+            assertDenied(UNABLE, CLIENT);
+
+            iam.updateAssumeRolePolicy(ROLE_NAME, RolesAnywhereTestPki.trustPolicyDenying(operator, key, value));
+            assertDenied(UNABLE, CLIENT);
+        }
+    }
+
+    @Test
+    void trustPolicyConditionOnAnotherTagFindsNone() {
+        for (String key : List.of("aws:PrincipalTag/team", "aws:RequestTag/x509Subject",
+                "aws:OriginIdentity/Subject")) {
+            iam.updateAssumeRolePolicy(ROLE_NAME, RolesAnywhereTestPki.trustPolicyOn("Null", key, "true"));
+            create(CLIENT);
+
+            iam.updateAssumeRolePolicy(ROLE_NAME, RolesAnywhereTestPki.trustPolicyDenying("StringEquals", key, "bob"));
+            create(CLIENT);
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"ENABLED,true", "DISABLED,false"})
+    void originIdentityIsNotDecidedWhereTheProfilePropagatesIt(String status, boolean refused) {
+        profile = profile(3600, node -> {
+            node.putObject("tipConfiguration").put("status", status);
+            return node;
+        });
+        iam.updateAssumeRolePolicy(ROLE_NAME, RolesAnywhereTestPki.trustPolicyDenying("StringEquals",
+                "aws:OriginIdentity/Subject", "bob"));
+
+        if (refused) {
+            assertDenied(UNABLE, CLIENT);
+        } else {
+            create(CLIENT);
+        }
+    }
+
+    @Test
+    void roleOfAnotherAccountIsRefusedThoughItTrustsTheService() {
+        String other = "111111111111";
+        String otherRole = "arn:aws:iam::" + other + ":role/" + ROLE_NAME;
+        useIamOf(other);
+        iam.createRole(ROLE_NAME, "/", RolesAnywhereTestPki.trustPolicy(), null, 3600, Map.of());
+        profile = profile(3600, node -> {
+            node.putArray("roleArns").add(otherRole);
+            return node;
+        });
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> create(CLIENT, with(query(), "roleArn", otherRole), "{}"));
+
+        assertEquals("AccessDeniedException", refused.getErrorCode());
+        assertEquals("Unable to assume role for " + otherRole, refused.getMessage());
+    }
+
+    @Test
+    void sessionPolicyThatIsNoPolicyIsRefused() {
+        profile = profile(3600, node -> node.put("sessionPolicy", "{\"Version\":\"2012-10-17\"}"));
+
+        assertDenied(UNABLE, CLIENT);
     }
 
     @ParameterizedTest
@@ -532,6 +636,14 @@ class RolesAnywhereSessionServiceTest {
         assertTrue(service.getSubject(subject.getSubjectId(), REGION).getCredentials().getFirst().isFailed());
     }
 
+    /** The sessions are opened by an IAM whose roles are {@code account}'s. */
+    private void useIamOf(String account) {
+        EmulatorConfig config = StorageFactories.config(tempDir, account);
+        iam = new IamService(StorageFactories.open(config, "memory"), config, new RegionResolver(REGION, account),
+                Clock.systemUTC());
+        sessions = sessionsAt(Clock.systemUTC());
+    }
+
     private RolesAnywhereSessionService sessionsAt(Clock clock) {
         return new RolesAnywhereSessionService(service, roleSessionsAt(clock), account -> false, clock);
     }
@@ -539,6 +651,11 @@ class RolesAnywhereSessionServiceTest {
     private ServiceRoleSessions roleSessionsAt(Clock clock) {
         return new ServiceRoleSessions(iam, new AssumeRolePolicyEvaluator(MAPPER, new IamPolicyEvaluator(MAPPER)),
                 clock);
+    }
+
+    private void setDistributionPointsChecked(boolean checked) {
+        service.updateTrustAnchor(anchor.getTrustAnchorId(),
+                MAPPER.createObjectNode().put("crlDpRevocationEnabled", checked), REGION);
     }
 
     private TrustAnchor trustAnchor(String bundle) {

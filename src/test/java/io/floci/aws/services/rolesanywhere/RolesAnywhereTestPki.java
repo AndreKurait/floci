@@ -2,10 +2,15 @@ package io.floci.aws.services.rolesanywhere;
 
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.Pem;
+import org.bouncycastle.asn1.ASN1Encodable;
 import org.bouncycastle.asn1.x500.X500Name;
 import org.bouncycastle.asn1.x509.BasicConstraints;
+import org.bouncycastle.asn1.x509.CRLDistPoint;
 import org.bouncycastle.asn1.x509.CRLReason;
+import org.bouncycastle.asn1.x509.DistributionPoint;
+import org.bouncycastle.asn1.x509.DistributionPointName;
 import org.bouncycastle.asn1.x509.Extension;
+import org.bouncycastle.asn1.x509.GeneralName;
 import org.bouncycastle.asn1.x509.GeneralNames;
 import org.bouncycastle.asn1.x509.KeyUsage;
 import org.bouncycastle.cert.X509v2CRLBuilder;
@@ -65,6 +70,14 @@ final class RolesAnywhereTestPki {
         return TRUST_POLICY.formatted(",\"Condition\":{\"" + operator + "\":{\"" + key + "\":\"" + value + "\"}}");
     }
 
+    /** {@link #trustPolicy()} with a statement that denies the service each action under a condition on one key. */
+    static String trustPolicyDenying(String operator, String key, String value) {
+        String statement = trustPolicyOn(operator, key, value);
+        String denied = statement.substring(statement.indexOf("[{") + 1, statement.lastIndexOf(']'))
+                .replace("\"Allow\"", "\"Deny\"");
+        return trustPolicy().replace("[{", "[" + denied + ",{");
+    }
+
     /** A certificate with its key, and the intermediate certificates its holder sends beside it. */
     record Identity(X509Certificate certificate, PrivateKey key, List<X509Certificate> chain) {
 
@@ -122,6 +135,14 @@ final class RolesAnywhereTestPki {
         }
     }
 
+    /** One CRL distribution point at {@code url}, whose list another authority issues when {@code indirect}. */
+    static CRLDistPoint distributionPoint(String url, boolean indirect) {
+        return new CRLDistPoint(new DistributionPoint[] {new DistributionPoint(
+                new DistributionPointName(new GeneralNames(
+                        new GeneralName(GeneralName.uniformResourceIdentifier, url))), null,
+                indirect ? new GeneralNames(new GeneralName(new X500Name("CN=Another CA"))) : null)});
+    }
+
     static Identity authority(String subject) {
         return issue(null, Template.authority(subject));
     }
@@ -132,6 +153,11 @@ final class RolesAnywhereTestPki {
 
     /** A certificate made from {@code template} and signed by {@code issuer}, or by itself for none. */
     static Identity issue(Identity issuer, Template template) {
+        return issue(issuer, template, null);
+    }
+
+    /** As {@link #issue(Identity, Template)}, with an extension that holds {@code distributionPoints} when not null. */
+    static Identity issue(Identity issuer, Template template, ASN1Encodable distributionPoints) {
         try {
             KeyPair keys = keyPair(template.keyType());
             X500Name subject = X500Name.getInstance(new X500Principal(template.subject()).getEncoded());
@@ -150,6 +176,9 @@ final class RolesAnywhereTestPki {
             if (template.alternativeNames() != null) {
                 builder.addExtension(Extension.subjectAlternativeName, template.subject().isEmpty(),
                         template.alternativeNames());
+            }
+            if (distributionPoints != null) {
+                builder.addExtension(Extension.cRLDistributionPoints, false, distributionPoints);
             }
             String algorithm = template.signatureAlgorithm() != null ? template.signatureAlgorithm()
                     : signatureAlgorithm(signingKey);

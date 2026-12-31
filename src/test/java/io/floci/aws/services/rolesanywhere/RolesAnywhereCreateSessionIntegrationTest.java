@@ -14,7 +14,9 @@ import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.path.json.JsonPath;
+import io.restassured.path.xml.XmlPath;
 import io.restassured.response.Response;
+import io.restassured.response.ValidatableResponse;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -54,6 +56,12 @@ class RolesAnywhereCreateSessionIntegrationTest {
     private static final String REGION = "us-east-1";
     private static final String ALLOW_ALL = EnforcementFixtures.policyOf(
             EnforcementFixtures.statement("Allow", "*", "*"));
+    private static final String NOT_MALLORY =
+            "\"Condition\":{\"StringNotEquals\":{\"%s:SourceIdentity\":\"CN=mallory\"}}";
+    private static final String IS_ALICE =
+            "\"Condition\":{\"StringEquals\":{\"%s:SourceIdentity\":\"CN=alice\"}}";
+
+    private static final String SUBJECT_TAG = "aws:PrincipalTag/x509Subject/CN";
 
     private final Identity authority = RolesAnywhereTestPki.authority("CN=Integration CA");
     private final Identity alice = RolesAnywhereTestPki.endEntity(authority, "CN=alice");
@@ -98,14 +106,8 @@ class RolesAnywhereCreateSessionIntegrationTest {
         roleArn = createRole(EnforcementFixtures.policyOf("""
                 {"Effect":"Allow","Action":["ssm:GetParameter","ssm:PutParameter"],"Resource":"*"}"""));
 
-        ObjectNode profile = mapper.createObjectNode().put("name", "profile").put("enabled", true)
-                .put("sessionPolicy", EnforcementFixtures.policyOf(
-                        EnforcementFixtures.statement("Allow", "ssm:GetParameter", "*")));
-        profile.putArray("roleArns").add(roleArn);
-        JsonPath createdProfile = control("POST", "/profiles", profile.toString()).then().statusCode(201)
-                .extract().jsonPath();
-        profileArn = createdProfile.getString("profile.profileArn");
-        cleanup.register(() -> control("DELETE", "/profile/" + createdProfile.getString("profile.profileId"), null));
+        profileArn = createProfile(mapper.createObjectNode().put("sessionPolicy", EnforcementFixtures.policyOf(
+                EnforcementFixtures.statement("Allow", "ssm:GetParameter", "*"))));
     }
 
     @AfterEach
@@ -175,6 +177,83 @@ class RolesAnywhereCreateSessionIntegrationTest {
     }
 
     @Test
+    void aSourceIdentityOfTheSessionAndOfOneItAssumesIsNotDecided() throws Exception {
+        String readIfNotMallory = allow("ssm:DescribeParameters", NOT_MALLORY.formatted("aws"));
+        String readUnlessAlice = EnforcementFixtures.policyOf(
+                EnforcementFixtures.statement("Allow", "ssm:DescribeParameters", "*")
+                        + ",{\"Effect\":\"Deny\",\"Action\":\"ssm:DescribeParameters\",\"Resource\":\"*\","
+                        + IS_ALICE.formatted("aws") + "}");
+        String setsIdentity = "[\"sts:AssumeRole\",\"sts:SetSourceIdentity\"]";
+        String trust = trustOfAccount(setsIdentity, "");
+
+        assertReads(false, sessionOf(createRole(readIfNotMallory)));
+        assertReads(false, sessionOf(createRole(readUnlessAlice)));
+        JsonPath session = sessionOf(createRole(ALLOW_ALL));
+        assertReads(true, session);
+
+        assertReads(true, assumed(session, createRole(ALLOW_ALL, trust), Map.of(), null));
+        assertReads(false, assumed(session, createRole(readIfNotMallory, trust), Map.of(), null));
+        assertReads(false, assumed(session, createRole(readUnlessAlice, trust), Map.of(), null));
+        assumed(session, createRole(ALLOW_ALL, trustOfAccount("\"sts:AssumeRole\"", "")), Map.of(), "AccessDenied");
+        String trustIfNotMallory = trustOfAccount(setsIdentity, "," + NOT_MALLORY.formatted("sts"));
+        assumed(session, createRole(ALLOW_ALL, trustIfNotMallory), Map.of(), "AccessDenied");
+        assumed(session, createRole(ALLOW_ALL, trust), Map.of("SourceIdentity", "CN=mallory"), "ValidationError");
+        assumed(sessionOf(createRole(allow("sts:*", NOT_MALLORY.formatted("sts")))),
+                createRole(ALLOW_ALL, trust), Map.of(), "AccessDenied");
+    }
+
+    @Test
+    void aTagOfTheCertificateIsNotDecidedForTheSessionAlone() throws Exception {
+        String notMallory = allow("ssm:DescribeParameters", on("StringNotEquals", SUBJECT_TAG, "mallory"));
+        assertReads(false, sessionOf(createRole(notMallory)));
+        assertReads(false, sessionOf(createRole(allow("ssm:DescribeParameters",
+                on("StringNotEqualsIfExists", SUBJECT_TAG, "mallory")))));
+        assertReads(false, sessionOf(createRole(allowUnless(on("StringEquals", SUBJECT_TAG, "alice")))));
+
+        JsonPath session = sessionOf(createRole(ALLOW_ALL));
+        assertReads(true, session);
+        String trust = trustOfAccount("[\"sts:AssumeRole\",\"sts:SetSourceIdentity\"]", "");
+        assertReads(true, assumed(session, createRole(notMallory, trust), Map.of(), null));
+
+        String tagged = createRole(allow("ssm:DescribeParameters", on("StringEquals", "aws:PrincipalTag/team", "ra")));
+        assertReads(false, sessionOf(tagged));
+        String name = tagged.substring(tagged.indexOf('/') + 1);
+        RequestScopes.runAs(ACCOUNT, () -> iam.tagRole(name, Map.of("team", "ra")));
+        assertReads(true, sessionOf(tagged));
+    }
+
+    @Test
+    void aBucketPolicyDeniesTheSessionByATagOfTheCertificate() throws Exception {
+        String bucket = EnforcementFixtures.uniqueName("ra-bucket");
+        s3(admin("s3"), "PUT", "/" + bucket, null).then().statusCode(200);
+        cleanup.register(() -> s3(admin("s3"), "DELETE", "/" + bucket, null));
+        JsonPath session = sessionOf(createRole(ALLOW_ALL));
+        s3(signer(session, "s3"), "GET", "/" + bucket, null).then().statusCode(200);
+
+        s3(admin("s3"), "PUT", "/" + bucket + "?policy", EnforcementFixtures.policyOf(
+                "{\"Effect\":\"Deny\",\"Principal\":\"*\",\"Action\":\"s3:ListBucket\",\"Resource\":\"arn:aws:s3:::"
+                        + bucket + "\"," + on("StringEquals", SUBJECT_TAG, "alice") + "}")).then().statusCode(200);
+        cleanup.register(() -> s3(admin("s3"), "DELETE", "/" + bucket + "?policy", null));
+
+        s3(signer(session, "s3"), "GET", "/" + bucket, null).then().statusCode(403);
+        s3(admin("s3"), "GET", "/" + bucket, null).then().statusCode(200);
+    }
+
+    @Test
+    void theOriginIdentityOfAProfileThatPropagatesItIsNotDecidedInItsAccount() throws Exception {
+        String policy = allowUnless(on("StringEquals", "aws:OriginIdentity/Subject", "alice"));
+        assertReads(true, sessionOf(createRole(policy)));
+
+        ObjectNode propagating = mapper.createObjectNode();
+        propagating.putObject("tipConfiguration").put("status", "ENABLED");
+        assertReads(false, sessionOf(createRole(policy), propagating));
+        JsonPath session = sessionOf(createRole(ALLOW_ALL), propagating);
+        assertReads(true, session);
+        String trust = trustOfAccount("[\"sts:AssumeRole\",\"sts:SetSourceIdentity\"]", "");
+        assertReads(false, assumed(session, createRole(policy, trust), Map.of(), null));
+    }
+
+    @Test
     void onlyAnX509SignatureCreatesASession() throws Exception {
         control("POST", "/sessions?" + RolesAnywhereTestPki.queryString(query()), "{}").then().statusCode(403)
                 .body(containsString("signed with an X.509 certificate"));
@@ -195,10 +274,84 @@ class RolesAnywhereCreateSessionIntegrationTest {
                 .body("__type", equalTo("IncompleteSignatureException"));
     }
 
+    private static String allow(String action, String condition) {
+        return EnforcementFixtures.policyOf("{\"Effect\":\"Allow\",\"Action\":\"" + action
+                + "\",\"Resource\":\"*\"," + condition + "}");
+    }
+
+    private static String allowUnless(String condition) {
+        return EnforcementFixtures.policyOf(EnforcementFixtures.statement("Allow", "ssm:DescribeParameters", "*")
+                + ",{\"Effect\":\"Deny\",\"Action\":\"ssm:DescribeParameters\",\"Resource\":\"*\"," + condition + "}");
+    }
+
+    private static String on(String operator, String key, String value) {
+        return "\"Condition\":" + EnforcementFixtures.condition(operator, key, value);
+    }
+
+    private static String trustOfAccount(String actions, String condition) {
+        return EnforcementFixtures.policyOf("{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"" + ACCOUNT
+                + "\"},\"Action\":" + actions + condition + "}");
+    }
+
+    /** A session of alice's as {@code role}, which a profile of its own lists. */
+    private JsonPath sessionOf(String role) throws Exception {
+        return sessionOf(role, mapper.createObjectNode());
+    }
+
+    private JsonPath sessionOf(String role, ObjectNode profile) throws Exception {
+        roleArn = role;
+        profileArn = createProfile(profile);
+        HttpResponse<String> created = createSession(alice, "{}");
+        assertEquals(201, created.statusCode(), created.body());
+        return JsonPath.from(created.body());
+    }
+
+    /** The credentials of {@code role} that {@code session} gets, in the form CreateSession answers, or its refusal. */
+    private JsonPath assumed(JsonPath session, String role, Map<String, String> more, String refusal) throws Exception {
+        Map<String, String> request = new HashMap<>(more);
+        request.put("RoleArn", role);
+        request.put("RoleSessionName", "chained");
+        ValidatableResponse answer = SignedRestRequests.query(baseUri, signer(session, "sts"), "AssumeRole",
+                "2011-06-15", request).then();
+        if (refusal != null) {
+            answer.body("ErrorResponse.Error.Code", equalTo(refusal));
+            return null;
+        }
+        XmlPath created = answer.statusCode(200).extract().xmlPath();
+        String credentials = "AssumeRoleResponse.AssumeRoleResult.Credentials.";
+        assertEquals("", created.getString("AssumeRoleResponse.AssumeRoleResult.SourceIdentity"));
+        ObjectNode as = mapper.createObjectNode();
+        as.putArray("credentialSet").addObject().putObject("credentials")
+                .put("accessKeyId", created.getString(credentials + "AccessKeyId"))
+                .put("secretAccessKey", created.getString(credentials + "SecretAccessKey"))
+                .put("sessionToken", created.getString(credentials + "SessionToken"));
+        return JsonPath.from(as.toString());
+    }
+
+    private static void assertReads(boolean allowed, JsonPath session) {
+        ValidatableResponse answer = ssm(signer(session, "ssm"), "DescribeParameters", "{}").then();
+        if (allowed) {
+            answer.statusCode(200);
+        } else {
+            answer.statusCode(400).body("__type", containsString("AccessDenied"));
+        }
+    }
+
+    private String createProfile(ObjectNode profile) {
+        profile.put("name", "profile").put("enabled", true).putArray("roleArns").add(roleArn);
+        JsonPath created = control("POST", "/profiles", profile.toString()).then().statusCode(201)
+                .extract().jsonPath();
+        cleanup.register(() -> control("DELETE", "/profile/" + created.getString("profile.profileId"), null));
+        return created.getString("profile.profileArn");
+    }
+
     private String createRole(String policy) {
+        return createRole(policy, RolesAnywhereTestPki.trustPolicyOn("ArnEquals", "aws:SourceArn", anchorArn));
+    }
+
+    private String createRole(String policy, String trust) {
         String name = EnforcementFixtures.uniqueName("ra-role");
-        RequestScopes.runAs(ACCOUNT, () -> iam.createRole(name, "/",
-                RolesAnywhereTestPki.trustPolicyOn("ArnEquals", "aws:SourceArn", anchorArn), null, 3600, Map.of()));
+        RequestScopes.runAs(ACCOUNT, () -> iam.createRole(name, "/", trust, null, 3600, Map.of()));
         cleanup.register(() -> RequestScopes.runAs(ACCOUNT, () -> iam.deleteRole(name)));
         RequestScopes.runAs(ACCOUNT, () -> iam.putRolePolicy(name, "p", policy));
         cleanup.register(() -> RequestScopes.runAs(ACCOUNT, () -> iam.deleteRolePolicy(name, "p")));
@@ -233,7 +386,20 @@ class RolesAnywhereCreateSessionIntegrationTest {
     }
 
     private AwsRequestSigner admin() {
-        return AwsRequestSigner.signedAs(admin.getAccessKeyId(), admin.getSecretAccessKey(), "ssm");
+        return admin("ssm");
+    }
+
+    private AwsRequestSigner admin(String service) {
+        return AwsRequestSigner.signedAs(admin.getAccessKeyId(), admin.getSecretAccessKey(), service);
+    }
+
+    private Response s3(AwsRequestSigner signer, String method, String path, String body) {
+        try {
+            return SignedRestRequests.send(baseUri, signer, method, path, body, "application/json",
+                    Map.of("x-amz-content-sha256", "UNSIGNED-PAYLOAD"));
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     private Response control(String method, String path, String body) {

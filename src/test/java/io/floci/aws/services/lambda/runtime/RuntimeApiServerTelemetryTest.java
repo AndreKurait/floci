@@ -383,6 +383,40 @@ class RuntimeApiServerTelemetryTest {
         }
     }
 
+    /** Catches: a batch the ended container never took is sent on to its address, which may be another's by then. */
+    @Test
+    void whatARuntimeThatCrashedLeftIsNotSentAgain() throws Exception {
+        listener.refuseNext(Integer.MAX_VALUE);
+        initialize("INVOKE");
+        await().until(() -> !listener.batches().isEmpty());
+
+        server.handleRuntimeProcessExited(1);
+        int sent = listener.batches().size();
+        // Sent again, it would come 100, 300, 700 and 1,500 ms after the first refusal.
+        Thread.sleep(2_000);
+
+        assertTrue(listener.batches().size() <= sent + 2, () -> "sent " + listener.batches().size() + " times");
+    }
+
+    /** Catches: what a container prints while it stops is sent on to its address, which may be another's by then. */
+    @Test
+    void nothingIsSentOnceTheTelemetryOfAStoppingEnvironmentIsClosed() throws Exception {
+        listener.refuseNext(Integer.MAX_VALUE);
+        initialize("INVOKE");
+        await().until(() -> !listener.batches().isEmpty());
+        server.quiesce();
+        assertTrue(server.awaitShutdownNotified(5_000));
+
+        server.closeTelemetry();
+        int sent = listener.batches().size();
+        server.recordFunctionLog("printed on the way out");
+        // Sent again, it would come 100, 300, 700 and 1,500 ms after the first refusal.
+        Thread.sleep(2_000);
+
+        // One may have been on its way.
+        assertTrue(listener.batches().size() <= sent + 1, () -> "sent " + listener.batches().size() + " times");
+    }
+
     @Test
     void aHandlerErrorEndsTheRuntimesPartNormally() throws Exception {
         String extension = initialize("INVOKE");

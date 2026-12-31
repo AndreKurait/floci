@@ -32,6 +32,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
 
+import static io.floci.aws.services.eventbridgev2.EventBusV2TestChecks.UNCHECKED;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -88,7 +89,7 @@ class EventBridgeV2UniversalDeliveryTest {
                 mock(LambdaService.class), config, clock, new JsonataEvaluator(MAPPER), role,
                 (duration, scope) -> false, () -> service, () -> null);
         service = EventBridgeV2DeliveryFixture.service(delivery, clock);
-        bus = service.createEventBus(json("{\"Name\":\"orders\"}"), REGION).getArn();
+        bus = service.createEventBus(json("{\"Name\":\"orders\"}"), REGION, UNCHECKED).getArn();
         when(sdkActions.call(any(), any(), any(), eq(REGION), any())).thenAnswer(call -> {
             RuntimeException failure = failures.poll();
             if (failure != null) {
@@ -129,7 +130,7 @@ class EventBridgeV2UniversalDeliveryTest {
         request.putObject("BatchConfiguration").put("MaxBatchSize", maxBatchSize).put("MaxBatchWindowInSeconds", 0);
         request.putObject("RetryPolicy").put("MaxRetryAttempts", maxRetryAttempts);
         request.putObject("OnFailureConfiguration").put("Arn", "arn:aws:sqs:us-east-1:000000000000:dead");
-        return service.createSubscriber(request, REGION);
+        return service.createSubscriber(request, REGION, UNCHECKED);
     }
 
     private SubscriberV2 subscribe(String input) {
@@ -146,7 +147,7 @@ class EventBridgeV2UniversalDeliveryTest {
             entry.put("DetailType", "t");
             entry.put("Detail", "{\"n\":\"" + marker + "\"}");
         }
-        service.putEvents(request, REGION);
+        service.putEvents(request, REGION, UNCHECKED);
     }
 
     private JsonNode record() {
@@ -484,7 +485,7 @@ class EventBridgeV2UniversalDeliveryTest {
     }
 
     @Test
-    void theCall_isMadeAsTheDeliveryRole() {
+    void theCall_isMadeAsTheDeliveryRoleInASessionOfEventBridge() {
         subscribe(send(""));
 
         put("one");
@@ -493,7 +494,9 @@ class EventBridgeV2UniversalDeliveryTest {
         ArgumentCaptor<SdkActionCaller.Caller> caller = ArgumentCaptor.forClass(SdkActionCaller.Caller.class);
         verify(sdkActions).call(eq("sqs"), eq("sendMessage"), any(), eq(REGION), caller.capture());
         assertEquals(ROLE, caller.getValue().roleArn());
-        assertTrue(caller.getValue().sessionName().matches("[0-9a-f]{32}"), caller.getValue().sessionName());
+        assertEquals("000000000000", caller.getValue().sourceAccount());
+        assertTrue(caller.getValue().sessionName().matches("AssumedByEventBridge\\.[A-Za-z0-9_-]{43}"),
+                caller.getValue().sessionName());
     }
 
     @Test

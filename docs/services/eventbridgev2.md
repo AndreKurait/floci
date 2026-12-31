@@ -61,7 +61,25 @@ The AWS CLI calls it `aws eventsv2` and the SDKs `EventBridgeV2`.
   `KMS_KEY_NOT_FOUND: The event bus's KMS key does not exist.`
   An ARN of another account, or an AWS managed key, fails with `AccessDeniedException` and
   `KMS_ACCESS_DENIED: The caller is not authorized to use the event bus's KMS key.`
-  An empty value is accepted. The state of the key is not checked.
+  With IAM enforcement on, `CreateEventBus` checks the caller's own permissions on the key: `kms:DescribeKey`,
+  `kms:GenerateDataKeyWithoutPlaintext`, `kms:ReEncryptFrom`, `kms:ReEncryptTo` and `kms:Decrypt`. An `UpdateEventBus`
+  that sets a key checks `kms:DescribeKey` on it, and one that changes it to another key also checks `kms:Decrypt` on
+  the current key, and `kms:Encrypt` and `kms:Decrypt` on the new one. Removing the key checks `kms:Decrypt` on the
+  current key. A refusal fails with `AccessDeniedException` and changes nothing. The key's policy must also let
+  `events.amazonaws.com` use the key (`kms:GenerateDataKey`), or `CreateEventBus` and `UpdateEventBus` refuse it with
+  `AccessDeniedException`. A stack checks these as its execution
+  role, or as the caller of the operation when it has none. It checks a bus it creates, including one it creates again
+  because the bus is gone, and a bus whose properties change or whose key was changed outside the stack, which it puts
+  back. A stack that drops the key checks `kms:Decrypt` on the current key, and a bus whose properties and key are
+  unchanged is neither written nor checked.
+  `PutEvents` and `PutRawEvents` check `kms:Decrypt` on the key of the bus they publish to, before any entry is
+  accepted, and a refusal fails the whole request with `AccessDeniedException`. A key that KMS holds disabled refuses each
+  entry with `KMSEncryptionException`, with KMS's message, and nothing is delivered until the key is enabled.
+  `CreateSubscriber` and `UpdateSubscriber`
+  check `kms:Decrypt` on the key of the subscriber's bus, as the subscriber configuration is encrypted under that key.
+  A stack checks a subscriber it creates, and one whose settings it changes, as the caller of the operation or its
+  execution role; a subscriber whose settings are unchanged is neither written nor checked.
+  An empty value is accepted. The state of the key is not checked when the bus is created or updated.
 - `StorageConfiguration.RetentionPeriodInDays` is stored and returned, and is 1 when it was never set. The bus
   keeps every event it accepts for that many days, for subscribers that start in the past. See
   [Replaying retained events](#replaying-retained-events). `RetentionWindowStartTime` is the later of the time the
@@ -294,6 +312,8 @@ not count. An Avro or Protobuf entry refused at the schema lookup or later count
   when the target refuses the batch as a whole, for example a FIFO queue and an event without a group id. It
   fails with `PARTIAL_BATCH_FAILURE` when the target refuses some entries, and it takes the rest. An expression
   with no value leaves its parameter out. A `StringValue` gets an empty value instead, which a queue refuses.
+  A standard queue gets its messages without the `MessageDeduplicationId` of `SqsParameters`. What AWS does
+  there is not recorded.
 - A transformation that fails fails only its event, with `INPUT_TRANSFORMATION_FAILURE`. The event goes in a
   batch of its own, which is retried and dead-lettered alone. On an `UNORDERED` subscriber the others stay
   together. On a `FIFO` subscriber the events before it are delivered first, and the events after it are
@@ -439,8 +459,7 @@ not count. An Avro or Protobuf entry refused at the schema lookup or later count
 
 - A request that cannot be written, such as `s3:putObject` with an empty `Key`, is a failure inside EventBridge. AWS
   and Floci retry it without limit, whatever the `RetryPolicy`, and write no record. Floci logs a warning.
-- Known differences: the access denied message has no console link and no authorization id. The session of the
-  delivery role has a random name, where AWS starts the name with `AssumedByEventBridge.`. The error for an
+- Known differences: the access denied message has no console link and no authorization id. The error for an
   unknown member lists the known ones in the order of the API model. A role that EventBridge cannot assume leaves
   an `ACCESS_DENIED` record, where AWS leaves none. `InvocationTimeoutSeconds` is checked when the subscriber is
   created and not applied.
@@ -561,7 +580,8 @@ The request is answered in this order.
 1. A method other than POST is `400`, even on an unknown URL.
 2. A path that is not exactly `/<token>/` or a token that does not belong to the host is `404`. A query string is accepted.
 3. A body over 1048576 bytes is `400`.
-4. A caller that fails authentication is `403`. So is a URL whose source was deleted.
+4. A caller that fails authentication is `403`. So is a URL whose source was deleted, and with IAM enforcement on, one
+   whose source's `RoleArn` may not read the secret (see [IAM](#iam)).
 5. A body that is not one JSON value is `400`.
 
 The answers are `OK`, `Forbidden`, `Bad Request` and `Not Found` as `text/plain`, with `x-amzn-RequestId`.
@@ -613,7 +633,7 @@ An `AwsServiceEventsConfiguration` source forwards the events of one AWS service
   then `ContentType`, `aws:IngestionTime`, `aws:Source`, `aws:DetailType`, `aws:EventId`, `aws:SequenceNumber` and
   `aws:DeliveryType`. A bus takes one event per event id, however many sources of the service it has.
 - Only an event a Floci service sends meets the managed rule. AWS refuses a `PutEvents` entry whose source starts
-  with `aws.`. Floci still takes one on the default bus, and only your own rules see it.
+  with `aws.`, and so does Floci with IAM enforcement on. With it off, Floci takes one, and only your own rules see it.
 - `UpdateEventSource` replaces the whole configuration and rewrites the rule. A `Description` alone leaves the rule
   alone. The type of a source cannot change.
 - A `Pattern` that is no event pattern on its own, such as `{}`, is answered `400` with
@@ -647,6 +667,18 @@ checked on the default [EventBridge](eventbridge.md) bus. A refused request answ
 with the message `Access denied.`, as on AWS.
 
 The tags of a bus, a subscriber and an event source are read for `aws:ResourceTag` conditions.
+
+The secret of a webhook event source is stored with the caller's own permissions and read with the source's role, as the
+[user guide](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-custom-bus-permissions.html) describes.
+`CreateEventSource` also needs `secretsmanager:CreateSecret` and `secretsmanager:PutSecretValue` on the
+`events-webhook!*` secret, and `RotateWebhookCredentials` needs `secretsmanager:PutSecretValue` on the secret, and
+`secretsmanager:GetSecretValue` for Basic authentication, whose username it keeps. On a customer managed key the secret is
+under, the caller needs `kms:GenerateDataKey` and `kms:Decrypt` for both, `kms:DescribeKey` to create a source, and
+`kms:GenerateDataKey` and `kms:Decrypt` on the key an `UpdateEventSource` changes to. A caller without them is answered
+`AccessDeniedException` (403) and nothing is stored. The source's `RoleArn` must trust `events.amazonaws.com` and be
+allowed `secretsmanager:GetSecretValue` on the secret, and `kms:Decrypt` on a customer managed key the secret is under, or
+every request to the webhook URL is answered `403`. The role's `events:PutWebhookEvents` is not checked, and neither is
+`secretsmanager:UpdateSecret` for an update that changes the key, for which the guide names no permission.
 
 Where the two APIs share an operation name, the API serving the request decides which resource is
 checked, not the members the request gives. An EventBridge request that adds a V2 bus's

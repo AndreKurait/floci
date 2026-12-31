@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.jdbc.JdbcConnections;
 import io.floci.aws.testing.RestAssuredJsonUtils;
+import io.floci.aws.testing.StubbedMocks;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
@@ -59,8 +60,9 @@ class RedshiftDataIdempotencyIntegrationTest {
         try (Connection connection = JdbcConnections.open(jdbcUrl); Statement statement = connection.createStatement()) {
             statement.execute("CREATE TABLE mutations (id INT)");
         }
-        when(factory.open(any())).thenAnswer(invocation -> JdbcConnections.open(jdbcUrl));
-        RedshiftDataIntegrationFixture.configureResolver(resolver, (request, region) ->
+        factory = StubbedMocks.installThrowing(RedshiftDataConnectionFactory.class,
+                mock -> when(mock.open(any())).thenAnswer(invocation -> JdbcConnections.open(jdbcUrl)));
+        resolver = RedshiftDataIntegrationFixture.installResolver((request, region) ->
                 AwsArnUtils.Arn.of("redshift", region, regions.getAccountId(), "cluster:wh").toString());
         data = RedshiftDataClient.builder().endpointOverride(endpoint).region(Region.US_EAST_1)
                 .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create("test", "test"))).build();
@@ -148,7 +150,8 @@ class RedshiftDataIdempotencyIntegrationTest {
     }
 
     private void finished(String id) {
-        await().atMost(Duration.ofSeconds(10)).untilAsserted(() ->
+        await().pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10)).atMost(Duration.ofSeconds(10))
+                .untilAsserted(() ->
                 assertEquals(StatusString.FINISHED, data.describeStatement(r -> r.id(id)).status()));
     }
 }

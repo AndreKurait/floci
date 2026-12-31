@@ -2,9 +2,16 @@ package io.floci.aws.services.rolesanywhere;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Pem;
+import org.bouncycastle.asn1.ASN1OctetString;
 import org.bouncycastle.asn1.ASN1String;
 import org.bouncycastle.asn1.x500.X500Name;
 import org.bouncycastle.asn1.x500.style.BCStyle;
+import org.bouncycastle.asn1.x509.CRLDistPoint;
+import org.bouncycastle.asn1.x509.DistributionPoint;
+import org.bouncycastle.asn1.x509.DistributionPointName;
+import org.bouncycastle.asn1.x509.Extension;
+import org.bouncycastle.asn1.x509.GeneralName;
+import org.bouncycastle.asn1.x509.GeneralNames;
 import org.jboss.logging.Logger;
 
 import java.io.ByteArrayInputStream;
@@ -126,6 +133,48 @@ final class CertificateTrust {
                 }
             }
         }
+    }
+
+    /**
+     * Refuses a path with a certificate that names a CRL distribution point, for a trust anchor that turns automatic
+     * revocation checking on: "If IAM Roles Anywhere can't obtain a valid CRL for any distribution point that it
+     * checks, the CreateSession request is denied", and Floci downloads none. Those it does not check are "URLs that
+     * don't use the HTTP or HTTPS scheme" and "Distribution points that include a CRL issuer field". The trust
+     * anchor's own certificate, the last of the path, is not asked.
+     */
+    static void requireNoDistributionPoint(List<X509Certificate> path) {
+        for (X509Certificate certificate : path.subList(0, path.size() - 1)) {
+            if (namesCheckedDistributionPoint(certificate)) {
+                LOG.infov("Refusing a CreateSession certificate: the one with the serial number {0} names a CRL "
+                        + "distribution point, which its trust anchor has checked, and Floci downloads no CRL",
+                        certificate.getSerialNumber().toString());
+                throw denied("The revocation status of the certificate cannot be confirmed.");
+            }
+        }
+    }
+
+    /** Whether {@code certificate} names a distribution point the service checks; an unreadable extension counts. */
+    private static boolean namesCheckedDistributionPoint(X509Certificate certificate) {
+        byte[] extension = certificate.getExtensionValue(Extension.cRLDistributionPoints.getId());
+        if (extension == null) {
+            return false;
+        }
+        try {
+            CRLDistPoint points = CRLDistPoint.getInstance(ASN1OctetString.getInstance(extension).getOctets());
+            return Arrays.stream(points.getDistributionPoints()).anyMatch(CertificateTrust::isChecked);
+        } catch (IllegalArgumentException | IllegalStateException e) {
+            LOG.infov("The CRL distribution points of a certificate cannot be read: {0}", e.getMessage());
+            return true;
+        }
+    }
+
+    private static boolean isChecked(DistributionPoint point) {
+        DistributionPointName name = point.getDistributionPoint();
+        return point.getCRLIssuer() == null && name != null && name.getType() == DistributionPointName.FULL_NAME
+                && Arrays.stream(GeneralNames.getInstance(name.getName()).getNames())
+                        .filter(url -> url.getTagNo() == GeneralName.uniformResourceIdentifier)
+                        .map(url -> url.getName().toString().toLowerCase(Locale.ROOT))
+                        .anyMatch(url -> url.startsWith("http://") || url.startsWith("https://"));
     }
 
     private static AwsException unreadable(String crlArn, String reason) {

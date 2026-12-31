@@ -3,6 +3,7 @@ package io.floci.aws.services.rolesanywhere;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.ClosedAccountLookup;
+import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ServicePrincipals;
@@ -15,6 +16,7 @@ import io.floci.aws.services.rolesanywhere.X509RequestSignature.Signer;
 import io.floci.aws.services.rolesanywhere.model.Crl;
 import io.floci.aws.services.rolesanywhere.model.Profile;
 import io.floci.aws.services.rolesanywhere.model.Subject;
+import io.floci.aws.services.rolesanywhere.model.TipConfiguration;
 import io.floci.aws.services.rolesanywhere.model.TrustAnchor;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
@@ -57,11 +59,15 @@ public class RolesAnywhereSessionService {
      * none for a profile's, which is read like the trust anchor's.
      */
     private static final Map<String, Pattern> ARNS = Map.of(
-            "trustAnchorArn", Pattern.compile("arn:aws(-[^:]+)?:rolesanywhere(:.*){2}" // partition-literal[arn-regex]: ImportCrl trustAnchorArn
+            "trustAnchorArn", Pattern.compile("arn:aws(-[^:]+)?:rolesanywhere(:.*){2}" // partition-literal[arn-regex,arn-regex-dialect]: ImportCrl trustAnchorArn
                     + "(:trust-anchor.*|:alias/trust-anchor/.*)"),
-            "roleArn", Pattern.compile("arn:aws(-[^:]+)?:iam(:.*){2}(:role.*)"), // partition-literal[arn-regex]: CreateProfile roleArns
-            "profileArn", Pattern.compile("arn:aws(-[^:]+)?:rolesanywhere(:.*){2}" // partition-literal[arn-regex]: as trustAnchorArn
+            "roleArn", Pattern.compile("arn:aws(-[^:]+)?:iam(:.*){2}(:role.*)"), // partition-literal[arn-regex,arn-regex-dialect]: CreateProfile roleArns
+            "profileArn", Pattern.compile("arn:aws(-[^:]+)?:rolesanywhere(:.*){2}" // partition-literal[arn-regex,arn-regex-dialect]: as trustAnchorArn
                     + "(:profile.*|:alias/profile/.*)"));
+
+    /** The session tags AWS makes from the certificate, whose values Floci does not read from it. */
+    private static final List<String> CERTIFICATE_TAGS = RolesAnywhereService.CERTIFICATE_FIELDS.stream()
+            .map(field -> field + "/*").toList();
 
     private final RolesAnywhereService service;
     private final ServiceRoleSessions roleSessions;
@@ -141,6 +147,9 @@ public class RolesAnywhereSessionService {
         for (Crl crl : service.enabledCrls(anchor.getTrustAnchorArn(), signer.region())) {
             CertificateTrust.requireNotRevoked(path, Base64.getDecoder().decode(crl.getCrlData()), crl.getCrlArn());
         }
+        if (Boolean.TRUE.equals(anchor.getCrlDpRevocationEnabled())) {
+            CertificateTrust.requireNoDistributionPoint(path);
+        }
     }
 
     private ServiceRoleSessions.Session openSession(X509Certificate certificate, Members members, TrustAnchor anchor,
@@ -158,13 +167,21 @@ public class RolesAnywhereSessionService {
         try {
             return roleSessions.open(new ServiceRoleSessions.Request(members.roleArn(),
                     sessionName(certificate, members, profile), duration, profile.getSessionPolicy(),
-                    profile.getManagedPolicyArns(), SERVICE_PRINCIPAL, anchor.getTrustAnchorArn(), account));
+                    profile.getManagedPolicyArns(), SERVICE_PRINCIPAL, anchor.getTrustAnchorArn(), account,
+                    CERTIFICATE_TAGS, originIdentity(profile)));
         } catch (ServiceRoleSessions.RefusedException e) {
             LOG.infov("Refusing a CreateSession for the role {0}: {1}",
                     SigV4RequestValidator.sanitizeForLog(members.roleArn()),
                     SigV4RequestValidator.sanitizeForLog(e.getMessage()));
             throw denied("Unable to assume role for " + members.roleArn());
         }
+    }
+
+    /** The keys of the certificate's identity, which AWS gives the sessions of a profile that enables it. */
+    private static List<String> originIdentity(Profile profile) {
+        TipConfiguration propagation = profile.getTipConfiguration();
+        return propagation != null && RolesAnywhereService.TIP_ENABLED.equals(propagation.getStatus())
+                ? List.of(IamConditionContextResolver.ORIGIN_IDENTITY_KEYS) : List.of();
     }
 
     /** "The default role session name [...] is the serial number of the X.509 certificate", hex-encoded. */

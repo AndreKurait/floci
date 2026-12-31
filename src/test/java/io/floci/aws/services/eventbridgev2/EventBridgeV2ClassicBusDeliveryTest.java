@@ -25,6 +25,7 @@ import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 
+import static io.floci.aws.services.eventbridgev2.EventBusV2TestChecks.UNCHECKED;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -65,7 +66,7 @@ class EventBridgeV2ClassicBusDeliveryTest {
                     return false;
                 }, () -> service, () -> classic);
         service = EventBridgeV2DeliveryFixture.service(delivery, clock);
-        bus = service.createEventBus(json("{\"Name\":\"orders\"}"), REGION).getArn();
+        bus = service.createEventBus(json("{\"Name\":\"orders\"}"), REGION, UNCHECKED).getArn();
         when(classic.putEventsFromRequest(any(), eq(REGION))).thenAnswer(call -> {
             List<Map<String, Object>> entries = call.getArgument(0);
             classicCalls.addAll(entries);
@@ -82,7 +83,7 @@ class EventBridgeV2ClassicBusDeliveryTest {
     void anEnvelopeEvent_arrivesAsAClassicEntryWithoutATime() {
         subscribe();
 
-        service.putEvents(putRequest(entry("{\"n\":\"one\"}", "[\"arn:r1\",\"arn:r2\"]")), REGION);
+        service.putEvents(putRequest(entry("{\"n\":\"one\"}", "[\"arn:r1\",\"arn:r2\"]")), REGION, UNCHECKED);
 
         await().atMost(10, TimeUnit.SECONDS).until(() -> classicCalls.size() == 1);
         Map<String, Object> sent = classicCalls.get(0);
@@ -99,7 +100,7 @@ class EventBridgeV2ClassicBusDeliveryTest {
         subscribe();
 
         service.putEvents(putRequest(entry("{}", "[]"), entry("{}", "[]"), entry("{}", "[]")),
-                REGION);
+                REGION, UNCHECKED);
 
         await().atMost(10, TimeUnit.SECONDS).until(() -> classicCalls.size() == 3);
         ArgumentCaptor<List<Map<String, Object>>> captor = ArgumentCaptor.forClass(List.class);
@@ -140,7 +141,7 @@ class EventBridgeV2ClassicBusDeliveryTest {
     @Test
     void aRefusedRole_isAccessDeniedAndNothingIsSent() {
         SubscriberV2 subscriber = subscribe();
-        when(role.mayCallWithRequestKeys(any(), eq(PUT_EVENTS), any(), eq(REGION))).thenReturn(false);
+        when(role.mayCall(any(), eq(PUT_EVENTS), any(), eq(REGION))).thenReturn(false);
 
         EventBridgeV2Delivery.Failure failure = delivery.attempt(
                 delivery.split(subscriber, List.of(envelopeEvent("one"))).get(0));
@@ -160,7 +161,7 @@ class EventBridgeV2ClassicBusDeliveryTest {
                 .get(0));
 
         ArgumentCaptor<JsonNode> request = ArgumentCaptor.forClass(JsonNode.class);
-        verify(role, times(3)).mayCallWithRequestKeys(any(), eq(PUT_EVENTS), request.capture(), eq(REGION));
+        verify(role, times(3)).mayCall(any(), eq(PUT_EVENTS), request.capture(), eq(REGION));
         List<JsonNode> entries = request.getAllValues().stream().map(each -> each.path("Entries")).toList();
         for (JsonNode each : entries) {
             assertEquals(1, each.size());
@@ -175,7 +176,7 @@ class EventBridgeV2ClassicBusDeliveryTest {
     @Test
     void oneRefusedEvent_isAccessDeniedForTheWholeBatch() {
         SubscriberV2 subscriber = subscribe();
-        when(role.mayCallWithRequestKeys(any(), eq(PUT_EVENTS),
+        when(role.mayCall(any(), eq(PUT_EVENTS),
                 argThat(request -> request != null && request.at("/Entries/0/Detail").asString("").contains("two")),
                 eq(REGION))).thenReturn(false);
 
@@ -207,7 +208,7 @@ class EventBridgeV2ClassicBusDeliveryTest {
         request.put("EventBusArn", bus);
         request.putObject("InvokeConfiguration").put("TargetArn", CLASSIC).put("RoleArn", ROLE);
         request.set("RetryPolicy", json("{\"MaxRetryAttempts\":0}"));
-        return service.createSubscriber(request, REGION);
+        return service.createSubscriber(request, REGION, UNCHECKED);
     }
 
     private ObjectNode putRequest(ObjectNode... entries) {

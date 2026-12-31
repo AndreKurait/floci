@@ -17,7 +17,6 @@ import software.amazon.awssdk.services.redshiftdata.model.ResultFormatString;
 import software.amazon.awssdk.services.redshiftdata.model.ValidationException;
 
 import java.net.URI;
-import java.sql.SQLException;
 import java.util.List;
 
 import static io.floci.aws.services.redshiftdata.RedshiftDataIntegrationFixture.finished;
@@ -45,9 +44,9 @@ class RedshiftDataResultFormatIntegrationTest {
     RegionResolver regions;
 
     @BeforeEach
-    void setUp() throws SQLException {
-        RedshiftDataIntegrationFixture.configureH2(factory);
-        RedshiftDataIntegrationFixture.configureResolver(resolver, regions);
+    void setUp() throws Exception {
+        factory = RedshiftDataIntegrationFixture.installFactory();
+        resolver = RedshiftDataIntegrationFixture.installResolver(regions);
     }
 
     @AfterEach
