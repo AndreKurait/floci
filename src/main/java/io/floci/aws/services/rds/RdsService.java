@@ -15713,6 +15713,9 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                     instance.setContainerPort(cluster.getContainerPort());
                 } else {
                     restoredHandle = startInstanceContainer(instance);
+                    if (restoredHandle == null && stoppedWhileStarting) {
+                        instance.setBackendCleanupRequired(true);
+                    }
                     backendHost = restoredHandle != null ? restoredHandle.getHost() : null;
                     backendPort = restoredHandle != null ? restoredHandle.getPort() : 0;
                     instance.setContainerId(restoredHandle != null ? restoredHandle.getContainerId() : null);

@@ -226,7 +226,7 @@ public class StsQueryHandler {
             return mfa.denial();
         }
         String sourceIdentity = StsSourceIdentity.resolve(getParam(params, SOURCE_IDENTITY),
-                iamService.findSourceIdentity(callerAccessKeyId(), callerSessionToken(params)));
+                callerSourceIdentity(params));
         Map<String, String> sessionTags = StsSessionTags.read(params);
         Map<String, String> form = new LinkedHashMap<>();
         params.keySet().forEach(key -> form.put(key, params.getFirst(key)));
@@ -328,9 +328,14 @@ public class StsQueryHandler {
         return Response.ok(AwsQueryResponse.envelope("AssumeRole", AwsNamespaces.STS, response.build())).build();
     }
 
+    /** The source identity the caller's session carries, which a session it opens carries on, or null for none. */
+    private String callerSourceIdentity(MultivaluedMap<String, String> params) {
+        return iamService.findSourceIdentity(callerAccessKeyId(), callerSessionToken(params));
+    }
+
     /**
      * The AssumeRole request member and response member botocore gives a session's source identity, "the source
-     * identity specified by the principal that is calling the AssumeRole operation".
+     * identity specified by the principal that is calling the AssumeRole operation". AssumeRoot answers it too.
      */
     private static final String SOURCE_IDENTITY = "SourceIdentity";
 
@@ -2004,15 +2009,19 @@ public class StsQueryHandler {
             return AwsQueryResponse.error("ServiceFailure", "The task policy " + taskPolicyArn
                     + " has no default version.", AwsNamespaces.STS, 500);
         }
+        // "You can use the aws:SourceIdentity condition key to control access based on the value of source
+        // identity", which is the caller's: the request names none.
+        String sourceIdentity = callerSourceIdentity(params);
         iamService.registerSession(accessKeyId, secretKey, sessionToken,
                 regionResolver.buildGlobalArn("iam", targetAccountId, IamResourceType.ROOT.prefix()), expiration,
-                taskDocument, targetAccountId);
+                taskDocument, targetAccountId, null, null, Map.of(), Map.of(), sourceIdentity);
         LOG.debugv("Privileged session for {0} opened by {1} under {2}", targetAccountId, callerAccountId,
                 taskPolicy.getArn());
 
         String result = new XmlBuilder()
                 .raw(credentialsXml(accessKeyId, secretKey, sessionToken, expiration))
                 .raw(sessionSizeXml("AssumeRoot", params))
+                .elem(SOURCE_IDENTITY, sourceIdentity)
                 .build();
         return Response.ok(AwsQueryResponse.envelope("AssumeRoot", AwsNamespaces.STS, result)).build();
     }

@@ -1,31 +1,40 @@
 package io.floci.aws.services.iam;
 
 import io.floci.aws.testing.EnforcementFixtures;
-import io.floci.aws.testing.OrganizationsRequests;
+import io.floci.aws.testing.IamEnforcementProfile;
+import io.floci.aws.testing.OrganizationsFixture;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.RestAssuredJsonUtils;
-import io.floci.aws.testing.S3IamEnforcementProfile;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
+import io.restassured.path.xml.XmlPath;
 import io.restassured.response.ExtractableResponse;
 import io.restassured.response.Response;
 import io.restassured.specification.RequestSpecification;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import tools.jackson.databind.node.JsonNodeFactory;
 
 import java.net.URI;
+import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
+import static io.floci.aws.testing.EnforcementFixtures.policyOf;
+import static io.floci.aws.testing.EnforcementFixtures.statement;
+import static io.floci.aws.testing.EnforcementFixtures.uniqueName;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
  * What a privileged session may do, under IAM enforcement. The session is the member account's
- * root user, which no identity policy grants or denies, so the whole of the bound is the task
- * policy the request named: "you must define TaskPolicyArn to scope the session to the privileged
- * action to be performed during the session".
+ * root user, which no identity policy grants or denies, so what bounds it, beside the policies on
+ * its account, is the task policy the request named: "you must define TaskPolicyArn to scope the
+ * session to the privileged action to be performed during the session".
  *
  * <p>{@code IAMAuditRootUserCredentials} is the one used here. It denies every action it does not
  * name and then denies the ones it does on any resource but {@code arn:aws:iam::*:root}, so one
@@ -33,7 +42,7 @@ import static org.hamcrest.Matchers.equalTo;
  * everything else refused.
  */
 @QuarkusTest
-@TestProfile(S3IamEnforcementProfile.class)
+@TestProfile(IamEnforcementProfile.class)
 class StsAssumeRootEnforcementIntegrationTest {
 
     private static final String MANAGEMENT = "777777777771";
@@ -45,15 +54,22 @@ class StsAssumeRootEnforcementIntegrationTest {
     @RegisterExtension
     final PartitionCleanup cleanup = new PartitionCleanup();
 
+    private final OrganizationsFixture organizations = new OrganizationsFixture();
+
     @BeforeAll
     static void configureRestAssured() {
         RestAssuredJsonUtils.configureAwsContentTypes();
     }
 
+    @AfterEach
+    void removeTheOrganization() {
+        organizations.cleanup();
+    }
+
     @Test
     void aPrivilegedSessionMayAuditTheRootUserAndNothingElse() {
         String member = memberAccountWithRootSessions();
-        ExtractableResponse<Response> session = privilegedSession(member, callerWithAssumeRoot());
+        ExtractableResponse<Response> session = privilegedSession(member, callerWithAssumeRoot(), Map.of());
         String accessKeyId = session.path("AssumeRootResponse.AssumeRootResult.Credentials.AccessKeyId");
         String sessionToken = session.path("AssumeRootResponse.AssumeRootResult.Credentials.SessionToken");
 
@@ -77,15 +93,74 @@ class StsAssumeRootEnforcementIntegrationTest {
                 .body("ErrorResponse.Error.Code", equalTo("AccessDenied"));
     }
 
+    /**
+     * AssumeRoot answers "the source identity specified by the principal that is calling the AssumeRoot operation",
+     * by which {@code aws:SourceIdentity} controls access: a service control policy of the member account denies the
+     * session of one caller and not that of another, nor that of a caller without a source identity.
+     */
+    @Test
+    void aPrivilegedSessionCarriesItsCallersSourceIdentity() {
+        String member = memberAccountWithRootSessions();
+        denyAccountSummaryTo("alice", member);
+        String role = EnforcementFixtures.createRole(cleanup, baseUri.getPort(), MANAGEMENT, "/",
+                uniqueName("root-session-role"), policyOf("""
+                        {"Effect":"Allow","Principal":{"AWS":"%s"},
+                          "Action":["sts:AssumeRole","sts:SetSourceIdentity"]}"""
+                        .formatted(MANAGEMENT)), policyOf(statement("Allow", "sts:AssumeRoot", "*")));
+
+        assertAccountSummary(403, List.of("alice"), member, role, Map.of("SourceIdentity", "alice"));
+        assertAccountSummary(200, List.of("bob"), member, role, Map.of("SourceIdentity", "bob"));
+        assertAccountSummary(200, List.of(), member, role, Map.of());
+    }
+
+    /** Opens a privileged session from one of {@code role} and reads the account summary with it. */
+    private void assertAccountSummary(int status, List<String> sourceIdentity, String member, String role,
+                                      Map<String, String> assumedWith) {
+        XmlPath caller = given()
+                .header("Authorization", EnforcementFixtures.auth(MANAGEMENT, "sts"))
+                .formParam("Action", "AssumeRole")
+                .formParam("RoleArn", role)
+                .formParam("RoleSessionName", "root-session-caller")
+                .formParams(assumedWith)
+                .when().post("/").then().statusCode(200).extract().xmlPath();
+        XmlPath session = privilegedSession(member,
+                caller.getString("AssumeRoleResponse.AssumeRoleResult.Credentials.AccessKeyId"),
+                Map.of("X-Amz-Security-Token",
+                        caller.getString("AssumeRoleResponse.AssumeRoleResult.Credentials.SessionToken"))).xmlPath();
+
+        privileged(session.getString("AssumeRootResponse.AssumeRootResult.Credentials.AccessKeyId"),
+                session.getString("AssumeRootResponse.AssumeRootResult.Credentials.SessionToken"), "GetAccountSummary")
+                .when().post("/").then().statusCode(status);
+        assertEquals(sourceIdentity,
+                session.getList("AssumeRootResponse.AssumeRootResult.SourceIdentity", String.class));
+    }
+
+    /** A service control policy on {@code member}, gone with the organization. */
+    private void denyAccountSummaryTo(String sourceIdentity, String member) {
+        String rootId = organizations.request(MANAGEMENT, "ListRoots", "{}")
+                .when().post("/").then().statusCode(200).extract().jsonPath().getString("Roots[0].Id");
+        organizations.request(MANAGEMENT, "EnablePolicyType",
+                "{\"RootId\":\"" + rootId + "\",\"PolicyType\":\"SERVICE_CONTROL_POLICY\"}")
+                .when().post("/").then().statusCode(200);
+        String content = policyOf("""
+                {"Effect":"Deny","Action":"iam:GetAccountSummary","Resource":"*",
+                  "Condition":%s}""".formatted(
+                EnforcementFixtures.condition("StringEquals", "aws:SourceIdentity", sourceIdentity)));
+        String policyId = organizations.request(MANAGEMENT, "CreatePolicy", JsonNodeFactory.instance.objectNode()
+                .put("Name", uniqueName("deny-summary")).put("Description", "").put("Content", content)
+                .put("Type", "SERVICE_CONTROL_POLICY").toString())
+                .when().post("/").then().statusCode(200).extract().jsonPath().getString("Policy.PolicySummary.Id");
+        organizations.request(MANAGEMENT, "AttachPolicy",
+                "{\"PolicyId\":\"" + policyId + "\",\"TargetId\":\"" + member + "\"}")
+                .when().post("/").then().statusCode(200);
+    }
+
     /** An organization with one member account and {@code RootSessions} enabled. */
     private String memberAccountWithRootSessions() {
-        OrganizationsRequests.request(MANAGEMENT, "CreateOrganization", "{\"FeatureSet\":\"ALL\"}")
+        organizations.request(MANAGEMENT, "CreateOrganization", "{\"FeatureSet\":\"ALL\"}")
                 .when().post("/").then().statusCode(200);
-        String member = OrganizationsRequests.request(MANAGEMENT, "CreateAccount",
-                "{\"Email\":\"audit@example.com\",\"AccountName\":\"Audit\"}")
-                .when().post("/").then().statusCode(200)
-                .extract().jsonPath().getString("CreateAccountStatus.AccountId");
-        OrganizationsRequests.request(MANAGEMENT, "EnableAWSServiceAccess",
+        String member = organizations.createAccount(MANAGEMENT, "audit@example.com", "Audit");
+        organizations.request(MANAGEMENT, "EnableAWSServiceAccess",
                 "{\"ServicePrincipal\":\"iam.amazonaws.com\"}")
                 .when().post("/").then().statusCode(200);
         given().header("Authorization", EnforcementFixtures.auth(MANAGEMENT, "iam"))
@@ -112,9 +187,11 @@ class StsAssumeRootEnforcementIntegrationTest {
         return accessKeyId;
     }
 
-    private ExtractableResponse<Response> privilegedSession(String member, String callerKey) {
+    private ExtractableResponse<Response> privilegedSession(String member, String callerKey,
+                                                            Map<String, String> callerToken) {
         return given()
                 .header("Authorization", EnforcementFixtures.auth(callerKey, "sts"))
+                .headers(callerToken)
                 .formParam("Action", "AssumeRoot")
                 .formParam("Version", "2011-06-15")
                 .formParam("TargetPrincipal", member)
