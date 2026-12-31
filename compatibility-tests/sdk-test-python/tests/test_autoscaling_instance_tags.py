@@ -8,6 +8,8 @@ import boto3
 import pytest
 from botocore.exceptions import ClientError
 
+from autoscaling_deletions import wait_until_group_is_gone
+
 
 @pytest.mark.parametrize("group_tags", [False, True])
 def test_launched_instances_include_group_name(ec2_client, aws_config, group_tags):
@@ -41,8 +43,7 @@ def test_launched_instances_include_group_name(ec2_client, aws_config, group_tag
             AutoScalingGroupName=name, MinSize=0, MaxSize=1, DesiredCapacity=1,
             VPCZoneIdentifier=subnet,
             LaunchTemplate={"LaunchTemplateId": template, "Version": "1"}, Tags=tags)
-        cleanup.callback(autoscaling.get_waiter("group_not_exists").wait, AutoScalingGroupNames=[name],
-                         WaiterConfig={"Delay": 1, "MaxAttempts": 120})
+        cleanup.callback(wait_until_group_is_gone, autoscaling, name)
         cleanup.callback(autoscaling.delete_auto_scaling_group,
                          AutoScalingGroupName=name, ForceDelete=True)
         deadline = time.monotonic() + 60

@@ -7,6 +7,8 @@ from contextlib import ExitStack, closing
 import boto3
 import pytest
 
+from autoscaling_deletions import wait_until_group_is_gone
+
 
 @pytest.mark.parametrize("backend", ["elbv2", "elb"])
 def test_attached_instance_is_registered_before_in_service(ec2_client, aws_config, backend):
@@ -59,8 +61,7 @@ def test_attached_instance_is_registered_before_in_service(ec2_client, aws_confi
             AutoScalingGroupName=name, MinSize=0, MaxSize=1, DesiredCapacity=0,
             VPCZoneIdentifier=subnet,
             LaunchTemplate={"LaunchTemplateId": template, "Version": "1"}, **registration)
-        cleanup.callback(autoscaling.get_waiter("group_not_exists").wait, AutoScalingGroupNames=[name],
-                         WaiterConfig={"Delay": 1, "MaxAttempts": 120})
+        cleanup.callback(wait_until_group_is_gone, autoscaling, name)
         cleanup.callback(autoscaling.delete_auto_scaling_group,
                          AutoScalingGroupName=name, ForceDelete=True)
         assert registered() == []
