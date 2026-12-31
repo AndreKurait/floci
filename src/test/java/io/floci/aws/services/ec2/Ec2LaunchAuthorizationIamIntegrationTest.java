@@ -3,6 +3,7 @@ package io.floci.aws.services.ec2;
 import io.floci.aws.services.ec2.model.LaunchTemplate;
 import io.floci.aws.testing.SignedIamEnforcementProfile;
 import io.floci.aws.testing.SignedRestRequests;
+import io.floci.aws.testing.StubbedMocks;
 import io.floci.aws.testutil.AwsRequestSigner;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
@@ -30,7 +31,6 @@ import java.util.function.Consumer;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.Mockito.doAnswer;
-import static org.mockito.Mockito.reset;
 
 @QuarkusTest
 @TestProfile(SignedIamEnforcementProfile.class)
@@ -228,17 +228,13 @@ class Ec2LaunchAuthorizationIamIntegrationTest extends Ec2IamFixture {
         Fixture fixture = fixture("fixture");
         Fixture other = fixture("other");
         secondVersion(fixture, other);
-        doAnswer(invocation -> {
+        service = StubbedMocks.installSpy(Ec2Service.class, service, spy -> doAnswer(invocation -> {
             LaunchTemplate selected = (LaunchTemplate) invocation.callRealMethod();
             admin.modifyLaunchTemplate(request -> request.launchTemplateId(fixture.template()).defaultVersion("2"));
             return selected;
-        }).when(service).launchTemplateForAuthorization("us-east-1", fixture.template(), null, "$Default");
-        try {
-            String instance = launch(user(launchGrant(fixture), pass(fixture)), version(fixture, "$Default"));
-            assertEquals(fixture.profileArn(), described(instance).iamInstanceProfile().arn());
-        } finally {
-            reset(service);
-        }
+        }).when(spy).launchTemplateForAuthorization("us-east-1", fixture.template(), null, "$Default"));
+        String instance = launch(user(launchGrant(fixture), pass(fixture)), version(fixture, "$Default"));
+        assertEquals(fixture.profileArn(), described(instance).iamInstanceProfile().arn());
     }
 
     @Test

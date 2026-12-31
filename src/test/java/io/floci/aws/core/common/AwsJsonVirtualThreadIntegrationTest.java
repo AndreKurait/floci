@@ -106,11 +106,11 @@ class AwsJsonVirtualThreadIntegrationTest {
                     """.formatted(table))).statusCode());
 
             // This claim is reached after the real timed poll registers its wakeup signal.
-            doAnswer(call -> {
+            swf = StubbedMocks.installSpy(SwfService.class, swf, spy -> doAnswer(call -> {
                 observed.put(call.getArgument(3), new Scope(context.getAccountId(), context.getRegion()));
                 waiting.countDown();
                 return call.callRealMethod();
-            }).when(swf).pollForDecisionTask(anyString(), anyString(), anyString(), anyString());
+            }).when(spy).pollForDecisionTask(anyString(), anyString(), anyString(), anyString()));
             try {
                 for (Scope scope : SCOPES) {
                     polls.add(post(client, scope, "swf", contentType, SWF + "PollForDecisionTask", """

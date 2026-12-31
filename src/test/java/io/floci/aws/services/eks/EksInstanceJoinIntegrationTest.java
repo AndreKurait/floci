@@ -6,6 +6,7 @@ import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.eks.model.Cluster;
 import io.floci.aws.services.eks.model.CreateClusterRequest;
+import io.floci.aws.testing.StubbedMocks;
 import io.floci.core.docker.ContainerExec;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.mockito.InjectSpy;
@@ -55,8 +56,9 @@ class EksInstanceJoinIntegrationTest {
         Cluster cluster = createTestCluster(clusterName, account);
         cluster.setContainerId("mock-k3s-container");
         ArgumentCaptor<String[]> cmdCaptor = ArgumentCaptor.forClass(String[].class);
-        doReturn(new ContainerExec.Result(0L, "", "", false)).when(eksClusterManager)
-                .execInContainerForResult(eq("mock-k3s-container"), cmdCaptor.capture(), anyInt());
+        eksClusterManager = StubbedMocks.installSpy(EksClusterManager.class, eksClusterManager, spy ->
+                doReturn(new ContainerExec.Result(0L, "", "", false)).when(spy)
+                        .execInContainerForResult(eq("mock-k3s-container"), cmdCaptor.capture(), anyInt()));
 
         eksClusterManager.registerClusterNodeInstance(cluster, "mock-container-id");
         Instance initialClusterNode = eksClusterManager.getRegisteredClusterNodeInstance(cluster);

@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation;
 import io.floci.aws.services.dynamodb.DynamoDbService;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.RestAssuredJsonUtils;
+import io.floci.aws.testing.StubbedMocks;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.QuarkusTestProfile;
 import io.quarkus.test.junit.TestProfile;
@@ -184,14 +185,10 @@ class CloudFormationDynamoDbTimeToLiveIntegrationTest {
             .statusCode(200)
             .extract().path("Table.TableArn");
 
-        failNextUpdateTimeToLive();
-        try {
-            cloudFormation(stack, "UpdateStack", TEMPLATE.formatted(table, "prod", TTL_ENABLED, ""));
-            assertEquals("UPDATE_ROLLBACK_COMPLETE", CfnStackWaits.awaitTerminal(stack, CFN_AUTH).status());
-        } finally {
-            Mockito.doCallRealMethod().when(dynamoDbService)
-                    .updateTimeToLive(anyString(), anyString(), anyBoolean(), anyString());
-        }
+        dynamoDbService = StubbedMocks.installSpy(DynamoDbService.class, dynamoDbService,
+                CloudFormationDynamoDbTimeToLiveIntegrationTest::failNextUpdateTimeToLive);
+        cloudFormation(stack, "UpdateStack", TEMPLATE.formatted(table, "prod", TTL_ENABLED, ""));
+        assertEquals("UPDATE_ROLLBACK_COMPLETE", CfnStackWaits.awaitTerminal(stack, CFN_AUTH).status());
 
         dynamoDb("ListTagsOfResource", "{\"ResourceArn\": \"" + tableArn + "\"}")
             .statusCode(200)
@@ -227,20 +224,16 @@ class CloudFormationDynamoDbTimeToLiveIntegrationTest {
             cloudFormation(stack, "UpdateStack", TEMPLATE.formatted(table, "prod", "", ""));
             assertEquals("UPDATE_COMPLETE", CfnStackWaits.awaitTerminal(stack, CFN_AUTH).status());
 
-            failNextUpdateTimeToLive();
-            Mockito.doThrow(new IllegalStateException("simulated DeleteTable failure"))
-                    .doCallRealMethod()
-                    .when(dynamoDbService)
-                    .deleteCreated(any(), anyString());
-            try {
-                cloudFormation(stack, "UpdateStack", TEMPLATE.formatted(replacement, "prod", TTL_ENABLED, ""));
-                assertEquals("UPDATE_ROLLBACK_COMPLETE", CfnStackWaits.awaitTerminal(stack, CFN_AUTH).status());
-                dynamoDb("DescribeTable", "{\"TableName\": \"" + replacement + "\"}").statusCode(200);
-            } finally {
-                Mockito.doCallRealMethod().when(dynamoDbService)
-                        .updateTimeToLive(anyString(), anyString(), anyBoolean(), anyString());
-                Mockito.doCallRealMethod().when(dynamoDbService).deleteCreated(any(), anyString());
-            }
+            dynamoDbService = StubbedMocks.installSpy(DynamoDbService.class, dynamoDbService, spy -> {
+                failNextUpdateTimeToLive(spy);
+                Mockito.doThrow(new IllegalStateException("simulated DeleteTable failure"))
+                        .doCallRealMethod()
+                        .when(spy)
+                        .deleteCreated(any(), anyString());
+            });
+            cloudFormation(stack, "UpdateStack", TEMPLATE.formatted(replacement, "prod", TTL_ENABLED, ""));
+            assertEquals("UPDATE_ROLLBACK_COMPLETE", CfnStackWaits.awaitTerminal(stack, CFN_AUTH).status());
+            dynamoDb("DescribeTable", "{\"TableName\": \"" + replacement + "\"}").statusCode(200);
 
             dynamoDb("ListTagsOfResource", "{\"ResourceArn\": \"" + tableArn + "\"}")
                 .statusCode(200)
@@ -273,14 +266,10 @@ class CloudFormationDynamoDbTimeToLiveIntegrationTest {
         String stack = "cfn-ddb-ttl-orphan-" + suffix;
         String table = "ttl-orphan-table-" + suffix;
 
-        failNextUpdateTimeToLive();
-        try {
-            cloudFormation(stack, "CreateStack", TEMPLATE.formatted(table, "dev", TTL_ENABLED, ""));
-            assertEquals("ROLLBACK_COMPLETE", CfnStackWaits.awaitTerminal(stack, CFN_AUTH).status());
-        } finally {
-            Mockito.doCallRealMethod().when(dynamoDbService)
-                    .updateTimeToLive(anyString(), anyString(), anyBoolean(), anyString());
-        }
+        dynamoDbService = StubbedMocks.installSpy(DynamoDbService.class, dynamoDbService,
+                CloudFormationDynamoDbTimeToLiveIntegrationTest::failNextUpdateTimeToLive);
+        cloudFormation(stack, "CreateStack", TEMPLATE.formatted(table, "dev", TTL_ENABLED, ""));
+        assertEquals("ROLLBACK_COMPLETE", CfnStackWaits.awaitTerminal(stack, CFN_AUTH).status());
 
         dynamoDb("DescribeTable", "{\"TableName\": \"" + table + "\"}")
             .statusCode(400)
@@ -438,10 +427,11 @@ class CloudFormationDynamoDbTimeToLiveIntegrationTest {
         .when().post("/").then().statusCode(200);
     }
 
-    private void failNextUpdateTimeToLive() {
+    /** The next UpdateTimeToLive on {@code spy} fails and the ones after it do not. */
+    private static void failNextUpdateTimeToLive(DynamoDbService spy) {
         Mockito.doThrow(new IllegalStateException("simulated UpdateTimeToLive failure"))
                 .doCallRealMethod()
-                .when(dynamoDbService)
+                .when(spy)
                 .updateTimeToLive(anyString(), anyString(), anyBoolean(), anyString());
     }
 
