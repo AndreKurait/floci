@@ -241,6 +241,9 @@ class AutoScalingTest {
                     .autoScalingGroupName(autoScalingGroupName)
                     .instanceIds(instanceId)
                     .build());
+            // Paused, so that the refresh can't be over before the update is asked for.
+            autoScaling.suspendProcesses(request -> request.autoScalingGroupName(autoScalingGroupName)
+                    .scalingProcesses("InstanceRefresh"));
             autoScaling.startInstanceRefresh(StartInstanceRefreshRequest.builder()
                     .autoScalingGroupName(autoScalingGroupName)
                     .desiredConfiguration(DesiredConfiguration.builder()
