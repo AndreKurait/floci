@@ -15,6 +15,7 @@ import java.util.UUID;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.not;
 
@@ -260,7 +261,8 @@ class AutoScalingLaunchConfigurationMetadataIntegrationTest {
     }
 
     private static void deleteLaunchConfiguration(String name) {
-        request("autoscaling", "DeleteLaunchConfiguration").formParam("LaunchConfigurationName", name).post("/");
+        request("autoscaling", "DeleteLaunchConfiguration").formParam("LaunchConfigurationName", name).post("/").then()
+                .body(not(containsString("ResourceInUse")));
     }
 
     private static void deleteStack(String name) {

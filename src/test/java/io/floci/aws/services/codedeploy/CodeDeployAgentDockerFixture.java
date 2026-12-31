@@ -6,6 +6,7 @@ import com.github.dockerjava.api.exception.NotFoundException;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.DockerHostResolver;
+import io.floci.aws.services.autoscaling.DeletedGroups;
 import io.floci.aws.services.ec2.AmiImageResolver;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.ResolvedAmiImage;
@@ -251,7 +252,8 @@ abstract class CodeDeployAgentDockerFixture {
         });
         String subnet = ec2.createSubnet(request -> request.vpcId(vpc).cidrBlock("10.94.1.0/24")
                 .availabilityZone("us-east-1a")).subnet().subnetId();
-        cleanup.addFirst(() -> ec2.deleteSubnet(request -> request.subnetId(subnet)));
+        // An instance gives its interface back just after it is terminated.
+        cleanup.addFirst(() -> DeletedGroups.onceGone(() -> ec2.deleteSubnet(request -> request.subnetId(subnet))));
         String gateway = docker.inspectNetworkCmd().withNetworkId("bridge").exec()
                 .getIpam().getConfig().getFirst().getGateway();
         String agentHost = dockerHostResolver.resolveContainerIp().orElse(gateway);
@@ -259,7 +261,8 @@ abstract class CodeDeployAgentDockerFixture {
         scaling.createLaunchConfiguration(request -> request.launchConfigurationName(name)
                 .imageId("ami-codedeploy-agent").instanceType("t3.micro").iamInstanceProfile(name)
                 .userData(Base64.getEncoder().encodeToString(userData(agentEndpoint).getBytes(StandardCharsets.UTF_8))));
-        cleanup.addFirst(() -> scaling.deleteLaunchConfiguration(request -> request.launchConfigurationName(name)));
+        cleanup.addFirst(() -> DeletedGroups.onceGone(() ->
+                scaling.deleteLaunchConfiguration(request -> request.launchConfigurationName(name))));
         scaling.createAutoScalingGroup(request -> request.autoScalingGroupName(name).launchConfigurationName(name)
                 .minSize(2).maxSize(2).desiredCapacity(2).vpcZoneIdentifier(subnet));
         cleanup.addFirst(() -> {

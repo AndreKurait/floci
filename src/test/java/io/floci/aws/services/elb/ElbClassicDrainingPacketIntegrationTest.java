@@ -3,6 +3,7 @@ package io.floci.aws.services.elb;
 import com.github.dockerjava.api.exception.NotFoundException;
 import io.floci.aws.services.acm.CertificateGenerator;
 import io.floci.aws.services.acm.model.KeyAlgorithm;
+import io.floci.aws.services.autoscaling.DeletedGroups;
 import io.floci.core.docker.ContainerExec;
 import io.floci.core.docker.RetryingTarCopier;
 import io.quarkus.test.junit.QuarkusTest;
@@ -286,8 +287,8 @@ class ElbClassicDrainingPacketIntegrationTest extends ElbClassicPublicNatPacketI
                 .imageId(first.imageId()).instanceType(first.instanceTypeAsString())
                 .securityGroups(first.securityGroups().stream().map(group -> group.groupId()).toList())
                 .userData(application("replacement")));
-        cleanup.addFirst(() -> scaling.deleteLaunchConfiguration(
-                change -> change.launchConfigurationName(topology.name())));
+        cleanup.addFirst(() -> DeletedGroups.onceGone(() -> scaling.deleteLaunchConfiguration(
+                change -> change.launchConfigurationName(topology.name()))));
         scaling.createAutoScalingGroup(change -> change.autoScalingGroupName(topology.name())
                 .launchConfigurationName(topology.name()).minSize(0).maxSize(2).desiredCapacity(0)
                 .vpcZoneIdentifier(first.subnetId()).loadBalancerNames(topology.name()));
