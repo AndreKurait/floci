@@ -270,13 +270,19 @@ public class EmulatorInfoController {
         return reset();
     }
 
-    private static void checkReset(List<Resettable> services) {
+    /**
+     * The paths to keep. A service that refuses the reset, or a failure here, leaves everything as it was.
+     * {@code java.nio.file.Path} is qualified in this class, since its name clashes with the JAX-RS {@code Path}.
+     */
+    private Set<java.nio.file.Path> checkReset(List<Resettable> services) {
         List<Resettable> checked = new ArrayList<>();
         try {
             for (Resettable service : services) {
                 checked.add(service);
                 service.checkReset();
             }
+            // Before anything stops, since this searches the data directory and fails where it cannot.
+            return resetPreservedPaths.paths();
         } catch (RuntimeException refusal) {
             for (Resettable service : checked.reversed()) {
                 try {
@@ -296,7 +302,7 @@ public class EmulatorInfoController {
         for (Resettable service : resettables) {
             services.add(service);
         }
-        checkReset(services);
+        Set<java.nio.file.Path> preservedPaths = checkReset(services);
         // Containers next: they are tracked independently of StorageBackend, so this can run
         // in any order relative to the storage wipe below, but stopping them here means a
         // client's reset actually reflects a clean slate instead of leaving Batch, CodeBuild,
@@ -308,7 +314,7 @@ public class EmulatorInfoController {
                 service.beforeReset();
             }
             // Storage still precedes clear(): services recreate their bootstrap state there.
-            clearStorage.accept(resetPreservedPaths.paths());
+            clearStorage.accept(preservedPaths);
             for (Resettable service : services) {
                 service.clear();
             }

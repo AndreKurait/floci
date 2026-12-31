@@ -210,10 +210,10 @@ public class RumController {
         ArrayNode destinations = response.putArray("Destinations");
         for (RumMetricsDestination destination : page.items()) {
             ObjectNode summary = destinations.addObject().put("Destination", destination.destination());
-            putGiven(summary, "DestinationArn", destination.arn());
-            putGiven(summary, "IamRoleArn", destination.iamRoleArn());
+            JsonNodes.putIfPresent(summary, "DestinationArn", destination.arn());
+            JsonNodes.putIfPresent(summary, "IamRoleArn", destination.iamRoleArn());
         }
-        putGiven(response, "NextToken", page.nextToken());
+        JsonNodes.putIfPresent(response, "NextToken", page.nextToken());
         return Response.ok(response).build();
     }
 
@@ -252,7 +252,7 @@ public class RumController {
                 query(destination, destinationArn, maxResults, nextToken));
         ObjectNode response = objectMapper.createObjectNode();
         response.set("MetricDefinitions", definitions(page.items()));
-        putGiven(response, "NextToken", page.nextToken());
+        JsonNodes.putIfPresent(response, "NextToken", page.nextToken());
         return Response.ok(response).build();
     }
 
@@ -287,9 +287,9 @@ public class RumController {
     /** The members a request on a metrics destination gives in its query string, as a body would hold them. */
     private ObjectNode query(String destination, String destinationArn, String maxResults, String nextToken) {
         ObjectNode request = objectMapper.createObjectNode();
-        putGiven(request, "Destination", destination);
-        putGiven(request, "DestinationArn", destinationArn);
-        putGiven(request, "NextToken", nextToken);
+        JsonNodes.putIfPresent(request, "Destination", destination);
+        JsonNodes.putIfPresent(request, "DestinationArn", destinationArn);
+        JsonNodes.putIfPresent(request, "NextToken", nextToken);
         Integer max = Pagination.parseMaxResults(maxResults, "ValidationException");
         if (max != null) {
             request.put("MaxResults", max);
@@ -314,12 +314,6 @@ public class RumController {
             error.put("ErrorCode", failure.code()).put("ErrorMessage", failure.message());
         }
         return errors;
-    }
-
-    private static void putGiven(ObjectNode node, String member, String value) {
-        if (value != null) {
-            node.put(member, value);
-        }
     }
 
     private Response policy(RumResourcePolicy policy) {

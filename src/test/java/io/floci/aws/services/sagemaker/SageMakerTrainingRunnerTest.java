@@ -743,6 +743,7 @@ class SageMakerTrainingRunnerTest {
         DockerArchiveUploadFixture uploads = new DockerArchiveUploadFixture(docker, "container");
         ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
         when(lifecycle.getDockerClient()).thenReturn(docker);
+        DockerArchiveUploadFixture.holdsNothing(docker, "container");
         SageMakerTrainingRunner runner = runner(lifecycle, UnenforcedS3Access.over(s3));
         TrainingJobResource job = new TrainingJobResource();
         job.region = "us-east-1";

@@ -101,6 +101,35 @@ class EcrRegistryVolumeDockerIntegrationTest {
         }
     }
 
+    /** Both use one volume, which the first one, in memory mode, made and would remove with its last repository. */
+    @Test
+    void theImagesOfAFlociThatTookTheRegistryStayWhenTheOneThatMadeTheVolumeRemovesItsStorage() throws Exception {
+        EmulatorConfig firstConfig = EcrRegistryTestConfig.memoryRegistry("ecrboth", 15900, 15999);
+        Optional<String> namespace = firstConfig.docker().resourceNamespace();
+        EmulatorConfig nextConfig = EcrRegistryTestConfig.memoryRegistry("ecrboth", 15900, 15999);
+        when(nextConfig.docker().resourceNamespace()).thenReturn(namespace);
+        when(nextConfig.storage().mode()).thenReturn("persistent");
+        EcrRegistryManager first = manager(firstConfig);
+        EcrRegistryManager next = manager(nextConfig);
+        String volume = ContainerStorageHelper.dockerName(firstConfig, "ecr-registry-data");
+        try {
+            first.ensureStarted();
+            next.ensureStarted();
+            String digest = push(next.httpClient());
+
+            first.pruneStorage();
+
+            next.ensureStarted();
+            assertEquals(digest, next.httpClient().getManifest(REPOSITORY, "v1", List.of(MANIFEST_TYPE)).digest());
+        } finally {
+            next.shutdown();
+            first.shutdown();
+            lifecycleManager.removeOwnedVolumeStrict(volume);
+        }
+        String registry = ContainerStorageHelper.dockerName(firstConfig, "ecr-registry");
+        assertTrue(lifecycleManager.findByName(registry).isEmpty(), "the test leaves no registry behind");
+    }
+
     /** The second Floci is on another port and names no resource namespace that would give it another container. */
     @Test
     void aFlociTakesPushesAndPullsAfterAnotherOneFoundItsRegistry() throws Exception {

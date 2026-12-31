@@ -1,6 +1,7 @@
 package io.floci.aws.services.redshift.spectrum;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.Digests;
@@ -263,8 +264,8 @@ public class ExternalTableMaterializer {
         String label = binding.schemaName() + "." + tableName;
         // Checked ahead of the cache probe below, so a revoke takes effect on data already loaded.
         authorizeLakeFormation(binding, table.getName(), label);
-        // DuckDB reads as the account, so the bound role's access is enforced here, ahead of the read,
-        // with the same signed authorization COPY uses: identity policy and bucket policy.
+        // The bound role's access is enforced here, ahead of the cache and the read, with the same signed
+        // authorization COPY uses: identity policy and bucket policy.
         RedshiftRoleAccess.RoleSession roleSession = openRoleSession(binding, session);
         try {
             Location location = Location.parse(table);
@@ -751,8 +752,8 @@ public class ExternalTableMaterializer {
     }
 
     /**
-     * Iceberg manifests can name data files outside the table location. DuckDB scans whatever they name,
-     * so authorize each live data-file path as the bound role first.
+     * Iceberg manifests can name data files outside the table location, so authorize each live
+     * data-file path as the bound role before DuckDB scans it.
      * The listing and the scan re-read the metadata, so both name the snapshot pinned when the manifests
      * were authorized, and the metadata object's ETag is checked around them (see {@link #verifyIcebergPin}).
      */
@@ -786,8 +787,7 @@ public class ExternalTableMaterializer {
 
     /**
      * Iceberg's metadata scan reads manifest lists and manifests before it can return data-file paths.
-     * Resolve and authorize both levels first, so the sidecar reads none that the bound Redshift role is
-     * denied.
+     * Resolve and authorize both levels first, as the bound role.
      */
     private IcebergPin authorizeIcebergManifests(String accountId, ExternalSchemaBinding binding,
                                                  RedshiftRoleAccess.RoleSession roleSession, Table table,
@@ -1054,6 +1054,7 @@ public class ExternalTableMaterializer {
         String definitions = columnDefinitions(plan);
         boolean stagingCreated = false;
         String scratchKey = null;
+        RedshiftRoleAccess.RoleSession scratchSession = null;
         try {
             backend.execute("CREATE TEMP TABLE " + quote(stagingName) + " (" + definitions + ")");
             stagingCreated = true;
@@ -1062,12 +1063,13 @@ public class ExternalTableMaterializer {
                 // before a key exists: a scratch bucket that is not ours must see no write and no delete
                 prepareScratchBucket(session.accountId());
                 scratchKey = SCRATCH_KEY_PREFIX + UUID.randomUUID() + ".csv";
-                if (roleSession != null && roleSession.accessKeyId() != null) {
+                if (s3Service.checksAccess()) {
                     String partition = AwsRegions.partitionFor(config.defaultRegion());
-                    String scratchArn = S3ResourceArns.object(partition, SCRATCH_BUCKET, scratchKey);
-                    iamService.registerScratchResource(roleSession.accessKeyId(), scratchArn);
+                    scratchSession = openScratchSession(session.accountId(), roleSession, partition);
+                    iamService.registerScratchResource(scratchSession.accessKeyId(),
+                            S3ResourceArns.object(partition, SCRATCH_BUCKET, scratchKey));
                 }
-                readWithDuckDb(session.accountId(), roleSession, table, sources,
+                readWithDuckDb(session.accountId(), roleSession, scratchSession, table, sources,
                         config.services().redshift().spectrumMaxRows(), scratchKey, pin);
                 long rows;
                 String resultKey = scratchKey;
@@ -1108,8 +1110,11 @@ public class ExternalTableMaterializer {
             }
             throw exception;
         } finally {
-            if (roleSession != null && roleSession.accessKeyId() != null) {
-                iamService.clearScratchResource(roleSession.accessKeyId());
+            if (scratchSession != null) {
+                iamService.clearScratchResource(scratchSession.accessKeyId());
+                if (scratchSession != roleSession) {
+                    iamService.unregisterSession(session.accountId(), scratchSession.accessKeyId());
+                }
             }
             if (scratchKey != null) {
                 String cleanupKey = scratchKey;
@@ -1239,6 +1244,21 @@ public class ExternalTableMaterializer {
         return null;
     }
 
+    /**
+     * The session a transfer writes its scratch object with. The scratch bucket is in the cluster's account, and only a
+     * session of the account owning it may write there, so a role of another account leaves the write to a session of
+     * the cluster's.
+     */
+    private RedshiftRoleAccess.RoleSession openScratchSession(String clusterAccountId,
+                                                              RedshiftRoleAccess.RoleSession roleSession,
+                                                              String partition) {
+        if (clusterAccountId.equals(AwsArnUtils.parse(roleSession.terminalRoleArn()).accountId())) {
+            return roleSession;
+        }
+        return RedshiftRoleAccess.mintStagingSession(iamService, clusterAccountId, partition,
+                RedshiftRoleAccess.STREAMING_ROLE_SESSION_TTL);
+    }
+
     private void prepareScratchBucket(String accountId) {
         RequestScopes.runAs(accountId, () -> {
             try {
@@ -1253,8 +1273,8 @@ public class ExternalTableMaterializer {
     }
 
     private void readWithDuckDb(String accountId, RedshiftRoleAccess.RoleSession roleSession,
-                                Table table, List<ReadSource> sources, long maxRows,
-                                String scratchKey, IcebergPin pin) {
+                                RedshiftRoleAccess.RoleSession scratchSession, Table table,
+                                List<ReadSource> sources, long maxRows, String scratchKey, IcebergPin pin) {
         Map<String, Set<String>> columnsByObject = parquetColumnsByObject(accountId, roleSession, sources);
         List<String> selects = new ArrayList<>();
         for (ReadSource source : sources) {
@@ -1273,12 +1293,11 @@ public class ExternalTableMaterializer {
         // the scan must read the metadata object that was authorized, before and after it runs
         verifyIcebergPin(accountId, pin);
         try {
-            if (readsAsRole()) {
-                requireSignedSession(roleSession);
-                duckClient.execute(query + " LIMIT " + (maxRows + 1), setup, outputPath,
-                        roleSession.accessKeyId(), roleSession.secretAccessKey(), roleSession.sessionToken());
+            String limited = query + " LIMIT " + (maxRows + 1);
+            if (s3Service.checksAccess()) {
+                duckClient.executeAs(limited, setup, outputPath, credentials(roleSession), credentials(scratchSession));
             } else {
-                duckClient.execute(query + " LIMIT " + (maxRows + 1), setup, outputPath, accountId);
+                duckClient.execute(limited, setup, outputPath, accountId);
             }
         } catch (RuntimeException exception) {
             if (isAccessDenied(exception)) {
@@ -1298,10 +1317,9 @@ public class ExternalTableMaterializer {
     private List<Map<String, Object>> duckQuery(String accountId, RedshiftRoleAccess.RoleSession roleSession,
                                                 String sql, String setup) {
         try {
-            if (!readsAsRole()) {
+            if (!s3Service.checksAccess()) {
                 return duckClient.query(sql, setup, accountId);
             }
-            requireSignedSession(roleSession);
             return duckClient.query(sql, setup,
                     roleSession.accessKeyId(), roleSession.secretAccessKey(), roleSession.sessionToken());
         } catch (RuntimeException exception) {
@@ -1335,21 +1353,9 @@ public class ExternalTableMaterializer {
         return false;
     }
 
-    /**
-     * Whether DuckDB's S3 requests sign as the cluster role's session, as Spectrum reads as that role: whenever they
-     * are checked, under S3's {@code enforce-auth} or under IAM enforcement, where the role's policies decide them.
-     * Otherwise nothing checks them, and they sign as the account.
-     */
-    private boolean readsAsRole() {
-        return s3Service.isAuthEnforced() || config.services().iam().enforcementEnabled();
-    }
-
-    /** When the transfer is checked it never falls back to the account-scoped development credentials. */
-    private static void requireSignedSession(RedshiftRoleAccess.RoleSession roleSession) {
-        if (roleSession == null || roleSession.accessKeyId() == null || roleSession.secretAccessKey() == null) {
-            throw new SpectrumReadException(SQLSTATE_LOAD_FAILED,
-                    "Unable to load external table: no signed role session for the S3 transfer");
-        }
+    private static FlociDuckClient.S3Credentials credentials(RedshiftRoleAccess.RoleSession session) {
+        return new FlociDuckClient.S3Credentials(session.accessKeyId(), session.secretAccessKey(),
+                session.sessionToken());
     }
 
     /**

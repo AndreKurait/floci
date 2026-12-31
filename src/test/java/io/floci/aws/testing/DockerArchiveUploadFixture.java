@@ -1,7 +1,9 @@
 package io.floci.aws.testing;
 
 import com.github.dockerjava.api.DockerClient;
+import com.github.dockerjava.api.command.CopyArchiveFromContainerCmd;
 import com.github.dockerjava.api.command.CopyArchiveToContainerCmd;
+import com.github.dockerjava.api.exception.NotFoundException;
 
 import java.io.InputStream;
 import java.util.ArrayList;
@@ -9,6 +11,8 @@ import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_SELF;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
@@ -44,5 +48,12 @@ public final class DockerArchiveUploadFixture {
             }).when(command).exec();
             return command;
         });
+    }
+
+    /** Container {@code containerId} has no file or folder at any path. */
+    public static void holdsNothing(DockerClient docker, String containerId) {
+        CopyArchiveFromContainerCmd missing = mock(CopyArchiveFromContainerCmd.class);
+        when(missing.exec()).thenThrow(new NotFoundException("no such path"));
+        when(docker.copyArchiveFromContainerCmd(eq(containerId), anyString())).thenReturn(missing);
     }
 }

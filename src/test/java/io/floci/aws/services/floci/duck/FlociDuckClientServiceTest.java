@@ -22,6 +22,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Function;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -156,6 +157,11 @@ class FlociDuckClientServiceTest {
 
     /** A client of the floci-duck {@link #server} stands in for, sending {@code token} when it is not null. */
     private FlociDuckClient clientOfServer(ObjectMapper mapper, String token) {
+        return clientOfServer(mapper, token, bucket -> Optional.empty());
+    }
+
+    private FlociDuckClient clientOfServer(ObjectMapper mapper, String token,
+                                           Function<String, Optional<String>> bucketRegions) {
         FlociDuckManager duckManager = mock(FlociDuckManager.class);
         EmulatorConfig config = mock(EmulatorConfig.class);
         DockerHostResolver dockerHostResolver = mock(DockerHostResolver.class);
@@ -163,12 +169,12 @@ class FlociDuckClientServiceTest {
         when(duckManager.ensureReady()).thenReturn("http://localhost:" + server.getAddress().getPort());
         when(duckManager.token()).thenReturn(Optional.ofNullable(token));
         when(config.baseUrl()).thenReturn("http://localhost:4566");
-        when(config.defaultRegion()).thenReturn("us-east-1");
         when(config.tls()).thenReturn(mock(EmulatorConfig.TlsConfig.class));
         when(embeddedDnsServer.getServerIp()).thenReturn(Optional.empty());
         when(dockerHostResolver.resolve()).thenReturn("127.0.0.1");
-        return new FlociDuckClient(duckManager, config,
-                new ContainerReachableEndpoint(config, dockerHostResolver, embeddedDnsServer, null, 4566), mapper);
+        return new FlociDuckClient(duckManager, () -> "us-east-1",
+                new ContainerReachableEndpoint(config, dockerHostResolver, embeddedDnsServer, null, 4566), mapper,
+                bucketRegions);
     }
 
     @Test
@@ -237,6 +243,33 @@ class FlociDuckClientServiceTest {
         String setupSql = body.path("setup_sql").asString();
         assertTrue(setupSql.startsWith("SET s3_session_token = 'tokenXYZ';\n"));
         assertTrue(setupSql.contains("INSTALL iceberg;"));
+    }
+
+    @Test
+    void executeAsWritesTheOutputBucketWithTheWritersCredentials() throws Exception {
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
+        AtomicReference<JsonNode> requestBody = new AtomicReference<>();
+        server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+        server.createContext("/execute", exchange -> {
+            requestBody.set(mapper.readTree(exchange.getRequestBody().readAllBytes()));
+            exchange.sendResponseHeaders(200, -1);
+            exchange.close();
+        });
+        server.start();
+        FlociDuckClient client = clientOfServer(mapper, null, bucket -> Optional.of("eu-west-1"));
+
+        client.executeAs("SELECT 1", "SET threads = 1;", "s3://scratch/out.csv",
+                new FlociDuckClient.S3Credentials("ASIAREADER", "reader-secret", "reader-token"),
+                new FlociDuckClient.S3Credentials("ASIAWRITER", "writer'secret", "writer-token"));
+
+        JsonNode body = requestBody.get();
+        assertEquals("ASIAREADER", body.path("s3_access_key").asString());
+        assertEquals("reader-secret", body.path("s3_secret_key").asString());
+        assertEquals("s3://scratch/out.csv", body.path("output_s3_path").asString());
+        assertEquals("CREATE OR REPLACE TEMPORARY SECRET floci_output (TYPE s3, KEY_ID 'ASIAWRITER', "
+                + "SECRET 'writer''secret', SESSION_TOKEN 'writer-token', REGION 'eu-west-1', "
+                + "ENDPOINT '127.0.0.1:4566', URL_STYLE 'path', USE_SSL false, SCOPE 's3://scratch/');\n"
+                + "SET s3_session_token = 'reader-token';\nSET threads = 1;", body.path("setup_sql").asString());
     }
 
     @Test
@@ -342,13 +375,13 @@ class FlociDuckClientServiceTest {
 
         assertEquals("CREATE OR REPLACE TEMPORARY SECRET floci_bucket_0 (TYPE s3, KEY_ID '111111111111', SECRET 'o''secret', "
                 + "SESSION_TOKEN 'token', REGION 'eu-west-1', ENDPOINT 'floci.internal:4566', URL_STYLE 'path', "
-                + "USE_SSL false, SCOPE 's3://eu-data');\nSET threads = 1;", setup);
+                + "USE_SSL false, SCOPE 's3://eu-data/');\nSET threads = 1;", setup);
         assertEquals("SET threads = 1;", client.withBucketRegions("SET threads = 1;", null, null, null,
                 "SELECT * FROM read_csv('s3://us-data/b.csv') JOIN read_csv('s3://unknown/c.csv') USING (id)"));
         // With no key, the region's secret names empty ones too, so its calls are unsigned as well.
         assertEquals("CREATE OR REPLACE TEMPORARY SECRET floci_bucket_0 (TYPE s3, KEY_ID '', SECRET '', "
                 + "REGION 'eu-west-1', ENDPOINT 'floci.internal:4566', URL_STYLE 'path', "
-                + "USE_SSL false, SCOPE 's3://eu-data');\n", client.withBucketRegions(null, null, null, null,
+                + "USE_SSL false, SCOPE 's3://eu-data/');\n", client.withBucketRegions(null, null, null, null,
                 "SELECT * FROM read_csv('s3://eu-data/a.csv')"));
     }
 }
