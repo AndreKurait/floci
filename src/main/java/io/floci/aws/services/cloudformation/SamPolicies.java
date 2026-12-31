@@ -51,19 +51,10 @@ final class SamPolicies {
         return given(TABLE, "rolePolicies", "lambda_assume_role_policy").deepCopy();
     }
 
-    /** The trust policy of the role SAM creates for EventBridge Scheduler to run a {@code ScheduleV2} event. */
-    static JsonNode schedulerTrustPolicy() {
-        return given(TABLE, "rolePolicies", "scheduler_assume_role_policy").deepCopy();
-    }
-
-    /** The inline policy letting that role invoke {@code functionArn}, with {@code logicalId} in its name. */
-    static JsonNode functionInvokePolicy(String logicalId, JsonNode functionArn) {
-        return filled(given(TABLE, "rolePolicies", "lambda_invoke_function_role_policy"), logicalId, functionArn);
-    }
-
-    /** The inline policy letting that role send to its dead-letter queue, with {@code logicalId} in its name. */
-    static JsonNode queueSendPolicy(String logicalId, JsonNode queueArn) {
-        return filled(given(TABLE, "rolePolicies", "sqs_send_message_role_policy"), logicalId, queueArn);
+    /** The trust policy of a role SAM creates for the service {@code principal}. */
+    static JsonNode trustPolicy(String principal) {
+        return filled(given(TABLE, "rolePolicies", "construct_assume_role_policy_for_service_principal"), "",
+                JsonNodeFactory.instance.stringNode(principal));
     }
 
     /**
@@ -308,25 +299,25 @@ final class SamPolicies {
         return sourceArn;
     }
 
-    /** {@code policy} with the parameters its method takes: the logical id where it is named, else the destination. */
-    private static JsonNode filled(JsonNode policy, String logicalId, JsonNode destination) {
+    /** {@code policy} with the parameters its method takes: the logical id where it is named, else {@code value}. */
+    private static JsonNode filled(JsonNode policy, String logicalId, JsonNode value) {
         if (policy.isObject()) {
             ObjectNode object = JsonNodeFactory.instance.objectNode();
             for (Map.Entry<String, JsonNode> member : policy.properties()) {
-                object.set(member.getKey(), filled(member.getValue(), logicalId, destination));
+                object.set(member.getKey(), filled(member.getValue(), logicalId, value));
             }
             return object;
         }
         if (policy.isArray()) {
             ArrayNode array = JsonNodeFactory.instance.arrayNode();
-            policy.forEach(element -> array.add(filled(element, logicalId, destination)));
+            policy.forEach(element -> array.add(filled(element, logicalId, value)));
             return array;
         }
         String text = policy.asString();
         if (text.contains(LOGICAL_ID)) {
             return JsonNodeFactory.instance.stringNode(text.replace(LOGICAL_ID, logicalId));
         }
-        return text.startsWith("${") ? destination.deepCopy() : policy;
+        return text.startsWith("${") ? value.deepCopy() : policy;
     }
 
     private static JsonNode given(JsonNode table, String section, String name) {

@@ -1,6 +1,7 @@
 package io.floci.aws.services.ec2.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.util.ArrayList;
@@ -25,11 +26,31 @@ public class Address {
      * restore it after association re-points the EIP at a reachable address.
      */
     private String allocatedPublicIp;
-    // The service that allocated the address for itself, "rnat" for a regional NAT gateway; null for a caller's own.
+    /** The service that allocated the address for one of the account's resources, {@code rnat}, or null. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
     private String serviceManaged;
     private List<Tag> tags = new ArrayList<>();
 
     public Address() {}
+
+    /** A copy of the address for an answer, with the association that another service's resource has with it. */
+    public Address associatedAs(String association) {
+        Address copy = new Address();
+        copy.allocationId = allocationId;
+        copy.publicIp = publicIp;
+        copy.domain = domain;
+        copy.publicIpv4Pool = publicIpv4Pool;
+        copy.networkBorderGroup = networkBorderGroup;
+        copy.instanceId = instanceId;
+        copy.associationId = association;
+        copy.networkInterfaceId = networkInterfaceId;
+        copy.privateIpAddress = privateIpAddress;
+        copy.region = region;
+        copy.allocatedPublicIp = allocatedPublicIp;
+        copy.serviceManaged = serviceManaged;
+        copy.tags = new ArrayList<>(tags);
+        return copy;
+    }
 
     public String getAllocationId() { return allocationId; }
     public void setAllocationId(String allocationId) { this.allocationId = allocationId; }
@@ -62,12 +83,12 @@ public class Address {
     public String getAllocatedPublicIp() { return allocatedPublicIp; }
     public void setAllocatedPublicIp(String allocatedPublicIp) { this.allocatedPublicIp = allocatedPublicIp; }
 
+    public String getServiceManaged() { return serviceManaged; }
+    public void setServiceManaged(String serviceManaged) { this.serviceManaged = serviceManaged; }
+
     public String getRegion() { return region; }
     public void setRegion(String region) { this.region = region; }
 
     public List<Tag> getTags() { return tags; }
     public void setTags(List<Tag> tags) { this.tags = tags; }
-
-    public String getServiceManaged() { return serviceManaged; }
-    public void setServiceManaged(String serviceManaged) { this.serviceManaged = serviceManaged; }
 }

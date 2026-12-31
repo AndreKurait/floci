@@ -159,13 +159,13 @@ final class DynamoDbGlobalTableSettings {
     /** The request's auto scaling changes as UpdateTableReplicaAutoScaling takes them, or null if it has none. */
     ObjectNode autoScalingUpdate(JsonNode request, TableDefinition table) {
         ObjectNode update = objectMapper.createObjectNode().put("TableName", table.getTableName());
-        copy(request, "GlobalTableProvisionedWriteCapacityAutoScalingSettingsUpdate",
+        copyScaling(request, "GlobalTableProvisionedWriteCapacityAutoScalingSettingsUpdate",
                 update, "ProvisionedWriteCapacityAutoScalingUpdate");
         ArrayNode indexes = objectMapper.createArrayNode();
         for (JsonNode index : request.path("GlobalTableGlobalSecondaryIndexSettingsUpdate")) {
             ObjectNode node = objectMapper.createObjectNode();
             node.set("IndexName", index.path("IndexName"));
-            if (copy(index, "ProvisionedWriteCapacityAutoScalingSettingsUpdate",
+            if (copyScaling(index, "ProvisionedWriteCapacityAutoScalingSettingsUpdate",
                     node, "ProvisionedWriteCapacityAutoScalingUpdate")) {
                 indexes.add(node);
             }
@@ -177,13 +177,13 @@ final class DynamoDbGlobalTableSettings {
         for (JsonNode replica : request.path("ReplicaSettingsUpdate")) {
             ObjectNode node = objectMapper.createObjectNode();
             node.set("RegionName", replica.path("RegionName"));
-            boolean changed = copy(replica, "ReplicaProvisionedReadCapacityAutoScalingSettingsUpdate",
+            boolean changed = copyScaling(replica, "ReplicaProvisionedReadCapacityAutoScalingSettingsUpdate",
                     node, "ReplicaProvisionedReadCapacityAutoScalingUpdate");
             ArrayNode replicaIndexes = objectMapper.createArrayNode();
             for (JsonNode index : replica.path("ReplicaGlobalSecondaryIndexSettingsUpdate")) {
                 ObjectNode indexNode = objectMapper.createObjectNode();
                 indexNode.set("IndexName", index.path("IndexName"));
-                if (copy(index, "ProvisionedReadCapacityAutoScalingSettingsUpdate",
+                if (copyScaling(index, "ProvisionedReadCapacityAutoScalingSettingsUpdate",
                         indexNode, "ProvisionedReadCapacityAutoScalingUpdate")) {
                     replicaIndexes.add(indexNode);
                 }
@@ -383,6 +383,17 @@ final class DynamoDbGlobalTableSettings {
         parent.putObject("ProvisionedThroughput")
                 .put("ReadCapacityUnits", read.isNumber() ? read.asLong() : current.getReadCapacityUnits())
                 .put("WriteCapacityUnits", write.isNumber() ? write.asLong() : current.getWriteCapacityUnits());
+    }
+
+    /** As {@link #copy}. What an update that turns auto scaling off gives beside it changes nothing and is left out. */
+    private boolean copyScaling(JsonNode from, String member, ObjectNode to, String as) {
+        JsonNode settings = from.path(member);
+        if (!DynamoDbReplicaAutoScalingChecks.disables(settings)) {
+            return copy(from, member, to, as);
+        }
+        ObjectNode off = to.putObject(as).put("AutoScalingDisabled", true);
+        copy(settings, "AutoScalingRoleArn", off, "AutoScalingRoleArn");
+        return true;
     }
 
     private static boolean copy(JsonNode from, String member, ObjectNode to, String as) {

@@ -6,7 +6,11 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SmithyValidationErrors;
+import io.floci.aws.core.common.StoredResourceArns;
+import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.core.storage.TagCommits;
+import io.floci.aws.services.cloudwatch.CloudWatchResourceType;
 import io.floci.aws.services.cloudwatch.dashboards.CloudWatchDashboardsService;
 import io.floci.aws.services.cloudwatch.metricstreams.model.MetricStream;
 import io.floci.aws.services.cloudwatch.metricstreams.model.MetricStreamFilter;
@@ -65,7 +69,7 @@ public class CloudWatchMetricStreamsService {
      * documents Tags on PutMetricStream as applying to a new stream only, so a Put that updates
      * an existing one ignores the tags on the request.
      */
-    public MetricStream putMetricStream(MetricStream stream, String region) {
+    public synchronized MetricStream putMetricStream(MetricStream stream, String region) {
         requireParameter(stream.getName(), "Name");
         requireValidName(stream.getName());
         requireParameter(stream.getFirehoseArn(), "FirehoseArn");
@@ -94,7 +98,7 @@ public class CloudWatchMetricStreamsService {
             stream.setState(MetricStream.STATE_RUNNING);
         }
         stream.setLastUpdateDate(now);
-        stream.setArn(regionResolver.buildArn("cloudwatch", region, "metric-stream/" + stream.getName()));
+        stream.setArn(regionResolver.buildArn("cloudwatch", region, CloudWatchResourceType.METRIC_STREAM.resource(stream.getName())));
         streamStore.put(key(region, stream.getName()), stream);
         LOG.debugv("PutMetricStream: {0} in {1}", stream.getName(), region);
         return stream;
@@ -114,7 +118,7 @@ public class CloudWatchMetricStreamsService {
     }
 
     /** Deleting a stream that is not there is a no-op, which is how AWS answers it. */
-    public void deleteMetricStream(String name, String region) {
+    public synchronized void deleteMetricStream(String name, String region) {
         requireParameter(name, "Name");
         streamStore.delete(key(region, name));
         LOG.debugv("DeleteMetricStream: {0} in {1}", name, region);
@@ -149,7 +153,7 @@ public class CloudWatchMetricStreamsService {
      * 1 to 255 characters is refused with the Query protocol's ValidationError; the JSON handler
      * answers the same message as ValidationException.
      */
-    private void setState(List<String> names, String state, String region) {
+    private synchronized void setState(List<String> names, String state, String region) {
         if (names == null) {
             throw SmithyValidationErrors.validationError(SmithyValidationErrors.notNull("names"));
         }
@@ -205,7 +209,7 @@ public class CloudWatchMetricStreamsService {
         // The resource part the ARN starts with, not a match anywhere in it: another kind's name may hold this word
         // (an alarm named x:metric-stream/y).
         return AwsArnUtils.resourceIfArnFor(resourceArn, "cloudwatch")
-                .filter(resource -> resource.startsWith("metric-stream/")).isPresent();
+                .filter(resource -> resource.startsWith(CloudWatchResourceType.METRIC_STREAM.prefix())).isPresent();
     }
 
     /**
@@ -216,16 +220,43 @@ public class CloudWatchMetricStreamsService {
         return new LinkedHashMap<>(requireStream(resourceArn, region).getTags());
     }
 
+    /**
+     * The tags of the stream whose ARN is {@code resourceArn} in {@code region}, held in {@code accountId}, read in
+     * place, as a copy taken under the monitor its tag changes hold; none for an ARN naming no stream that account
+     * holds. IAM reads them for an {@code aws:ResourceTag} condition in the account the ARN names, whichever account
+     * the request is made in.
+     */
+    public synchronized Map<String, String> tagsInAccount(String accountId, String resourceArn, String region) {
+        return AccountAwareStorageBackend.readAllInAccount(streamStore, accountId, k -> k.startsWith(region + "::"))
+                .stream()
+                .filter(s -> resourceArn.equals(s.getArn()))
+                .findFirst()
+                .map(MetricStream::getTags)
+                .<Map<String, String>>map(LinkedHashMap::new)
+                .orElse(Map.of());
+    }
+
+    /**
+     * Whether {@code accountId} holds the stream {@code resourceArn} names by {@code name} in {@code region}, tagged or
+     * not, read in place ({@link StoredResourceArns#holds}).
+     */
+    public Optional<Boolean> holdsInAccount(String accountId, String resourceArn, String name, String region) {
+        return StoredResourceArns.held(AccountAwareStorageBackend.readInAccount(streamStore, accountId,
+                key(region, name)), stream -> resourceArn.equals(stream.getArn()));
+    }
+
     public synchronized void tagResource(String resourceArn, Map<String, String> tags, String region) {
         MetricStream stream = requireStream(resourceArn, region);
-        stream.getTags().putAll(tags);
-        streamStore.put(key(region, stream.getName()), stream);
+        Map<String, String> previous = stream.getTags();
+        stream.setTags(TagCommits.with(previous, tags));
+        TagCommits.put(streamStore, key(region, stream.getName()), stream, previous, stream::setTags);
     }
 
     public synchronized void untagResource(String resourceArn, List<String> tagKeys, String region) {
         MetricStream stream = requireStream(resourceArn, region);
-        tagKeys.forEach(stream.getTags()::remove);
-        streamStore.put(key(region, stream.getName()), stream);
+        Map<String, String> previous = stream.getTags();
+        stream.setTags(TagCommits.without(previous, tagKeys));
+        TagCommits.put(streamStore, key(region, stream.getName()), stream, previous, stream::setTags);
     }
 
     /**
