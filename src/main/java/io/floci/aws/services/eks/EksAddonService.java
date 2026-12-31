@@ -19,6 +19,7 @@ import io.floci.aws.services.eks.model.Cluster;
 import io.floci.aws.services.eks.model.ClusterStatus;
 import io.floci.aws.services.eks.model.CreateAddonRequest;
 import io.floci.aws.services.eks.model.CreatePodIdentityAssociationRequest;
+import io.floci.aws.services.eks.model.ErrorDetail;
 import io.floci.aws.services.eks.model.PodIdentityAssociation;
 import io.floci.aws.services.eks.model.Update;
 import io.floci.aws.services.eks.model.UpdateAddonRequest;
@@ -48,6 +49,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Function;
 import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 @ApplicationScoped
 public class EksAddonService {
@@ -58,6 +60,8 @@ public class EksAddonService {
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final int DEFAULT_PAGE_SIZE = 100;
     private static final int MAX_PAGE_SIZE = 100;
+    private static final String IN_PROGRESS = "InProgress";
+    private static final String FAILED = "Failed";
     /** An RFC 1123 DNS label. */
     private static final Pattern NAMESPACE = Pattern.compile("[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?");
 
@@ -210,10 +214,14 @@ public class EksAddonService {
     }
 
     public Addon describe(Cluster cluster, String addonName) {
-        requireActiveCluster(cluster);
+        requireServingCluster(cluster);
         if (addonName == null || addonName.isBlank()) {
             throw new AwsException("InvalidParameterException", "addonName is required", 400);
         }
+        return require(cluster, addonName);
+    }
+
+    private Addon require(Cluster cluster, String addonName) {
         return find(cluster, addonName).orElseThrow(() -> new AwsException("ResourceNotFoundException",
                 "No addon: " + addonName + " found for cluster: " + cluster.getName(), 404));
     }
@@ -259,7 +267,7 @@ public class EksAddonService {
     }
 
     public AddonNamesPage list(Cluster cluster, Integer maxResults, String nextToken) {
-        requireActiveCluster(cluster);
+        requireServingCluster(cluster);
         String p = prefix(cluster);
         List<String> addonNames = storage.scan(key -> key.startsWith(p)).stream()
                 .map(stored -> stored.addon().addonName())
@@ -443,7 +451,7 @@ public class EksAddonService {
 
     /** Retain only the deleted ARN so scoped IAM policies still authorize deletion waiters. */
     public synchronized Optional<String> authorizationArn(Cluster cluster, String addonName) {
-        requireActiveCluster(cluster);
+        requireServingCluster(cluster);
         if (addonName == null || addonName.isBlank()) {
             return Optional.empty();
         }
@@ -486,11 +494,56 @@ public class EksAddonService {
         return store(cluster, type, params, update -> new StoredUpdate(update, null, null, nodegroupArn, kept));
     }
 
+    /**
+     * As {@link #recordUpdateOf}, for an update of the cluster's version whose node is still to be replaced:
+     * {@code InProgress} until {@link #finishVersionUpdate} ends it.
+     */
+    public Update startVersionUpdate(Cluster cluster, List<UpdateParam> params, KeptRequest kept) {
+        return store(cluster, IN_PROGRESS, EksClusterVersions.UPGRADE, params,
+                update -> new StoredUpdate(update, null, null, null, kept));
+    }
+
+    /** The Kubernetes version the cluster's version update in progress moves it to, if it has one. */
+    public Optional<String> versionUpdateInProgress(Cluster cluster) {
+        return versionUpdatesInProgress(cluster).flatMap(stored -> stored.update().params().stream())
+                .filter(param -> "Version".equals(param.type())).map(UpdateParam::value).findFirst();
+    }
+
+    /** Ends the cluster's version update in progress, if it has one: {@code Failed} when {@code failure} says why. */
+    public void finishVersionUpdate(Cluster cluster, String failure) {
+        List<ErrorDetail> errors = failure == null ? List.of()
+                : List.of(new ErrorDetail("Unknown", failure, List.of(cluster.getName())));
+        for (StoredUpdate stored : versionUpdatesInProgress(cluster).toList()) {
+            Update update = stored.update();
+            updatesStorage.put(prefix(cluster) + update.id(), new StoredUpdate(new Update(update.id(),
+                    failure == null ? "Successful" : FAILED, update.type(), update.params(), update.createdAt(),
+                    errors), null, null, null, stored.kept()));
+        }
+    }
+
+    private Stream<StoredUpdate> versionUpdatesInProgress(Cluster cluster) {
+        return versionUpdates(cluster).filter(stored -> IN_PROGRESS.equals(stored.update().status()));
+    }
+
+    /** The updates of the cluster's own version, up or back, and not a node group's. */
+    private Stream<StoredUpdate> versionUpdates(Cluster cluster) {
+        String p = prefix(cluster);
+        return updatesStorage.scan(k -> k.startsWith(p)).stream()
+                .filter(stored -> stored.addonName() == null && stored.nodegroupArn() == null
+                        && (EksClusterVersions.UPGRADE.equals(stored.update().type())
+                        || EksClusterVersions.ROLLBACK.equals(stored.update().type())));
+    }
+
     private Update store(Cluster cluster, String type, List<UpdateParam> params,
+                         Function<Update, StoredUpdate> stored) {
+        return store(cluster, "Successful", type, params, stored);
+    }
+
+    private Update store(Cluster cluster, String status, String type, List<UpdateParam> params,
                          Function<Update, StoredUpdate> stored) {
         // Each a millisecond after the one before at least, as the time is what puts updates in order.
         long createdAt = lastUpdateMillis.updateAndGet(last -> Math.max(last + 1, Instant.now().toEpochMilli()));
-        Update update = new Update(UUID.randomUUID().toString(), "Successful", type, params,
+        Update update = new Update(UUID.randomUUID().toString(), status, type, params,
                 EpochSeconds.fromMillis(createdAt), List.of());
         updatesStorage.put(prefix(cluster) + update.id(), stored.apply(update));
         return update;
@@ -517,14 +570,9 @@ public class EksAddonService {
         return earlier.map(StoredUpdate::update);
     }
 
-    /** The cluster's newest update of its Kubernetes version, up or back; empty when no update changed it. */
+    /** The cluster's newest update that changed its Kubernetes version, up or back; one that failed changed none. */
     public Optional<Update> lastVersionChange(Cluster cluster) {
-        String p = prefix(cluster);
-        return updatesStorage.scan(k -> k.startsWith(p)).stream()
-                .filter(stored -> stored.addonName() == null && stored.nodegroupArn() == null)
-                .map(StoredUpdate::update)
-                .filter(update -> EksClusterVersions.UPGRADE.equals(update.type())
-                        || EksClusterVersions.ROLLBACK.equals(update.type()))
+        return versionUpdates(cluster).map(StoredUpdate::update).filter(update -> !FAILED.equals(update.status()))
                 .max(Comparator.comparingDouble(Update::createdAt));
     }
 
@@ -587,12 +635,15 @@ public class EksAddonService {
      */
     public Optional<String> updatedResourceArn(Cluster cluster, String updateId) {
         StoredUpdate stored = storedUpdate(cluster, updateId);
-        return stored.addonName() != null ? Optional.of(describe(cluster, stored.addonName()).addonArn())
+        return stored.addonName() != null ? Optional.of(require(cluster, stored.addonName()).addonArn())
                 : Optional.ofNullable(stored.nodegroupArn());
     }
 
+    /** Found whatever the cluster's status: a version update is polled while the cluster is UPDATING. */
     private StoredUpdate storedUpdate(Cluster cluster, String updateId) {
-        requireActiveCluster(cluster);
+        if (cluster == null) {
+            throw new AwsException("ResourceNotFoundException", "Cluster not found", 404);
+        }
         if (updateId == null || updateId.isBlank()) {
             throw new AwsException("InvalidParameterException", "updateId is required", 400);
         }
@@ -751,6 +802,13 @@ public class EksAddonService {
         AwsArnUtils.Arn clusterArn = AwsArnUtils.parse(cluster.getArn());
         return new AwsArnUtils.Arn(clusterArn.partition(), "eks", clusterArn.region(), clusterArn.accountId(), resource)
                 .toString();
+    }
+
+    /** For what reads alone: an add-on is described while its cluster is UPDATING, too. */
+    private static void requireServingCluster(Cluster cluster) {
+        if (cluster == null || !cluster.serving()) {
+            requireActiveCluster(cluster);
+        }
     }
 
     static void requireActiveCluster(Cluster cluster) {

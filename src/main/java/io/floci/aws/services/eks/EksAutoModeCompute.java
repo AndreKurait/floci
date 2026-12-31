@@ -799,7 +799,7 @@ public class EksAutoModeCompute implements EksAutoModeCleanup, GuestVmFileSource
                     + "Amazon Linux 2023 " + architecture + " image for Kubernetes " + cluster.runningVersion());
         }
         String imageId = image.imageId;
-        // A cluster deleted since the pass began keeps nothing this pass would make.
+        // A cluster deleted since the pass began keeps nothing this pass would make, and one that is UPDATING waits.
         if (!stillRunning(cluster)) {
             return null;
         }
@@ -835,9 +835,9 @@ public class EksAutoModeCompute implements EksAutoModeCleanup, GuestVmFileSource
         String instanceId = reservation.getInstances().getFirst().getInstanceId();
         // As on AWS, Auto Mode's node is a managed instance, hidden from list and filter calls by default.
         ec2.setInstanceOperator(region, instanceId, new InstanceOperator(true, MANAGED_BY, true));
-        if (!stillRunning(cluster)) {
+        if (eksService.isDeleted(cluster)) {
             // Deleted while this launch ran: what the deletion missed goes now. Its security group is gone already,
-            // so nothing waits for the instance to end.
+            // so nothing waits for the instance to end. A cluster whose version is updated meanwhile keeps its nodes.
             removeAll(cluster, region);
             return null;
         }
@@ -945,11 +945,11 @@ public class EksAutoModeCompute implements EksAutoModeCleanup, GuestVmFileSource
         String launchedFor = instance.getClientToken() == null || instance.getOwnerId() == null ? null
                 : clusterDnsLaunches.remove(launchKey(instance.getOwnerId(), instance.getClientToken()));
         String name = clusterNameOf(instance);
-        return eksService.runningClusters().stream().map(AccountAwareStorageBackend.AccountEntry::value)
-                .filter(cluster -> cluster != null && (launchedFor != null ? launchedFor.equals(cluster.getArn())
+        return eksService.servingClusters().stream()
+                .filter(cluster -> launchedFor != null ? launchedFor.equals(cluster.getArn())
                         : managedByAutoMode(instance) && cluster.getName().equals(name)
                                 && Arrays.equals(accountAndRegion(cluster.getArn()),
-                                        new String[]{instance.getOwnerId(), instance.getRegion()})))
+                                        new String[]{instance.getOwnerId(), instance.getRegion()}))
                 .filter(clusterManager::autoModeNodesServeClusterDns)
                 .findFirst().orElse(null);
     }
@@ -1401,7 +1401,7 @@ public class EksAutoModeCompute implements EksAutoModeCleanup, GuestVmFileSource
         exec(cluster, List.of(EksClusterManager.kubectlApply(json)), what);
     }
 
-    /** Whether the cluster is still among the running ones, not deleted or being deleted. */
+    /** Whether the cluster is still among the running ones, neither deleted nor without its node for now. */
     private boolean stillRunning(Cluster cluster) {
         return eksService.runningClusters().stream().anyMatch(entry -> entry.value() != null
                 && cluster.getArn().equals(entry.value().getArn()));

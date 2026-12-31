@@ -188,6 +188,33 @@ class EksAccessEntryServiceTest {
                 request(PRINCIPAL, "EC2_LINUX", null)));
     }
 
+    /** A version update leaves the entries of its cluster to be read, and to be changed once it has ended. */
+    @Test
+    void anUpdatingClustersEntriesAreReadAndNotChanged() {
+        Fixture fixture = fixture();
+        fixture.service.create(fixture.cluster, request(PRINCIPAL, "STANDARD", null));
+        fixture.service.associate(fixture.cluster, PRINCIPAL, policy(ADMIN, "cluster", null));
+        AccessEntry entry = fixture.service.describe(fixture.cluster, PRINCIPAL);
+
+        fixture.cluster.setStatus(ClusterStatus.UPDATING);
+
+        assertEquals(entry, fixture.service.describe(fixture.cluster, PRINCIPAL));
+        assertEquals(List.of(PRINCIPAL), fixture.service.list(fixture.cluster, null, null).accessEntries());
+        assertEquals(1, fixture.service.listAccessPolicies(fixture.cluster, PRINCIPAL, null, null)
+                .associatedAccessPolicies().size());
+        List<Executable> changes = List.of(
+                () -> fixture.service.create(fixture.cluster, request(PRINCIPAL, "STANDARD", null)),
+                () -> fixture.service.associate(fixture.cluster, PRINCIPAL, policy(ADMIN, "cluster", null)),
+                () -> fixture.service.disassociate(fixture.cluster, PRINCIPAL, ADMIN),
+                () -> fixture.service.update(fixture.cluster, PRINCIPAL,
+                        new UpdateAccessEntryRequest(null, List.of("viewers"), null)),
+                () -> fixture.service.delete(fixture.cluster, PRINCIPAL));
+        for (Executable change : changes) {
+            assertEquals("Cluster must be ACTIVE", assertThrows(AwsException.class, change).getMessage());
+        }
+        assertEquals(entry, fixture.service.describe(fixture.cluster, PRINCIPAL));
+    }
+
     @Test
     void associatingAgainReplacesTheScopeAndKeepsTheAssociationTime() {
         Fixture fixture = fixture();

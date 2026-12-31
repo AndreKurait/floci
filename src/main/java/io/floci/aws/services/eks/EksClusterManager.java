@@ -4,6 +4,7 @@ import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.command.ExecCreateCmdResponse;
 import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.model.Container;
+import com.github.dockerjava.api.model.ContainerConfig;
 import com.github.dockerjava.api.model.ContainerNetwork;
 import com.github.dockerjava.api.model.Info;
 import io.floci.aws.config.ContainerCaBundle;
@@ -160,6 +161,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
@@ -239,6 +241,12 @@ public class EksClusterManager
      * on its volume when the cluster is restored.
      */
     static final String ACCESS_ENTRIES_WEBHOOK_LABEL = "io.floci.eks.access-entries-webhook";
+    /** {@code k3s version v1.36.0+k3s1 (hash)}, with the minor version as its group. */
+    private static final Pattern K3S_VERSION = Pattern.compile("k3s version v(\\d+\\.\\d+)\\.");
+    /** The Kubernetes minor version in the tag of a k3s image, such as 36 in {@code rancher/k3s:v1.36.0-k3s1}. */
+    private static final Pattern IMAGE_VERSION = Pattern.compile(":v?1\\.(\\d{1,3})(?!\\d)");
+    /** When Docker says that a container started that never did. */
+    private static final String NEVER_STARTED = "0001-01-01T00:00:00Z";
     private static final Pattern HOSTNAME = Pattern.compile(
             "[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*");
 
@@ -1282,10 +1290,11 @@ public class EksClusterManager
      * {@link #isReady(Cluster)} returns true and {@link #finalizeCluster(Cluster)} is called.
      */
     public void startCluster(Cluster cluster) {
-        startCluster(cluster, null);
+        startCluster(cluster, null, new AtomicBoolean());
     }
 
-    private void startCluster(Cluster cluster, Integer retainedPort) {
+    /** @param ran set once the node's k3s may have run, and so may have written to its data volume */
+    private void startCluster(Cluster cluster, Integer retainedPort, AtomicBoolean ran) {
         String image = resolveClusterImage(cluster);
         if (cluster.getDockerName() == null) {
             cluster.setDockerName(accountQualifiedName(cluster));
@@ -1300,7 +1309,7 @@ public class EksClusterManager
 
         cluster.setHostPort(hostPort);
         try {
-            launchCluster(cluster, image, containerName, hostPort);
+            launchCluster(cluster, image, containerName, hostPort, ran);
         } catch (RuntimeException e) {
             // A retained port still belongs to the surviving container the caller restores.
             if (retainedPort == null) {
@@ -1351,7 +1360,7 @@ public class EksClusterManager
         }
     }
 
-    private void launchCluster(Cluster cluster, String image, String containerName, int hostPort) {
+    private void launchCluster(Cluster cluster, String image, String containerName, int hostPort, AtomicBoolean ran) {
         // Remove any stale container
         ContainerStorageHelper.removeStaleContainerStrict(config, lifecycleManager, containerName, true);
 
@@ -1725,11 +1734,14 @@ public class EksClusterManager
                         SCHEDULER_CONFIG_TAR_ENTRY, schedulerConfig.getBytes(StandardCharsets.UTF_8), 0644,
                         RetryingTarCopier.DEFAULT_MAX_ATTEMPTS, archiveRetryBackoffMillis);
             }
+            ran.set(true);
             info = lifecycleManager.startCreated(containerId, spec);
             if (podResolvConf != null) {
                 podsResolvingThroughFloci.add(containerId);
             }
         } catch (Exception e) {
+            // Asked before the container goes: Docker may have refused the start, or started it and failed after.
+            ran.set(ran.get() && !neverRan(containerId));
             abandonGuestSetup(containerId, "its container could not be started");
             forgetContainerStart(containerId);
             try {
@@ -1879,7 +1891,7 @@ public class EksClusterManager
                 || onAnotherNetwork(existing.get())
                 || !endpointHost.equals(certificateHost(existingLabels)) || podNetworkChanged(cluster, existingLabels)
                 || registryMirrorChanged(cluster, existingLabels) || privateEndpointUnnamed(cluster, existingLabels)) {
-            if (!replaceClusterContainer(cluster, null) && signerStale) {
+            if (!replaceClusterContainer(cluster) && signerStale) {
                 LOG.warnv("EKS cluster {0}''s node signs service-account token Secrets with k3s''s own key (signer "
                         + "stale) and its replacement failed: node-local DNS on its Auto Mode workers is refused until "
                         + "the cluster is replaced", cluster.getName());
@@ -1969,14 +1981,30 @@ public class EksClusterManager
         return true;
     }
 
-    /** Keep the old container stopped but recoverable until its replacement has started. */
-    private boolean replaceClusterContainer(Cluster cluster, String previousType) {
+    /** As {@link #replaceClusterContainer(Cluster, boolean, Runnable)}, for a node of the Kubernetes version it had. */
+    private boolean replaceClusterContainer(Cluster cluster) {
+        return replaceClusterContainer(cluster, false, () -> { });
+    }
+
+    /**
+     * Keep the old container stopped but recoverable until its replacement has started. A replacement that fails goes
+     * back to the old node, with {@code putBack} run first, unless its k3s is newer and may have run: Kubernetes can't
+     * go back on data a newer version has written, so the old node stays stopped then, the data volume stays as it is,
+     * and this throws. The image says what is newer, also for a replacement that is made for another reason.
+     *
+     * @param nextVersion whether the new node is one of the next Kubernetes version, whatever its image is called
+     */
+    private boolean replaceClusterContainer(Cluster cluster, boolean nextVersion, Runnable putBack) {
         String oldId = cluster.getContainerId();
         int oldPort = cluster.getHostPort();
         String containerName = cluster.getDockerName();
         String backupName = capacityBackupName(cluster);
         // The labels of the node being replaced, from its own ID, not from whatever holds the name now.
-        Map<String, String> oldLabels = inspectedLabels(oldId);
+        ContainerConfig oldConfig = inspectedConfig(oldId);
+        Map<String, String> oldLabels = labelsOf(oldConfig);
+        boolean newerK3s = nextVersion || (oldConfig != null && newerK3s(oldConfig.getImage(),
+                containerBuilder.resolveImage(resolveClusterImage(cluster))));
+        AtomicBoolean ran = new AtomicBoolean();
         String oldCertificateHost = certificateHost(oldLabels);
         List<String> oldPodPrefixes = labelPodPrefixes(startedPodNetwork(oldLabels));
         DockerClient docker = lifecycleManager.getDockerClient();
@@ -1985,7 +2013,7 @@ public class EksClusterManager
         } catch (RuntimeException cleanup) {
             LOG.warnv("Could not clear prior EKS capacity backup for cluster {0}: {1}; keeping current node",
                     cluster.getName(), cleanup.getMessage());
-            restorePreviousNodeType(cluster, previousType);
+            putBack.run();
             return false;
         }
         boolean renamed = false;
@@ -2005,12 +2033,18 @@ public class EksClusterManager
             closeQuietly(clusterLogHandles.remove(clusterResourceName(cluster)));
             abandonGuestSetup(oldId, "its container was replaced");
             cluster.setContainerId(null);
-            startCluster(cluster, oldPort);
+            startCluster(cluster, oldPort, ran);
             LOG.infov("Replaced the k3s container of EKS cluster {0}", cluster.getName());
         } catch (RuntimeException replacement) {
+            if (newerK3s && ran.get()) {
+                throw new IllegalStateException("The new node of EKS cluster " + cluster.getName() + " failed after "
+                        + "its newer k3s was started on the data volume " + containerName + ": "
+                        + replacement.getMessage() + ". The volume is kept, and the older k3s is not started on it "
+                        + "again", replacement);
+            }
             LOG.warnv("Could not replace the k3s container of EKS cluster {0}: {1}; restoring surviving node",
                     cluster.getName(), replacement.getMessage());
-            restorePreviousNodeType(cluster, previousType);
+            putBack.run();
             retainPodPrefixes(cluster, oldPodPrefixes);
             if (!renamed) {
                 return false;
@@ -2054,9 +2088,27 @@ public class EksClusterManager
         return true;
     }
 
-    private static void restorePreviousNodeType(Cluster cluster, String previousType) {
-        if (previousType != null) {
-            cluster.setNodeInstanceType(previousType);
+    /**
+     * Whether a node of {@code image} runs a newer Kubernetes minor version than one of {@code oldImage}, by the
+     * version their tags name. Images without one are taken as newer when they differ. When Docker does not tell the
+     * old node's image, a node replaced for another reason than its version counts as one of the same.
+     */
+    static boolean newerK3s(String oldImage, String image) {
+        Matcher before = IMAGE_VERSION.matcher(Objects.toString(oldImage, ""));
+        Matcher after = IMAGE_VERSION.matcher(Objects.toString(image, ""));
+        return before.find() && after.find() ? Integer.parseInt(after.group(1)) > Integer.parseInt(before.group(1))
+                : oldImage != null && image != null && !oldImage.equals(image);
+    }
+
+    /** Whether Docker says that the container has not run once. Asked in vain, it may have. */
+    private boolean neverRan(String containerId) {
+        try {
+            InspectContainerResponse.ContainerState state =
+                    lifecycleManager.getDockerClient().inspectContainerCmd(containerId).exec().getState();
+            return state != null && NEVER_STARTED.equals(state.getStartedAt());
+        } catch (RuntimeException e) {
+            LOG.warnv("Could not tell whether k3s container {0} ran: {1}", containerId, e.getMessage());
+            return false;
         }
     }
 
@@ -2095,16 +2147,23 @@ public class EksClusterManager
 
     /** The labels of the container with this immutable ID, or null when it cannot be inspected. */
     private Map<String, String> inspectedLabels(String containerId) {
+        return labelsOf(inspectedConfig(containerId));
+    }
+
+    private static Map<String, String> labelsOf(ContainerConfig config) {
+        return config == null || config.getLabels() == null ? null : new LinkedHashMap<>(config.getLabels());
+    }
+
+    /** What the container with this immutable ID was made with, or null when it cannot be inspected. */
+    private ContainerConfig inspectedConfig(String containerId) {
         if (containerId == null || containerId.isBlank()) {
             return null;
         }
         try {
             InspectContainerResponse inspect = lifecycleManager.getDockerClient().inspectContainerCmd(containerId).exec();
-            Map<String, String> labels = inspect == null || inspect.getConfig() == null
-                    ? null : inspect.getConfig().getLabels();
-            return labels == null ? null : new LinkedHashMap<>(labels);
+            return inspect == null ? null : inspect.getConfig();
         } catch (Exception e) {
-            LOG.debugv("Could not read the labels of k3s container {0}: {1}", containerId, e.getMessage());
+            LOG.debugv("Could not inspect k3s container {0}: {1}", containerId, e.getMessage());
             return null;
         }
     }
@@ -2603,7 +2662,7 @@ public class EksClusterManager
         if (cluster.getContainerId() == null || runsWithoutServiceLb(cluster) != serviceLb(cluster)) {
             return true;
         }
-        return replaceClusterContainer(cluster, null);
+        return replaceClusterContainer(cluster);
     }
 
     /**
@@ -2626,7 +2685,7 @@ public class EksClusterManager
      * settings. Answers false when that failed and the old node was restored.
      */
     boolean replaceNodeForControlPlaneComponents(Cluster cluster) {
-        return replaceClusterContainer(cluster, null);
+        return replaceClusterContainer(cluster);
     }
 
     /**
@@ -2638,7 +2697,84 @@ public class EksClusterManager
         if (cluster.getContainerId() == null || agentlessControlPlane()) {
             return true;
         }
-        return replaceClusterContainer(cluster, previousType);
+        return replaceClusterContainer(cluster, false, () -> {
+            if (previousType != null) {
+                cluster.setNodeInstanceType(previousType);
+            }
+        });
+    }
+
+    /** Pulls the image a node of Kubernetes {@code version} runs, so replacing the node does not wait for it. */
+    void pullVersionImage(Cluster cluster, String version) {
+        imageProvider.ensureImageExists(containerBuilder.resolveImage(versionImage(cluster, version)));
+    }
+
+    /** Whether Kubernetes {@code version} has an image of its own: an image template without %s names one for all. */
+    boolean hasImageForVersion(Cluster cluster, String version) {
+        return !versionImage(cluster, version).equals(resolveClusterImage(cluster));
+    }
+
+    /**
+     * Whether the cluster's data volume outlasts its record: a Floci that keeps its state in memory read the cluster
+     * from the files of a state directory, and the next one on that directory starts it again as they have it.
+     *
+     * @throws IllegalStateException when Docker does not say what labels the volume has
+     */
+    boolean dataVolumeOutlastsRecord(Cluster cluster) {
+        String volumeName = clusterResourceName(cluster);
+        return "memory".equals(config.storage().mode())
+                && FlociOwnership.seededVolume(config, volumeName, lifecycleManager.volumeLabelsStrict(volumeName));
+    }
+
+    private String versionImage(Cluster cluster, String version) {
+        Cluster next = cluster.copy();
+        next.setK3sVersion(version);
+        next.setExplicitVersion(true);
+        return resolveClusterImage(next);
+    }
+
+    /**
+     * The Kubernetes minor version, such as {@code 1.36}, of the k3s in the cluster's node. It is not always the one
+     * the cluster reports: a cluster made without a version runs the default image, and one that was rolled back keeps
+     * its newer k3s. Empty when the node can't tell.
+     */
+    Optional<String> runningVersion(Cluster cluster) {
+        try {
+            Matcher version = K3S_VERSION.matcher(
+                    execInContainer(cluster.getContainerId(), new String[]{"k3s", "--version"}));
+            return version.find() ? Optional.of(version.group(1)) : Optional.empty();
+        } catch (Exception e) {
+            LOG.warnv(e, "Could not read the Kubernetes version EKS cluster {0} runs", cluster.getName());
+            return Optional.empty();
+        }
+    }
+
+    /**
+     * Replaces the cluster's node with one of Kubernetes {@code version} on the same data volume, so the cluster's
+     * objects stay. {@code store} keeps the cluster's record with the new k3s version before anything is stopped, so
+     * that a start of Floci after a stop in between makes no older node on data the new one may have written.
+     *
+     * @return false when the replacement failed before the new k3s ran, with the old node and its version put back
+     * @throws IllegalStateException when it failed after that, or the old node could not be put back
+     */
+    boolean replaceNodeForVersion(Cluster cluster, String version, Runnable store) {
+        String previousVersion = cluster.getK3sVersion();
+        boolean previousExplicit = cluster.isExplicitVersion();
+        Runnable putBack = () -> {
+            cluster.setK3sVersion(previousVersion);
+            cluster.setExplicitVersion(previousExplicit);
+        };
+        cluster.setK3sVersion(version);
+        cluster.setExplicitVersion(true);
+        try {
+            store.run();
+        } catch (RuntimeException e) {
+            LOG.warnv(e, "Could not store the next Kubernetes version of EKS cluster {0}; its node is kept",
+                    cluster.getName());
+            putBack.run();
+            return false;
+        }
+        return replaceClusterContainer(cluster, true, putBack);
     }
 
     /**
@@ -2869,12 +3005,14 @@ public class EksClusterManager
     /**
      * Whether {@code cluster}, read from its record, is ACTIVE without certificate data but may have been ready, as an
      * earlier version of Floci left one whose kubeconfig it could not read: its data volume stands, or Docker doesn't
-     * say. It stays ACTIVE while its node starts, so an exit before the data is read doesn't take it for a cluster that
-     * was {@link #neverReady}, whose node is made again on fresh data. Without a volume there is no data to keep: a
-     * cluster created while no Docker answered is ACTIVE without certificate data too.
+     * say. One that is UPDATING was ACTIVE before. It keeps its status while its node starts, so an exit before the
+     * data is read doesn't take it for a cluster that was {@link #neverReady}, whose node is made again on fresh data.
+     * Without a volume there is no data to keep: a cluster created while no Docker answered is ACTIVE without
+     * certificate data too.
      */
     boolean mayHaveDataWithoutCertificate(Cluster cluster) {
-        if (cluster.getStatus() != ClusterStatus.ACTIVE || hasCertificateData(cluster)) {
+        if ((cluster.getStatus() != ClusterStatus.ACTIVE && cluster.getStatus() != ClusterStatus.UPDATING)
+                || hasCertificateData(cluster)) {
             return false;
         }
         if (cluster.getDockerName() == null) {
@@ -2979,7 +3117,8 @@ public class EksClusterManager
      * Resolves the k3s container image for a cluster.
      * Uses imageTemplate if configured, otherwise maps explicitly requested Kubernetes versions
      * to stable k3s images, falling back to the configured defaultImage when no version was requested. A cluster
-     * whose version was updated keeps the image it was created with, also when its container is made again.
+     * gets the image of the version its k3s runs ({@link Cluster#runningVersion}), which is not always the one it
+     * reports, also when its container is made again.
      */
     String resolveClusterImage(Cluster cluster) {
         String configuredDefault = config.services().eks().defaultImage();

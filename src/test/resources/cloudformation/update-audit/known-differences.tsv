@@ -71,7 +71,7 @@ EMRServerlessApplication	ba	emr-serverless-applications.autoStopConfiguration	st
 EMRServerlessApplication	ba	emr-serverless-applications.maximumCapacity	stays, as on AWS: its handler sends nothing for a property that the template drops, https://github.com/aws-cloudformation/aws-cloudformation-resource-providers-emrserverless/blob/2daba8e3f8d003bfcaf6f3f3f7b4ef36fd906184/aws-emrserverless-application/src/main/java/software/amazon/emrserverless/application/Translator.java#L603-L623
 Ec2CapacityReservation	both	ec2-capacity-reservations.creationParameters	the create request, which a repeated ClientToken is compared with
 EksClusterAuto	ba	eks-access-entries	open: no AWS page says what turning Auto Mode off does to the node role's entry
-EksClusterOneWay	ab	eks-clusters.k3sVersion	an update changes the version a cluster reports, not the one its node runs
+EksClusterOneWay	ab	eks-clusters.k3sVersion	a cluster without a node changes the version it reports, and keeps the note of the one its node would run
 ElastiCacheCacheCluster	both	elasticache-redis-clusters	gap: a cache cluster is not changed in place, which the documentation says
 ElastiCacheReplicationGroup	both	elasticache-groups.description	gap: not taken by ModifyReplicationGroup, which the documentation says
 EventInvoke	ba	lambda-event-invoke-configs	open: no AWS page says what dropping it does
