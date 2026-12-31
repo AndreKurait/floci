@@ -30,8 +30,10 @@ import java.sql.Statement;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -286,6 +288,63 @@ class RedshiftDataServiceTest {
         ObjectNode described = service.describeStatement(idOf(executed.get("Id").asString()));
         assertEquals("wh", described.get("ClusterIdentifier").asString());
         assertTrue(described.get("WorkgroupName").isNull());
+    }
+
+    @Test
+    void listStatementsKeepsOnlyTheRequestedClusterWorkgroupAndDatabase() {
+        String workgroupArn = "arn:aws:redshift-serverless:us-east-1:000000000000:workgroup/0f7a3c52-1111-4222-8333-444455556666";
+        SpectrumSession spectrum = new SpectrumSession("000000000000", "000000000000:wh", "dev", List.of(), false);
+        when(resolver.resolve(any(), any(), any(), any())).thenAnswer(inv -> {
+            JsonNode request = inv.getArgument(0);
+            boolean serverless = request.has("WorkgroupName");
+            String arn = serverless ? workgroupArn
+                    : "arn:aws:redshift:us-east-1:000000000000:cluster:" + request.get("ClusterIdentifier").asString();
+            return new RedshiftDataResourceResolver.DatabaseTarget(arn, "127.0.0.1", 5439,
+                    request.get("Database").asString(), "admin", "x", spectrum, null, null, serverless ? "wg-1" : null);
+        });
+        String onWh = service.executeStatement(req("select 1"), REGION, SIGNER).path("Id").asString();
+        String onOther = service.executeStatement(req("select 1").put("ClusterIdentifier", "other"), REGION, SIGNER).path("Id").asString();
+        String onSales = service.executeStatement(req("select 1").put("Database", "sales"), REGION, SIGNER).path("Id").asString();
+        String byName = service.executeStatement(workgroupReq("wg-1"), REGION, SIGNER).path("Id").asString();
+        String byArn = service.executeStatement(workgroupReq(workgroupArn), REGION, SIGNER).path("Id").asString();
+
+        assertEquals(Set.of(onWh, onSales), listed(om.createObjectNode().put("ClusterIdentifier", "wh")));
+        assertEquals(Set.of(onOther), listed(om.createObjectNode().put("ClusterIdentifier", "other")));
+        assertEquals(Set.of(), listed(om.createObjectNode().put("ClusterIdentifier", "non-existent-cluster")));
+        assertEquals(Set.of(onSales), listed(om.createObjectNode().put("Database", "sales")));
+        assertEquals(Set.of(onWh), listed(om.createObjectNode().put("ClusterIdentifier", "wh").put("Database", "dev")));
+        assertEquals(Set.of(byName, byArn), listed(om.createObjectNode().put("WorkgroupName", "wg-1")));
+        assertEquals(Set.of(byName, byArn), listed(om.createObjectNode().put("WorkgroupName", workgroupArn)));
+        assertEquals(Set.of(), listed(om.createObjectNode().put("WorkgroupName", "wg-2")));
+        assertEquals(Set.of(onWh, onOther, onSales, byName, byArn), listed(om.createObjectNode()));
+    }
+
+    @Test
+    void listStatementsRefusesAClusterTogetherWithAWorkgroup() {
+        AwsException e = assertThrows(AwsException.class, () -> service.listStatements(
+                om.createObjectNode().put("ClusterIdentifier", "wh").put("WorkgroupName", "wg-1")));
+        assertEquals("ValidationException", e.getErrorCode());
+        assertEquals("ClusterIdentifier and WorkgroupName cannot both be specified.", e.getMessage());
+    }
+
+    @Test
+    void listStatementsDoesNotTakeAClusterArnAsAWorkgroup() {
+        service.executeStatement(req("select 1"), REGION, SIGNER);
+
+        assertEquals(Set.of(), listed(om.createObjectNode()
+                .put("WorkgroupName", "arn:aws:redshift:us-east-1:000000000000:cluster:wh")));
+        assertEquals(Set.of(), listed(om.createObjectNode().put("WorkgroupName", "wh")), "nor the cluster's name");
+    }
+
+    private ObjectNode workgroupReq(String workgroup) {
+        return om.createObjectNode().put("WaitTimeSeconds", 5).put("Sql", "select 1")
+                .put("WorkgroupName", workgroup).put("Database", "dev");
+    }
+
+    private Set<String> listed(ObjectNode request) {
+        Set<String> ids = new HashSet<>();
+        service.listStatements(request).path("Statements").forEach(s -> ids.add(s.path("Id").asString()));
+        return ids;
     }
 
     @Test
@@ -674,21 +733,6 @@ class RedshiftDataServiceTest {
         assertEquals(List.of("broken", "done"), listedNames("Status", "ALL"));
         assertEquals("ValidationException", assertThrows(AwsException.class,
                 () -> listedNames("Status", "finished")).getErrorCode());
-    }
-
-    @Test
-    void listStatementsLeavesThoseOfTheClusterWorkgroupAndDatabaseNamed() {
-        service.executeStatement(req("select 1").put("StatementName", "one"), REGION, SIGNER);
-        String cluster = req("select 1").path("ClusterIdentifier").asString();
-        String database = req("select 1").path("Database").asString();
-
-        assertEquals(List.of("one"), listedNames("ClusterIdentifier", cluster));
-        assertEquals(List.of(), listedNames("ClusterIdentifier", "another"));
-        assertEquals(List.of(), listedNames("WorkgroupName", cluster));
-        assertEquals(List.of("one"), listedNames("Database", database));
-        assertEquals(List.of(), listedNames("Database", "another"));
-        assertEquals("ValidationException", assertThrows(AwsException.class, () -> service.listStatements(
-                om.createObjectNode().put("ClusterIdentifier", cluster).put("WorkgroupName", "w"))).getErrorCode());
     }
 
     private List<String> listedNames(String filter, String value) {
