@@ -365,6 +365,10 @@ public class RedshiftDataService implements Resettable, AccountPurgeable, Stored
         }
         String id = JsonNodes.asText(receipt.response.path("Id"));
         RedshiftDataStatementStore.StoredStatement current = store.getForAccount(scope.accountId(), id);
+        if (current == null) {
+            // The statement ended and expired, so the status it was admitted with is no longer true.
+            receipt.response.remove("Status");
+        }
         return new Admission(scope.accountId(), id, current == null ? receipt.response : executeResponse(current),
                 executor.execution(scope.accountId(), id));
     }
@@ -959,6 +963,7 @@ public class RedshiftDataService implements Resettable, AccountPurgeable, Stored
             }
         }
         putWorkgroupName(response, stored);
+        response.put("Status", stored.status.name());
         response.put("HasResultSet", stored.hasResultSet);
         if (stored.sessionId == null) {
             response.putNull("SessionId");
