@@ -158,6 +158,49 @@ class BatchInferenceRoleIamIntegrationTest {
         }
     }
 
+    // Catches: a cross-Region profile the catalog leaves out is taken for a model, for which nothing is asked.
+    @Test
+    void aCrossRegionProfileTheCatalogLeavesOutTakesTheRolesGrantToo() {
+        String everything = list + "," + read + "," + write;
+        String role = role(serviceTrust(BEDROCK), everything);
+        for (String profile : List.of("us.anthropic.claude-3-haiku-20240307-v1:0", "us-gov.amazon.nova-micro-v1:0")) {
+            allow(everything);
+            assertFailed("inference-profile/" + profile, run(role, r -> r.modelId(profile)));
+
+            allow(everything, invokeProfile(profile));
+            assertCompleted(run(role, r -> r.modelId(profile)));
+        }
+    }
+
+    @Test
+    void aGlobalProfileTheCatalogLeavesOutTakesTheRolesGrantOnItsModelToo() {
+        String everything = list + "," + read + "," + write;
+        String model = "amazon.nova-2-lite-v1:0";
+        String profile = "global." + model;
+        String role = role(serviceTrust(BEDROCK), everything);
+        assertFailed("inference-profile/" + profile, run(role, r -> r.modelId(profile)));
+
+        allow(everything, invokeProfile(profile));
+        assertFailed("foundation-model/" + model, run(role, r -> r.modelId(profile)));
+
+        allow(everything, invokeProfile(profile),
+                statement("Allow", "bedrock:InvokeModel", "arn:aws:bedrock:us-east-1::foundation-model/" + model));
+        assertFailed("arn:aws:bedrock:::foundation-model/" + model, run(role, r -> r.modelId(profile)));
+
+        allow(everything, invokeProfile(profile),
+                statement("Allow", "bedrock:InvokeModel", "arn:aws:bedrock:*::foundation-model/" + model));
+        assertCompleted(run(role, r -> r.modelId(profile)));
+    }
+
+    @Test
+    void aModelTheCatalogLeavesOutTakesNoGrant() {
+        String role = role(serviceTrust(BEDROCK), list + "," + read + "," + write);
+        for (String model : List.of("anthropic.claude-3-haiku-20240307-v1:0", "openai.gpt-6.1-terra",
+                "ai21.jamba-1-5-mini-v1:0")) {
+            assertCompleted(run(role, r -> r.modelId(model)));
+        }
+    }
+
     @Test
     void anotherAccountsBucketTakesItsPolicyToo() {
         String other = name + "-other";
@@ -177,6 +220,11 @@ class BatchInferenceRoleIamIntegrationTest {
                      "Resource":["arn:aws:s3:::%s","arn:aws:s3:::%s/in/*"]}""".formatted(role, other, other))));
             assertCompleted(run(role, fromOther));
         }
+    }
+
+    private static String invokeProfile(String id) {
+        return statement("Allow", "bedrock:InvokeModel",
+                "arn:aws:bedrock:us-east-1:" + ACCOUNT + ":inference-profile/" + id);
     }
 
     private String role(String trust, String statements) {

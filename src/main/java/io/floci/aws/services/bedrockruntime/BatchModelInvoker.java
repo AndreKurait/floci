@@ -17,6 +17,7 @@ import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.Optional;
+import java.util.regex.Pattern;
 
 /**
  * Invokes the model for one record of a batch inference job, as the same request made to Bedrock Runtime is: checked
@@ -24,6 +25,11 @@ import java.util.Optional;
  */
 @ApplicationScoped
 public class BatchModelInvoker {
+
+    // A cross-Region profile's id is its geography, such as us, apac or global, before the id of a model, which begins
+    // with its provider: us.amazon.nova-micro-v1:0.
+    private static final Pattern CROSS_REGION_PROFILE =
+            Pattern.compile("(?:[a-z]{2}|us-gov|apac|global)\\.[a-z0-9-]+\\.");
 
     private static final InvokeModelGuard.Headers NO_GUARDRAIL = new InvokeModelGuard.Headers(null, null, null, null);
 
@@ -52,17 +58,28 @@ public class BatchModelInvoker {
      * permission, so none is asked for.
      */
     public Optional<String> refusal(ServiceRole role, String modelId, String region) {
-        return namesInferenceProfile(modelId, region) ? roleRequests.refusal(role, "bedrock:InvokeModel",
-                JsonNodeFactory.instance.objectNode().put("modelId", modelId), role.accountId(), region)
-                : Optional.empty();
+        return inferenceProfile(modelId, role.accountId(), region)
+                .flatMap(profile -> roleRequests.refusal(role, "bedrock:InvokeModel",
+                        JsonNodeFactory.instance.objectNode().put("modelId", profile), role.accountId(), region));
     }
 
-    // The runtime takes any identifier, so the ARN of a profile Floci does not hold, as of another Region, counts too.
-    private boolean namesInferenceProfile(String modelId, String region) {
-        return AwsArnUtils.resourceIfArnFor(modelId, "bedrock")
-                .map(resource -> resource.startsWith(BedrockResourceType.INFERENCE_PROFILE.prefix())
-                        || resource.startsWith(BedrockResourceType.APPLICATION_INFERENCE_PROFILE.prefix()))
-                .orElseGet(() -> bedrock.heldProfile(modelId, region).isPresent());
+    /**
+     * The inference profile {@code modelId} names, or empty for a model. The runtime takes any identifier, so a
+     * profile Floci does not hold counts too: by its ARN, as of another Region, or by the id of a cross-Region one,
+     * which is then named by its ARN.
+     */
+    private Optional<String> inferenceProfile(String modelId, String account, String region) {
+        Optional<String> resource = AwsArnUtils.resourceIfArnFor(modelId, "bedrock");
+        if (resource.isPresent()) {
+            return resource.filter(named -> named.startsWith(BedrockResourceType.INFERENCE_PROFILE.prefix())
+                    || named.startsWith(BedrockResourceType.APPLICATION_INFERENCE_PROFILE.prefix()))
+                    .map(named -> modelId);
+        }
+        if (bedrock.heldProfile(modelId, region).isPresent()) {
+            return Optional.of(modelId);
+        }
+        return CROSS_REGION_PROFILE.matcher(modelId).lookingAt() ? Optional.of(AwsArnUtils.Arn.of("bedrock", region,
+                account, BedrockResourceType.INFERENCE_PROFILE.prefix() + modelId).toString()) : Optional.empty();
     }
 
     /** Answers {@code input}, the body of an InvokeModel request. */

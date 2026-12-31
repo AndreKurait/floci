@@ -111,9 +111,11 @@ With [IAM enforcement](iam.md) on, a job runs as the role its `roleArn` names, w
 of the job's account and to trust `bedrock.amazonaws.com`. The role needs `s3:ListBucket` on the
 input bucket for a folder, `s3:GetObject` on the input and `s3:PutObject` on the output, the use
 of the AWS KMS keys these are encrypted with, and, when `modelId` names an inference profile,
-`bedrock:InvokeModel` on the profile and its models. A bucket of another account has to allow the
-role in its bucket policy too. The first refusal fails the job, and `message` says what was
-refused.
+`bedrock:InvokeModel` on the profile and its models. Of a profile the
+[catalog](#foundation-models-and-inference-profiles) leaves out, Floci knows the model only when the
+profile's ID begins with `global.`; for any other it asks for the profile. A bucket of another
+account has to allow the role in its bucket policy too. The first refusal fails the job, and
+`message` says what was refused.
 
 Differences from AWS:
 
