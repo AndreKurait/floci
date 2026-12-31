@@ -11,6 +11,7 @@ import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.core.common.docker.AccountContainers;
 import io.floci.aws.core.common.docker.ContainerBuilder;
+import io.floci.aws.core.common.docker.ContainerFiles;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLogSink;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
@@ -485,11 +486,15 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable, A
     void copyTrainingInput(String containerId, TrainingJobResource job, long backoffMillis) throws Exception {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         try (TarArchiveOutputStream tar = new TarArchiveOutputStream(out)) {
-            for (String path : List.of("opt/ml/model/", "opt/ml/output/")) {
-                TarArchiveEntry directory = new TarArchiveEntry(path);
-                directory.setMode(0755);
-                tar.putArchiveEntry(directory);
-                tar.closeArchiveEntry();
+            for (String path : List.of("/opt/ml/model", "/opt/ml/output")) {
+                // Docker gives a folder that is there the owner and mode of its entry, so one of the image's stays out.
+                if (!ContainerFiles.exists(lifecycleManager.getDockerClient(), containerId, path)) {
+                    TarArchiveEntry directory = new TarArchiveEntry(path.substring(1) + "/");
+                    // An image can train as another user than root.
+                    directory.setMode(0777);
+                    tar.putArchiveEntry(directory);
+                    tar.closeArchiveEntry();
+                }
             }
             SageMakerEndpointManager.addFile(tar, "opt/ml/input/config/hyperparameters.json",
                     mapper.writeValueAsBytes(job.hyperParameters));

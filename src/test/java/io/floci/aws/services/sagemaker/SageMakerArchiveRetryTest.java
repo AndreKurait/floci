@@ -109,6 +109,7 @@ class SageMakerArchiveRetryTest {
         when(s3.read(JOB_ROLE, REGION, "bucket", "input/nested/data.csv", null)).thenReturn(input);
         when(lifecycle.create(any(ContainerSpec.class))).thenReturn("container");
         when(lifecycle.getDockerClient()).thenReturn(docker);
+        DockerArchiveUploadFixture.holdsNothing(docker, "container");
     }
 
     @AfterEach
@@ -148,6 +149,18 @@ class SageMakerArchiveRetryTest {
                 "opt/ml/model/", "opt/ml/output/");
         verify(s3).list(JOB_ROLE, REGION, "bucket", "input/");
         verify(s3).read(JOB_ROLE, REGION, "bucket", "input/nested/data.csv", null);
+    }
+
+    // Catches: a folder the image made for the user it trains as given to root, so that the training can't write there.
+    @Test
+    void aFolderOfTheImagesOwnIsNotSent() throws Exception {
+        CopyArchiveFromContainerCmd held = mock(CopyArchiveFromContainerCmd.class);
+        when(held.exec()).thenReturn(new ByteArrayInputStream(new byte[0]));
+        when(docker.copyArchiveFromContainerCmd("container", "/opt/ml/model")).thenReturn(held);
+
+        runner.copyTrainingInput("container", job, 0);
+
+        assertEquals(Set.of("opt/ml/output/"), sentDirectories());
     }
 
     // Catches: a job's output written as nobody in particular, so that a role without access to the bucket writes it.
@@ -320,6 +333,20 @@ class SageMakerArchiveRetryTest {
         assertEquals(1, uploads.completed.size());
     }
 
+    private Set<String> sentDirectories() throws Exception {
+        Set<String> directories = new HashSet<>();
+        try (TarArchiveInputStream tar = new TarArchiveInputStream(
+                new ByteArrayInputStream(uploads.completed.getFirst()))) {
+            TarArchiveEntry entry;
+            while ((entry = tar.getNextEntry()) != null) {
+                if (entry.isDirectory()) {
+                    directories.add(entry.getName());
+                }
+            }
+        }
+        return directories;
+    }
+
     private void assertArchive(Map<String, byte[]> expected, String... expectedDirectories) throws Exception {
         Map<String, byte[]> actual = new LinkedHashMap<>();
         Set<String> directories = new HashSet<>();
@@ -327,7 +354,7 @@ class SageMakerArchiveRetryTest {
             TarArchiveEntry entry;
             while ((entry = tar.getNextEntry()) != null) {
                 if (entry.isDirectory()) {
-                    assertEquals(0755, entry.getMode());
+                    assertEquals(0777, entry.getMode());
                     directories.add(entry.getName());
                     continue;
                 }

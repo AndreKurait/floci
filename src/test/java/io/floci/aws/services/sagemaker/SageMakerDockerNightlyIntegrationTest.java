@@ -2,6 +2,7 @@ package io.floci.aws.services.sagemaker;
 
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.async.ResultCallback;
+import com.github.dockerjava.api.command.BuildImageResultCallback;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.Container;
 import com.github.dockerjava.api.model.Event;
@@ -36,6 +37,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -43,12 +46,14 @@ import tools.jackson.databind.ObjectMapper;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
@@ -99,6 +104,29 @@ class SageMakerDockerNightlyIntegrationTest {
 
     @Test
     void trainingJobRunsRealContainerAndUploadsModelArtifacts() throws Exception {
+        assertTrains(TestImages.BUSYBOX);
+    }
+
+    /** An image that trains as a user of its own writes its model, whether it made the folders or leaves them out. */
+    @ParameterizedTest
+    @ValueSource(strings = {"mkdir -p /opt/ml/model /opt/ml/output && chown -R 1000 /opt/ml",
+            "mkdir -p /opt/ml && chown 1000 /opt/ml"})
+    void anImageThatTrainsAsAnotherUserWritesItsModel(String folders, @TempDir Path context) throws Exception {
+        String image = "sm-user-" + Long.toString(System.nanoTime(), 36) + ":test";
+        Files.writeString(context.resolve("Dockerfile"), "FROM " + TestImages.BUSYBOX + "\nRUN " + folders
+                + "\nUSER 1000\n");
+        try (BuildImageResultCallback build = dockerClient.buildImageCmd(context.toFile()).withTags(Set.of(image))
+                .exec(new BuildImageResultCallback())) {
+            build.awaitImageId(120, TimeUnit.SECONDS);
+        }
+        try {
+            assertTrains(image);
+        } finally {
+            dockerClient.removeImageCmd(image).withForce(true).exec();
+        }
+    }
+
+    private void assertTrains(String image) throws Exception {
         String suffix = Long.toString(System.nanoTime(), 36);
         String bucket = "sm-train-" + suffix;
         s3Service.createBucket(bucket, "us-east-1");
@@ -117,7 +145,7 @@ class SageMakerDockerNightlyIntegrationTest {
                   "ResourceConfig":{"InstanceType":"ml.m5.large","InstanceCount":1,"VolumeSizeInGB":1},
                   "StoppingCondition":{"MaxRuntimeInSeconds":60}
                 }
-                """.formatted(job, TestImages.BUSYBOX, SAVE_MODEL, bucket, bucket)).then().statusCode(200).body("TrainingJobArn", notNullValue());
+                """.formatted(job, image, SAVE_MODEL, bucket, bucket)).then().statusCode(200).body("TrainingJobArn", notNullValue());
 
         waitForTraining(job, "Completed");
         String artifact = post("SageMaker.DescribeTrainingJob", "{\"TrainingJobName\":\"%s\"}".formatted(job))
