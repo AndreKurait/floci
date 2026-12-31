@@ -19,7 +19,6 @@ import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.cloudformation.model.Stack;
 import software.amazon.awssdk.services.sqs.SqsClient;
 import software.amazon.awssdk.services.sqs.model.Message;
-import software.amazon.awssdk.services.sqs.model.QueueAttributeName;
 
 import java.util.Collections;
 import java.util.List;
@@ -28,6 +27,7 @@ import java.util.UUID;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
+import static io.floci.aws.testing.SqsRedrivePolicies.redriveNotAllowed;
 import static io.floci.aws.testing.SqsRedrivePolicies.storedRedrivePolicy;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.MatcherAssert.assertThat;
@@ -60,7 +60,8 @@ class CloudFormationSqsQueuePropertiesIntegrationTest {
     private static final String INLINE_POLICY_ROLLBACK_STACK = "cfn-sqs-queue-inline-policy-rollback";
     private static final String TAG_ROLLBACK_STACK = "cfn-sqs-queue-tag-rollback";
     private static final String POLICY_PARTIAL_STACK = "cfn-sqs-queue-policy-partial";
-    private static final String REDRIVE_ROLLBACK_STACK = "cfn-sqs-queue-redrive-rollback";
+    private static final String ALLOW_STACK = "cfn-sqs-queue-redrive-allow";
+    private static final String ALLOW_ROLLBACK_STACK = "cfn-sqs-queue-redrive-allow-rollback";
 
     @RegisterExtension
     final CfnTestStack stack = new CfnTestStack("cfn-sqs-queue-goes-back");
@@ -654,43 +655,6 @@ class CloudFormationSqsQueuePropertiesIntegrationTest {
         cloudFormation(TAG_ROLLBACK_STACK, "DeleteStack", null);
     }
 
-    /** A dead-letter queue that takes no new source keeps the ones it has, one whose update was rolled back as well. */
-    @Test
-    void aFailedUpdateGivesASourceItsDeadLetterQueueBack() {
-        String template = """
-                {
-                  "Resources": {
-                    "Source": {"Type": "AWS::SQS::Queue"%s}%s
-                  },
-                  "Outputs": {"QueueUrl": {"Value": {"Ref": "Source"}}}
-                }
-                """;
-        String later = """
-                ,
-                    "Later": {
-                      "Type": "AWS::SQS::Queue",
-                      "DependsOn": "Source",
-                      "Properties": {"FifoQueue": false}
-                    }""";
-        try (SqsClient sqs = AwsTestClients.create(SqsClient.builder(), "test", Region.US_EAST_1)) {
-            String deadLetterUrl = sqs.createQueue(r -> r.queueName(REDRIVE_ROLLBACK_STACK + "-dlq")).queueUrl();
-            String redrivePolicy = storedRedrivePolicy(queueAttributes(deadLetterUrl).get("QueueArn"), 2);
-            cloudFormation(REDRIVE_ROLLBACK_STACK, "CreateStack", template.formatted(
-                    ", \"Properties\": {\"RedrivePolicy\": " + redrivePolicy + "}", ""));
-            String queueUrl = XmlParser.extractPairs(describeStacks(REDRIVE_ROLLBACK_STACK, "CREATE_COMPLETE"),
-                    "Outputs", "OutputKey", "OutputValue").get("QueueUrl");
-            sqs.setQueueAttributes(r -> r.queueUrl(deadLetterUrl).attributes(
-                    Map.of(QueueAttributeName.REDRIVE_ALLOW_POLICY, "{\"redrivePermission\":\"denyAll\"}")));
-
-            cloudFormation(REDRIVE_ROLLBACK_STACK, "UpdateStack", template.formatted("", later));
-            describeStacks(REDRIVE_ROLLBACK_STACK, "UPDATE_ROLLBACK_COMPLETE");
-
-            assertEquals(redrivePolicy, queueAttributes(queueUrl).get("RedrivePolicy"));
-            cloudFormation(REDRIVE_ROLLBACK_STACK, "DeleteStack", null);
-            sqs.deleteQueue(r -> r.queueUrl(deadLetterUrl));
-        }
-    }
-
     /**
      * RollbackStack gives a queue back a limit per message group without the deduplication scope that SQS asks for it
      * today, one whose failed update made a standard queue in its place as well.
@@ -750,6 +714,106 @@ class CloudFormationSqsQueuePropertiesIntegrationTest {
 
         assertEquals("{\"Version\":\"2008-10-17\"}", queueAttributes(queueUrl).get("Policy"));
         cloudFormation(POLICY_PARTIAL_STACK, "DeleteStack", null);
+    }
+
+    @Test
+    void aSourceItsDeadLetterQueueDoesNotAllowFailsTheStack() {
+        String template = """
+                {
+                  "Resources": {
+                    "Dlq": {
+                      "Type": "AWS::SQS::Queue",
+                      "Properties": {
+                        "QueueName": "cfn-sqs-allow-dlq",
+                        "RedriveAllowPolicy": {
+                          "redrivePermission": "byQueue",
+                          "sourceQueueArns": [
+                            {"Fn::Sub": "arn:${AWS::Partition}:sqs:${AWS::Region}:${AWS::AccountId}:%s"}
+                          ]
+                        }
+                      }
+                    },
+                    "Source": {
+                      "Type": "AWS::SQS::Queue",
+                      "Properties": {
+                        "QueueName": "cfn-sqs-allow-source",
+                        "RedrivePolicy": {
+                          "deadLetterTargetArn": {"Fn::GetAtt": ["Dlq", "Arn"]},
+                          "maxReceiveCount": 2
+                        }
+                      }
+                    }
+                  }
+                }
+                """;
+        String dlqArn = "arn:aws:sqs:us-east-1:000000000000:cfn-sqs-allow-dlq";
+
+        cloudFormation(ALLOW_STACK, "CreateStack", template.formatted("another-queue"));
+        try {
+            CfnStackWaits.awaitStatus(ALLOW_STACK, "ROLLBACK_COMPLETE", CFN_AUTH);
+            assertThat(CfnStackWaits.failedResourceReason(ALLOW_STACK, CFN_AUTH),
+                    containsString(redriveNotAllowed(dlqArn, 2)));
+            SqsQueueAssertions.assertQueueAbsent("cfn-sqs-allow-source");
+        } finally {
+            CfnStackWaits.deleteStack(ALLOW_STACK, CFN_AUTH);
+        }
+
+        cloudFormation(ALLOW_STACK, "CreateStack", template.formatted("cfn-sqs-allow-source"));
+        try {
+            CfnStackWaits.awaitStatus(ALLOW_STACK, "CREATE_COMPLETE", CFN_AUTH);
+            assertEquals(storedRedrivePolicy(dlqArn, 2),
+                    queueAttributes(SqsQueueAssertions.queueUrl("cfn-sqs-allow-source")).get("RedrivePolicy"));
+        } finally {
+            CfnStackWaits.deleteStack(ALLOW_STACK, CFN_AUTH);
+        }
+    }
+
+    @Test
+    void anUpdateThatClosedTheDeadLetterQueueIsRolledBackWithItsSource() {
+        String template = """
+                {
+                  "Resources": {
+                    "Dlq": {
+                      "Type": "AWS::SQS::Queue",
+                      "Properties": {"RedriveAllowPolicy": {"redrivePermission": "%s"}}
+                    },
+                    "Source": {
+                      "Type": "AWS::SQS::Queue",
+                      "DependsOn": "Dlq",
+                      "Properties": {%s}
+                    }%s
+                  },
+                  "Outputs": {
+                    "DlqArn": {"Value": {"Fn::GetAtt": ["Dlq", "Arn"]}},
+                    "DlqUrl": {"Value": {"Ref": "Dlq"}},
+                    "SourceUrl": {"Value": {"Ref": "Source"}}
+                  }
+                }
+                """;
+        String redrive = """
+                "RedrivePolicy": {"deadLetterTargetArn": {"Fn::GetAtt": ["Dlq", "Arn"]}, "maxReceiveCount": 2}""";
+        String failing = """
+                ,
+                    "Later": {
+                      "Type": "AWS::SQS::Queue",
+                      "DependsOn": "Source",
+                      "Properties": {"FifoQueue": false}
+                    }""";
+        cloudFormation(ALLOW_ROLLBACK_STACK, "CreateStack", template.formatted("allowAll", redrive, ""));
+        try {
+            Map<String, String> outputs = XmlParser.extractPairs(
+                    describeStacks(ALLOW_ROLLBACK_STACK, "CREATE_COMPLETE"), "Outputs", "OutputKey", "OutputValue");
+
+            cloudFormation(ALLOW_ROLLBACK_STACK, "UpdateStack", template.formatted("denyAll", "", failing));
+            describeStacks(ALLOW_ROLLBACK_STACK, "UPDATE_ROLLBACK_COMPLETE");
+
+            assertEquals("{\"redrivePermission\":\"allowAll\"}",
+                    queueAttributes(outputs.get("DlqUrl")).get("RedriveAllowPolicy"));
+            assertEquals(storedRedrivePolicy(outputs.get("DlqArn"), 2),
+                    queueAttributes(outputs.get("SourceUrl")).get("RedrivePolicy"));
+        } finally {
+            CfnStackWaits.deleteStack(ALLOW_ROLLBACK_STACK, CFN_AUTH);
+        }
     }
 
     private static void cloudFormation(String stack, String action, String templateBody) {
