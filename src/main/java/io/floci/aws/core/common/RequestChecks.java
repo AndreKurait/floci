@@ -332,6 +332,7 @@ public final class RequestChecks {
             combined.putAll(context);
             besideContexts.add(combined);
         }
+        checks.addAll(routedChecks(operation, action, sent, besideContexts, region, stored));
         checks.addAll(companionChecks(operation, action, sent, besideContexts, resources, partition, region,
                 accountId, stored));
         checks.addAll(settingChecks(operation, sent, besideContexts, resources, checks));
@@ -609,6 +610,28 @@ public final class RequestChecks {
                     contexts.forEach(context -> checks.add(new Check(needed, resource, Map.copyOf(context), null,
                             anyOf, null)));
                 }
+            }
+        }
+        return checks;
+    }
+
+    /**
+     * The checks of what the request reaches through a thing it names ({@link RequestResources#routed}: the foundation
+     * models an inference profile routes to), as the filter makes them: as {@code action}, the operation's own, or the
+     * action the route names, with each of {@code contexts}, the keys the route gives in place of theirs, in the
+     * Region the route gives.
+     */
+    private static List<Check> routedChecks(String operation, String action, SentRequest request,
+                                            List<Map<String, List<String>>> contexts, String region,
+                                            StoredResourceArns stored) {
+        List<Check> checks = new ArrayList<>();
+        for (RequestResources.Routed routed : RequestResources.routed(operation, request, region, stored)) {
+            String where = IamConditionContextResolver.regionCalled(routed.keys());
+            for (Map<String, List<String>> context : contexts) {
+                Map<String, List<String>> keyed = new LinkedHashMap<>(context);
+                keyed.putAll(routed.keys());
+                checks.add(new Check(routed.action() == null ? action : routed.action(), routed.resource(),
+                        Map.copyOf(where == null ? keyed : IamConditionContextResolver.invokedIn(keyed, where))));
             }
         }
         return checks;

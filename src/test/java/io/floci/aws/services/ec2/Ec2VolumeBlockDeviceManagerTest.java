@@ -1632,7 +1632,7 @@ class Ec2VolumeBlockDeviceManagerTest {
         return volume;
     }
 
-    /** A reset or nuke, which deletes the records, releases every loop device, those of running instances too. */
+    /** A reset or nuke, which deletes the records, releases their volumes' loop devices, also of running instances. */
     @Test
     void aResetReleasesTheLoopDevicesOfRunningInstancesToo(@TempDir Path directory) throws Exception {
         List<List<String>> commands = ContainerExecStubs.completeEveryExec(dockerClient, HELPER_ID, 0, "", "");

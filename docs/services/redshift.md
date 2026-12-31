@@ -91,7 +91,8 @@ come from the [AWS event catalog](https://docs.aws.amazon.com/redshift/latest/mg
 `DescribeEventCategories` lists the event IDs implemented by Floci, grouped by source
 type. It does not advertise hardware failures, maintenance or other conditions Floci
 does not simulate. Security-group and scheduled-action source types are accepted as
-filters, but Floci does not model resources or generate events for those source types.
+filters, but Floci does not generate events for those source types. A subscription can name
+the scheduled actions of its Region in `SourceIds`; cluster security groups are not modeled.
 
 Use `CreateEventSubscription`, `ModifyEventSubscription`, `DescribeEventSubscriptions`
 and `DeleteEventSubscription` to manage SNS delivery. A subscription can filter source
@@ -147,7 +148,7 @@ The attributes follow the [CloudFormation resource schema](https://docs.aws.amaz
 | Action | Description |
 | --- | --- |
 | `CreateCluster` | Create a cluster and start a PostgreSQL container for it |
-| `DescribeClusters` | List clusters and their connection details |
+| `DescribeClusters` | List clusters and their connection details, paged with `MaxRecords` (20 to 100) and `Marker` |
 | `DeleteCluster` | Create the requested final snapshot, then remove the cluster; accepts `SkipFinalClusterSnapshot` to delete without a backup |
 | `CreateClusterSnapshot` | Back up a cluster to a SQL dump via `pg_dump` |
 | `DescribeClusterSnapshots` | List snapshots, optionally filtered by snapshot or cluster identifier and SnapshotType (manual or automated). Every snapshot reports `OwnerAccount` and `AccountsWithRestoreAccess`. With `OwnerAccount` set to another account, only the snapshots that account has authorized the caller to restore are listed, and naming one that is not shared is `ClusterSnapshotNotFound` |
@@ -1330,6 +1331,10 @@ views are filled when a statement refreshes the schema, and list no tables or pa
 `glue:GetTables` or `glue:GetPartitions`. What they listed before a permission was removed stays until the next refresh.
 `IAM_ROLE 'SESSION'`, `CATALOG_ROLE 'SESSION'` and `CATALOG_ID` are not supported.
 
+When the last role of `IAM_ROLE` and the bucket belong to different accounts, both the role's own policies and the
+bucket's policy or ACL have to allow `s3:ListBucket` and `s3:GetObject`, once access is enforced. Finding a bucket
+of another account also needs `FLOCI_SERVICES_S3_GLOBAL_BUCKET_NAMESPACE=true`.
+
 This path needs Docker for PostgreSQL and the existing floci-duck runtime used to read external
 data. Use the `floci.duck` configuration described under [Athena](athena.md) to supply a reachable
 runtime when container management is unsuitable.
@@ -1386,7 +1391,8 @@ inside a transaction, including a Data API batch that runs as one transaction (a
 Cold loads and reloads require database privileges to maintain the materialized table and catalog;
 ordinary users with schema USAGE and table SELECT can read an existing committed cache entry.
 Role association and trust are checked before every read, cached or not, and S3 policy checks follow
-the configured enforcement mode. With `FLOCI_SERVICES_S3_ENFORCE_AUTH=true` or
+the configured enforcement mode, so once the trust of any role in a chain is revoked, or the role no longer has access to the bucket,
+the next query fails with SQLSTATE `42501`. With `FLOCI_SERVICES_S3_ENFORCE_AUTH=true` or
 `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true` the floci-duck transfer of
 a cold load or reload is signed with the role's own short-lived session (access key, secret key and
 session token), so the role's identity policy and the bucket policy are evaluated for the transfer
@@ -1395,7 +1401,9 @@ scratch bucket; because AWS Spectrum performs no S3 write and realistic role pol
 boundaries or SCPs follow AWS's read-only permissions on source data, this internal scratch write
 is authorized ahead of the role's policies directly for the minted transfer session key and scratch key,
 verifying Floci's internal tag on the bucket. Reads of the scratch bucket and every other bucket stay under
-normal policy evaluation. Under either enforcement the role is also checked for each listing and object before
+normal policy evaluation. The scratch bucket is always in the cluster's account: when the last role of an `IAM_ROLE`
+chain belongs to another account, the role's session reads the data and an internal session of the cluster's
+account writes the scratch object. Under either enforcement the role is also checked for each listing and object before
 the transfer, its identity policy together with the bucket policy, and the transfer then signs as the role, so
 what S3 checks only as it reads an object, such as `kms:Decrypt` on an SSE-KMS object's key, is the role's too.
 Those checks see the keys S3 offers a request on the bucket, such as `aws:ResourceAccount`, the bucket

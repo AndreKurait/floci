@@ -1,5 +1,6 @@
 package io.floci.aws.config;
 
+import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.services.ec2.SecurityGroupFirewallManager;
 import org.junit.jupiter.api.Test;
 
@@ -15,6 +16,7 @@ import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.mockito.Mockito.mock;
 
 class AwsResetPreservedPathsTest {
 
@@ -36,7 +38,7 @@ class AwsResetPreservedPathsTest {
             Map<String, String> configured = new TreeMap<>();
             EmulatorConfig config = config(EmulatorConfig.class, "", blank, configured);
 
-            assertEquals(ALWAYS_PRESERVED, new AwsResetPreservedPaths(config).paths());
+            assertEquals(ALWAYS_PRESERVED, new AwsResetPreservedPaths(config, mock(ServiceConfigAccess.class)).paths());
         }
     }
 
@@ -47,7 +49,7 @@ class AwsResetPreservedPathsTest {
         EmulatorConfig config = config(EmulatorConfig.class, "", null, configured);
         readAll(EmulatorConfig.class, config);
 
-        Set<Path> preserved = new AwsResetPreservedPaths(config).paths();
+        Set<Path> preserved = new AwsResetPreservedPaths(config, mock(ServiceConfigAccess.class)).paths();
 
         Set<String> lost = new TreeSet<>();
         configured.forEach((setting, path) -> {

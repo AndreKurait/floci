@@ -1,6 +1,7 @@
 package io.floci.aws.services.sqs;
 
 import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.testing.AwsSdkErrors;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.EnforcementFixtures.Session;
@@ -202,10 +203,14 @@ class SqsQueuePolicyEnforcementIntegrationTest {
         SqsTestQueue queue = queue();
         SqsTestQueue source = SqsTestQueue.create(sqsService, OTHER, REGION, "sqs-redrive-");
         cleanup.register(source::delete);
+        String redrivePolicy = "{\"deadLetterTargetArn\":\"" + queue.arn() + "\",\"maxReceiveCount\":\"1\"}";
         try (SqsClient client = AwsTestClients.create(SqsClient.builder(), OTHER, Region.of(REGION), baseUri)) {
-            client.setQueueAttributes(request -> request.queueUrl(source.url()).attributes(
-                    Map.of(QueueAttributeName.REDRIVE_POLICY,
-                            "{\"deadLetterTargetArn\":\"" + queue.arn() + "\",\"maxReceiveCount\":\"1\"}")));
+            AwsSdkErrors.assertAwsError("InvalidParameterValue", 400, () -> client.setQueueAttributes(
+                    request -> request.queueUrl(source.url()).attributes(
+                            Map.of(QueueAttributeName.REDRIVE_POLICY, redrivePolicy))));
+            // A queue may have such a policy from before it was refused.
+            RequestScopes.runAs(OTHER, () -> sqsService.setFormerQueueAttributes(source.url(),
+                    Map.of("RedrivePolicy", redrivePolicy), REGION));
             client.sendMessage(request -> request.queueUrl(source.url()).messageBody("unasked"));
             for (int receive = 1; receive <= 2; receive++) {
                 client.receiveMessage(request -> request.queueUrl(source.url()).visibilityTimeout(0));

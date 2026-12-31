@@ -554,6 +554,19 @@ public final class RequestResources {
     }
 
     /**
+     * As {@link #routed(String, ContainerRequestContext, String, String, String, StoredResourceArns, Map)}, for a
+     * request that is not an HTTP request of its own, read as {@link #ofRequest} reads it.
+     */
+    static List<Routed> routed(String operation, SentRequest request, String region, StoredResourceArns stored) {
+        RequestResourceMembers.Table table = RequestResourceMembers.table();
+        if (!routes(operation) || !readable(table, operation)) {
+            return List.of();
+        }
+        return routed(table, operation, servedBy(request.endpoint(), routedAt(table.operations().get(operation), null)),
+                readForm(table, operation, request.form()), request.body(), region, stored);
+    }
+
+    /**
      * The resources each route of the operation reaches from each thing of the type it routes from that the request
      * names in the member the routes name ({@link #through}): those the thing's record lists in the route's member, as
      * {@code stored} gives them, or those its ARN fills; each of the route's type, checked once, with the keys of the

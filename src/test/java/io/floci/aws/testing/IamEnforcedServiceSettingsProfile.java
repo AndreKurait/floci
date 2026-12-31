@@ -37,7 +37,8 @@ import java.util.Map;
  *   {@code DynamoDbCrossAccountBucketIntegrationTest},
  *   {@code CodeBuildS3SourceCrossAccountIamIntegrationTest}, {@code ServiceRoleBucketOwnerIntegrationTest},
  *   {@code S3AccessPointIamOnlyIntegrationTest}, {@code S3TablesDataIamIntegrationTest},
- *   {@code TrailWithAKeyAndABucketElsewhereIntegrationTest} and
+ *   {@code TrailWithAKeyAndABucketElsewhereIntegrationTest},
+ *   {@code RedshiftSpectrumRoleChainIamOnlyIntegrationTest}, {@code BatchInferenceRoleIamIntegrationTest} and
  *   {@code AccountRootAcrossAccountsEnforcementIntegrationTest}, which use another account's bucket, rely on
  *   it.</li>
  *   <li>{@code floci.services.ec2.image-catalog-path} names
@@ -51,7 +52,8 @@ import java.util.Map;
  *   when it is created, so its bucket's policy decides at once. {@code ReportBucketPolicyIntegrationTest} and
  *   {@code ExportBucketPolicyIntegrationTest} rely on them.</li>
  *   <li>{@code floci.services.bedrock-runtime.guardrails.enabled=true} applies the guardrail a Converse request
- *   names. {@code GuardrailKeyIamIntegrationTest} relies on it. No other class here calls Bedrock.</li>
+ *   names. {@code GuardrailKeyIamIntegrationTest} relies on it. The one other class here that calls
+ *   Bedrock, {@code BatchInferenceRoleIamIntegrationTest}, names no guardrail.</li>
  *   <li>The HTTP port, {@code floci.port} and {@code floci.base-url} name one free port, chosen once
  *   when the class loads, so a Lambda container calls back to the port the application listens on.
  *   {@code LambdaExecutionRoleDockerIntegrationTest} relies on it. The other classes send to the
@@ -59,7 +61,8 @@ import java.util.Map;
  * </ul>
  *
  * <p>Each service setting is inert for the other classes: none of them calls RDS, DocumentDB or DSQL
- * or runs a function, the only S3 call outside the S3, layer, import, export and bulk classes is the function's ListBuckets in
+ * or runs a function, the only S3 call outside the S3, layer, import, export, bulk and Redshift classes is the
+ * function's ListBuckets in
  * {@code LambdaExecutionRoleDockerIntegrationTest}, which its execution role denies whichever way
  * bucket names resolve, and only the kubelet class launches an instance or looks up an image.
  *
