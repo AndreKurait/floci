@@ -7391,20 +7391,20 @@ class RdsServiceTest {
                 "admin", "password", "dbname", "db.t3.micro",
                 20, false, null, null, null, null, false);
         String resourceId = first.getDbiResourceId();
-        assertEquals("db.t3.micro", classOfSource("SourceDbiResourceId", resourceId, "us-east-1"));
+        assertEquals("db.t3.micro", classOfHeld(resourceId, "us-east-1"));
         when(containerManager.createPostgresSnapshot(any(), eq("admin"))).thenReturn("DUMP");
         rdsService.deleteDbInstance("named-db", "us-east-1", false);
         DbInstance second = rdsService.createDbInstance("named-db", "postgres", "13",
                 "admin", "password", "dbname", "db.t3.large",
                 20, false, null, null, null, null, false);
         assertEquals(first.getDbInstanceArn(), second.getDbInstanceArn());
-        assertEquals("db.t3.micro", classOfSource("SourceDbiResourceId", resourceId, "us-east-1"));
-        assertEquals("db.t3.large", classOfSource("SourceDbiResourceId", second.getDbiResourceId(), "us-east-1"));
-        assertEquals(Optional.empty(), rdsService.instanceSource("SourceDbiResourceId", "db-NONE", "us-east-1"));
+        assertEquals("db.t3.micro", classOfHeld(resourceId, "us-east-1"));
+        assertEquals("db.t3.large", classOfHeld(second.getDbiResourceId(), "us-east-1"));
+        assertEquals(Optional.empty(), rdsService.storedInstanceByResourceId("db-NONE", "us-east-1"));
     }
 
-    private String classOfSource(String member, String value, String region) {
-        return rdsService.instanceSource(member, value, region).orElseThrow().instanceClass();
+    private String classOfHeld(String resourceId, String region) {
+        return rdsService.storedInstanceByResourceId(resourceId, region).orElseThrow().getDbInstanceClass();
     }
 
     /**
@@ -7427,8 +7427,8 @@ class RdsServiceTest {
         replica.setInstance(copy);
         source.setDbInstanceClass("db.t3.large");
         String replicaArn = replica.getDbInstanceAutomatedBackupsArn();
-        assertEquals("db.t3.large", classOfSource("SourceDBInstanceAutomatedBackupsArn", replicaArn, "us-west-2"));
-        assertEquals("db.t3.large", classOfSource("SourceDbiResourceId", source.getDbiResourceId(), "us-west-2"));
+        assertEquals("db.t3.large", rdsService.storedBackupInstance(replicaArn).orElseThrow().getDbInstanceClass());
+        assertEquals("db.t3.large", classOfHeld(source.getDbiResourceId(), "us-west-2"));
     }
 
     @ParameterizedTest
@@ -11607,9 +11607,10 @@ class RdsServiceTest {
         DbClusterSnapshot snapshot = rdsService.createDbClusterSnapshot("multi-snap", "multi-az", Map.of());
         assertEquals(100, snapshot.getAllocatedStorage());
         assertEquals("io1", snapshot.getStorageType());
-        rdsService.copyDbClusterSnapshot("multi-snap", "multi-copy", false, Map.of());
+        DbClusterSnapshot copy = rdsService.copyDbClusterSnapshot("multi-snap", "multi-copy", false, Map.of());
 
-        for (String name : List.of("multi-snap", "multi-copy")) {
+        for (DbClusterSnapshot source : List.of(snapshot, copy)) {
+            String name = source.getDbClusterSnapshotIdentifier();
             DbInstance restored = rdsService.restoreDbInstanceFromDbClusterSnapshot("from-" + name, name, null, null,
                     false, null, List.of(), Map.of(), "us-east-1", null, null, RequestedStorage.ofType(null), null,
                     null, null, null, null);
@@ -11617,8 +11618,10 @@ class RdsServiceTest {
             assertEquals(100, restored.getAllocatedStorage());
             assertEquals("io1", restored.getStorageType());
             assertNull(restored.getIops());
-            assertEquals(Optional.of(new RdsService.InstanceSource("postgres", "db.m5d.large", "")),
-                    rdsService.instanceSource("DBClusterSnapshotIdentifier", name, "us-east-1"));
+            DbClusterSnapshot stored = rdsService.storedClusterSnapshot(source.getDbClusterSnapshotArn()).orElseThrow();
+            assertEquals("db.m5d.large", stored.getDbClusterInstanceClass());
+            assertEquals("postgres", stored.getEngineIdentifier());
+            assertEquals("io1", stored.getStorageType());
         }
 
         DbInstance named = rdsService.restoreDbInstanceFromDbClusterSnapshot("named-class", "multi-snap",
@@ -16675,6 +16678,46 @@ class RdsServiceTest {
         assertTrue(rdsService.readReplicaClusterIdentifiers(rdsService.getDbInstance("primary")).isEmpty());
     }
 
+    /** A source is found for IAM as the replica finds it, so the class it is checked with is that instance's. */
+    @ParameterizedTest
+    @ValueSource(strings = {"primary", "arn:aws:rds:us-east-1:123456789012:db:primary",
+            "arn:aws-cn:rds:us-east-1:123456789012:db:primary", "arn:aws:rds::123456789012:db:primary"})
+    void aReadReplicasSourceIsTheOneTheReplicaIsMadeOf(String given) {
+        String operation = "rds:CreateDBInstanceReadReplica";
+        String member = "SourceDBInstanceIdentifier";
+        String arn = createPostgresSource("primary").getDbInstanceArn();
+        when(containerManager.createPostgresSnapshot(any(), eq("admin"))).thenReturn("DUMP");
+
+        assertEquals(List.of(arn), rdsService.sourceArns(operation, member, given, null, List.of(given)));
+        assertEquals("primary", rdsService.createDbInstanceReadReplica(replicaRequest("copy", given), null)
+                .getReadReplicaSourceDbInstanceIdentifier());
+
+        String elsewhere = given.replace("123456789012", "210987654321").replace("primary", "gone");
+        assertEquals(List.of(), rdsService.sourceArns(operation, member, elsewhere, null, List.of(elsewhere)));
+        assertThrows(AwsException.class, () -> rdsService.createDbInstanceReadReplica(
+                replicaRequest("other", elsewhere), null));
+        // A point-in-time restore finds an instance by its name alone.
+        assertEquals("primary".equals(given) ? List.of(arn) : List.of(), rdsService.sourceArns(
+                "rds:RestoreDBInstanceToPointInTime", member, given, null, List.of(given)));
+    }
+
+    /** What a name holds is that of the record of the whole name, one spelled as another snapshot's ARN too. */
+    @Test
+    void aSourceIsReadByItsWholeName() {
+        String arn = createPostgresSource("a:b").getDbInstanceArn();
+        createPostgresSource("small");
+        when(containerManager.createPostgresSnapshot(any(), eq("admin"))).thenReturn("DUMP");
+        assertEquals("a:b", rdsService.storedInstance(arn).orElseThrow().getDbInstanceIdentifier());
+        String small = rdsService.createDbSnapshot("small", "small").getDbSnapshotArn();
+        for (String name : List.of("x:y", "x/y", small)) {
+            rdsService.createDbSnapshot(name, "a:b");
+            List<String> found = rdsService.sourceArns("rds:RestoreDBInstanceFromDBSnapshot", "DBSnapshotIdentifier",
+                    name, null, List.of(small));
+            assertEquals("a:b", rdsService.storedSnapshot(found.getFirst()).orElseThrow().getDbInstanceIdentifier(),
+                    name);
+        }
+    }
+
     @Test
     void createReadReplicaHonoursOverridesAndResolvesAnArnSource() {
         securityGroupsIn("vpc-default", "sg-replica");
@@ -18591,6 +18634,26 @@ class RdsServiceTest {
         cluster.setStorageType("io1");
         cluster.setIops(3000);
         return cluster;
+    }
+
+    /** As the source of a replica of a DB instance, by whichever partition its ARN names; the Region it has to name. */
+    @Test
+    void aReadReplicasSourceClusterIsTheOneTheReplicaIsMadeOf() {
+        String arn = multiAzCluster("pool").getDbClusterArn();
+        String another = arn.replace("arn:aws:", "arn:aws-cn:");
+        when(containerManager.createPostgresSnapshot("cont-pool", "admin")).thenReturn("DUMP");
+        for (String given : List.of("pool", arn, another)) {
+            assertEquals(List.of(arn), sourceClusters(given), given);
+        }
+        assertEquals("pool", replicaOfCluster("replica", another).getReadReplicaSourceDbClusterIdentifier());
+        String nowhere = arn.replace("us-east-1", "");
+        assertEquals(List.of(), sourceClusters(nowhere));
+        assertThrows(AwsException.class, () -> replicaOfCluster("other", nowhere));
+    }
+
+    private List<String> sourceClusters(String given) {
+        return rdsService.sourceArns("rds:CreateDBInstanceReadReplica", "SourceDBClusterIdentifier", given, null,
+                List.of(given));
     }
 
     private DbInstance replicaOfCluster(String id, String cluster) {

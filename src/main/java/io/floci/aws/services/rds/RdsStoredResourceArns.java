@@ -8,6 +8,7 @@ import io.floci.aws.services.docdb.model.DocDbInstance;
 import io.floci.aws.services.neptune.NeptuneService;
 import io.floci.aws.services.neptune.model.NeptuneInstance;
 import io.floci.aws.services.rds.export.RdsExportTaskService;
+import io.floci.aws.services.rds.model.DbInstance;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
@@ -15,7 +16,6 @@ import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Optional;
 
 /** The RDS ARN namespace is shared by RDS, DocumentDB and Neptune. */
@@ -77,6 +77,28 @@ public class RdsStoredResourceArns implements StoredResourceArns {
         return find(type, names, region);
     }
 
+    /**
+     * As {@link #recordedValues}, and for the DB instance found by its resource ID, what the one RDS holds of that ID
+     * recorded: the live instance's description, or what the automated backup kept of it in the Region holds, the one
+     * retained after its deletion even where a live instance of the same name holds its ARN now.
+     */
+    @Override
+    public Map<String, List<String>> foundRecordedValues(String arn, String type, List<String> members,
+                                                         List<String> names, String region,
+                                                         Collection<String> recorded) {
+        if (DB_INSTANCE.equals(type)) {
+            return names.size() == 1 ? rds.storedInstanceByResourceId(names.getFirst(), region)
+                    .map(instance -> only(instanceMembers(instance), recorded)).orElse(Map.of()) : Map.of();
+        }
+        return recordedValues(arn, recorded);
+    }
+
+    @Override
+    public List<String> sourceArns(String operation, String member, String source, String region,
+                                   List<String> named) {
+        return rds.sourceArns(operation, member, source, region, named);
+    }
+
     @Override
     public Map<String, String> namedAlike() {
         return NAMED_ALIKE;
@@ -92,18 +114,6 @@ public class RdsStoredResourceArns implements StoredResourceArns {
         };
     }
 
-    /** The engine, class and IOPS of the snapshot, DB instance or automated backup a request restores or copies. */
-    @Override
-    public Optional<String> ofSource(String source, String value, String member, String region) {
-        return rds.instanceSource(source, value, region).map(from -> switch (member) {
-            case "Engine" -> from.engine();
-            case "DBInstanceClass" -> from.instanceClass();
-            // As the reference has rds:Piops: "To indicate a DB instance that does not have PIOPS enabled, specify 0".
-            case "Iops" -> Objects.requireNonNullElse(from.iops(), "0");
-            default -> null;
-        }).filter(held -> !held.isBlank());
-    }
-
     @Override
     public Map<String, List<String>> recordedValues(String arn, Collection<String> members) {
         // The DB instances a cluster holds, as DeleteDBCluster's response describes it.
@@ -111,22 +121,60 @@ public class RdsStoredResourceArns implements StoredResourceArns {
         if (!held.isEmpty()) {
             return Map.of(CLUSTER_MEMBERS, held);
         }
-        Map<String, List<String>> recorded = new LinkedHashMap<>();
         // The databases of a blue/green deployment, as DescribeBlueGreenDeployments names them.
-        Map<String, String> reported = rds.storedBlueGreenDeployment(arn)
-                .map(deployment -> Map.of(SOURCE, deployment.getSource(), TARGET, deployment.getTarget()))
-                .orElseGet(() -> instanceMembers(arn));
-        reported.forEach((member, value) -> {
-            if (members.contains(member) && value != null && !value.isBlank()) {
-                recorded.put(member, List.of(value));
-            }
-        });
-        return recorded;
+        return rds.storedBlueGreenDeployment(arn)
+                .map(deployment -> {
+                    Map<String, List<String>> databases = new LinkedHashMap<>();
+                    put(databases, SOURCE, deployment.getSource());
+                    put(databases, TARGET, deployment.getTarget());
+                    return only(databases, members);
+                })
+                .orElseGet(() -> only(recordMembers(arn), members));
     }
 
-    /** What DescribeDBInstances reports of the stored DB instance {@code arn} names, by member; empty for none. */
-    private Map<String, String> instanceMembers(String arn) {
-        Map<String, String> members = new LinkedHashMap<>();
+    private static Map<String, List<String>> only(Map<String, List<String>> recorded, Collection<String> members) {
+        Map<String, List<String>> asked = new LinkedHashMap<>(recorded);
+        asked.keySet().retainAll(members);
+        return asked;
+    }
+
+    /**
+     * What DescribeDBInstances reports of the stored DB instance {@code arn} names, by member; or, of those members,
+     * what a DB instance made from the snapshot, the cluster or the automated backup it names takes from it: what a DB
+     * snapshot holds of the instance it was taken from, the class of the instances of a Multi-AZ DB cluster, which its
+     * read replica has, with the engine and the storage its snapshot reports, and the instance an automated backup is
+     * of, as a restore from it reads it ({@link RdsService#storedBackupInstance}). A DB snapshot on io1 or io2 from
+     * before a snapshot kept its IOPS, and a DB cluster snapshot on one of them, which reports none, record Iops with
+     * no value: what it held is not known. Empty for none.
+     */
+    private Map<String, List<String>> recordMembers(String arn) {
+        Map<String, List<String>> members = new LinkedHashMap<>();
+        if (AwsArnUtils.isArnFor(arn, "rds", "snapshot")) {
+            rds.storedSnapshot(arn).ifPresent(snapshot -> {
+                put(members, "DBInstanceClass", snapshot.getDbInstanceClass());
+                put(members, "Engine", RdsQueryHandler.snapshotEngine(snapshot));
+                putIops(members, snapshot.getStorageType(), RdsQueryHandler.iops(snapshot));
+                put(members, "AllocatedStorage", String.valueOf(snapshot.getAllocatedStorage()));
+            });
+            return members;
+        }
+        if (AwsArnUtils.isArnFor(arn, "rds", "cluster-snapshot")) {
+            rds.storedClusterSnapshot(arn).ifPresent(snapshot -> {
+                put(members, "DBInstanceClass", snapshot.getDbClusterInstanceClass());
+                put(members, "Engine", snapshot.getEngineIdentifier());
+                putIops(members, snapshot.getStorageType(), null);
+                put(members, "AllocatedStorage", String.valueOf(snapshot.getAllocatedStorage()));
+            });
+            return members;
+        }
+        if (AwsArnUtils.isArnFor(arn, "rds", "cluster")) {
+            rds.storedCluster(arn).ifPresent(cluster ->
+                    put(members, "DBInstanceClass", cluster.getDbClusterInstanceClass()));
+            return members;
+        }
+        if (AwsArnUtils.isArnFor(arn, "rds", "auto-backup")) {
+            return rds.storedBackupInstance(arn).map(RdsStoredResourceArns::instanceMembers).orElse(members);
+        }
         if (!AwsArnUtils.isArnFor(arn, "rds", "db")) {
             return members;
         }
@@ -140,26 +188,46 @@ public class RdsStoredResourceArns implements StoredResourceArns {
             return clusterInstanceMembers(document.get().getDbInstanceClass(), DOCUMENT_ENGINE,
                     documentDb.storageEncrypted(document.get()));
         }
-        rds.storedInstance(arn).ifPresent(instance -> {
-            members.put("DBInstanceClass", instance.getDbInstanceClass());
-            members.put("Engine", RdsQueryHandler.instanceEngine(instance));
-            members.put("DBName", instance.getDbName());
-            members.put("MultiAZ", String.valueOf(instance.isMultiAz()));
-            members.put("Iops", RdsQueryHandler.iops(instance));
-            members.put("StorageEncrypted", String.valueOf(instance.isStorageEncrypted()));
-            members.put("AllocatedStorage", String.valueOf(instance.getAllocatedStorage()));
-        });
+        return rds.storedInstance(arn).map(RdsStoredResourceArns::instanceMembers).orElse(members);
+    }
+
+    /** What DescribeDBInstances reports of {@code instance}, by member. */
+    private static Map<String, List<String>> instanceMembers(DbInstance instance) {
+        Map<String, List<String>> members = new LinkedHashMap<>();
+        put(members, "DBInstanceClass", instance.getDbInstanceClass());
+        put(members, "Engine", RdsQueryHandler.instanceEngine(instance));
+        put(members, "DBName", instance.getDbName());
+        put(members, "MultiAZ", String.valueOf(instance.isMultiAz()));
+        put(members, "Iops", RdsQueryHandler.iops(instance));
+        put(members, "StorageEncrypted", String.valueOf(instance.isStorageEncrypted()));
+        put(members, "AllocatedStorage", String.valueOf(instance.getAllocatedStorage()));
         return members;
     }
 
     /** What Neptune or DocumentDB reports of an instance, whose storage is its cluster's and in no other zone. */
-    private static Map<String, String> clusterInstanceMembers(String instanceClass, String engine, boolean encrypted) {
-        Map<String, String> members = new LinkedHashMap<>();
-        members.put("DBInstanceClass", instanceClass);
-        members.put("Engine", engine);
-        members.put("MultiAZ", "false");
-        members.put("StorageEncrypted", String.valueOf(encrypted));
+    private static Map<String, List<String>> clusterInstanceMembers(String instanceClass, String engine,
+                                                                    boolean encrypted) {
+        Map<String, List<String>> members = new LinkedHashMap<>();
+        put(members, "DBInstanceClass", instanceClass);
+        put(members, "Engine", engine);
+        put(members, "MultiAZ", "false");
+        put(members, "StorageEncrypted", String.valueOf(encrypted));
         return members;
+    }
+
+    /** Puts {@code value} in {@code members} as what {@code member} records, unless it is none or blank. */
+    private static void put(Map<String, List<String>> members, String member, String value) {
+        if (value != null && !value.isBlank()) {
+            members.put(member, List.of(value));
+        }
+    }
+
+    /** Puts what a snapshot reports as its IOPS, which it holds without a value where it is on io1 or io2 with none. */
+    private static void putIops(Map<String, List<String>> members, String storageType, String reported) {
+        put(members, "Iops", reported);
+        if (reported == null && ("io1".equals(storageType) || "io2".equals(storageType))) {
+            members.put("Iops", List.of());
+        }
     }
 
     /** Whether RDS, DocumentDB or Neptune holds the resource; unknown for an ARN none finds anything under. */

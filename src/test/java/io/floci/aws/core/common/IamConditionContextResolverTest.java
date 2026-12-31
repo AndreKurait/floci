@@ -76,6 +76,7 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -2693,6 +2694,207 @@ class IamConditionContextResolverTest {
         assertEquals(Set.of("kms:GranteePrincipal", "kms:GrantConstraintSourceArn", "kms:GrantConstraintType",
                         "kms:EncryptionContextKeys", "kms:EncryptionContext:*"),
                 Set.copyOf(conditions.get(IamPolicyEvaluator.UNKNOWN_KEYS)));
+    }
+
+    /**
+     * A restore or a read replica leaving a member out holds the key of what it takes from what it restores or
+     * replicates, as botocore documents the member's default: a CreateDBInstanceReadReplica's
+     * {@code rds:DatabaseClass} the class of the instance its SourceDBInstanceIdentifier names, a
+     * RestoreDBInstanceFromDBSnapshot's {@code rds:DatabaseClass}, {@code rds:DatabaseEngine} and {@code rds:Piops}
+     * what its DB snapshot's or Multi-AZ DB cluster snapshot's record holds, {@code 0} for a snapshot holding no
+     * Provisioned IOPS and none for one whose IOPS its record does not know, and a
+     * RestoreDBInstanceToPointInTime's {@code rds:DatabaseClass} what the record of the automated backup it names
+     * holds, or what the instance RDS finds of the resource ID it names recorded, the one its retained backup holds
+     * where a live instance of its name holds its ARN now. A member the request gives is read as it is, one
+     * holding a blank value gives none, a source the request names by its whole ARN in another Region is the one at
+     * that ARN, and a source no record is held of gives nothing.
+     */
+    @Test
+    void aRestoreOrAReplicaTakesTheKeysOfItsSourceWhereItGivesNone() {
+        String instance = "arn:aws:rds:us-east-1:123456789012:db:source";
+        String west = "arn:aws:rds:us-west-2:123456789012:db:source";
+        String snapshot = "arn:aws:rds:us-east-1:123456789012:snapshot:nightly";
+        String old = "arn:aws:rds:us-east-1:123456789012:snapshot:old";
+        String backup = "arn:aws:rds:us-east-1:123456789012:auto-backup:ab-source";
+        String clusterSnapshot = "arn:aws:rds:us-east-1:123456789012:cluster-snapshot:multi-snap";
+        IamConditionContextResolver reading = resolverReading(new StoredResourceArns() {
+            @Override
+            public String namespace() {
+                return "rds";
+            }
+
+            @Override
+            public Optional<String> find(String type, List<String> names, String region) {
+                return Optional.empty();
+            }
+
+            @Override
+            public Optional<String> findByMembers(String type, List<String> members, List<String> names,
+                                                  String region) {
+                return "db".equals(type) && (List.of("db-SOURCE").equals(names)
+                        || List.of("db-RETAINED").equals(names)) ? Optional.of(instance) : Optional.empty();
+            }
+
+            @Override
+            public Map<String, List<String>> foundRecordedValues(String arn, String type, List<String> members,
+                                                                 List<String> names, String region,
+                                                                 Collection<String> recorded) {
+                // A deleted instance's ARN, held now by a live instance of its name, records what its backup holds.
+                return List.of("db-RETAINED").equals(names) && instance.equals(arn) && "us-east-1".equals(region)
+                        && List.of("SourceDbiResourceId").equals(members)
+                        ? Map.of("DBInstanceClass", List.of("db.t3.large"))
+                        : StoredResourceArns.super.foundRecordedValues(arn, type, members, names, region, recorded);
+            }
+
+            @Override
+            public Map<String, List<String>> recordedValues(String arn, Collection<String> members) {
+                if (instance.equals(arn) || backup.equals(arn)) {
+                    return Map.of("DBInstanceClass", List.of("db.t3.micro"));
+                }
+                if (west.equals(arn)) {
+                    return Map.of("DBInstanceClass", List.of("db.m5.large"));
+                }
+                if (old.equals(arn)) {
+                    return Map.of("DBInstanceClass", List.of("db.t3.small"), "Iops", List.of());
+                }
+                if (clusterSnapshot.equals(arn)) {
+                    return Map.of("DBInstanceClass", List.of("db.m6gd.large"), "Engine", List.of("postgres"));
+                }
+                return snapshot.equals(arn) ? Map.of("DBInstanceClass", List.of("db.t3.small"),
+                        "Engine", List.of("postgres")) : Map.of();
+            }
+        });
+        String replica = "Action=CreateDBInstanceReadReplica&Version=2014-10-31&DBInstanceIdentifier=replica";
+        assertEquals(List.of("db.t3.micro"), reading.resolve("rds", "rds:CreateDBInstanceReadReplica",
+                formRequest(replica + "&SourceDBInstanceIdentifier=source")).get("rds:DatabaseClass"));
+        assertEquals(List.of("db.r5.large"), reading.resolve("rds", "rds:CreateDBInstanceReadReplica",
+                formRequest(replica + "&SourceDBInstanceIdentifier=source&DBInstanceClass=db.r5.large"))
+                .get("rds:DatabaseClass"));
+        assertEquals(List.of("db.t3.micro"), reading.resolve("rds", "rds:CreateDBInstanceReadReplica",
+                formRequest(replica + "&SourceDBInstanceIdentifier=source&DBInstanceClass=")).get("rds:DatabaseClass"));
+        assertEquals(List.of("db.m5.large"), reading.resolve("rds", "rds:CreateDBInstanceReadReplica",
+                formRequest(replica + "&SourceDBInstanceIdentifier=" + west)).get("rds:DatabaseClass"));
+        Map<String, List<String>> gone = reading.resolve("rds", "rds:CreateDBInstanceReadReplica",
+                formRequest(replica + "&SourceDBInstanceIdentifier=gone"));
+        assertTrue(gone == null || !gone.containsKey("rds:DatabaseClass"), String.valueOf(gone));
+        Map<String, List<String>> restored = reading.resolve("rds", "rds:RestoreDBInstanceFromDBSnapshot",
+                formRequest("Action=RestoreDBInstanceFromDBSnapshot&Version=2014-10-31&DBInstanceIdentifier=back"
+                        + "&DBSnapshotIdentifier=nightly"));
+        assertEquals(List.of("db.t3.small"), restored.get("rds:DatabaseClass"));
+        assertEquals(List.of("postgres"), restored.get("rds:DatabaseEngine"));
+        assertEquals(List.of("0"), restored.get("rds:Piops"));
+        Map<String, List<String>> unknown = reading.resolve("rds", "rds:RestoreDBInstanceFromDBSnapshot",
+                formRequest("Action=RestoreDBInstanceFromDBSnapshot&Version=2014-10-31&DBInstanceIdentifier=back"
+                        + "&DBSnapshotIdentifier=old"));
+        assertEquals(List.of("db.t3.small"), unknown.get("rds:DatabaseClass"));
+        assertFalse(unknown.containsKey("rds:Piops"), String.valueOf(unknown));
+        Map<String, List<String>> fromCluster = reading.resolve("rds", "rds:RestoreDBInstanceFromDBSnapshot",
+                formRequest("Action=RestoreDBInstanceFromDBSnapshot&Version=2014-10-31&DBInstanceIdentifier=back"
+                        + "&DBClusterSnapshotIdentifier=multi-snap"));
+        assertEquals(List.of("db.m6gd.large"), fromCluster.get("rds:DatabaseClass"));
+        assertEquals(List.of("postgres"), fromCluster.get("rds:DatabaseEngine"));
+        assertEquals(List.of("0"), fromCluster.get("rds:Piops"));
+        Map<String, List<String>> then = reading.resolve("rds", "rds:RestoreDBInstanceToPointInTime",
+                formRequest("Action=RestoreDBInstanceToPointInTime&Version=2014-10-31&TargetDBInstanceIdentifier=then"
+                        + "&UseLatestRestorableTime=true&SourceDBInstanceAutomatedBackupsArn=" + backup));
+        assertEquals(List.of("db.t3.micro"), then.get("rds:DatabaseClass"));
+        String byResourceId = "Action=RestoreDBInstanceToPointInTime&Version=2014-10-31"
+                + "&TargetDBInstanceIdentifier=then&UseLatestRestorableTime=true&SourceDbiResourceId=";
+        assertEquals(List.of("db.t3.micro"), reading.resolve("rds", "rds:RestoreDBInstanceToPointInTime",
+                formRequest(byResourceId + "db-SOURCE")).get("rds:DatabaseClass"));
+        assertEquals(List.of("db.t3.large"), reading.resolve("rds", "rds:RestoreDBInstanceToPointInTime",
+                formRequest(byResourceId + "db-RETAINED")).get("rds:DatabaseClass"));
+        Map<String, List<String>> unheld = reading.resolve("rds", "rds:RestoreDBInstanceToPointInTime",
+                formRequest(byResourceId + "db-GONE"));
+        assertTrue(unheld == null || !unheld.containsKey("rds:DatabaseClass"), String.valueOf(unheld));
+    }
+
+    /**
+     * The record read is that of the resource the operation finds by the source's member ({@link
+     * StoredResourceArns#sourceArns}), whatever the ARN it is given names, and none where the operation finds none.
+     */
+    @Test
+    void aSourceIsTheOneItsOperationFinds() {
+        String stored = "arn:aws:rds:us-east-1:123456789012:db:source";
+        IamConditionContextResolver reading = resolverReading(new StoredResourceArns() {
+            @Override
+            public String namespace() {
+                return "rds";
+            }
+
+            @Override
+            public Optional<String> find(String type, List<String> names, String region) {
+                return Optional.empty();
+            }
+
+            @Override
+            public List<String> sourceArns(String operation, String member, String source, String region,
+                                           List<String> named) {
+                assertEquals("rds:CreateDBInstanceReadReplica SourceDBInstanceIdentifier us-east-1",
+                        operation + " " + member + " " + region);
+                return source.endsWith(":db:source") ? List.of(stored) : List.of();
+            }
+
+            @Override
+            public Map<String, List<String>> recordedValues(String arn, Collection<String> members) {
+                return Map.of("DBInstanceClass", List.of(stored.equals(arn) ? "db.t3.small" : "db.t3.micro"));
+            }
+        });
+        String replica = "Action=CreateDBInstanceReadReplica&Version=2014-10-31&DBInstanceIdentifier=replica"
+                + "&SourceDBInstanceIdentifier=";
+        for (String given : List.of(stored, "arn:aws-cn:rds:us-east-1:123456789012:db:source",
+                "arn:aws:rds::123456789012:db:source")) {
+            assertEquals(List.of("db.t3.small"), reading.resolve("rds", "rds:CreateDBInstanceReadReplica",
+                    formRequest(replica + given)).get("rds:DatabaseClass"), given);
+        }
+        Map<String, List<String>> none = reading.resolve("rds", "rds:CreateDBInstanceReadReplica",
+                formRequest(replica + "other"));
+        assertTrue(none == null || !none.containsKey("rds:DatabaseClass"), String.valueOf(none));
+    }
+
+    /**
+     * The key of a source named by an ARN of another account is not in the context, neither with a value nor with the
+     * one of a record that leaves the member out: only the caller's own record gives a key.
+     */
+    @Test
+    void aSourceOfAnotherAccountGivesNoKey() {
+        IamConditionContextResolver reading = resolverReading(new StoredResourceArns() {
+            @Override
+            public String namespace() {
+                return "rds";
+            }
+
+            @Override
+            public Optional<String> find(String type, List<String> names, String region) {
+                return Optional.empty();
+            }
+
+            @Override
+            public Map<String, List<String>> recordedValues(String arn, Collection<String> members) {
+                return Map.of("DBInstanceClass", List.of("db.t3.small"), "Engine", List.of("postgres"));
+            }
+        });
+        String restore = "Action=RestoreDBInstanceFromDBSnapshot&Version=2014-10-31&DBInstanceIdentifier=back"
+                + "&DBSnapshotIdentifier=arn:aws:rds:us-east-1:%s:snapshot:nightly";
+        String replica = "Action=CreateDBInstanceReadReplica&Version=2014-10-31&DBInstanceIdentifier=replica"
+                + "&SourceDBInstanceIdentifier=arn:aws:rds:us-west-2:%s:db:source";
+
+        Map<String, List<String>> own = reading.resolve("rds", "rds:RestoreDBInstanceFromDBSnapshot",
+                formRequest(restore.formatted("123456789012")));
+        assertEquals(List.of("db.t3.small"), own.get("rds:DatabaseClass"));
+        assertEquals(List.of("0"), own.get("rds:Piops"));
+        assertEquals(List.of("db.t3.small"), reading.resolve("rds", "rds:CreateDBInstanceReadReplica",
+                formRequest(replica.formatted("123456789012"))).get("rds:DatabaseClass"));
+
+        Map<String, List<String>> other = reading.resolve("rds", "rds:RestoreDBInstanceFromDBSnapshot",
+                formRequest(restore.formatted("210987654321")));
+        for (String key : List.of("rds:DatabaseClass", "rds:DatabaseEngine", "rds:Piops")) {
+            assertTrue(other == null || !other.containsKey(key), String.valueOf(other));
+        }
+        Map<String, List<String>> otherReplica = reading.resolve("rds", "rds:CreateDBInstanceReadReplica",
+                formRequest(replica.formatted("210987654321")));
+        assertTrue(otherReplica == null || !otherReplica.containsKey("rds:DatabaseClass"),
+                String.valueOf(otherReplica));
     }
 
     /**

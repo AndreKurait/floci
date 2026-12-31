@@ -1519,11 +1519,14 @@ def condition_reads(condition_keys: dict) -> dict[str, dict[str, list[str]]]:
     value it takes where they are left out (`sourceMembers`): `Engine`, and the `DBSnapshotIdentifier` of a restore. A
     key read from the names the request itself has (`*()`) is given by the one that is its value (`memberValues`):
     `eks:kubeApiServerConfig`, by `kubeApiServerConfig`."""
-    sources = condition_keys.get("sourceMembers", {})
     values = condition_keys.get("memberValues", {})
+    sources = {call: {key: [name for resource in source["sources"]
+                            for name in (*resource.get("fill", {}).values(), *resource.get("find", ()),
+                                         *([resource["arn"]] if "arn" in resource else ()))]
+                      for key, source in keys.items()} for call, keys in condition_keys.get("sourceMembers", {}).items()}
     return {call: {key: [*(name for path in paths
                            for name in (values.get(call, {}).get(key, ()) if path == OWN_NAMES else (path,))),
-                         *sources.get(call, {}).get(key, {}).get("sources", ())] for key, paths in keys.items()}
+                         *sources.get(call, {}).get(key, ())] for key, paths in keys.items()}
             for call, keys in condition_keys["members"].items()}
 
 
