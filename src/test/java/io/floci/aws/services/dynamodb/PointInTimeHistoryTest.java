@@ -12,7 +12,6 @@ import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class PointInTimeHistoryTest {
@@ -38,6 +37,17 @@ class PointInTimeHistoryTest {
         assertEquals(List.of(0L, 1L), sequences(selected));
         assertEquals(List.of(0L, 1L, 2L), sequences(history.entriesFrom(0)));
         assertEquals(List.of(), history.selectFullBlock(BLOCK_BYTES), "one block at a time");
+    }
+
+    @Test
+    void theOpenChangesAreDividedIntoTheBlocksTheyFill() {
+        assertEquals(List.of(), history.fullBlocks(BLOCK_BYTES));
+        for (int second = 1; second < 6; second++) {
+            record(second);
+        }
+
+        assertEquals(List.of(List.of(0L, 1L), List.of(2L, 3L)),
+                history.fullBlocks(BLOCK_BYTES).stream().map(PointInTimeHistoryTest::sequences).toList());
     }
 
     @Test
@@ -80,7 +90,7 @@ class PointInTimeHistoryTest {
         recordPacked(3, 4);
         record(5);
         assertEquals(List.of(), history.trimTo(2 * BLOCK + CREATED));
-        assertNull(history.start());
+        assertEquals(Instant.EPOCH, history.start());
 
         assertEquals(List.of(0L), sequences(history.trimTo(2 * BLOCK + CREATED - 1)));
 
@@ -123,7 +133,7 @@ class PointInTimeHistoryTest {
 
         assertEquals(List.of(), history.removeExpired(START.plusSeconds(10)));
         assertEquals(List.of(0L), sequences(history.removeExpired(START.plusSeconds(11))));
-        assertNull(history.start(), "only the size cap moves the start");
+        assertEquals(Instant.EPOCH, history.start(), "only the limit moves the start");
         assertEquals(List.of(), history.removeExpired(START.plusSeconds(99)), "the newest entry stays");
     }
 

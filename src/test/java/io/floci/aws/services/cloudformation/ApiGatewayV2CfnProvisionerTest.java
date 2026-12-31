@@ -7,14 +7,12 @@ import io.floci.aws.services.apigatewayv2.model.Api;
 import io.floci.aws.services.apigatewayv2.model.Authorizer;
 import io.floci.aws.services.apigatewayv2.model.Integration;
 import io.floci.aws.services.apigatewayv2.model.Route;
-import io.floci.aws.services.apigatewayv2.model.Stage;
 import io.floci.aws.services.apigatewayv2.model.VpcLink;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.ApiGatewayV2CfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.CfnResourceDispatcher;
 import io.floci.aws.services.cloudformation.provisioners.CfnRollback;
 import io.floci.aws.services.cloudformation.provisioners.CloudFormationResourceRegistry;
-import io.floci.aws.services.s3.S3Service;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -54,9 +52,14 @@ class ApiGatewayV2CfnProvisionerTest {
 
     private static final String REGION = "us-east-1";
     private static final String API_ID = "api-123";
+    private static final String INTEGRATION_SNAPSHOT = CfnRollback.API_GATEWAY_V2_INTEGRATION_UPDATE_SNAPSHOT_ATTR;
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private ApiGatewayV2Service apiGatewayV2Service;
     private CfnResourceDispatcher provisioner;
+
+    private static final String ALLOW_ALL =
+            "{\"Statement\": {\"Effect\": \"Allow\", \"Action\": \"*\", \"Resource\": \"*\"}}";
+    private String policy;
 
     @BeforeEach
     void setUp() {
@@ -64,13 +67,15 @@ class ApiGatewayV2CfnProvisionerTest {
         provisioner = CfnProvisionerFixture.builder()
                 .apiGatewayV2(apiGatewayV2Service)
                 .objectMapper(mapper)
-                .provisioners(new ApiGatewayV2CfnProvisioner(apiGatewayV2Service, mock(S3Service.class), mapper))
+                .provisioners(new ApiGatewayV2CfnProvisioner(apiGatewayV2Service, mock(CfnS3Documents.class), mapper))
                 .build();
 
         Api api = new Api();
         api.setApiId(API_ID);
+        api.setProtocolType("HTTP");
         api.setApiEndpoint("https://" + API_ID + ".execute-api.localhost");
         when(apiGatewayV2Service.createApi(eq(REGION), anyMap())).thenReturn(api);
+        when(apiGatewayV2Service.getApi(REGION, API_ID)).thenReturn(api);
         when(apiGatewayV2Service.updateApi(eq(REGION), eq(API_ID), anyMap())).thenReturn(api);
     }
 
@@ -83,6 +88,13 @@ class ApiGatewayV2CfnProvisionerTest {
         assertEquals("https://" + API_ID + ".execute-api.localhost", api.getAttributes().get("ApiEndpoint"));
         assertEquals("arn:aws:execute-api:us-east-1:000000000000:api-123",
                 api.getAttributes().get("ExecuteApiArn"));
+    }
+
+    @Test
+    void anEventNamesARouteWithoutItsApi() {
+        assertEquals("route-1", provisioner.publicPhysicalId("AWS::ApiGatewayV2::Route", API_ID + "/route-1"));
+        assertEquals("route-1", provisioner.publicPhysicalId("AWS::ApiGatewayV2::Route", "route-1"));
+        assertEquals(API_ID, provisioner.publicPhysicalId("AWS::ApiGatewayV2::Api", API_ID));
     }
 
     @Test
@@ -491,21 +503,33 @@ class ApiGatewayV2CfnProvisionerTest {
         verify(apiGatewayV2Service).deleteAuthorizer(REGION, API_ID, "second-authorizer");
     }
 
-    @Test
-    void rejectsUnrepresentableSecurityOrAlternativesInsteadOfChoosingOne() throws Exception {
+    /** "Attempting to model multiple security requirements results in an error", also when one of them is empty. */
+    @ParameterizedTest
+    @ValueSource(strings = {"{\"First\":[]},{\"Second\":[]}", "{\"First\":[]},{}", "{},{\"First\":[]}"})
+    void rejectsSeveralSecurityRequirementsInsteadOfChoosingOne(String requirements) throws Exception {
+        Authorizer first = new Authorizer();
+        first.setAuthorizerId("first-authorizer");
+        when(apiGatewayV2Service.createAuthorizer(eq(REGION), eq(API_ID), anyMap())).thenReturn(first);
+
         StackResource resource = provision(body("""
                 {
-                  "security":[{"First":[]},{"Second":[]}],
+                  "components":{"securitySchemes":{"First":{"x-amazon-apigateway-authorizer":{
+                    "type":"jwt","jwtConfiguration":{"issuer":"https://first.example.com"}
+                  }}}},
+                  "security":[%s],
                   "paths":{"/protected":{"get":{}}}
                 }
-                """), null, Map.of());
+                """.formatted(requirements)), null, Map.of());
 
         assertEquals("CREATE_FAILED", resource.getStatus());
+        assertEquals("HTTP API routes do not support OR security requirements with multiple alternatives",
+                resource.getStatusReason());
         verify(apiGatewayV2Service, never()).createRoute(eq(REGION), eq(API_ID), anyMap());
+        verify(apiGatewayV2Service).deleteAuthorizer(REGION, API_ID, "first-authorizer");
     }
 
     @Test
-    void honorsAnonymousAlternativeInSecurityOrList() throws Exception {
+    void anEmptySecurityRequirementAloneLeavesTheOperationOpen() throws Exception {
         Authorizer authorizer = new Authorizer();
         authorizer.setAuthorizerId("optional-authorizer");
         when(apiGatewayV2Service.createAuthorizer(eq(REGION), eq(API_ID), anyMap()))
@@ -520,8 +544,8 @@ class ApiGatewayV2CfnProvisionerTest {
                       "type":"jwt","jwtConfiguration":{"issuer":"https://issuer.example.com"}
                     }
                   }}},
-                  "security":[{"JwtAuth":[]},{}],
-                  "paths":{"/optional":{"get":{}}}
+                  "security":[{"JwtAuth":[]}],
+                  "paths":{"/optional":{"get":{"security":[{}]}}}
                 }
                 """), null, Map.of());
 
@@ -610,21 +634,39 @@ class ApiGatewayV2CfnProvisionerTest {
     }
 
     @Test
-    void rejectsSigV4SecurityUntilHttpApiIamEnforcementIsSupported() throws Exception {
-        StackResource resource = provision(body("""
-                {
-                  "components":{"securitySchemes":{"SigV4":{
-                    "type":"apiKey",
-                    "x-amazon-apigateway-authtype":"awsSigv4"
-                  }}},
-                  "security":[{"SigV4":[]}],
-                  "paths":{"/iam":{"get":{}}}
-                }
-                """), null, Map.of());
+    void sigV4SecurityAsksForASignedCallerOnTheRoute() throws Exception {
+        when(apiGatewayV2Service.createRoute(eq(REGION), eq(API_ID), anyMap()))
+                .thenReturn(route("iam", "GET /iam"));
+
+        StackResource resource = provision(sigV4Body("awsSigv4"), null, Map.of());
+
+        assertEquals("CREATE_COMPLETE", resource.getStatus());
+        verify(apiGatewayV2Service, never()).createAuthorizer(eq(REGION), eq(API_ID), anyMap());
+        verify(apiGatewayV2Service).createRoute(eq(REGION), eq(API_ID), argThat(request ->
+                "GET /iam".equals(request.get("routeKey"))
+                        && "AWS_IAM".equals(request.get("authorizationType"))));
+    }
+
+    @Test
+    void rejectsASchemeOfAnotherAuthTypeWithoutItsAuthorizer() throws Exception {
+        StackResource resource = provision(sigV4Body("custom"), null, Map.of());
 
         assertEquals("CREATE_FAILED", resource.getStatus());
         verify(apiGatewayV2Service, never()).createAuthorizer(eq(REGION), eq(API_ID), anyMap());
         verify(apiGatewayV2Service, never()).createRoute(eq(REGION), eq(API_ID), anyMap());
+    }
+
+    private JsonNode sigV4Body(String authType) throws Exception {
+        return body("""
+                {
+                  "components":{"securitySchemes":{"SigV4":{
+                    "type":"apiKey",
+                    "x-amazon-apigateway-authtype":"%s"
+                  }}},
+                  "security":[{"SigV4":[]}],
+                  "paths":{"/iam":{"get":{}}}
+                }
+                """.formatted(authType));
     }
 
     @Test
@@ -768,7 +810,7 @@ class ApiGatewayV2CfnProvisionerTest {
         prior.setName("old-name");
         prior.setTags(new HashMap<>(Map.of("Env", "old")));
         when(apiGatewayV2Service.getVpcLink(REGION, "vl-1")).thenReturn(prior);
-        when(apiGatewayV2Service.getTags(anyString())).thenReturn(Map.of("Env", "new"));
+        when(apiGatewayV2Service.getTags(anyString())).thenReturn(Map.of("Env", "old"), Map.of("Env", "new"));
         StackResource link = provisionVpcLink("""
                 {"Name":"new-name","SubnetIds":["subnet-a"],"Tags":{"Env":"new"}}
                 """, "vl-1", Map.of("VpcLinkId", "vl-1"));
@@ -823,6 +865,41 @@ class ApiGatewayV2CfnProvisionerTest {
     }
 
     @Test
+    void aVpcLinkItsCallerMayNotPutBackIsLeftToTheStack() throws Exception {
+        allowUntilItFails();
+        VpcLink prior = vpcLink("vl-1", List.of("subnet-a"));
+        prior.setName("old-name");
+        when(apiGatewayV2Service.getVpcLink(REGION, "vl-1")).thenReturn(prior);
+        when(apiGatewayV2Service.updateVpcLink(REGION, "vl-1", Map.of("name", "new-name")))
+                .thenAnswer(call -> failAndAllowNothing());
+
+        StackResource link = provisionVpcLink("""
+                {"Name":"new-name","SubnetIds":["subnet-a"]}
+                """, "vl-1", Map.of("VpcLinkId", "vl-1"));
+
+        assertEquals("half way", link.getStatusReason());
+        verify(apiGatewayV2Service, never()).updateVpcLink(REGION, "vl-1", Map.of("name", "old-name"));
+        policy = ALLOW_ALL;
+        assertTrue(provisioner.rollbackUpdate(link, REGION, event -> { }));
+        verify(apiGatewayV2Service).updateVpcLink(REGION, "vl-1", Map.of("name", "old-name"));
+    }
+
+    private void allowUntilItFails() {
+        policy = ALLOW_ALL;
+        provisioner = CfnProvisionerFixture.builder()
+                .apiGatewayV2(apiGatewayV2Service)
+                .objectMapper(mapper)
+                .provisioners(new ApiGatewayV2CfnProvisioner(apiGatewayV2Service, mock(CfnS3Documents.class), mapper))
+                .access(CfnResourceAccesses.enforcing(() -> policy))
+                .build();
+    }
+
+    private Object failAndAllowNothing() {
+        policy = "{\"Statement\": []}";
+        throw new AwsException("BadRequestException", "half way", 400);
+    }
+
+    @Test
     void integrationUpdateWithoutConnectionResetsItToInternet() throws Exception {
         stubIntegrationUpdate(priorVpcLinkIntegration());
 
@@ -835,7 +912,7 @@ class ApiGatewayV2CfnProvisionerTest {
     }
 
     @Test
-    void rollbackOfAnIntegrationUpdateRestoresItsConnection() throws Exception {
+    void rollbackOfAnIntegrationUpdatePutsBackTheIntegrationItHad() throws Exception {
         stubIntegrationUpdate(priorVpcLinkIntegration());
         StackResource integration = provisionIntegration("""
                 {"ApiId":"api-123","IntegrationType":"HTTP_PROXY","IntegrationUri":"http://backend",
@@ -844,36 +921,39 @@ class ApiGatewayV2CfnProvisionerTest {
 
         assertTrue(provisioner.rollbackUpdate(integration));
 
-        verify(apiGatewayV2Service).replaceIntegrationConnection(REGION, API_ID, "int-1", "VPC_LINK", "vl-1");
-        assertFalse(integration.getAttributes().containsKey("__FlociIntegrationConnectionSnapshot"));
+        assertRestored(priorVpcLinkIntegration());
+        assertFalse(integration.getAttributes().containsKey(INTEGRATION_SNAPSHOT));
+        assertFalse(provisioner.rollbackUpdate(integration), "it is put back once");
     }
 
     @Test
-    void rollbackOfAnIntegrationUpdateWithOtherChangesRestoresConnectionButReportsFailure() throws Exception {
-        stubIntegrationUpdate(priorVpcLinkIntegration());
+    void rollbackPutsBackEveryMemberOfAnIntegration() throws Exception {
+        Integration prior = priorVpcLinkIntegration();
+        prior.setDescription("d");
+        prior.setPassthroughBehavior("NEVER");
+        prior.setContentHandlingStrategy("CONVERT_TO_TEXT");
+        prior.setIntegrationSubtype("SQS-SendMessage");
+        prior.setIntegrationMethod("GET");
+        prior.setTemplateSelectionExpression("${request.method}");
+        prior.setTimeoutInMillis(15000);
+        prior.setCredentialsArn("arn:aws:iam::000000000000:role/old");
+        prior.setTlsConfig(new Integration.TlsConfig("a.example"));
+        prior.setRequestParameters(Map.of("overwrite:header.x-example", "old"));
+        prior.setResponseParameters(Map.of("500", Map.of("overwrite:statuscode", "200")));
+        prior.setRequestTemplates(Map.of("application/json", "{}"));
+        stubIntegrationUpdate(prior);
         StackResource integration = provisionIntegration("""
-                {"ApiId":"api-123","IntegrationType":"HTTP_PROXY","IntegrationUri":"http://other-backend",
-                 "ConnectionType":"VPC_LINK","ConnectionId":"vl-2"}
+                {"ApiId":"api-123","IntegrationType":"AWS","IntegrationUri":"http://other-backend",
+                 "PayloadFormatVersion":"1.0","ConnectionType":"VPC_LINK","ConnectionId":"vl-1","Description":"new"}
                 """);
 
-        assertFalse(provisioner.rollbackUpdate(integration), "the IntegrationUri change has no rollback");
+        assertTrue(provisioner.rollbackUpdate(integration));
 
-        verify(apiGatewayV2Service).replaceIntegrationConnection(REGION, API_ID, "int-1", "VPC_LINK", "vl-1");
+        assertRestored(prior);
     }
 
     @Test
-    void rollbackOfADescriptionOnlyIntegrationUpdateReportsFailure() throws Exception {
-        stubIntegrationUpdate(priorVpcLinkIntegration());
-        StackResource integration = provisionIntegration("""
-                {"ApiId":"api-123","IntegrationType":"HTTP_PROXY","IntegrationUri":"http://backend",
-                 "ConnectionType":"VPC_LINK","ConnectionId":"vl-2","Description":"new"}
-                """);
-
-        assertFalse(provisioner.rollbackUpdate(integration), "the Description change has no rollback");
-    }
-
-    @Test
-    void failedIntegrationUpdateRestoresItsConnection() throws Exception {
+    void failedIntegrationUpdatePutsBackTheIntegrationItHad() throws Exception {
         stubIntegrationUpdate(priorVpcLinkIntegration());
         when(apiGatewayV2Service.updateIntegration(eq(REGION), eq(API_ID), eq("int-1"), anyMap()))
                 .thenThrow(new AwsException("NotFoundException", "Integration not found", 404));
@@ -887,9 +967,50 @@ class ApiGatewayV2CfnProvisionerTest {
         InOrder order = inOrder(apiGatewayV2Service);
         order.verify(apiGatewayV2Service).replaceIntegrationConnection(REGION, API_ID, "int-1", "VPC_LINK", "vl-2");
         order.verify(apiGatewayV2Service).updateIntegration(eq(REGION), eq(API_ID), eq("int-1"), anyMap());
-        order.verify(apiGatewayV2Service).replaceIntegrationConnection(REGION, API_ID, "int-1", "VPC_LINK", "vl-1");
+        order.verify(apiGatewayV2Service).restoreIntegration(eq(REGION), eq(API_ID), any());
+        assertRestored(priorVpcLinkIntegration());
         assertFalse(integration.getAttributes().containsKey("__FlociUpdateRollbackFailure"));
-        assertFalse(integration.getAttributes().containsKey("__FlociIntegrationConnectionSnapshot"));
+        assertFalse(integration.getAttributes().containsKey(INTEGRATION_SNAPSHOT));
+    }
+
+    @Test
+    void anIntegrationThatCouldNotBePutBackIsTriedAgain() throws Exception {
+        stubIntegrationUpdate(priorVpcLinkIntegration());
+        when(apiGatewayV2Service.updateIntegration(eq(REGION), eq(API_ID), eq("int-1"), anyMap()))
+                .thenThrow(new AwsException("BadRequestException", "half way", 400));
+        doThrow(new AwsException("NotFoundException", "no such API", 404)).doNothing()
+                .when(apiGatewayV2Service).restoreIntegration(eq(REGION), eq(API_ID), any());
+        StackResource attempted = provisionIntegration("""
+                {"ApiId":"api-123","IntegrationType":"HTTP_PROXY","IntegrationUri":"http://other-backend"}
+                """);
+        assertTrue(attempted.getAttributes().get("__FlociUpdateRollbackFailure").contains("no such API"));
+
+        StackResource previous = new StackResource();
+        previous.setResourceType("AWS::ApiGatewayV2::Integration");
+        previous.setPhysicalId("int-1");
+        provisioner.mergeFailedUpdateResourceTracking(previous, attempted);
+
+        assertTrue(provisioner.rollbackUpdate(previous));
+        verify(apiGatewayV2Service, times(2)).restoreIntegration(eq(REGION), eq(API_ID), any());
+    }
+
+    @Test
+    void anIntegrationItsCallerMayNotPutBackIsLeftToTheStack() throws Exception {
+        allowUntilItFails();
+        stubIntegrationUpdate(priorVpcLinkIntegration());
+        when(apiGatewayV2Service.updateIntegration(eq(REGION), eq(API_ID), eq("int-1"), anyMap()))
+                .thenAnswer(call -> failAndAllowNothing());
+
+        StackResource integration = provisionIntegration("""
+                {"ApiId":"api-123","IntegrationType":"HTTP_PROXY","IntegrationUri":"http://backend",
+                 "ConnectionType":"VPC_LINK","ConnectionId":"vl-2"}
+                """);
+
+        assertEquals("half way", integration.getStatusReason());
+        verify(apiGatewayV2Service, never()).restoreIntegration(any(), any(), any());
+        policy = ALLOW_ALL;
+        assertTrue(provisioner.rollbackUpdate(integration, REGION, event -> { }));
+        assertRestored(priorVpcLinkIntegration());
     }
 
     @Test
@@ -1006,16 +1127,9 @@ class ApiGatewayV2CfnProvisionerTest {
     }
 
     @Test
-    void rollbackOfAnIntegrationUpdateRestoresItsSettings() throws Exception {
-        Integration prior = priorVpcLinkIntegration();
-        prior.setIntegrationMethod("GET");
-        prior.setTemplateSelectionExpression("${request.method}");
-        prior.setTimeoutInMillis(15000);
-        prior.setRequestParameters(Map.of("overwrite:header.x-example", "old"));
-        prior.setResponseParameters(Map.of("500", Map.of("overwrite:statuscode", "200")));
-        prior.setRequestTemplates(Map.of("application/json", "{}"));
-        stubIntegrationUpdate(prior);
-        StackResource integration = provisionIntegration("""
+    void anIntegrationUpdateReplacesItsSettings() throws Exception {
+        stubIntegrationUpdate(priorVpcLinkIntegration());
+        provisionIntegration("""
                 {"ApiId":"api-123","IntegrationType":"HTTP_PROXY","IntegrationUri":"http://backend",
                  "ConnectionType":"VPC_LINK","ConnectionId":"vl-1","IntegrationMethod":"POST",
                  "TimeoutInMillis":"3000","RequestParameters":{"overwrite:header.x-example":"new"},
@@ -1023,34 +1137,9 @@ class ApiGatewayV2CfnProvisionerTest {
                    {"Destination":"overwrite:statuscode","Source":"200"}]}}}
                 """);
 
-        assertTrue(provisioner.rollbackUpdate(integration));
-
-        InOrder order = inOrder(apiGatewayV2Service);
-        order.verify(apiGatewayV2Service).replaceIntegrationSettings(REGION, API_ID, "int-1", "POST", null, 3000,
+        verify(apiGatewayV2Service).replaceIntegrationSettings(REGION, API_ID, "int-1", "POST", null, 3000,
                 Map.of("overwrite:header.x-example", "new"), Map.of("404", Map.of("overwrite:statuscode", "200")),
                 null);
-        order.verify(apiGatewayV2Service).replaceIntegrationSettings(REGION, API_ID, "int-1", "GET",
-                "${request.method}", 15000, Map.of("overwrite:header.x-example", "old"),
-                Map.of("500", Map.of("overwrite:statuscode", "200")), Map.of("application/json", "{}"));
-    }
-
-    @Test
-    void failedIntegrationUpdateRestoresItsSettings() throws Exception {
-        Integration prior = priorVpcLinkIntegration();
-        prior.setRequestParameters(Map.of("overwrite:header.x-example", "old"));
-        stubIntegrationUpdate(prior);
-        when(apiGatewayV2Service.updateIntegration(eq(REGION), eq(API_ID), eq("int-1"), anyMap()))
-                .thenThrow(new AwsException("NotFoundException", "Integration not found", 404));
-
-        StackResource integration = provisionIntegration("""
-                {"ApiId":"api-123","IntegrationType":"HTTP_PROXY","IntegrationUri":"http://backend",
-                 "ConnectionType":"VPC_LINK","ConnectionId":"vl-1"}
-                """);
-
-        assertTrue(integration.getStatus().endsWith("_FAILED"), integration.getStatus());
-        verify(apiGatewayV2Service).replaceIntegrationSettings(REGION, API_ID, "int-1", null, null, 0, null, null, null);
-        verify(apiGatewayV2Service).replaceIntegrationSettings(REGION, API_ID, "int-1", null, null, 0,
-                Map.of("overwrite:header.x-example", "old"), null, null);
     }
 
     private static final String NO_VALUE_SETTINGS = """
@@ -1178,8 +1267,6 @@ class ApiGatewayV2CfnProvisionerTest {
 
     @Test
     void renamingAStageCreatesTheNewOneAndDeletesTheOldOneOnceTheUpdateCommits() throws Exception {
-        when(apiGatewayV2Service.getStage(REGION, API_ID, "live")).thenThrow(stageNotFound());
-
         StackResource stage = provisionStageUpdate("{\"ApiId\": \"api-123\", \"StageName\": \"prod\"}",
                 "{\"ApiId\": \"api-123\", \"StageName\": \"live\"}");
 
@@ -1188,25 +1275,22 @@ class ApiGatewayV2CfnProvisionerTest {
         verify(apiGatewayV2Service, never()).updateStage(any(), any(), any(), any());
         verify(apiGatewayV2Service, never()).deleteStage(any(), any(), any());
 
-        assertTrue(provisioner.completeUpdate(stage).complete());
+        assertTrue(provisioner.completeUpdate(stage, REGION).complete());
         verify(apiGatewayV2Service).deleteStage(REGION, API_ID, "prod");
         verify(apiGatewayV2Service, never()).deleteStage(REGION, API_ID, "live");
     }
 
     @Test
     void movingAndRenamingAStageDeletesTheOldOneOnTheApiItWasOn() throws Exception {
-        when(apiGatewayV2Service.getStage(REGION, API_ID, "live")).thenThrow(stageNotFound());
-
         StackResource stage = provisionStageUpdate("{\"ApiId\": \"api-old\", \"StageName\": \"prod\"}",
                 "{\"ApiId\": \"api-123\", \"StageName\": \"live\"}");
 
-        assertTrue(provisioner.completeUpdate(stage).complete());
+        assertTrue(provisioner.completeUpdate(stage, REGION).complete());
         verify(apiGatewayV2Service).deleteStage(REGION, "api-old", "prod");
     }
 
     @Test
     void rollingBackAStageRenameDeletesTheNewStageAndKeepsTheOldOne() throws Exception {
-        when(apiGatewayV2Service.getStage(REGION, API_ID, "live")).thenThrow(stageNotFound());
         StackResource stage = provisionStageUpdate("{\"ApiId\": \"api-123\", \"StageName\": \"prod\"}",
                 "{\"ApiId\": \"api-123\", \"StageName\": \"live\"}");
 
@@ -1219,7 +1303,8 @@ class ApiGatewayV2CfnProvisionerTest {
 
     @Test
     void renamingAStageToANameTheApiAlreadyHasIsRefused() {
-        when(apiGatewayV2Service.getStage(REGION, API_ID, "live")).thenReturn(new Stage());
+        when(apiGatewayV2Service.createStage(eq(REGION), eq(API_ID), anyMap()))
+                .thenThrow(new AwsException("ConflictException", "Stage already exists", 409));
 
         StackResource stage = assertDoesNotThrow(() -> provisionStageUpdate(
                 "{\"ApiId\": \"api-123\", \"StageName\": \"prod\"}",
@@ -1227,7 +1312,8 @@ class ApiGatewayV2CfnProvisionerTest {
 
         assertEquals("CREATE_FAILED", stage.getStatus());
         assertEquals("Stage already exists", stage.getStatusReason());
-        verify(apiGatewayV2Service, never()).createStage(any(), any(), any());
+        assertEquals("prod", stage.getPhysicalId());
+        verify(apiGatewayV2Service, never()).deleteStage(any(), any(), any());
     }
 
     private static final String INTEGRATION_PROPERTIES = """
@@ -1249,19 +1335,14 @@ class ApiGatewayV2CfnProvisionerTest {
     }
 
     @Test
-    void integrationCredentialsAreForwardedAndRestoredOnRollback() throws Exception {
-        Integration prior = priorVpcLinkIntegration();
-        prior.setCredentialsArn("arn:aws:iam::000000000000:role/old");
-        stubIntegrationUpdate(prior);
-        StackResource integration = provisionIntegration("""
+    void integrationCredentialsAreForwarded() throws Exception {
+        stubIntegrationUpdate(priorVpcLinkIntegration());
+        provisionIntegration("""
                 {"ApiId":"api-123","IntegrationType":"HTTP_PROXY","IntegrationUri":"http://backend",
                  "CredentialsArn":"arn:aws:iam::000000000000:role/new"}
                 """);
         verify(apiGatewayV2Service).updateIntegration(eq(REGION), eq(API_ID), eq("int-1"),
                 argThat(req -> "arn:aws:iam::000000000000:role/new".equals(req.get("credentialsArn"))));
-        assertTrue(provisioner.rollbackUpdate(integration));
-        verify(apiGatewayV2Service).replaceIntegrationCredentials(REGION, API_ID, "int-1",
-                "arn:aws:iam::000000000000:role/old");
     }
 
     @Test
@@ -1300,36 +1381,6 @@ class ApiGatewayV2CfnProvisionerTest {
     }
 
     @Test
-    void rollbackOfAnUpdateRemovingASavedMemberReportsFailure() throws Exception {
-        Integration prior = priorVpcLinkIntegration();
-        prior.setDescription("d");
-        stubIntegrationUpdate(prior);
-        StackResource integration = provisioner.provision("Integration", "AWS::ApiGatewayV2::Integration",
-                mapper.readTree("""
-                        {"ApiId":"api-123","IntegrationType":"HTTP_PROXY","IntegrationUri":"http://backend",
-                         "ConnectionType":"VPC_LINK","ConnectionId":"vl-1"}
-                        """), engine(), REGION, "000000000000", "test-stack", "int-1",
-                Map.of("IntegrationId", "int-1"), event -> { }, mapper.readTree("""
-                        {"ApiId":"api-123","IntegrationType":"HTTP_PROXY","IntegrationUri":"http://backend",
-                         "ConnectionType":"VPC_LINK","ConnectionId":"vl-1","Description":"d"}
-                        """));
-
-        assertFalse(provisioner.rollbackUpdate(integration), "the removed Description has no rollback");
-    }
-
-    @Test
-    void httpIntegrationIgnoredMembersDoNotBlockRollbackReporting() throws Exception {
-        stubIntegrationUpdate(priorVpcLinkIntegration());
-        stubApiProtocol("HTTP");
-        StackResource integration = provisionIntegration("""
-                {"ApiId":"api-123","IntegrationType":"HTTP_PROXY","IntegrationUri":"http://backend",
-                 "ConnectionType":"VPC_LINK","ConnectionId":"vl-2",
-                 "PassthroughBehavior":"NEVER","ContentHandlingStrategy":"CONVERT_TO_BINARY"}
-                """);
-        assertTrue(provisioner.rollbackUpdate(integration));
-    }
-
-    @Test
     void removedAuthorizerCredentialsAndTtlAreClearedTogether() throws Exception {
         Authorizer auth = new Authorizer();
         auth.setAuthorizerId("auth-1");
@@ -1351,6 +1402,13 @@ class ApiGatewayV2CfnProvisionerTest {
                 null, "2.0", null, null, null, null);
     }
 
+    /** What was put back has every member of {@code expected}. */
+    private void assertRestored(Integration expected) {
+        ArgumentCaptor<Integration> restored = ArgumentCaptor.forClass(Integration.class);
+        verify(apiGatewayV2Service).restoreIntegration(eq(REGION), eq(API_ID), restored.capture());
+        assertEquals(mapper.<JsonNode>valueToTree(expected), mapper.<JsonNode>valueToTree(restored.getValue()));
+    }
+
     private static Integration priorVpcLinkIntegration() {
         Integration prior = new Integration();
         prior.setIntegrationId("int-1");
@@ -1369,13 +1427,11 @@ class ApiGatewayV2CfnProvisionerTest {
                 .thenReturn(prior);
     }
 
-    private static AwsException stageNotFound() {
-        return new AwsException("NotFoundException", "Invalid stage identifier specified", 404);
-    }
-
     private StackResource provisionStageUpdate(String previous, String current) throws Exception {
+        JsonNode deployed = mapper.readTree(previous);
         return provisioner.provision("Stage", "AWS::ApiGatewayV2::Stage", mapper.readTree(current), engine(), REGION,
-                "000000000000", "test-stack", "prod", Map.of(), event -> {}, mapper.readTree(previous));
+                "000000000000", "test-stack", "prod", Map.of("ApiId", deployed.path("ApiId").asString()),
+                event -> {}, deployed);
     }
 
     private Map<String, Object> updatedStageRequest() {

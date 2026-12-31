@@ -6,8 +6,10 @@ import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Stream;
@@ -16,6 +18,7 @@ import static io.restassured.RestAssured.given;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.endsWith;
+import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.everyItem;
 import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.startsWith;
@@ -44,6 +47,9 @@ class Ec2VpcEndpointDnsEntriesIntegrationTest {
 
     private static final String ENTRIES =
             "DescribeVpcEndpointsResponse.vpcEndpointSet.item.dnsEntrySet.item";
+
+    private static final String PRIVATE_DNS_ENABLED =
+            "DescribeVpcEndpointsResponse.vpcEndpointSet.item.privateDnsEnabled";
 
     private String ec2Value(String action, String element, String... formParams) {
         return ec2ValueWithHeader(AUTH_HEADER, action, element, formParams);
@@ -125,6 +131,62 @@ class Ec2VpcEndpointDnsEntriesIntegrationTest {
         assertThat(names.get(0), endsWith(".vpce-svc-0123456789abcdef0.us-east-1.vpce.amazonaws.com"));
         assertThat(names.get(1),
                 endsWith("-us-east-1a.vpce-svc-0123456789abcdef0.us-east-1.vpce.amazonaws.com"));
+    }
+
+    /**
+     * The owner of that service is outside of Floci and may have given it a private DNS name. So private DNS is what the
+     * request says it is, and off without a word, as Floci has no name to answer.
+     */
+    @ParameterizedTest
+    @CsvSource({", false", "false, false", "true, true"})
+    void privateDnsAtAnEndpointServiceNobodyInFlociHasIsWhatTheRequestSays(String requested, String expected) {
+        String vpcId = createVpc("10.74.0.0/16");
+        String subnetId = createSubnet(vpcId, "10.74.1.0/24", "us-east-1a");
+        List<String> parameters = new ArrayList<>(List.of("VpcId", vpcId,
+                "ServiceName", "com.amazonaws.vpce.us-east-1.vpce-svc-0123456789abcdef0",
+                "VpcEndpointType", "Interface", "SubnetId.1", subnetId));
+        if (requested != null) {
+            parameters.addAll(List.of("PrivateDnsEnabled", requested));
+        }
+
+        String endpointId = ec2Value("CreateVpcEndpoint",
+                "CreateVpcEndpointResponse.vpcEndpoint.vpcEndpointId", parameters.toArray(String[]::new));
+
+        assertEquals(expected, describeEndpoint(endpointId).getString(PRIVATE_DNS_ENABLED));
+        assertEquals(2, dnsNamesOf(endpointId).size(), "regional and one zonal name");
+        ec2Value("ModifyVpcEndpoint", "ModifyVpcEndpointResponse.return", "VpcEndpointId", endpointId, "PrivateDnsEnabled", "true");
+        assertEquals("true", describeEndpoint(endpointId).getString(PRIVATE_DNS_ENABLED));
+    }
+
+    /** Private DNS answers the service's private name, so at a service that has none it is off, and nothing turns it on. */
+    @Test
+    void privateDnsIsOffAtAServiceWithoutAPrivateDnsName() {
+        String serviceName = "com.amazonaws.us-east-1.dynamodb";
+        String vpcId = createVpc("10.77.0.0/16");
+        String subnetId = createSubnet(vpcId, "10.77.1.0/24", "us-east-1a");
+        String endpointId = ec2Value("CreateVpcEndpoint",
+                "CreateVpcEndpointResponse.vpcEndpoint.vpcEndpointId",
+                "VpcId", vpcId, "ServiceName", serviceName,
+                "VpcEndpointType", "Interface", "SubnetId.1", subnetId);
+        assertEquals("false", describeEndpoint(endpointId).getString(PRIVATE_DNS_ENABLED));
+
+        String refusal = "Private DNS can't be enabled because the service " + serviceName
+                + " does not provide a private DNS name.";
+        given().header("Authorization", AUTH_HEADER).formParam("Action", "CreateVpcEndpoint")
+                .formParam("VpcId", vpcId).formParam("ServiceName", serviceName)
+                .formParam("VpcEndpointType", "Interface").formParam("SubnetId.1", subnetId)
+                .formParam("PrivateDnsEnabled", "true")
+        .when().post("/").then().statusCode(400)
+                .body("Response.Errors.Error.Code", equalTo("InvalidParameter"))
+                .body("Response.Errors.Error.Message", equalTo(refusal));
+        given().header("Authorization", AUTH_HEADER).formParam("Action", "ModifyVpcEndpoint")
+                .formParam("VpcEndpointId", endpointId).formParam("IpAddressType", "dualstack")
+                .formParam("PrivateDnsEnabled", "true")
+        .when().post("/").then().statusCode(400)
+                .body("Response.Errors.Error.Message", equalTo(refusal));
+        assertEquals("false", describeEndpoint(endpointId).getString(PRIVATE_DNS_ENABLED));
+        assertEquals("ipv4", describeEndpoint(endpointId).getString(
+                "DescribeVpcEndpointsResponse.vpcEndpointSet.item.ipAddressType"), "a refused change changes nothing");
     }
 
     /**

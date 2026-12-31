@@ -35,7 +35,7 @@ class PointInTimeStoreTest {
     private final PointInTimeStore store;
 
     PointInTimeStoreTest(int blockBytes) {
-        store = new PointInTimeStore(backend, "000000000000", false, new SnappyCompression(), blockBytes);
+        store = new PointInTimeStore(backend, "000000000000", new SnappyCompression(), blockBytes);
         record(1, "a", null);
         record(2, "b", null);
         record(3, "a", "a1");

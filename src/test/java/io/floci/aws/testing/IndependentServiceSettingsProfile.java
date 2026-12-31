@@ -52,7 +52,8 @@ import java.util.Map;
  *   <li>{@code floci.services.ec2.mock=false} runs instances as real containers, and
  *   {@code floci.services.ec2.volume-block-devices=true} attaches EBS volumes to them as block
  *   devices. {@code Ec2VolumeBlockDeviceDockerNightlyIntegrationTest} relies on both, and so does
- *   {@code EksNodeRestartDockerNightlyIntegrationTest}, which attaches a volume to an EKS cluster's node.</li>
+ *   {@code EksNodeRestartDockerNightlyIntegrationTest}, which attaches a volume to an EKS cluster's node.
+ *   {@code CloudFormationEc2VolumeFinalSnapshotIntegrationTest} relies on the second.</li>
  *   <li>{@code floci.services.sagemaker.gpu.enabled=true} gives a training job on a GPU instance
  *   type a GPU, and fails a job whose GPU request Floci cannot honour rather than training it on
  *   CPU. {@code SageMakerGpuIntegrationTest} relies on it.</li>
@@ -84,7 +85,7 @@ import java.util.Map;
  *   <li>{@code floci.services.dynamodb.point-in-time-history-mb=1} keeps 1 MiB of point-in-time
  *   recovery history per table. {@code DynamoDbPointInTimeHistorySizeIntegrationTest} relies on it.</li>
  *   <li>{@code floci.jackson.max-string-length=}{@value #MAX_STRING_LENGTH} limits a string in a JSON request.
- *   {@code ApiGatewayV2ImportStringLimitIntegrationTest} relies on it.</li>
+ *   {@code RequestStringLimitIntegrationTest} and {@code ApiGatewayV2ImportStringLimitIntegrationTest} rely on it.</li>
  * </ul>
  *
  * <p>Each override is inert for the other classes. Each one is read by a single service: the
@@ -97,8 +98,8 @@ import java.util.Map;
  * only acts once a class creates a listener or registers a target. Each class is the only one here
  * that calls its service, so no override reaches another class. Strict claiming is read for every
  * request, but only changes the answer to an RPC-signaled request no protocol claims, which only
- * the two protocol classes send. The string limit too is read for every request, but only the class
- * that relies on it sends a string that long. Route53, RDS and ELBv2 do look VPCs and subnets up in EC2, but
+ * the two protocol classes send. The string limit too is read for every request, but only the last
+ * of the two sends a string that long. Route53, RDS and ELBv2 do look VPCs and subnets up in EC2, but
  * only read what EC2 has stored, which does not change with EC2 mocked or not.
  *
  * <p>Each class also deletes what it creates, so a class that joins later finds nothing left

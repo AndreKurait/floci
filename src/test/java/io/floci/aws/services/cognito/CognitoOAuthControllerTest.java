@@ -11,6 +11,11 @@ import io.floci.aws.services.cognito.model.IdentityProvider;
 import io.floci.aws.services.cognito.model.UserPool;
 import io.floci.aws.services.cognito.model.UserPoolClient;
 import io.floci.aws.testing.ParallelLocks;
+import io.quarkus.vertx.http.runtime.CurrentVertxRequest;
+import io.vertx.core.http.HttpConnection;
+import io.vertx.core.http.HttpServerRequest;
+import io.vertx.core.http.HttpVersion;
+import io.vertx.ext.web.RoutingContext;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
@@ -43,6 +48,7 @@ import java.util.Map;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -52,6 +58,7 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 @ResourceLock(ParallelLocks.PORTS)
@@ -61,6 +68,7 @@ class CognitoOAuthControllerTest {
     private static final String POOL_ID = "us-east-1_pool";
     private static final String CLIENT_ID = "cognito-client";
     private static final String CALLBACK_URI = "https://application.example.test/callback";
+    private static final String LOGOUT_URI = "https://application.example.test/signed-out";
     private static final String RFC_7636_VERIFIER = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
     private static final String RFC_7636_CHALLENGE = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
     /** Three dot-separated parts, as an access or ID token has. */
@@ -78,13 +86,14 @@ class CognitoOAuthControllerTest {
         stateStore = new CognitoFederationStateStore(CLOCK);
         CognitoManagedLoginService managedLoginService = new CognitoManagedLoginService(cognitoService, stateStore, CLOCK);
         controller = new CognitoOAuthController(cognitoService, objectMapper, federationService, stateStore,
-                managedLoginService);
+                managedLoginService, mock(CurrentVertxRequest.class));
         client = client();
         when(cognitoService.describeUserPoolClient(CLIENT_ID)).thenReturn(client);
     }
 
     @Test
     void authorizeRedirectsToConfiguredIdentityProvider() {
+        client.setSupportedIdentityProviders(List.of("ExampleOidc"));
         when(federationService.beginAuthorization(POOL_ID, CLIENT_ID, CALLBACK_URI, List.of("openid"), List.of("openid"),
                 "nonce", "ExampleOidc", " relying-party-state ", RFC_7636_CHALLENGE))
                 .thenReturn("https://provider.example.test/authorize?state=provider-state");
@@ -182,6 +191,19 @@ class CognitoOAuthControllerTest {
                 response.getHeaderString("Location"));
     }
 
+    @Test
+    void logoutWithRedirectUriOffersProviderSelectionForAClientWithoutCognito() {
+        client.setSupportedIdentityProviders(List.of("ExampleOidc"));
+
+        Response response = controller.logout(requestContext(null), CLIENT_ID, null, CALLBACK_URI, "code", "openid",
+                null, "s1", null, null, null);
+
+        assertEquals(302, response.getStatus());
+        assertEquals("/cognito-idp/login?response_type=code&client_id=" + CLIENT_ID
+                + "&redirect_uri=https%3A%2F%2Fapplication.example.test%2Fcallback&scope=openid&state=s1",
+                response.getHeaderString("Location"));
+    }
+
     @ParameterizedTest
     @CsvSource(nullValues = "null", value = {
             "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM, plain",
@@ -228,6 +250,7 @@ class CognitoOAuthControllerTest {
      */
     @Test
     void authorizeWithoutAScopeAsksTheProviderForNoneWhileTheCodeGetsEveryAllowedScope() throws Exception {
+        client.setSupportedIdentityProviders(List.of("ExampleOidc"));
         IdentityProvider provider = new IdentityProvider();
         provider.setUserPoolId(POOL_ID);
         provider.setProviderName("ExampleOidc");
@@ -247,7 +270,7 @@ class CognitoOAuthControllerTest {
                 .thenReturn(objectMapper.readTree("{\"sub\":\"provider-subject\"}"));
         CognitoOAuthController federating = new CognitoOAuthController(cognitoService, objectMapper,
                 new CognitoFederationService(cognitoService, stateStore, oidcClient, CLOCK), stateStore,
-                new CognitoManagedLoginService(cognitoService, stateStore, CLOCK));
+                new CognitoManagedLoginService(cognitoService, stateStore, CLOCK), mock(CurrentVertxRequest.class));
 
         String toProvider = federating.authorize(requestContext(null), CLIENT_ID, CALLBACK_URI, "code", null, null,
                 "ExampleOidc", "s1", null, null, null, null).getHeaderString("Location");
@@ -257,6 +280,29 @@ class CognitoOAuthControllerTest {
         assertTrue(toProvider.startsWith("https://provider.example.test/authorize?"), toProvider);
         assertEquals("", queryParameter(toProvider, "scope"));
         assertEquals(List.of("openid", "email"), storedCode(toCallback).scopes());
+    }
+
+    @Test
+    void logoutMarksTheCookieSecureForAnHttp2RequestOnATlsConnectionThatNamesHttp() {
+        Response response = logout(controllerOver(http2Request(false, true)), requestContext(null, "http"));
+
+        assertTrue(response.getHeaderString(HttpHeaders.SET_COOKIE).contains("; Secure"));
+    }
+
+    @Test
+    void logoutLeavesTheCookieWithoutSecureForAnHttp2RequestOnAPlainConnectionThatNamesHttps() {
+        Response response = logout(controllerOver(http2Request(true, false)), requestContext(null, "https"));
+
+        assertFalse(response.getHeaderString(HttpHeaders.SET_COOKIE).contains("Secure"));
+    }
+
+    @Test
+    void logoutGoesByTheSchemeOfTheRequestUriWhereThereIsNoConnectionToAsk() {
+        Response secure = logout(controller, requestContext(null, "https"));
+        Response plain = logout(controller, requestContext(null, "http"));
+
+        assertTrue(secure.getHeaderString(HttpHeaders.SET_COOKIE).contains("; Secure"));
+        assertFalse(plain.getHeaderString(HttpHeaders.SET_COOKIE).contains("Secure"));
     }
 
     @Test
@@ -355,6 +401,30 @@ class CognitoOAuthControllerTest {
     }
 
     @Test
+    void aProviderTheClientDoesNotListSignsNobodyInToIt() {
+        List<Response> refused = new ArrayList<>();
+        for (List<String> listed : List.of(List.<String>of(), List.of("COGNITO"), List.of("COGNITO", "exampleoidc"))) {
+            client.setSupportedIdentityProviders(listed);
+            refused.add(controller.authorize(requestContext(null), CLIENT_ID, CALLBACK_URI, "code", "openid", null,
+                    "ExampleOidc", null, null, null, null, null));
+        }
+        // Nor when the client stops listing it while the browser is at the provider.
+        String oidc = putTransaction(null);
+        String saml = putTransaction(null);
+        client.setSupportedIdentityProviders(List.of("COGNITO"));
+        refused.add(controller.idpResponse(requestContext(null), oidc, "provider-code", null, null));
+        refused.add(controller.samlIdpResponse(requestContext(null),
+                form("SAMLResponse", "saml-response", "RelayState", saml)));
+
+        for (Response response : refused) {
+            assertOAuthError(response, "invalid_request");
+            assertEquals("ExampleOidc is not a supported identity provider for this client",
+                    ((JsonNode) response.getEntity()).path("error_description").asString());
+        }
+        verifyNoInteractions(federationService);
+    }
+
+    @Test
     void idpResponseRedirectsAuthorizationCodeToApplication() {
         String state = putTransaction("relying-party-state");
         when(federationService.completeAuthorization(any(CognitoAuthorizationTransaction.class), eq("provider-code")))
@@ -425,6 +495,46 @@ class CognitoOAuthControllerTest {
         assertEquals("refresh-token", body.path("refresh_token").asString());
         assertEquals(3600, body.path("expires_in").asInt());
         assertOAuthError(replay, "invalid_grant");
+    }
+
+    @Test
+    void tokenRefusesAnAuthorizationCodeOfAUserDisabledSinceTheCodeWasIssued() {
+        String code = stateStore.putAuthorizationCode(new CognitoAuthorizationCode(
+                POOL_ID, CLIENT_ID, "federated-user", CALLBACK_URI, List.of("openid"), null, null,
+                CLOCK.instant(), CLOCK.instant().plusSeconds(60)));
+        CognitoUser disabled = user();
+        disabled.setEnabled(false);
+        when(cognitoService.describeUserPool(POOL_ID)).thenReturn(pool());
+        when(cognitoService.adminGetUser(POOL_ID, "federated-user")).thenReturn(disabled);
+        when(cognitoService.generateAuthResultForHostedAuth(any(CognitoUser.class), any(UserPool.class), any(), any(),
+                any(), any())).thenReturn(Map.of("AccessToken", "access-token", "RefreshToken", "refresh-token",
+                        "ExpiresIn", 3600, "TokenType", "Bearer"));
+
+        Response response = controller.token(null, requestContext(null),
+                form("grant_type", "authorization_code", "client_id", CLIENT_ID, "code", code,
+                        "redirect_uri", CALLBACK_URI));
+
+        assertOAuthError(response, "invalid_grant");
+        verify(cognitoService, never()).generateAuthResultForHostedAuth(any(CognitoUser.class), any(UserPool.class),
+                any(), any(), any(), any());
+    }
+
+    @Test
+    void tokenRefusesAnAuthorizationCodeOfAUserCreatedAfterItWasIssued() {
+        String code = stateStore.putAuthorizationCode(new CognitoAuthorizationCode(
+                POOL_ID, CLIENT_ID, "federated-user", CALLBACK_URI, List.of("openid"), null, null,
+                CLOCK.instant(), CLOCK.instant().plusSeconds(60)));
+        when(cognitoService.describeUserPool(POOL_ID)).thenReturn(pool());
+        when(cognitoService.adminGetUser(POOL_ID, "federated-user")).thenReturn(user());
+        when(cognitoService.issuedToAnotherUser(eq(POOL_ID), eq("federated-user"), any(), any())).thenReturn(true);
+
+        Response response = controller.token(null, requestContext(null),
+                form("grant_type", "authorization_code", "client_id", CLIENT_ID, "code", code,
+                        "redirect_uri", CALLBACK_URI));
+
+        assertOAuthError(response, "invalid_grant", "Authorization code was issued to another user.");
+        verify(cognitoService, never()).generateAuthResultForHostedAuth(any(CognitoUser.class), any(UserPool.class),
+                any(), any(), any(), any());
     }
 
     @Test
@@ -956,7 +1066,9 @@ class CognitoOAuthControllerTest {
         verify(cognitoService, never()).revokeToken(any(), any(), any());
     }
 
+    /** A transaction of a client that lists its provider. */
     private String putTransaction(String relyingPartyState) {
+        client.setSupportedIdentityProviders(List.of("ExampleOidc"));
         return stateStore.putTransaction(new CognitoAuthorizationTransaction(POOL_ID, CLIENT_ID, CALLBACK_URI,
                 List.of("openid"), "nonce", "ExampleOidc", relyingPartyState, null, CLOCK.instant().plusSeconds(60)));
     }
@@ -1031,6 +1143,39 @@ class CognitoOAuthControllerTest {
 
     private static ContainerRequestContext requestContext(String poolId) {
         return requestContext(poolId, new MultivaluedHashMap<>());
+    }
+
+    /** A request context whose URI has the given scheme. */
+    private static ContainerRequestContext requestContext(String poolId, String scheme) {
+        ContainerRequestContext result = requestContext(poolId);
+        when(result.getUriInfo().getRequestUri()).thenReturn(URI.create(scheme + "://localhost:4566/"));
+        return result;
+    }
+
+    private Response logout(CognitoOAuthController signingOut, ContainerRequestContext requestContext) {
+        client.setLogoutURLs(List.of(LOGOUT_URI));
+        return signingOut.logout(requestContext, CLIENT_ID, LOGOUT_URI, null, null, null, null, null, null, null, null);
+    }
+
+    /** The controller as the request on {@code wire} reaches it. */
+    private CognitoOAuthController controllerOver(HttpServerRequest wire) {
+        CurrentVertxRequest current = mock(CurrentVertxRequest.class);
+        RoutingContext routing = mock(RoutingContext.class);
+        when(routing.request()).thenReturn(wire);
+        when(current.getCurrent()).thenReturn(routing);
+        return new CognitoOAuthController(cognitoService, objectMapper, federationService, stateStore,
+                new CognitoManagedLoginService(cognitoService, stateStore, CLOCK), current);
+    }
+
+    /** An HTTP/2 request that names the scheme it does, whatever its connection is. */
+    private static HttpServerRequest http2Request(boolean namesHttps, boolean overTls) {
+        HttpServerRequest wire = mock(HttpServerRequest.class);
+        HttpConnection connection = mock(HttpConnection.class);
+        when(wire.version()).thenReturn(HttpVersion.HTTP_2);
+        when(wire.isSSL()).thenReturn(namesHttps);
+        when(wire.connection()).thenReturn(connection);
+        when(connection.isSsl()).thenReturn(overTls);
+        return wire;
     }
 
     /** A request context whose query string carries the given parameters, as a GET-shaped OAuth call would. */

@@ -10,6 +10,7 @@ import io.floci.aws.testing.ManualClock;
 import io.floci.aws.testing.MutableClock;
 import io.floci.aws.testing.StartGate;
 import io.floci.aws.testing.StorageTestBackends;
+import io.floci.aws.testutil.LogCapture;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageBatch;
@@ -21,6 +22,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.io.ByteArrayInputStream;
@@ -39,6 +41,7 @@ import java.util.Map;
 import java.util.Random;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
@@ -182,7 +185,7 @@ class DynamoDbPointInTimePackingTest {
 
     @Test
     void aBlockThatCannotBeSelectedFailsNoWriteAndIsPackedLater() {
-        PointInTimeStore packing = new PointInTimeStore(store, ACCOUNT, false, GZIP, 1_000);
+        PointInTimeStore packing = new PointInTimeStore(store, ACCOUNT, GZIP, 1_000);
         PointInTimeHistory history = new PointInTimeHistory(ACCOUNT, TABLE_KEY);
         PointInTimeChange change = history.record(clock.instant(), "k".repeat(1_000), null);
         // Behind the back of the history, which still counts the long key.
@@ -244,6 +247,92 @@ class DynamoDbPointInTimePackingTest {
         }
         assertTrue(trimmed);
         assertTrue(0 < blocks());
+    }
+
+    @Test
+    void theDefaultLimitHoldsAHundredThousandChangesOfOrdinaryItems() {
+        DynamoDbPointInTimeRecovery byDefault =
+                recovery(DynamoDbPointInTimeRecovery.DEFAULT_MAX_HISTORY_BYTES, PackedJson.BLOCK_BYTES);
+        Random random = new Random(23);
+        Instant start = clock.instant();
+        clock.advance(Duration.ofSeconds(1));
+        for (int i = 0; i < 100_000; i++) {
+            String key = "order" + i % 1000;
+            byDefault.recordItem(ACCOUNT, TABLE_KEY, table, key, live.get(key));
+            live.put(key, order(random, i));
+        }
+        long size = DynamoDbItemSize.calculateItemSize(live.get("order7"));
+        assertTrue(700 < size && size < 900, () -> "bytes of an item: " + size);
+
+        assertEquals(table.getPointInTimeRecoveryStartDateTime(),
+                byDefault.window(ACCOUNT, TABLE_KEY, table).earliest());
+        assertEquals(List.of(), itemsAt(byDefault, start));
+        assertEquals(1000, itemsAt(byDefault, clock.instant()).size());
+    }
+
+    /** An earlier version stored each change on its own. */
+    @Test
+    void theChangesOfAnEarlierVersionArePackedBeforeTheLimitCounts() {
+        long limit = 60 * PointInTimeHistory.CHANGE_OVERHEAD_BYTES;
+        DynamoDbPointInTimeRecovery earlier = recovery(NO_LIMIT, Integer.MAX_VALUE);
+        Map<Instant, JsonNode> notes = new HashMap<>();
+        for (int i = 0; i < 200; i++) {
+            earlier.recordItem(ACCOUNT, TABLE_KEY, table, "k", live.get("k"));
+            live.put("k", item("write " + i));
+            notes.put(clock.instant(), live.get("k"));
+        }
+        assertEquals(200, store.keys().size());
+
+        DynamoDbPointInTimeRecovery upgraded = recovery(limit, 3000);
+        List<String> log = LogCapture.formattedFromThisThread(DynamoDbPointInTimeRecovery.class,
+                upgraded::packStoredChanges);
+        upgraded.recordItem(ACCOUNT, TABLE_KEY, table, "k", live.get("k"));
+
+        assertEquals(List.of(), log);
+        assertTrue(store.keys().size() < 60, () -> "entries: " + store.keys());
+        assertEquals(table.getPointInTimeRecoveryStartDateTime(),
+                upgraded.window(ACCOUNT, TABLE_KEY, table).earliest());
+        notes.forEach((time, item) -> assertEquals(List.of(item), itemsAt(upgraded, time)));
+    }
+
+    @Test
+    void theChangesOfAnEarlierVersionStayAsTheyAreWhenTheyCannotBePackedAtTheStart() {
+        Instant start = clock.instant();
+        clock.advance(Duration.ofSeconds(1));
+        DynamoDbPointInTimeRecovery earlier = recovery(NO_LIMIT, Integer.MAX_VALUE);
+        for (int i = 0; i < 10; i++) {
+            earlier.recordItem(ACCOUNT, TABLE_KEY, table, "k", item("write " + i));
+        }
+        Set<String> stored = Set.copyOf(store.keys());
+
+        DynamoDbPointInTimeRecovery upgraded = recovery(NO_LIMIT, 1);
+        store.failBatches = true;
+        upgraded.packStoredChanges();
+
+        assertEquals(stored, store.keys());
+        assertEquals(List.of(item("write 0")), itemsAt(upgraded, start));
+        store.failBatches = false;
+        recovery(NO_LIMIT, 1).packStoredChanges();
+        assertEquals(10, blocks());
+        assertEquals(List.of(item("write 0")), itemsAt(recovery(NO_LIMIT, 1), start));
+    }
+
+    @Test
+    void aHistoryOverTheLimitAtTheStartIsNamedAndKeptUntilItsNextChange() {
+        for (int i = 0; i < 10; i++) {
+            recovery.recordItem(ACCOUNT, TABLE_KEY, table, "k", item("A"));
+        }
+        Set<String> stored = Set.copyOf(store.keys());
+
+        DynamoDbPointInTimeRecovery lower = recovery(4 * PointInTimeHistory.CHANGE_OVERHEAD_BYTES, 1);
+        List<String> log = LogCapture.formattedFromThisThread(DynamoDbPointInTimeRecovery.class,
+                lower::packStoredChanges);
+
+        assertEquals(1, log.size());
+        assertTrue(log.getFirst().contains(TABLE_KEY), log::getFirst);
+        assertEquals(stored, store.keys());
+        lower.recordItem(ACCOUNT, TABLE_KEY, table, "k", item("A"));
+        assertTrue(store.keys().size() < 5, () -> "entries: " + store.keys());
     }
 
     @Test
@@ -342,7 +431,7 @@ class DynamoDbPointInTimePackingTest {
     @ValueSource(strings = {"memory", "persistent", "hybrid", "wal"})
     void aPackedHistoryIsReadBackInEveryStorageMode(String mode, @TempDir Path folder) {
         StorageBackend<String, PointInTimeChange> written = backend(mode, folder);
-        DynamoDbPointInTimeRecovery writer = recovery(written, mode.equals("persistent"), 250);
+        DynamoDbPointInTimeRecovery writer = recovery(written, 250);
         Map<Instant, JsonNode> notes = new HashMap<>();
         for (int i = 0; i < 20; i++) {
             writer.recordItem(ACCOUNT, TABLE_KEY, table, "k", live.get("k"));
@@ -353,7 +442,7 @@ class DynamoDbPointInTimePackingTest {
         StorageTestBackends.close(written);
 
         StorageBackend<String, PointInTimeChange> read = mode.equals("memory") ? written : backend(mode, folder);
-        DynamoDbPointInTimeRecovery restarted = recovery(read, mode.equals("persistent"), 250);
+        DynamoDbPointInTimeRecovery restarted = recovery(read, 250);
 
         assertEquals(20, notes.size());
         notes.forEach((time, item) -> assertEquals(List.of(item), itemsAt(restarted, time)));
@@ -368,8 +457,8 @@ class DynamoDbPointInTimePackingTest {
     }
 
     private DynamoDbPointInTimeRecovery recovery(StorageBackend<String, PointInTimeChange> backend,
-                                                 boolean persistent, int blockBytes) {
-        return new DynamoDbPointInTimeRecovery(new PointInTimeStore(backend, ACCOUNT, persistent, GZIP, blockBytes),
+                                                 int blockBytes) {
+        return new DynamoDbPointInTimeRecovery(new PointInTimeStore(backend, ACCOUNT, GZIP, blockBytes),
                 Duration.ofMinutes(5), NO_LIMIT, clock);
     }
 
@@ -378,7 +467,7 @@ class DynamoDbPointInTimePackingTest {
     }
 
     private DynamoDbPointInTimeRecovery recovery(long maxHistoryBytes, int blockBytes, Clock clock) {
-        PointInTimeStore packing = new PointInTimeStore(store, ACCOUNT, false,
+        PointInTimeStore packing = new PointInTimeStore(store, ACCOUNT,
                 new BlockCompression() {
                     @Override
                     public OutputStream compress(OutputStream block) throws IOException {
@@ -409,6 +498,35 @@ class DynamoDbPointInTimePackingTest {
 
     private long blocks() {
         return store.keys().stream().filter(key -> store.get(key).orElseThrow().getBlock() != null).count();
+    }
+
+    /** An order with its customer, its address and its lines, of about 800 bytes. */
+    private static JsonNode order(Random random, int version) {
+        List<String> words = List.of("blue", "steel", "garden", "lamp", "winter", "chair", "small", "oak", "paper",
+                "north", "river", "stone", "glass", "green", "table", "cotton");
+        ObjectNode order = MAPPER.createObjectNode();
+        order.putObject("pk").put("S", "order#" + new UUID(random.nextLong(), random.nextLong()));
+        order.putObject("customerId").put("S", new UUID(random.nextLong(), random.nextLong()).toString());
+        order.putObject("email").put("S", words.get(random.nextInt(16)) + random.nextInt(10_000) + "@example.com");
+        order.putObject("status").put("S", version % 3 == 0 ? "SHIPPED" : "PENDING");
+        order.putObject("updatedAt").put("S", Instant.ofEpochMilli(1_770_000_000_000L + version * 37L).toString());
+        order.putObject("version").put("N", String.valueOf(version));
+        order.putObject("total").put("N", random.nextInt(10_000) + "." + random.nextInt(10, 100));
+        ObjectNode address = order.putObject("address").putObject("M");
+        address.putObject("street").put("S", words.get(random.nextInt(16)) + " street " + random.nextInt(300));
+        address.putObject("city").put("S", words.get(random.nextInt(16)) + "ville");
+        address.putObject("zip").put("S", String.valueOf(random.nextInt(10_000, 100_000)));
+        ArrayNode lines = order.putObject("lines").putArray("L");
+        for (int line = 0; line < 5; line++) {
+            ObjectNode sold = lines.addObject().putObject("M");
+            sold.putObject("sku").put("S", "SKU-" + random.nextInt(1_000_000));
+            sold.putObject("name").put("S", words.get(random.nextInt(16)) + " " + words.get(random.nextInt(16)) + " "
+                    + words.get(random.nextInt(16)));
+            sold.putObject("description").put("S", "A " + words.get(random.nextInt(16)) + " one for the "
+                    + words.get(random.nextInt(16)) + ", made of " + words.get(random.nextInt(16)));
+            sold.putObject("quantity").put("N", String.valueOf(random.nextInt(1, 9)));
+        }
+        return order;
     }
 
     private static JsonNode item(String value) {
