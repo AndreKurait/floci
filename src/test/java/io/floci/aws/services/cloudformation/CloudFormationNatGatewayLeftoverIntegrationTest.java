@@ -5,6 +5,7 @@ import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.RestAssuredJsonUtils;
+import io.floci.aws.testing.StubbedMocks;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.mockito.InjectSpy;
 import io.restassured.response.ValidatableResponse;
@@ -21,7 +22,6 @@ import static org.hamcrest.Matchers.containsString;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doAnswer;
-import static org.mockito.Mockito.reset;
 
 /**
  * A NAT gateway the template no longer names, left by a rollback that could not delete it, still
@@ -48,12 +48,12 @@ class CloudFormationNatGatewayLeftoverIntegrationTest {
     void deleteStackDeletesALeftNatGatewayBeforeItsElasticIpSubnetAndVpc() {
         String stack = "nat-leftover-" + Long.toString(System.nanoTime(), 36);
         AtomicBoolean failNatDeletes = new AtomicBoolean(true);
-        doAnswer(invocation -> {
+        ec2Service = StubbedMocks.installSpy(Ec2Service.class, ec2Service, spy -> doAnswer(invocation -> {
             if (failNatDeletes.get()) {
                 throw new AwsException("InternalError", "simulated NAT gateway delete failure", 500);
             }
             return invocation.callRealMethod();
-        }).when(ec2Service).deleteNatGateway(anyString(), anyString());
+        }).when(spy).deleteNatGateway(anyString(), anyString()));
         try {
             Map<String, String> created = createStack(stack, template(stack, ""));
             String nat = """
@@ -82,7 +82,6 @@ class CloudFormationNatGatewayLeftoverIntegrationTest {
                     .extract().asString(), "allocationId"));
         } finally {
             failNatDeletes.set(false);
-            reset(ec2Service);
             // Best effort: a failed run may leave the stack DELETE_FAILED or mid-rollback.
             if (request("DescribeStacks", "StackName", stack).extract().statusCode() == 200) {
                 request("DeleteStack", "StackName", stack);

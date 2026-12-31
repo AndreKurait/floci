@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.RestAssuredJsonUtils;
+import io.floci.aws.testing.StubbedMocks;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.mockito.InjectSpy;
 import org.junit.jupiter.api.BeforeAll;
@@ -186,8 +187,9 @@ class CloudFormationUpdateRollbackParametersTest {
 
         CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE");
         // Parameter updates its secret description in place. BadSecret then fails creation, and the undo fails.
-        doThrow(new AwsException("InternalServiceError", "An error occurred on the server side.", 500))
-                .when(secrets).restoreSecretSettings(any(), any(), any(), any(), any());
+        secrets = StubbedMocks.installSpy(SecretsManagerService.class, secrets, spy ->
+                doThrow(new AwsException("InternalServiceError", "An error occurred on the server side.", 500))
+                        .when(spy).restoreSecretSettings(any(), any(), any(), any(), any()));
         given()
             .contentType("application/x-www-form-urlencoded")
             .formParam("Action", "UpdateStack")

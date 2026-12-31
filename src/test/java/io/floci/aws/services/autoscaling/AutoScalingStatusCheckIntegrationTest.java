@@ -3,6 +3,7 @@ package io.floci.aws.services.autoscaling;
 import io.floci.aws.services.ec2.Ec2InstanceStatusChecks;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.StubbedMocks;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.mockito.InjectSpy;
 import jakarta.inject.Inject;
@@ -26,6 +27,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -33,8 +35,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.Mockito.doCallRealMethod;
-import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doAnswer;
 
 /**
  * An instance whose EC2 status checks fail is replaced, under the conditions of the user guide. The instances have no
@@ -44,6 +45,10 @@ import static org.mockito.Mockito.doReturn;
 class AutoScalingStatusCheckIntegrationTest {
 
     private final String name = "status-checks-" + UUID.randomUUID().toString().substring(0, 8);
+    /** The instances that no longer fail when they are to be replaced; each other one does. */
+    private final Set<String> working = ConcurrentHashMap.newKeySet();
+    /** Those whose answer is the service's own. */
+    private final Set<String> asked = ConcurrentHashMap.newKeySet();
     private AutoScalingClient client;
     private Instant since;
 
@@ -62,7 +67,10 @@ class AutoScalingStatusCheckIntegrationTest {
     @BeforeEach
     void launchConfiguration() {
         since = clock.instant();
-        doReturn(true).when(ec2Service).failsStatusCheckNow(anyString());
+        ec2Service = StubbedMocks.installSpy(Ec2Service.class, ec2Service, spy -> doAnswer(call -> {
+            String instanceId = call.getArgument(0);
+            return asked.contains(instanceId) ? call.callRealMethod() : !working.contains(instanceId);
+        }).when(spy).failsStatusCheckNow(anyString()));
         client = AwsTestClients.create(AutoScalingClient.builder(), "000000000000", Region.US_EAST_1);
         client.createLaunchConfiguration(request -> request.launchConfigurationName(name)
                 .imageId("ami-amazonlinux2023").instanceType("t3.micro"));
@@ -124,7 +132,7 @@ class AutoScalingStatusCheckIntegrationTest {
     @Test
     void anInstanceThatDoesNotFailAnyLongerStaysAndAnotherIsReplaced() {
         List<String> members = group(3, 0);
-        doReturn(false).when(ec2Service).failsStatusCheckNow(members.getFirst());
+        working.add(members.getFirst());
 
         fail(3, members.getFirst(), members.getLast());
 
@@ -136,7 +144,7 @@ class AutoScalingStatusCheckIntegrationTest {
     @Test
     void aMockInstanceWithoutAContainerIsNotReplaced() {
         String member = group(1, 0).getFirst();
-        doCallRealMethod().when(ec2Service).failsStatusCheckNow(member);
+        asked.add(member);
         fail(3, member);
         assertTrue(ids(settled()).contains(member));
     }

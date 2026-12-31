@@ -6,6 +6,7 @@ import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.CfnTestStack;
+import io.floci.aws.testing.StubbedMocks;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.mockito.InjectSpy;
@@ -196,8 +197,9 @@ class CloudFormationDynamoDbStreamIntegrationTest {
     void afterARetriedRollbackTheFunctionReceivesTheOriginalStreamAgain(TableType type) {
         stack.create(template(type, "NEW_AND_OLD_IMAGES").toString());
         String originalStream = latestStream();
-        doThrow(new IllegalStateException("simulated restore failure")).doCallRealMethod()
-                .when(dynamoDb).restoreStream(eq(stack.name()), eq(originalStream), any(), any());
+        dynamoDb = StubbedMocks.installSpy(DynamoDbService.class, dynamoDb, spy ->
+                doThrow(new IllegalStateException("simulated restore failure")).doCallRealMethod()
+                        .when(spy).restoreStream(eq(stack.name()), eq(originalStream), any(), any()));
         stack.update(failingAfter(type.trigger, template(type, "KEYS_ONLY")), "UPDATE_ROLLBACK_FAILED");
 
         CfnStackWaits.continueUpdateRollback(stack.name(), null);

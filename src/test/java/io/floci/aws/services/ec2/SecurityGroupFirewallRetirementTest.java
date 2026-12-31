@@ -796,6 +796,78 @@ class SecurityGroupFirewallRetirementTest {
         verify(fixture.lifecycle).removeIfExistsStrict(fixture.helper(0));
     }
 
+    // Catches: the observer that takes over a removal while its deletion waits for the routes, and asks for another pass.
+    @Test
+    void theObserverLeavesARemovalToTheDeletionThatStillWaitsForItsRoutes() {
+        SecurityGroupFirewallPeerFixture fixture = fixture();
+        SecurityGroupFirewallManager manager = fixture.manager();
+        for (int index = 0; index < 3; index++) {
+            manager.register(fixture.endpoint(index), fixture.helper(index), Map.of());
+        }
+        VpcRoutingManager routing = routing(manager);
+        Set<String> leaving = Set.of(fixture.helper(0), fixture.helper(1));
+        when(routing.prepareNamespaceRemovals(leaving)).thenAnswer(ignored -> {
+            manager.retireDnsOrigins();
+            verify(fixture.lifecycle, never()).removeIfExistsStrict(anyString());
+            return leaving;
+        });
+
+        manager.unregisterAll(List.of("eni-0", "eni-1"));
+
+        verify(routing, never()).prepareNamespaceRemoval(anyString());
+        verify(fixture.lifecycle).removeIfExistsStrict(fixture.helper(0));
+        verify(fixture.lifecycle).removeIfExistsStrict(fixture.helper(1));
+    }
+
+    // Catches: a shutdown that leaves a removal to a deletion which the end of the process cuts short.
+    @Test
+    void aShutdownRemovesWhatADeletionThatStillWaitsForItsRoutesHasAskedFor() {
+        SecurityGroupFirewallPeerFixture fixture = fixture();
+        SecurityGroupFirewallManager manager = fixture.manager();
+        for (int index = 0; index < 3; index++) {
+            manager.register(fixture.endpoint(index), fixture.helper(index), Map.of());
+        }
+        VpcRoutingManager routing = routing(manager);
+        Set<String> leaving = Set.of(fixture.helper(0), fixture.helper(1));
+        AtomicBoolean shutDown = new AtomicBoolean();
+        when(routing.prepareNamespaceRemovals(leaving)).thenAnswer(ignored -> {
+            manager.beginShutdown();
+            manager.stopManagedContainers();
+            verify(fixture.lifecycle).removeIfExistsStrict(fixture.helper(0));
+            verify(fixture.lifecycle).removeIfExistsStrict(fixture.helper(1));
+            shutDown.set(true);
+            return leaving;
+        });
+
+        manager.unregisterAll(List.of("eni-0", "eni-1"));
+
+        assertTrue(shutDown.get());
+        verify(fixture.lifecycle, never()).removeIfExistsStrict(fixture.helper(2));
+    }
+
+    // Catches: a removal that nobody tries again once its deletion has given up.
+    @Test
+    void theObserverTriesARemovalAgainOnceItsDeletionHasFailed() {
+        SecurityGroupFirewallPeerFixture fixture = fixture();
+        SecurityGroupFirewallManager manager = fixture.manager();
+        for (int index = 0; index < 3; index++) {
+            manager.register(fixture.endpoint(index), fixture.helper(index), Map.of());
+        }
+        VpcRoutingManager routing = routing(manager);
+        Set<String> leaving = Set.of(fixture.helper(0), fixture.helper(1));
+        when(routing.prepareNamespaceRemovals(leaving)).thenReturn(leaving);
+        doThrow(new IllegalStateException("Docker is busy")).doNothing()
+                .when(fixture.lifecycle).removeIfExistsStrict(fixture.helper(0));
+        assertThrows(IllegalStateException.class, () -> manager.unregisterAll(List.of("eni-0", "eni-1")));
+        verify(routing, never()).prepareNamespaceRemoval(anyString());
+
+        manager.retireDnsOrigins();
+
+        verify(routing).prepareNamespaceRemoval(fixture.helper(0));
+        verify(fixture.lifecycle, times(2)).removeIfExistsStrict(fixture.helper(0));
+        verify(fixture.lifecycle).removeIfExistsStrict(fixture.helper(1));
+    }
+
     // Catches: a load balancer that is deleted and waits for the monitor as another instance's address came or went.
     @Test
     void anInterfaceThatIsDeletedDoesNotWaitBecauseTheAddressOfAnotherChanges() throws Exception {

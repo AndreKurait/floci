@@ -6,6 +6,7 @@ import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.services.ssm.SsmService;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.RestAssuredJsonUtils;
+import io.floci.aws.testing.StubbedMocks;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.mockito.InjectSpy;
 import io.restassured.response.Response;
@@ -13,12 +14,12 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
-import org.mockito.Mockito;
 import tools.jackson.databind.ObjectMapper;
 
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
 
 import static io.floci.aws.testing.CfnRequests.cfn;
@@ -30,6 +31,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 
 /**
  * {@code AWS::SSM::Parameter} through a stack's update lifecycle: a later resource that fails the
@@ -351,12 +354,12 @@ class CloudFormationSsmRollbackIntegrationTest {
         String target = original + "-new";
         deploy("CreateStack", stack, template(false, new Param("Parameter", original, "one")));
         assertEquals("CREATE_COMPLETE", CfnStackWaits.awaitTerminal(stack).status());
-        failDeleting(target);
+        AtomicBoolean deleteFails = failDeleting(target);
         try {
             deploy("UpdateStack", stack, template(true, new Param("Parameter", target, "two")));
             assertEquals("UPDATE_ROLLBACK_COMPLETE", CfnStackWaits.awaitTerminal(stack).status());
         } finally {
-            Mockito.doCallRealMethod().when(ssmService).deleteParameter(eq(target), anyString());
+            deleteFails.set(false);
         }
         assertEquals(original, physicalIds(stack).get("Parameter"));
         assertEquals("two", value(target));
@@ -378,14 +381,14 @@ class CloudFormationSsmRollbackIntegrationTest {
         String target = original + "-new";
         deploy("CreateStack", stack, template(false, new Param("Parameter", original, "before")));
         assertEquals("CREATE_COMPLETE", CfnStackWaits.awaitTerminal(stack).status());
-        failDeleting(target);
+        AtomicBoolean deleteFails = failDeleting(target);
         try {
             deploy("UpdateStack", stack, template(true, new Param("Parameter", target, "after")));
             assertEquals("UPDATE_ROLLBACK_COMPLETE", CfnStackWaits.awaitTerminal(stack).status());
             assertEquals(original, physicalIds(stack).get("Parameter"));
             assertEquals("after", value(target));
         } finally {
-            Mockito.doCallRealMethod().when(ssmService).deleteParameter(eq(target), anyString());
+            deleteFails.set(false);
         }
 
         deleteStack(stack);
@@ -402,7 +405,7 @@ class CloudFormationSsmRollbackIntegrationTest {
         String target = original + "-new";
         deploy("CreateStack", stack, template(false, new Param("Parameter", original, "before")));
         assertEquals("CREATE_COMPLETE", CfnStackWaits.awaitTerminal(stack).status());
-        failDeleting(original);
+        AtomicBoolean deleteFails = failDeleting(original);
         try {
             deploy("UpdateStack", stack, template(false, new Param("Parameter", target, "after")));
 
@@ -413,7 +416,7 @@ class CloudFormationSsmRollbackIntegrationTest {
             assertTrue(events(stack).stream().anyMatch(event -> original.equals(event.get("PhysicalResourceId"))
                     && "DELETE_FAILED".equals(event.get("ResourceStatus"))));
         } finally {
-            Mockito.doCallRealMethod().when(ssmService).deleteParameter(eq(original), anyString());
+            deleteFails.set(false);
         }
         assertEquals("before", value(original));
 
@@ -499,10 +502,15 @@ class CloudFormationSsmRollbackIntegrationTest {
         String name = "/" + stack;
         deploy("CreateStack", stack, template(false, new Param("Parameter", name, "before")));
         assertEquals("CREATE_COMPLETE", CfnStackWaits.awaitTerminal(stack).status());
-        // The update's own read sees the parameter; the rollback's read finds it gone.
-        Mockito.doCallRealMethod()
-                .doThrow(new AwsException("ParameterNotFound", "Parameter " + name + " not found.", 400))
-                .when(ssmService).getParameter(eq(name), anyString());
+        // The update's own read sees the parameter; the rollback's read finds it gone, until it is back.
+        AtomicBoolean read = new AtomicBoolean();
+        AtomicBoolean back = new AtomicBoolean();
+        ssmService = StubbedMocks.installSpy(SsmService.class, ssmService, spy -> doAnswer(invocation -> {
+            if (read.getAndSet(true) && !back.get()) {
+                throw new AwsException("ParameterNotFound", "Parameter " + name + " not found.", 400);
+            }
+            return invocation.callRealMethod();
+        }).when(spy).getParameter(eq(name), anyString()));
         try {
             deploy("UpdateStack", stack, template(true, new Param("Parameter", name, "after")));
 
@@ -510,7 +518,7 @@ class CloudFormationSsmRollbackIntegrationTest {
             assertEquals("UPDATE_ROLLBACK_FAILED", failed.status(), failed.reason());
             assertTrue(updateFailure(stack).contains("not found"), updateFailure(stack));
         } finally {
-            Mockito.doCallRealMethod().when(ssmService).getParameter(eq(name), anyString());
+            back.set(true);
         }
         assertEquals("after", value(name));
 
@@ -525,17 +533,24 @@ class CloudFormationSsmRollbackIntegrationTest {
 
     /** The first restore of {@code name} to {@code priorValue} fails; a retry reaches the service. */
     private void failRestoringOnce(String name, String priorValue) {
-        Mockito.doThrow(new AwsException("InternalServerError", "simulated restore failure", 500))
-                .doCallRealMethod()
-                .when(ssmService)
-                .restoreParameter(eq(name), eq(priorValue), any(), any(), any(), any(), any(), any(),
-                        anyString());
+        ssmService = StubbedMocks.installSpy(SsmService.class, ssmService, spy ->
+                doThrow(new AwsException("InternalServerError", "simulated restore failure", 500))
+                        .doCallRealMethod()
+                        .when(spy)
+                        .restoreParameter(eq(name), eq(priorValue), any(), any(), any(), any(), any(), any(),
+                                anyString()));
     }
 
-    private void failDeleting(String name) {
-        Mockito.doThrow(new AwsException("InternalServerError", "simulated delete failure", 500))
-                .when(ssmService)
-                .deleteParameter(eq(name), anyString());
+    /** Deleting {@code name} fails for as long as the returned flag is set. */
+    private AtomicBoolean failDeleting(String name) {
+        AtomicBoolean fails = new AtomicBoolean(true);
+        ssmService = StubbedMocks.installSpy(SsmService.class, ssmService, spy -> doAnswer(invocation -> {
+            if (fails.get()) {
+                throw new AwsException("InternalServerError", "simulated delete failure", 500);
+            }
+            return invocation.callRealMethod();
+        }).when(spy).deleteParameter(eq(name), anyString()));
+        return fails;
     }
 
     private static String template(boolean fail, Param... params) {

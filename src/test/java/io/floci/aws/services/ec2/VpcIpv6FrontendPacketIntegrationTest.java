@@ -124,6 +124,116 @@ class VpcIpv6FrontendPacketIntegrationTest {
         firewall.beforeHelperRemoval(helper -> router.withdraw(helper));
     }
 
+    /**
+     * With br_netfilter, Docker's rules apply to the IPv6 between two members of a VPC's network, and since this class'
+     * own network has IPv6, Docker may have set them to drop it. The module stays once any network here needed it.
+     */
+    private void assumeTheHostLeavesBridgedIpv6Alone() {
+        host("found", "cat /proc/sys/net/bridge/bridge-nf-call-ip6tables; sudo -n ip6tables -S FORWARD | head -n 1");
+        boolean byRules = testName.contains("guestsReachTheNode");
+        if (byRules) {
+            accept("-I");
+            rawAccept("-I");
+            cleanup.addFirst(() -> {
+                counters("after " + testName);
+                rawAccept("-D");
+                accept("-D");
+            });
+        } else {
+            filtering(0);
+            cleanup.addFirst(() -> filtering(1));
+        }
+        System.out.println("PROBE " + testName + " runs " + (byRules ? "with both rules" : "without the filtering"));
+    }
+
+    private String testName;
+
+    @BeforeEach
+    void name(org.junit.jupiter.api.TestInfo info) {
+        assumeTrue("true".equals(System.getenv("GITHUB_ACTIONS")), "sets rules of the host, on a machine of one run alone");
+        testName = info.getTestMethod().orElseThrow().getName();
+    }
+
+    @Test
+    void probeTheWaysOut() {
+        host("versions", "docker version --format '{{.Server.Version}}'; ip6tables -V; uname -r");
+        host("found", "cat /proc/sys/net/bridge/bridge-nf-call-ip6tables; sudo -n ip6tables -S FORWARD");
+        Vpc own = vpc(ACCOUNT, "10.88");
+        Member node = member(own, true, true);
+        Member neighbor = member(own, true, false);
+        Member peer = member(own, true, false);
+        listen(node.helper(), node.transportIpv6());
+        listen(peer.helper(), peer.ipv6Address());
+        routing.publishFrontendListeners(ACCOUNT, REGION, node.eni(), node.helper(), Set.of(PORT), node.transport(),
+                node.transportIpv6());
+        everyoneFrom(own, "::/0");
+        System.out.println("PROBE node " + node.transportIpv6() + " neighbor " + neighbor.ipv6Address() + " peer "
+                + peer.ipv6Address());
+        host("bridges", "ip -o link show type bridge");
+        host("ruleset", "sudo -n nft list ruleset ip6");
+        phase("1 as Docker left it", neighbor, peer, node);
+        accept("-I");
+        phase("2 DOCKER-USER accepts", neighbor, peer, node);
+        rawAccept("-I");
+        phase("3 DOCKER-USER and raw accept", neighbor, peer, node);
+        accept("-D");
+        phase("4 raw accepts alone", neighbor, peer, node);
+        rawAccept("-D");
+        host("policy", "sudo -n ip6tables -P FORWARD ACCEPT");
+        phase("5 policy ACCEPT", neighbor, peer, node);
+        host("policy", "sudo -n ip6tables -P FORWARD DROP");
+        filtering(0);
+        phase("6 no filtering", neighbor, peer, node);
+        filtering(1);
+        phase("7 as in 1", neighbor, peer, node);
+    }
+
+    private void phase(String name, Member client, Member peer, Member node) {
+        host("zero", "sudo -n ip6tables -Z; sudo -n ip6tables -t raw -Z");
+        for (Member member : List.of(client, peer, node)) {
+            execute(member.helper(), "ip", "-6", "neigh", "flush", "all");
+        }
+        List<Long> toPeer = new ArrayList<>();
+        List<Long> toNode = new ArrayList<>();
+        for (int attempt = 0; attempt < 3; attempt++) {
+            toPeer.add(request(client.helper(), peer.ipv6Address()).exitCode());
+        }
+        for (int attempt = 0; attempt < 3; attempt++) {
+            toNode.add(request(client.helper(), node.transportIpv6()).exitCode());
+        }
+        System.out.println("PROBE PHASE " + name + ": instance to instance " + toPeer + ", to the node " + toNode);
+        counters(name);
+    }
+
+    private static void counters(String when) {
+        host("raw, " + when, "sudo -n ip6tables -t raw -L PREROUTING -v -n");
+        host("filter, " + when, "sudo -n ip6tables -L FORWARD -v -n; sudo -n ip6tables -L DOCKER-USER -v -n");
+    }
+
+    private static void accept(String how) {
+        host("accept", "sudo -n ip6tables " + how + " DOCKER-USER -i br-floci+ -o br-floci+ -j ACCEPT");
+    }
+
+    private static void rawAccept(String how) {
+        host("raw accept", "sudo -n ip6tables -t raw " + how + " PREROUTING -i br-floci+ -j ACCEPT");
+    }
+
+    private static void filtering(int value) {
+        host("filtering", "sudo -n sysctl net.bridge.bridge-nf-call-ip6tables=" + value);
+    }
+
+    /** Probe: a command on the machine of the run. */
+    private static void host(String what, String script) {
+        try {
+            Process process = new ProcessBuilder("bash", "-c", script).redirectErrorStream(true).start();
+            String output = new String(process.getInputStream().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+            System.out.println("PROBE " + what + ": " + process.waitFor() + " "
+                    + output.strip().replaceAll("\\s*\n\\s*", " | "));
+        } catch (java.io.IOException | InterruptedException failure) {
+            throw new IllegalStateException(failure);
+        }
+    }
+
     @AfterEach
     void retireOwnedResources() {
         assertAll("IPv6 frontend packet resources", cleanup);
@@ -132,6 +242,7 @@ class VpcIpv6FrontendPacketIntegrationTest {
 
     @Test
     void guestsReachTheNodeByTheirRoutesAndGroupsAndNothingElseOnTheDockerNetwork() {
+        assumeTheHostLeavesBridgedIpv6Alone();
         Vpc theirs = vpc(OTHER_ACCOUNT, "10.86");
         Vpc own = vpc(ACCOUNT, "10.87");
         Member node = member(own, true, true);
@@ -293,6 +404,7 @@ class VpcIpv6FrontendPacketIntegrationTest {
 
     @Test
     void aRouterThatAKilledFlociLeftGivesWayToTheNewOne() {
+        assumeTheHostLeavesBridgedIpv6Alone();
         Vpc own = vpc(ACCOUNT, "10.88");
         member(own, true, false);
         String left = routerId();

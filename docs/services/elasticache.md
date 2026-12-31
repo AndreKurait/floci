@@ -548,7 +548,8 @@ empty and needs another name, so the update of one with a name of its own fails.
 
 Everything else that AWS changes in place is ignored with a warning in the log that names it: of a replication group
 its description, node type, engine version, parameter group, failover and Multi-AZ, and of a cache cluster everything
-but its security groups and tags.
+but its security groups and tags. The cache keeps the parameter group it has, so one that the update replaces, as
+another `CacheParameterGroupFamily` does, stays behind, even when the stack is deleted.
 
 ## OpenTelemetry metrics
 

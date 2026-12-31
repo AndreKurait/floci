@@ -4,9 +4,9 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.ssm.SsmService;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.CfnTestStack;
+import io.floci.aws.testing.StubbedMocks;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.mockito.InjectSpy;
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
@@ -37,7 +37,6 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
-import static org.mockito.Mockito.reset;
 
 /**
  * A nested stack that an update of its parent changed goes back with the parent when that update fails: "rolling back
@@ -82,11 +81,6 @@ class CloudFormationNestedStackRollbackIntegrationTest {
         s3 = stack.client(S3Client.builder());
         bucket = stack.name() + "-templates";
         s3.createBucket(request -> request.bucket(bucket));
-    }
-
-    @AfterEach
-    void restoreTheService() {
-        reset(ssmService);
     }
 
     @Test
@@ -221,9 +215,10 @@ class CloudFormationNestedStackRollbackIntegrationTest {
     }
 
     private void failRestoringOnce(String child) {
-        doThrow(new AwsException("InternalServerError", "simulated restore failure", 500)).doCallRealMethod()
-                .when(ssmService).restoreParameter(eq("/" + child), eq("one"), any(), any(), any(), any(), any(), any(),
-                        anyString());
+        ssmService = StubbedMocks.installSpy(SsmService.class, ssmService, spy ->
+                doThrow(new AwsException("InternalServerError", "simulated restore failure", 500)).doCallRealMethod()
+                        .when(spy).restoreParameter(eq("/" + child), eq("one"), any(), any(), any(), any(), any(),
+                                any(), anyString()));
     }
 
     private String root(String template, int seconds, String more) {
