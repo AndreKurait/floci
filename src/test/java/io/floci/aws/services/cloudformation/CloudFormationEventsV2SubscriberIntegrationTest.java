@@ -7,6 +7,7 @@ import io.floci.aws.services.eventbridgev2.EventBridgeV2Service;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.floci.aws.testing.StackTags;
+import io.floci.aws.testing.StubbedMocks;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.mockito.InjectSpy;
 import org.junit.jupiter.api.AfterEach;
@@ -182,12 +183,13 @@ class CloudFormationEventsV2SubscriberIntegrationTest {
         String subscriberArn = output(body, "SubscriberRef");
         String queueUrl = output(body, "QueueUrl");
         AtomicBoolean restoresFail = new AtomicBoolean(true);
-        doAnswer(invocation -> {
-            if (restoresFail.get()) {
-                throw new AwsException("InternalException", "restore unavailable", 500);
-            }
-            return invocation.callRealMethod();
-        }).when(eventBridgeV2Service).restoreSubscriber(any(), any());
+        eventBridgeV2Service = StubbedMocks.installSpy(EventBridgeV2Service.class, eventBridgeV2Service, spy ->
+                doAnswer(invocation -> {
+                    if (restoresFail.get()) {
+                        throw new AwsException("InternalException", "restore unavailable", 500);
+                    }
+                    return invocation.callRealMethod();
+                }).when(spy).restoreSubscriber(any(), any()));
 
         try (EventBridgeV2Client events = AwsTestClients.create(EventBridgeV2Client.builder(), "test", Region.US_EAST_1);
                 SqsClient sqs = AwsTestClients.create(SqsClient.builder(), "test", Region.US_EAST_1)) {

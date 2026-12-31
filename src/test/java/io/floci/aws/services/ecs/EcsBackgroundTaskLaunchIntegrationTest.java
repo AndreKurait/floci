@@ -59,12 +59,12 @@ class EcsBackgroundTaskLaunchIntegrationTest {
                 EcsTask task = invocation.getArgument(0);
                 return new EcsTaskHandle(task.getTaskArn(), Map.of("app", "docker-app"), Map.of());
             });
-        });
-        // What the real manager does to a handle it stops: every container is removed and reports an exit code.
-        when(containerManager.stopTaskAndCollectExitCodes(any())).thenAnswer(invocation -> {
-            EcsTaskHandle handle = invocation.getArgument(0);
-            handle.getContainerIds().keySet().forEach(handle::recordContainerRemoved);
-            return Map.of("app", 0);
+            // What the real manager does to a handle it stops: every container is removed and reports an exit code.
+            when(mock.stopTaskAndCollectExitCodes(any())).thenAnswer(invocation -> {
+                EcsTaskHandle handle = invocation.getArgument(0);
+                handle.getContainerIds().keySet().forEach(handle::recordContainerRemoved);
+                return Map.of("app", 0);
+            });
         });
         String cluster = "launcher-" + UUID.randomUUID().toString().substring(0, 8);
         RequestScopes.runAs(ACCOUNT, () -> {

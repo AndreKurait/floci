@@ -108,11 +108,18 @@ class VpcIpv6FrontendPacketIntegrationTest {
     private String control;
 
     @BeforeEach
-    void prepare() throws InterruptedException {
+    void prepare(org.junit.jupiter.api.TestInfo info) throws InterruptedException {
         assumeTrue(DockerAvailability.isAvailable(), "Docker is required for IPv6 frontend packets");
         String name = "ipv6-frontend-" + UUID.randomUUID();
         control = name;
-        docker.createNetworkCmd().withName(name).withDriver("bridge").withEnableIpv6(true)
+        assumeTrue("true".equals(System.getenv("GITHUB_ACTIONS")), "sets rules of the host, on a machine of one run alone");
+        testName = info.getTestMethod().orElseThrow().getName();
+        Map<String, String> options = testName.contains("Unprotected") || testName.contains("guestsReachTheNode")
+                ? Map.of("com.docker.network.bridge.gateway_mode_ipv6", "nat-unprotected")
+                : testName.contains("Trusted") || testName.contains("aRouterThatAKilled")
+                ? Map.of("com.docker.network.bridge.trusted_host_interfaces", "br-floci+") : Map.of();
+        System.out.println("PROBE " + testName + ": Floci's network has " + options);
+        docker.createNetworkCmd().withName(name).withDriver("bridge").withEnableIpv6(true).withOptions(options)
                 .withIpam(new Network.Ipam().withConfig(
                         new Network.Ipam.Config().withSubnet("fd5a:%x:%x::/64".formatted(
                                 name.hashCode() & 0xffff, name.hashCode() >>> 16))
@@ -124,6 +131,120 @@ class VpcIpv6FrontendPacketIntegrationTest {
         firewall.beforeHelperRemoval(helper -> router.withdraw(helper));
     }
 
+    /**
+     * With br_netfilter, Docker's rules apply to the IPv6 between two members of a VPC's network, and since this class'
+     * own network has IPv6, Docker may have set them to drop it. The module stays once any network here needed it.
+     */
+    private void assumeTheHostLeavesBridgedIpv6Alone() {
+        host("found", "cat /proc/sys/net/bridge/bridge-nf-call-ip6tables; sudo -n ip6tables -S FORWARD | head -n 1");
+        accept("-I");
+        cleanup.addFirst(() -> {
+            counters("after " + testName);
+            accept("-D");
+        });
+    }
+
+    private String testName;
+
+    @Test
+    void probePlain() {
+        probe();
+    }
+
+    @Test
+    void probeUnprotected() {
+        probe();
+    }
+
+    @Test
+    void probeTrusted() {
+        probe();
+    }
+
+    /** Who reaches the node, and who else reaches a container of Floci's network at a port it does not publish. */
+    private void probe() {
+        assumeTheHostLeavesBridgedIpv6Alone();
+        host("versions", "docker version --format '{{.Server.Version}}'; ip6tables -V; uname -r");
+        Vpc own = vpc(ACCOUNT, "10.88");
+        Member node = member(own, true, true);
+        Member neighbor = member(own, true, false);
+        Member peer = member(own, true, false);
+        String bystander = bystander(null);
+        String bystanderAddress = docker.inspectContainerCmd(bystander).exec().getNetworkSettings().getNetworks()
+                .get(control).getGlobalIPv6Address();
+        listen(node.helper(), node.transportIpv6());
+        listen(bystander, bystanderAddress);
+        listen(peer.helper(), peer.ipv6Address());
+        routing.publishFrontendListeners(ACCOUNT, REGION, node.eni(), node.helper(), Set.of(PORT), node.transport(),
+                node.transportIpv6());
+        everyoneFrom(own, "::/0");
+        phase(testName, neighbor, peer, node);
+        System.out.println("PROBE REACH " + testName + ": instance to another container of Floci's network "
+                + request(neighbor.helper(), bystanderAddress).exitCode());
+
+        String own6 = control;
+        String other = "ipv6-other-" + UUID.randomUUID();
+        docker.createNetworkCmd().withName(other).withDriver("bridge").withEnableIpv6(true).withIpam(new Network.Ipam()
+                .withConfig(new Network.Ipam.Config().withSubnet("fd5b:1:2::/64").withGateway("fd5b:1:2::1"))).exec();
+        cleanup.addFirst(() -> docker.removeNetworkCmd(other).exec());
+        control = other;
+        String stranger = bystander(null);
+        control = own6;
+        System.out.println("PROBE REACH " + testName + ": a container of another Docker network to the node "
+                + request(stranger, node.transportIpv6()).exitCode() + ", to the other container "
+                + request(stranger, bystanderAddress).exitCode());
+
+        host("outside", "sudo -n ip netns add outside && sudo -n ip link add vo type veth peer name vi netns outside"
+                + " && sudo -n ip link set vo up && sudo -n ip -6 addr add fd77::1/64 dev vo nodad"
+                + " && sudo -n ip netns exec outside sh -c 'ip link set vi up; ip -6 addr add fd77::2/64 dev vi nodad;"
+                + " ip -6 route add default via fd77::1'; sysctl net.ipv6.conf.all.forwarding; sleep 2");
+        cleanup.addFirst(() -> host("outside", "sudo -n ip netns del outside; sudo -n ip link del vo"));
+        host("REACH " + testName + ": a host with a route, to the host itself, the node, the other container",
+                "for a in fd77::1 " + node.transportIpv6() + " " + bystanderAddress + "; do"
+                + " if [ $a = fd77::1 ]; then sudo -n ip netns exec outside ping -6 -c 1 -W 1 $a >/dev/null; else"
+                + " sudo -n ip netns exec outside curl --globoff -s -o /dev/null --max-time 2 \"http://[$a]:" + PORT
+                + "/\"; fi; echo $?; done");
+        host("ruleset", "sudo -n nft list ruleset ip6");
+    }
+
+    private void phase(String name, Member client, Member peer, Member node) {
+        host("zero", "sudo -n ip6tables -Z; sudo -n ip6tables -t raw -Z");
+        for (Member member : List.of(client, peer, node)) {
+            execute(member.helper(), "ip", "-6", "neigh", "flush", "all");
+        }
+        List<Long> toPeer = new ArrayList<>();
+        List<Long> toNode = new ArrayList<>();
+        for (int attempt = 0; attempt < 3; attempt++) {
+            toPeer.add(request(client.helper(), peer.ipv6Address()).exitCode());
+        }
+        for (int attempt = 0; attempt < 3; attempt++) {
+            toNode.add(request(client.helper(), node.transportIpv6()).exitCode());
+        }
+        System.out.println("PROBE PHASE " + name + ": instance to instance " + toPeer + ", to the node " + toNode);
+        counters(name);
+    }
+
+    private static void counters(String when) {
+        host("raw, " + when, "sudo -n ip6tables -t raw -L PREROUTING -v -n");
+        host("filter, " + when, "sudo -n ip6tables -L FORWARD -v -n; sudo -n ip6tables -L DOCKER-USER -v -n");
+    }
+
+    private static void accept(String how) {
+        host("accept", "sudo -n ip6tables " + how + " DOCKER-USER -i br-floci+ -o br-floci+ -j ACCEPT");
+    }
+
+    /** Probe: a command on the machine of the run. */
+    private static void host(String what, String script) {
+        try {
+            Process process = new ProcessBuilder("bash", "-c", script).redirectErrorStream(true).start();
+            String output = new String(process.getInputStream().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+            System.out.println("PROBE " + what + ": " + process.waitFor() + " "
+                    + output.strip().replaceAll("\\s*\n\\s*", " | "));
+        } catch (java.io.IOException | InterruptedException failure) {
+            throw new IllegalStateException(failure);
+        }
+    }
+
     @AfterEach
     void retireOwnedResources() {
         assertAll("IPv6 frontend packet resources", cleanup);
@@ -132,6 +253,7 @@ class VpcIpv6FrontendPacketIntegrationTest {
 
     @Test
     void guestsReachTheNodeByTheirRoutesAndGroupsAndNothingElseOnTheDockerNetwork() {
+        assumeTheHostLeavesBridgedIpv6Alone();
         Vpc theirs = vpc(OTHER_ACCOUNT, "10.86");
         Vpc own = vpc(ACCOUNT, "10.87");
         Member node = member(own, true, true);
@@ -293,6 +415,7 @@ class VpcIpv6FrontendPacketIntegrationTest {
 
     @Test
     void aRouterThatAKilledFlociLeftGivesWayToTheNewOne() {
+        assumeTheHostLeavesBridgedIpv6Alone();
         Vpc own = vpc(ACCOUNT, "10.88");
         member(own, true, false);
         String left = routerId();

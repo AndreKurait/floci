@@ -2,6 +2,7 @@ package io.floci.aws.services.lambda;
 
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.testing.LambdaFunctionFixtures;
+import io.floci.aws.testing.StubbedMocks;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.mockito.InjectSpy;
@@ -203,10 +204,10 @@ class LambdaVpcResourceValidationIntegrationTest {
      */
     @Test
     void aSubnetDeletedBeforePublicationRejectsTheCreateAndLeavesNoFunction() {
-        doAnswer(invocation -> {
+        ec2Service = StubbedMocks.installSpy(Ec2Service.class, ec2Service, spy -> doAnswer(invocation -> {
             ec2.deleteSubnet(r -> r.subnetId(first.subnet()));
             return invocation.callRealMethod();
-        }).when(ec2Service).runWithSubnetReferencesHeld(anyString(), any(Runnable.class));
+        }).when(spy).runWithSubnetReferencesHeld(anyString(), any(Runnable.class)));
 
         InvalidParameterValueException failure = assertThrows(
                 InvalidParameterValueException.class, () -> createFunction(first.config()));

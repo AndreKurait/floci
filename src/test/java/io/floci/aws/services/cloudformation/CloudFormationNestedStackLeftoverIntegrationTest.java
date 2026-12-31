@@ -6,6 +6,7 @@ import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.NestedTemplates;
 import io.floci.aws.testing.RestAssuredJsonUtils;
+import io.floci.aws.testing.StubbedMocks;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.mockito.InjectSpy;
 import io.restassured.response.ValidatableResponse;
@@ -23,7 +24,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doAnswer;
-import static org.mockito.Mockito.reset;
 
 /**
  * A nested stack the template no longer names, left by a rollback that could not delete it, still
@@ -65,12 +65,12 @@ class CloudFormationNestedStackLeftoverIntegrationTest {
         String bucket = stack + "-templates";
         String templateUrl = NestedTemplates.host(bucket, CHILD_TEMPLATE);
         AtomicBoolean failSubnetDeletes = new AtomicBoolean(true);
-        doAnswer(invocation -> {
+        ec2Service = StubbedMocks.installSpy(Ec2Service.class, ec2Service, spy -> doAnswer(invocation -> {
             if (failSubnetDeletes.get()) {
                 throw new AwsException("InternalError", "simulated subnet delete failure", 500);
             }
             return invocation.callRealMethod();
-        }).when(ec2Service).deleteSubnet(anyString(), anyString());
+        }).when(spy).deleteSubnet(anyString(), anyString()));
         try {
             Map<String, String> created = createStack(stack, template(""));
             String network = """
@@ -103,7 +103,6 @@ class CloudFormationNestedStackLeftoverIntegrationTest {
                     .body(containsString("InvalidVpcID.NotFound"));
         } finally {
             failSubnetDeletes.set(false);
-            reset(ec2Service);
             // Best effort: a failed run may leave the stack DELETE_FAILED or mid-rollback.
             if (request("DescribeStacks", "StackName", stack).extract().statusCode() == 200) {
                 request("DeleteStack", "StackName", stack);
