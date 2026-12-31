@@ -2,6 +2,7 @@ package io.floci.aws.services.route53resolver;
 
 import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonErrorResponseUtils;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RequiredMembers;
 import io.floci.aws.core.common.SmithyValidationErrors;
@@ -172,6 +173,9 @@ public class Route53ResolverJsonHandler {
                         .build();
             };
         } catch (AwsException e) {
+            if (e.getExtendedData() != null) {
+                return JsonErrorResponseUtils.createErrorResponse(e);
+            }
             return Response.status(e.getHttpStatus())
                     .entity(new AwsErrorResponse(e.jsonType(), e.getMessage())).build();
         }

@@ -52,10 +52,12 @@ import java.util.function.Supplier;
  * without needing storage — this predates the rest of this class and is left
  * untouched; only custom (created) resources use the stores below.</p>
  *
- * <p>All create/update operations complete synchronously: real AWS transitions
+ * <p>Create/update operations complete synchronously: real AWS transitions
  * resources through CREATING/UPDATING before a terminal state; this emulator
  * returns the terminal state immediately (same convention as
- * {@code ServiceCatalogService.copyProduct} and others — see CS-021).</p>
+ * {@code ServiceCatalogService.copyProduct} and others, see CS-021). The
+ * exception is {@code UpdateFirewallDomains}, which answers {@code UPDATING}
+ * though the change has already landed and a read sees {@code COMPLETE}.</p>
  */
 @ApplicationScoped
 public class Route53ResolverService {
@@ -76,6 +78,9 @@ public class Route53ResolverService {
     static final String INVALID_PARAMETER = "InvalidParameterException";
     /** The DNS Firewall family's parameter-rejection error. See {@link #INVALID_PARAMETER}. */
     static final String VALIDATION = "ValidationException";
+
+    /** The modelled {@code ResourceType} member the DNS Firewall errors carry for a domain list. */
+    static final Map<String, Object> DOMAIN_LIST_TYPE = Map.of("ResourceType", "FirewallDomainList");
 
     /** The ListResolverRules filter names, lower-cased without underscores, and the rule field each one reads. */
     private static final Map<String, String> RULE_FILTER_FIELDS = Map.of(
@@ -289,8 +294,8 @@ public class Route53ResolverService {
         return list.deepCopy();
     }
 
-    public ObjectNode deleteFirewallDomainList(String id, String region) {
-        ObjectNode list = require(domainListStore, id, "firewall domain list", region);
+    public synchronized ObjectNode deleteFirewallDomainList(String id, String region) {
+        ObjectNode list = customDomainList(id, region);
         domainListStore.delete(id);
         tagStore.delete(text(list, "Arn"));
         ObjectNode result = list.deepCopy();
@@ -304,6 +309,12 @@ public class Route53ResolverService {
 
     public Optional<ObjectNode> getCustomFirewallDomainList(String id, String region) {
         return domainListStore.get(id).filter(list -> inRegion(list, region)).map(ObjectNode::deepCopy);
+    }
+
+    /** The stored custom list; AWS words its absence with the RSLVR-02025 text the default {@code require} lacks. */
+    ObjectNode customDomainList(String id, String region) {
+        return require(domainListStore, id, region, () -> new AwsException("ResourceNotFoundException",
+                "[RSLVR-02025] Can\u2019t find the resource with ID \"" + id + "\".", 400, DOMAIN_LIST_TYPE));
     }
 
     // ---------- DNS Firewall configuration ----------
@@ -1358,8 +1369,13 @@ public class Route53ResolverService {
 
     /** The record {@code id} names in {@code region}; one of another Region is not found, as Resolver is Regional. */
     ObjectNode require(StorageBackend<String, ObjectNode> store, String id, String type, String region) {
-        return store.get(id).filter(record -> inRegion(record, region))
-                .orElseThrow(() -> new AwsException("ResourceNotFoundException", "Unknown " + type + ": " + id, 400));
+        return require(store, id, region,
+                () -> new AwsException("ResourceNotFoundException", "Unknown " + type + ": " + id, 400));
+    }
+
+    private ObjectNode require(StorageBackend<String, ObjectNode> store, String id, String region,
+                               Supplier<AwsException> notFound) {
+        return store.get(id).filter(record -> inRegion(record, region)).orElseThrow(notFound);
     }
 
     /** {@code store}'s records of {@code region}, copied. */
