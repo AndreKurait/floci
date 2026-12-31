@@ -14,13 +14,17 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.rds.RdsClient;
 import software.amazon.awssdk.services.rds.model.RdsException;
 
+import java.util.List;
+import java.util.Locale;
 import java.util.UUID;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -246,6 +250,78 @@ class RdsRestoreSourceIamIntegrationTest {
         removeTarget();
     }
 
+    /** A replica is made of its source by an ARN naming no Region or another partition too, and is checked with it. */
+    @ParameterizedTest
+    @ValueSource(strings = {"arn:aws:rds:us-east-1", "arn:aws-cn:rds:us-east-1", "arn:aws:rds:", "arn:aws-cn:rds:"})
+    void aReadReplicaIsCheckedWithItsSourcesClassHoweverItsArnIsSpelled(String prefix) {
+        String arn = prefix + ":" + ACCOUNT + ":db:" + source;
+        refuse(CLASS, "db.t3.small");
+        denied(() -> replicate(arn));
+        allowUnless(CLASS, "db.t3.small");
+        denied(() -> replicate(arn));
+        allowUnless(CLASS, "db.t3.micro");
+        replicate(arn);
+        removeTarget();
+    }
+
+    /** RDS keeps its names in lower case, so one in capitals finds the source, and it is checked with what that has. */
+    @Test
+    void aSourceNamedInCapitalsIsCheckedWithWhatItHas() {
+        String instance = source.toUpperCase(Locale.ROOT);
+        String taken = snapshot.toUpperCase(Locale.ROOT);
+        List<Runnable> requests = List.of(() -> restore(Source.SNAPSHOT, taken, null),
+                () -> restore(Source.INSTANCE, instance, null), () -> replicate(instance));
+        refuse(CLASS, "db.t3.small");
+        requests.forEach(RdsRestoreSourceIamIntegrationTest::denied);
+        refuse(CLASS, "db.t3.micro");
+        requests.forEach(request -> {
+            request.run();
+            removeTarget();
+        });
+    }
+
+    /** Every name Floci holds an instance or a snapshot under is read whole, one spelled as another's ARN too. */
+    @Test
+    void aSourceIsReadByItsWholeName() {
+        String large = source + ":b";
+        root.createDBInstance(request -> request.dbInstanceIdentifier(large).engine("postgres")
+                .dbInstanceClass("db.t3.large").allocatedStorage(20).masterUsername("dbadmin")
+                .masterUserPassword("Password12345"));
+        List<String> names = List.of(snapshot + ":b", snapshot + "/b",
+                "arn:aws:rds:us-east-1:" + ACCOUNT + ":snapshot:" + snapshot);
+        names.forEach(name -> root.createDBSnapshot(request -> request.dbInstanceIdentifier(large)
+                .dbSnapshotIdentifier(name)));
+        try {
+            refuse(CLASS, "db.t3.large");
+            denied(() -> replicate(large));
+            denied(() -> limited.rebootDBInstance(request -> request.dbInstanceIdentifier(large)));
+            names.forEach(name -> denied(() -> restore(Source.SNAPSHOT, name, null)));
+            refuse(CLASS, "db.t3.small");
+            replicate(large);
+            removeTarget();
+            for (String name : names) {
+                restore(Source.SNAPSHOT, name, null);
+                removeTarget();
+            }
+        } finally {
+            names.forEach(name -> root.deleteDBSnapshot(request -> request.dbSnapshotIdentifier(name)));
+            root.deleteDBInstance(request -> request.dbInstanceIdentifier(large).skipFinalSnapshot(true));
+        }
+    }
+
+    private void replicate(String from) {
+        limited.createDBInstanceReadReplica(request -> request.dbInstanceIdentifier(target)
+                .sourceDBInstanceIdentifier(from));
+    }
+
+    /** The user may make a read replica unless its {@code key} is {@code value}. */
+    private void allowUnless(String key, String value) {
+        EnforcementFixtures.putUserPolicy(RestAssured.port, auth(ACCOUNT, "iam"), user, "restores", """
+                {"Version": "2012-10-17", "Statement": [
+                 {"Effect": "Allow", "Action": "rds:CreateDBInstanceReadReplica", "Resource": "*",
+                  "Condition": {"StringNotEquals": {"%s": "%s"}}}]}""".formatted(key, value));
+    }
+
     /** The replica is checked with the class of its cluster and on the cluster, and a stack's as the request is. */
     @Test
     void aReadReplicaOfAClusterIsCheckedWithTheClusterAndItsClass() {
@@ -260,12 +336,24 @@ class RdsRestoreSourceIamIntegrationTest {
             denied(replicate);
             String reasons = stack("SourceDBClusterIdentifier", cluster, "", "ROLLBACK_COMPLETE");
             assertTrue(reasons.contains("is not authorized to perform: rds:CreateDBInstanceReadReplica"), reasons);
+            List<Runnable> otherwise = Stream.of(cluster.toUpperCase(Locale.ROOT), arn,
+                    arn.replace("arn:aws:", "arn:aws-cn:")).<Runnable>map(given ->
+                    () -> limited.createDBInstanceReadReplica(request -> request.dbInstanceIdentifier(target)
+                            .sourceDBClusterIdentifier(given))).toList();
+            otherwise.forEach(RdsRestoreSourceIamIntegrationTest::denied);
+            allowUnless(CLASS, "db.m5d.large");
+            otherwise.forEach(RdsRestoreSourceIamIntegrationTest::denied);
             refuseOn(arn);
+            otherwise.forEach(RdsRestoreSourceIamIntegrationTest::denied);
             denied(replicate);
             stack("SourceDBClusterIdentifier", cluster, "", "ROLLBACK_COMPLETE");
             refuse(CLASS, "db.t3.small");
             replicate.run();
             removeTarget();
+            otherwise.forEach(request -> {
+                request.run();
+                removeTarget();
+            });
             stack("SourceDBClusterIdentifier", cluster, "", "CREATE_COMPLETE");
         } finally {
             root.deleteDBCluster(request -> request.dbClusterIdentifier(cluster).skipFinalSnapshot(true));
@@ -370,11 +458,12 @@ class RdsRestoreSourceIamIntegrationTest {
         }
     }
 
-    /** The user may do everything but make an instance of another where {@code key} is {@code value}. */
+    /** The user may do everything but make an instance of another, or reboot one, where {@code key} is {@code value}. */
     private void refuse(String key, String value) {
         EnforcementFixtures.putUserPolicy(RestAssured.port, auth(ACCOUNT, "iam"), user, "restores", """
                 {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": "*", "Resource": "*"},
-                 {"Effect": "Deny", "Action": ["rds:RestoreDBInstance*", "rds:CreateDBInstanceReadReplica"],
+                 {"Effect": "Deny", "Action": ["rds:RestoreDBInstance*", "rds:CreateDBInstanceReadReplica",
+                   "rds:RebootDBInstance"],
                   "Resource": "*", "Condition": {"StringEquals": {"%s": "%s"}}}]}""".formatted(key, value));
     }
 

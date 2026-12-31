@@ -2398,54 +2398,6 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                 caCertificateIdentifier, publiclyAccessible, kmsKeyId, caller, engine);
     }
 
-    /**
-     * The engine, the class and the IOPS that a DB instance made from another takes from it. The IOPS are null where it
-     * has none, and empty where its record does not say, as that of a snapshot on io1 from before a snapshot kept them.
-     */
-    public record InstanceSource(String engine, String instanceClass, String iops) {}
-
-    /**
-     * What a restored DB instance or a read replica takes from the source its request names as {@code value} in
-     * {@code member}, found as the request finds it; empty for one it does not find.
-     */
-    public Optional<InstanceSource> instanceSource(String member, String value, String region) {
-        String effectiveRegion = effectiveRegion(region);
-        try {
-            return switch (member) {
-                case "DBSnapshotIdentifier" ->
-                        Optional.ofNullable(findSnapshotForScope(currentAccountId(), effectiveRegion, value))
-                                .map(snapshot -> new InstanceSource(engineName(snapshot), snapshot.getDbInstanceClass(),
-                                        sourceIops(snapshot.getStorageType(), RdsQueryHandler.iops(snapshot))));
-                case "DBClusterSnapshotIdentifier" ->
-                        Optional.of(requireNamedClusterSnapshot(value, effectiveRegion))
-                                .map(snapshot -> new InstanceSource(engineName(snapshot),
-                                        snapshot.getDbClusterInstanceClass(),
-                                        sourceIops(snapshot.getStorageType(), null)));
-                case "SourceDBInstanceIdentifier" -> Optional.of(
-                        instanceSource(resolveReadReplicaSource(value, effectiveRegion)));
-                case "SourceDBClusterIdentifier" -> Optional.of(instanceSource(
-                        replicaSource(resolveReadReplicaCluster(value, effectiveRegion))));
-                case "SourceDbiResourceId" -> Optional.of(instanceSource(
-                        resolvePointInTimeSource(null, value, null, effectiveRegion, Instant.now()).instance()));
-                case "SourceDBInstanceAutomatedBackupsArn" -> Optional.of(instanceSource(
-                        resolvePointInTimeSource(null, null, value, effectiveRegion, Instant.now()).instance()));
-                default -> Optional.empty();
-            };
-        } catch (AwsException notFound) {
-            // The request's handler refuses it as this lookup does.
-            return Optional.empty();
-        }
-    }
-
-    private static InstanceSource instanceSource(DbInstance source) {
-        return new InstanceSource(engineName(source), source.getDbInstanceClass(),
-                sourceIops(source.getStorageType(), RdsQueryHandler.iops(source)));
-    }
-
-    private static String sourceIops(String storageType, String reported) {
-        return reported == null && ("io1".equals(storageType) || "io2".equals(storageType)) ? "" : reported;
-    }
-
     /** RestoreDBInstanceFromDBSnapshot takes the snapshot of an instance or that of a cluster, not both. */
     public static void requireOneSnapshot(String snapshotId, String clusterSnapshotId) {
         if (!isBlank(snapshotId) && !isBlank(clusterSnapshotId)) {
@@ -3855,7 +3807,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
      * the same AWS Region as the read replica" and have automated backups. An Aurora cluster is none.
      */
     private DbCluster resolveReadReplicaCluster(String sourceRef, String region) {
-        DbCluster source = getDbCluster(clusterIdentifierFromArnOrName(sourceRef, region), region);
+        DbCluster source = findReadReplicaCluster(sourceRef, region);
         String sourceId = source.getDbClusterIdentifier();
         if (isAuroraEngine(engineName(source))) {
             throw new AwsException("InvalidParameterValue", "DB cluster " + sourceId
@@ -3870,6 +3822,10 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                     "Automated backups are not enabled for DB cluster " + sourceId + ".", 400);
         }
         return source;
+    }
+
+    private DbCluster findReadReplicaCluster(String sourceRef, String region) {
+        return getDbCluster(clusterIdentifierFromArnOrName(sourceRef, region), region);
     }
 
     /**
@@ -5103,7 +5059,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         if (!AwsArnUtils.isArnFor(clusterArn, "rds", "cluster")) {
             return List.of();
         }
-        String id = AwsArnUtils.parse(clusterArn).resourceId();
+        String id = AwsArnUtils.parse(clusterArn).resourceAfterType();
         Optional<DbCluster> stored = readTagResource(clusters, clusterArn, id, DbCluster::getDbClusterArn);
         if (stored.isEmpty()) {
             return List.of();
@@ -5114,10 +5070,54 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         }
     }
 
+    /**
+     * The ARN of what {@code operation} finds in {@code region} by the {@code source} it is given in {@code member}, to
+     * make a DB instance from: found as the operation finds it, so that IAM checks the request with what the source
+     * records, whatever state it is in. None where there is none. {@code named} for a member that names its source by
+     * nothing else than its ARN.
+     */
+    List<String> sourceArns(String operation, String member, String source, String region, List<String> named) {
+        String effectiveRegion = effectiveRegion(region);
+        try {
+            return switch (member) {
+                case "DBSnapshotIdentifier" -> Stream.ofNullable(findSnapshotForScope(currentAccountId(),
+                        effectiveRegion, source)).map(DbSnapshot::getDbSnapshotArn).toList();
+                case "DBClusterSnapshotIdentifier" ->
+                        List.of(requireNamedClusterSnapshot(source, effectiveRegion).getDbClusterSnapshotArn());
+                case "SourceDBInstanceIdentifier" -> List.of(("rds:CreateDBInstanceReadReplica".equals(operation)
+                        ? resolveReadReplicaSource(source, effectiveRegion) : getDbInstance(source, effectiveRegion))
+                        .getDbInstanceArn());
+                case "SourceDBClusterIdentifier" ->
+                        List.of(findReadReplicaCluster(source, effectiveRegion).getDbClusterArn());
+                default -> named;
+            };
+        } catch (AwsException notFound) {
+            return List.of();
+        }
+    }
+
     /** The DB instance {@code instanceArn} names, read by exact ARN without creating or migrating a record. */
     public Optional<DbInstance> storedInstance(String instanceArn) {
-        return readTagResource(instances, instanceArn, AwsArnUtils.parse(instanceArn).resourceId(),
+        return readTagResource(instances, instanceArn, AwsArnUtils.parse(instanceArn).resourceAfterType(),
                 DbInstance::getDbInstanceArn);
+    }
+
+    /** The DB cluster {@code clusterArn} names, read by exact ARN without creating or migrating a record. */
+    public Optional<DbCluster> storedCluster(String clusterArn) {
+        return readTagResource(clusters, clusterArn, AwsArnUtils.parse(clusterArn).resourceAfterType(),
+                DbCluster::getDbClusterArn);
+    }
+
+    /** The DB cluster snapshot {@code snapshotArn} names, read by exact ARN without creating or migrating a record. */
+    public Optional<DbClusterSnapshot> storedClusterSnapshot(String snapshotArn) {
+        return readTagResource(clusterSnapshots, snapshotArn, AwsArnUtils.parse(snapshotArn).resourceAfterType(),
+                DbClusterSnapshot::getDbClusterSnapshotArn);
+    }
+
+    /** The DB snapshot {@code snapshotArn} names, read by exact ARN without creating or migrating a record. */
+    public Optional<DbSnapshot> storedSnapshot(String snapshotArn) {
+        return readTagResource(snapshots, snapshotArn, AwsArnUtils.parse(snapshotArn).resourceAfterType(),
+                DbSnapshot::getDbSnapshotArn);
     }
 
     /** The blue/green deployment {@code arn} names, read as {@link #storedInstance} reads an instance. */
@@ -5132,15 +5132,33 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     }
 
     /**
-     * The ARN of the caller's DB instance whose DbiResourceId is {@code resourceId}, found as a point-in-time restore
-     * finds the source it names so ({@link #resolvePointInTimeSource}): a live instance of the Region, or the instance
-     * an automated backup kept there holds, retained after its deletion or replicated from another Region. Empty where
-     * the restore finds none.
+     * The DB instance the automated backup {@code backupsArn} names was kept of, in the caller's account, found as a
+     * point-in-time restore from it finds its source ({@link #resolvePointInTimeSource}): a live instance's own backup,
+     * or one retained, as the backup holds it, or one replicated from another Region, whose live source the restore
+     * reads. Empty where the restore finds none.
      */
+    public Optional<DbInstance> storedBackupInstance(String backupsArn) {
+        return pointInTimeInstance(null, backupsArn, AwsArnUtils.parse(backupsArn).region());
+    }
+
+    /**
+     * The caller's DB instance whose DbiResourceId is {@code resourceId}, found as {@link #storedBackupInstance} finds
+     * one: a live instance of the Region, or the instance an automated backup kept there holds, retained after its
+     * deletion, whose ARN a live instance of the same name may hold now, or replicated from another Region.
+     */
+    public Optional<DbInstance> storedInstanceByResourceId(String resourceId, String region) {
+        return pointInTimeInstance(resourceId, null, effectiveRegion(region));
+    }
+
+    /** The ARN of the DB instance {@link #storedInstanceByResourceId} finds. */
     public Optional<String> storedInstanceArnByResourceId(String resourceId, String region) {
+        return storedInstanceByResourceId(resourceId, region).map(DbInstance::getDbInstanceArn);
+    }
+
+    private Optional<DbInstance> pointInTimeInstance(String resourceId, String backupsArn, String region) {
         try {
-            return Optional.ofNullable(resolvePointInTimeSource(null, resourceId, null, effectiveRegion(region),
-                    Instant.now()).instance().getDbInstanceArn());
+            return Optional.ofNullable(resolvePointInTimeSource(null, resourceId, backupsArn, region, Instant.now())
+                    .instance());
         } catch (AwsException notFound) {
             // The restore refuses it as this lookup does.
             return Optional.empty();
