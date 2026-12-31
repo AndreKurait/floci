@@ -273,8 +273,10 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
                 }
             }
             EksClusterManager.NodeExitOutcome outcome = clusterManager.restartExitedNode(exit, current);
-            if (outcome == EksClusterManager.NodeExitOutcome.LEFT_STOPPED && EksClusterManager.neverReady(current)) {
-                failNeverReadyCluster(accountId, current, exit.exitCode());
+            boolean volumeKept = outcome == EksClusterManager.NodeExitOutcome.DATA_VOLUME_KEPT;
+            if ((volumeKept || outcome == EksClusterManager.NodeExitOutcome.LEFT_STOPPED)
+                    && EksClusterManager.neverReady(current)) {
+                failNeverReadyCluster(accountId, current, exit.exitCode(), volumeKept);
             }
         }
     }
@@ -283,14 +285,20 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
      * A cluster whose control plane never became ready, its node left stopped, is FAILED, as CreateCluster marks one
      * whose k3s node can't start, and as EKS reports a cluster it could not create. The node groups that waited for its
      * node fail with it. Its stopped container, host port and VPC lease stay until DeleteCluster removes them.
+     *
+     * @param volumeKept whether a data volume not known to be made for the cluster kept its node from a fresh start
      */
-    private void failNeverReadyCluster(String accountId, Cluster cluster, int exitCode) {
+    private void failNeverReadyCluster(String accountId, Cluster cluster, int exitCode, boolean volumeKept) {
         String key = clusterKey(cluster);
         synchronized (clustersBeingDeleted) {
             if (isClusterDeleting(accountId, cluster) || findClusterForAccount(accountId, key).isEmpty()) {
                 return;
             }
-            cluster.fail("The control plane never became ready: its node exited with code " + exitCode);
+            cluster.fail("The control plane never became ready: its node exited with code " + exitCode
+                    + (volumeKept ? ". Its data volume " + cluster.getDockerName() + " is kept, because Floci can't "
+                    + "tell that it was made for this cluster: a deleted cluster of the same name may have left it. "
+                    + "If its data isn't needed, delete the cluster, remove the volume and create the cluster again"
+                    : ""));
             putClusterForAccount(accountId, cluster);
         }
         LOG.errorv("EKS cluster {0} is FAILED: its k3s node exited (code {1}) before its control plane was ever "

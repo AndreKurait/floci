@@ -2592,11 +2592,14 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
                   *MariaDB*) CHECK="$CHECK OR $(ESCAPED authentication_string) UNION $PROXIES /*!100400 UNION
                     $OF.global_priv WHERE $(ESCAPED "JSON_EXTRACT(priv, '\\$**.authentication_string')") */" ;;
                 esac
-                REFUSED=$(SQL "$CHECK")
-                if [ -n "$REFUSED" ]; then
-                  echo "Cannot copy accounts with a name, text or plugin the server cannot print as SQL: $REFUSED" >&2
-                  exit 1
-                fi
+                refuse() {
+                  REFUSED=$(SQL "$CHECK")
+                  if [ -n "$REFUSED" ]; then
+                    echo "Cannot copy accounts with a name, text or plugin the server cannot print as SQL: $REFUSED" >&2
+                    exit 1
+                  fi
+                }
+                refuse
                 DBS=$(NAMES "SELECT schema_name FROM information_schema.schemata WHERE schema_name NOT IN \\
                   ('mysql','sys','performance_schema','information_schema')")
                 set --
@@ -2611,8 +2614,17 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
                     --single-transaction --hex-blob --no-tablespaces $FLAGS --databases "$@"
                 fi
                 ROLES=$(NAMES "SELECT QUOTE(user) FROM mysql.user WHERE $ROLE_FILTER")
-                ACCOUNTS=$(NAMES "SELECT CONCAT(QUOTE(user),'@',QUOTE(host)) FROM mysql.user WHERE user NOT IN \\
-                  ('','root','mysql.sys','mysql.session','mysql.infoschema','mariadb.sys','healthcheck','PUBLIC') $ACCOUNT_CLAUSE")
+                OTHERS="user NOT IN \\
+                  ('','root','mysql.sys','mysql.session','mysql.infoschema','mariadb.sys','healthcheck','PUBLIC')"
+                # The grants of MySQL 5.6 do not tell that a password has expired. Read before the accounts, so that
+                # each of these is one of them.
+                EXPIRED=
+                case "$VERSION" in 5.6.*)
+                  EXPIRED=$(SQL "SELECT CONCAT('ALTER USER ', QUOTE(user), '@', QUOTE(host), ' PASSWORD EXPIRE;')
+                    FROM mysql.user WHERE $OTHERS AND password_expired = 'Y'") ;;
+                esac
+                ACCOUNTS=$(NAMES "SELECT CONCAT(QUOTE(user),'@',QUOTE(host)) FROM mysql.user WHERE $OTHERS \\
+                  $ACCOUNT_CLAUSE")
                 # Every role and account is created before any grant, which can name a role.
                 while IFS= read -r role; do
                   if [ -n "$role" ]; then unesc "$role"; printf 'CREATE ROLE IF NOT EXISTS %s;\\n' "$R"; fi
@@ -2626,7 +2638,7 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
                   echo "SET SESSION sql_mode = '';"
                   SQL "SELECT CONCAT('GRANT USAGE ON *.* TO ', QUOTE(user), '@', QUOTE(host),
                     ' IDENTIFIED BY PASSWORD ', QUOTE(authentication_string), ';') FROM mysql.user
-                    WHERE user NOT IN ('', 'root') AND plugin = 'mysql_native_password' AND password = ''
+                    WHERE $OTHERS AND plugin = 'mysql_native_password' AND password = ''
                     AND authentication_string <> ''" ;;
                 esac
                 while IFS= read -r acct; do
@@ -2652,6 +2664,9 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
                 $ROLES
                 $ACCOUNTS
                 EOF
+                [ -z "$EXPIRED" ] || printf '%s\\n' "$EXPIRED"
+                # An account can have been made or changed while the rows were copied.
+                refuse
                 echo "FLUSH PRIVILEGES;"
                 """;
     }

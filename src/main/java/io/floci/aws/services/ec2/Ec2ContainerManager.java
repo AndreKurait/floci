@@ -259,6 +259,8 @@ public class Ec2ContainerManager {
     private final Map<Instance, Integer> activeLaunches = new ConcurrentHashMap<>();
     /** The launches given to {@link #executor} and not over yet, for {@link #withdrawLaunch}. */
     private final Map<Instance, WorkerTask> launchTasks = new ConcurrentHashMap<>();
+    /** The instances whose start still waits for its turn, each with the state that start gave it. */
+    private final Map<Instance, InstanceState> waitingStarts = new ConcurrentHashMap<>();
     /** The IDs of the launched instances that are reported running and whose guests are still to start. */
     private final Set<String> bootingInstances = ConcurrentHashMap.newKeySet();
     /** The launched instances not reported running yet. A stop or start of one meanwhile is left to its launch. */
@@ -913,10 +915,17 @@ public class Ec2ContainerManager {
         closeActiveUserDataCallbacks();
         List<Runnable> unstarted = new ArrayList<>(executor.shutdownNow());
         unstarted.addAll(terminationExecutor.shutdownNow());
+        // Half the time at most, so that the terminations have the rest. A launch that is only withdrawn leaves its
+        // instance pending without a container, which the next start ends, or the teardown of a run that keeps nothing.
+        long withdrawOnly = deadline - timeout.toNanos() / 2;
         for (Runnable discarded : unstarted) {
             if (discarded instanceof WorkerTask task) {
                 try {
-                    task.discard();
+                    if (System.nanoTime() - withdrawOnly < 0) {
+                        task.discard();
+                    } else {
+                        task.withdraw();
+                    }
                 } catch (RuntimeException failure) {
                     LOG.warnv(failure, "Discarded EC2 task retained unfinished cleanup");
                 }
@@ -1186,10 +1195,11 @@ public class Ec2ContainerManager {
 
         try {
             WorkerTask task = new WorkerTask(() -> RequestScopes.runAs(accountId, region, () -> {
-                // For a caller that counts its time from here, see awaitsLaunchTurn.
+                // For a caller that counts its time from here, see awaitsTurn.
                 synchronized (instance) {
                     instance.notifyAll();
                 }
+                Runnable endEarlyWatch = null;
                 try {
                     // Its termination may be over by now, so there is nothing left to prepare.
                     if (isLaunchCancelled(instance)) {
@@ -1240,7 +1250,8 @@ public class Ec2ContainerManager {
 
                 returnReleasedAddress(instance);
                 // The guest may end, to reboot, between here and its watch below, too.
-                guestExits.expect(containerId, true);
+                Ec2GuestExits.Watch early = guestExits.expect(containerId, true);
+                endEarlyWatch = () -> guestExits.handled(containerId, early);
                 // Published before the state flips, so a poller that sees running never sees it without the address.
                 InstanceState state = booting ? markRunning(instance)
                         : runThenBoot(instance, containerId, launched.toStart());
@@ -1330,6 +1341,9 @@ public class Ec2ContainerManager {
                         markContainerlessRunning(instance);
                     }
                 } finally {
+                    if (endEarlyWatch != null) {
+                        endEarlyWatch.run();
+                    }
                     launchCompleted.run();
                 }
             }), () -> {
@@ -1352,10 +1366,19 @@ public class Ec2ContainerManager {
         }
     }
 
-    /** Whether the instance's launch waits behind others and hasn't begun. Its monitor is notified when it begins. */
-    boolean awaitsLaunchTurn(Instance instance) {
+    /** Whether the instance's launch or start waits behind others. The instance's monitor is notified at its turn. */
+    boolean awaitsTurn(Instance instance) {
         WorkerTask task = launchTasks.get(instance);
-        return task != null && !task.claimed.get();
+        return task != null && !task.claimed.get() || waitingStarts.containsKey(instance);
+    }
+
+    /** For a start that has its turn or is given up before it. */
+    private void endStartWait(Instance instance, InstanceState pending) {
+        if (waitingStarts.remove(instance, pending)) {
+            synchronized (instance) {
+                instance.notifyAll();
+            }
+        }
     }
 
     /** Takes the launch of an instance that is ending out of the queue, if it still waits there for its turn. */
@@ -1625,7 +1648,8 @@ public class Ec2ContainerManager {
                 if (vpcAddress != null) {
                     containerIp = vpcAddress;
                 } else if (namespace == null) {
-                    vpcNetworkManager.releasePrivateIp(instance.getOwnerId(), region, instance.getSubnetId(), leasedPrivateIp);
+                    releasePrivateAddress(instance, instance.getOwnerId(), region, instance.getSubnetId(),
+                            leasedPrivateIp);
                 }
                 if (namespace == null) {
                     exposeReachablePrivateAddress(instance, containerIp,
@@ -1751,6 +1775,8 @@ public class Ec2ContainerManager {
                 }
                 boolean ownsCleanup = !recorded || clearRecordedContainer(instance, containerId, sshHostPort);
                 if (!ownsCleanup) {
+                    // Whoever ends the instance gives its port back, which an exception from here would do as well.
+                    failLaunchKeepingCleanup(instance, leasedPrivateIp);
                     return null;
                 }
                 try {
@@ -2903,7 +2929,10 @@ public class Ec2ContainerManager {
                 }
                 boolean confirmNamespace = !alreadyCleaned && requiresNamespaceCleanupConfirmation(instance);
                 if (confirmNamespace) {
-                    instance.setState(InstanceState.shuttingDown());
+                    // One whose termination is over stays terminated.
+                    if (!"terminated".equals(stateName(instance))) {
+                        instance.setState(InstanceState.shuttingDown());
+                    }
                 } else {
                     instance.markTerminated(clock.millis());
                 }
@@ -3020,14 +3049,13 @@ public class Ec2ContainerManager {
         }
         try {
             vpcNetworkManager.detach(cleanup.accountId(), cleanup.region(), cleanup.vpcId(), containerId);
-            vpcNetworkManager.releasePrivateIp(cleanup.accountId(), cleanup.region(), cleanup.subnetId(), cleanup.leasedPrivateIp());
+            releasePrivateAddress(instance, cleanup.accountId(), cleanup.region(), cleanup.subnetId(),
+                    cleanup.leasedPrivateIp());
         } catch (Exception e) {
             LOG.warnv("Error releasing the VPC address of failed EC2 launch {0}: {1}",
                     instance.getInstanceId(), e.getMessage());
         }
-        if (sshHostPort > 0) {
-            portAllocator.release(sshHostPort);
-        }
+        releaseSshHostPort(instance, sshHostPort);
         metadataServer.unregisterInstance(instance);
         if (containerIp != null && !containerIp.isBlank()) {
             try {
@@ -3037,6 +3065,30 @@ public class Ec2ContainerManager {
             }
         }
         return true;
+    }
+
+    /**
+     * Gives back the lease on the instance's private address, once: a failed launch and a termination may both come
+     * here, and by the second time another instance may have the address.
+     */
+    private void releasePrivateAddress(Instance instance, String accountId, String region, String subnetId,
+                                       String address) {
+        synchronized (instance) {
+            if (!instance.isPrivateAddressReleased()) {
+                vpcNetworkManager.releasePrivateIp(accountId, region, subnetId, address);
+                instance.setPrivateAddressReleased(true);
+            }
+        }
+    }
+
+    /** Gives back the instance's SSH host port, if it has one, once, as {@link #releasePrivateAddress} does. */
+    private void releaseSshHostPort(Instance instance, int sshHostPort) {
+        synchronized (instance) {
+            if (sshHostPort > 0 && !instance.isSshHostPortReleased()) {
+                portAllocator.release(sshHostPort);
+                instance.setSshHostPortReleased(true);
+            }
+        }
     }
 
     private void retryPendingTerminations(Instant now) {
@@ -3172,9 +3224,10 @@ public class Ec2ContainerManager {
         }
     }
 
+    /** False when the record is not the launch's any more, or belongs to whoever ends the instance. */
     private static boolean clearRecordedContainer(Instance instance, String containerId, int sshHostPort) {
         synchronized (instance) {
-            if (!Objects.equals(containerId, instance.getDockerContainerId())
+            if (isLaunchCancelledState(instance) || !Objects.equals(containerId, instance.getDockerContainerId())
                     || sshHostPort != instance.getSshHostPort()) {
                 return false;
             }
@@ -4036,8 +4089,10 @@ public class Ec2ContainerManager {
             return;
         }
         String accountId = instance.getOwnerId() != null ? instance.getOwnerId() : regionResolver.getAccountId();
+        waitingStarts.put(instance, pending);
         instance.setState(pending);
         submitLifecycleOperation(containerId, () -> RequestScopes.runAs(accountId, instance.getRegion(), () -> {
+            endStartWait(instance, pending);
             if (isLaunchCancelled(instance)) {
                 return;
             }
@@ -4103,7 +4158,10 @@ public class Ec2ContainerManager {
             }
             restoreAttachedNetworkInterfaces(instance);
             InstanceState running = InstanceState.running();
+            // The guest may end, to reboot, between here and its watch below, too.
+            Ec2GuestExits.Watch early = guestExits.expect(containerId, true);
             if (!instance.compareAndSetState(pending, running)) {
+                guestExits.handled(containerId, early);
                 rollbackProtectedMetadataRegistration(instance, addedMetadataAddresses);
                 return;
             }
@@ -4127,7 +4185,8 @@ public class Ec2ContainerManager {
                 }
             }
             setUpGuestWhileRunning(instance, containerId, running, setUpMetadataEndpoint);
-        }), callbackCompleted);
+        }), callbackCompleted)
+                .whenComplete((ended, failure) -> endStartWait(instance, pending));
     }
 
     /** Leaves an instance whose container did not start stopped, unless something moved it on meanwhile. */
@@ -4978,8 +5037,12 @@ public class Ec2ContainerManager {
         }
     }
 
-    /** Complete ephemeral teardown after admitted launch work has finished, without submitting more work. */
+    /**
+     * Complete ephemeral teardown after admitted launch work has finished, without submitting more work. A launch that
+     * still waits for its turn is withdrawn.
+     */
     public void terminateForShutdown(Instance instance) {
+        withdrawLaunch(instance);
         TerminationCleanup cleanup;
         synchronized (instance) {
             if (activeLaunches.containsKey(instance)) {
@@ -5141,16 +5204,12 @@ public class Ec2ContainerManager {
                         ownUsage.forget(instance.getInstanceId());
                     }
                 });
-                cleanupStep(task, "SSH host port", () -> {
-                    if (sshHostPort > 0) {
-                        portAllocator.release(sshHostPort);
-                    }
-                });
+                cleanupStep(task, "SSH host port", () -> releaseSshHostPort(instance, sshHostPort));
                 cleanupStep(task, "bridge metadata", () -> metadataServer.unregisterContainer(containerIp, instance));
                 cleanupStep(task, "IMDS metadata", () -> metadataServer.unregisterContainer(imdsSourceIp, instance));
                 cleanupStep(task, "instance metadata", () -> metadataServer.unregisterInstance(instance));
-                cleanupStep(task, "private address", () -> vpcNetworkManager.releasePrivateIp(
-                        accountId, region, subnetId, privateIp));
+                cleanupStep(task, "private address", () -> releasePrivateAddress(
+                        instance, accountId, region, subnetId, privateIp));
                 task.complete = containerGone && task.completedSteps.size() == 9;
             } finally {
                 // API termination and physical cleanup completion are independent.

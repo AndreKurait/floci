@@ -123,7 +123,11 @@ class RdsMysqlSnapshotDockerNightlyIntegrationTest {
                     "CREATE USER 'guest'@'%'",
                     "GRANT SELECT ON appdb.* TO 'guest'@'%'",
                     "CREATE USER 'hashed'@'%' IDENTIFIED WITH mysql_native_password AS '" + HASH + "'",
-                    "GRANT SELECT ON appdb.* TO 'hashed'@'%'");
+                    "GRANT SELECT ON appdb.* TO 'hashed'@'%'",
+                    "CREATE USER 'stale'@'%' IDENTIFIED BY 'St4lePass'",
+                    "ALTER USER 'stale'@'%' PASSWORD EXPIRE",
+                    "CREATE USER 'healthcheck'@'%' IDENTIFIED BY 'St4lePass'",
+                    "ALTER USER 'healthcheck'@'%' PASSWORD EXPIRE");
             rds("CreateDBSnapshot").formParam("DBInstanceIdentifier", sourceId)
                     .formParam("DBSnapshotIdentifier", snapshotId).post("/").then().statusCode(200);
 
@@ -138,6 +142,8 @@ class RdsMysqlSnapshotDockerNightlyIntegrationTest {
                     "an account made without a password is one on the restored instance too");
             assertEquals("1", query(restoredPort, "hashed", "M4rkedPass", "SELECT COUNT(*) FROM appdb.notes"),
                     "the hash MySQL 5.6 keeps apart from its passwords is the account's password");
+            assertEquals("Y", query(restoredPort, MASTER_USER, MASTER_PASSWORD,
+                    "SELECT password_expired FROM mysql.user WHERE User = 'stale'"));
         } finally {
             deleteInstance(restoredId);
             deleteInstance(sourceId);
