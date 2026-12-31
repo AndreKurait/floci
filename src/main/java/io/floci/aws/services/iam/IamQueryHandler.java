@@ -2469,18 +2469,9 @@ public class IamQueryHandler {
         }
     }
 
-    /**
-     * The boundary the delegation behind the caller's credentials registers ({@link
-     * IamService#delegatedRoleBoundaryArn}). It is kept with the session, so a caller whose session has ended is
-     * refused rather than read as one no delegation caps.
-     */
+    /** The boundary the delegation behind the caller's credentials registers. */
     private Optional<String> delegatedCap() {
-        String accessKeyId = requestContext.getAccessKeyId();
-        Optional<String> cap = iamService.delegatedRoleBoundaryArn(accessKeyId);
-        if (cap.isEmpty()) {
-            iamService.refuseEndedSession(accessKeyId);
-        }
-        return cap;
+        return iamService.delegatedRoleBoundaryArn(requestContext.getAccessKeyId());
     }
 
     /**

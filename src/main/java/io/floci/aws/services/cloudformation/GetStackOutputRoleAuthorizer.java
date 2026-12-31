@@ -77,9 +77,11 @@ public class GetStackOutputRoleAuthorizer {
     /**
      * An operation carries its principal and permission ceilings, never the request's credentials.
      * {@code cloudControl}: it is a request of Cloud Control and not a stack operation.
+     * {@code roleBoundaryArn}: the permissions boundary each role the operation makes or changes carries, which the
+     * delegation of whoever asked for it registers ({@link IamService#delegatedRoleBoundaryArn}), or null.
      */
     public record ExecutionIdentity(CallerArns caller, CallerContext policies, boolean signatureVerified, Basis basis,
-                                    boolean cloudControl) {
+                                    boolean cloudControl, String roleBoundaryArn) {
         public ExecutionIdentity {
             Objects.requireNonNull(basis, "basis");
             if (policies != null) {
@@ -95,7 +97,7 @@ public class GetStackOutputRoleAuthorizer {
         }
 
         public ExecutionIdentity(CallerArns caller, CallerContext policies, boolean signatureVerified, Basis basis) {
-            this(caller, policies, signatureVerified, basis, false);
+            this(caller, policies, signatureVerified, basis, false, null);
         }
 
         public ExecutionIdentity(CallerArns caller, CallerContext policies, boolean signatureVerified) {
@@ -107,7 +109,13 @@ public class GetStackOutputRoleAuthorizer {
         }
 
         ExecutionIdentity throughCloudControl() {
-            return new ExecutionIdentity(caller, policies, signatureVerified, basis, true);
+            return new ExecutionIdentity(caller, policies, signatureVerified, basis, true, roleBoundaryArn);
+        }
+
+        /** This identity for an operation whose roles carry {@code boundaryArn}, or as it is where that is null. */
+        ExecutionIdentity withRoleBoundary(String boundaryArn) {
+            return boundaryArn == null ? this
+                    : new ExecutionIdentity(caller, policies, signatureVerified, basis, cloudControl, boundaryArn);
         }
     }
 
@@ -165,7 +173,8 @@ public class GetStackOutputRoleAuthorizer {
             policies = policies.withScpLevels(iamService.effectiveScpLevels(
                     AwsArnUtils.parse(caller.principalArn()).accountId()));
         }
-        return new ExecutionIdentity(caller, policies, signatureVerified, basis);
+        return new ExecutionIdentity(caller, policies, signatureVerified, basis)
+                .withRoleBoundary(iamService.delegatedRoleBoundaryArn(accessKey).orElse(null));
     }
 
     /**
@@ -228,10 +237,17 @@ public class GetStackOutputRoleAuthorizer {
      * deployment too ("StackSets attaches the AdministratorAccess policy to this role",
      * https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/stacksets-concepts.html). Without IAM enforcement
      * the administrator's identity stands, as nothing is checked. A self-managed StackSet's administrator that names
-     * no credential stays unnamed; a role that cannot be assumed is no one to deploy as either.
+     * no credential stays unnamed; a role that cannot be assumed is no one to deploy as either. The roles the instance
+     * makes carry the boundary of the administrator's delegation, or else the one the StackSet was given.
      */
     public ExecutionIdentity stackSetInstanceIdentity(String accountId, String partition, String region,
                                                       ExecutionIdentity administrator, StackSetRoles roles) {
+        return stackSetInstance(accountId, partition, region, administrator, roles)
+                .withRoleBoundary(roles.roleBoundaryArn()).withRoleBoundary(administrator.roleBoundaryArn());
+    }
+
+    private ExecutionIdentity stackSetInstance(String accountId, String partition, String region,
+                                               ExecutionIdentity administrator, StackSetRoles roles) {
         if (!enforced()) {
             return administrator;
         }
@@ -347,7 +363,7 @@ public class GetStackOutputRoleAuthorizer {
         ExecutionIdentity role = roleSession(roleArn, CfnHandlerRefusals.sessionName(), partition);
         CallerContext policies = role.policies().withScpLevels(iamService.effectiveScpLevels(accountId));
         return new ExecutionIdentity(role.caller(), policies, caller != null && caller.signatureVerified(),
-                Basis.EXECUTION_ROLE);
+                Basis.EXECUTION_ROLE).withRoleBoundary(caller == null ? null : caller.roleBoundaryArn());
     }
 
     /** Returns the reader's account after evaluating the actual executing principal's AssumeRole. */

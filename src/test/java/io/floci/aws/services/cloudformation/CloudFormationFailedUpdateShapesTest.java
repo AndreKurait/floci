@@ -156,7 +156,7 @@ class CloudFormationFailedUpdateShapesTest {
         if (!"UPDATE_FAILED".equals(status(stack))) {
             return status(stack);
         }
-        service.rollbackStack(stack, false, REGION, null, null, null);
+        service.rollbackStack(stack, false, REGION, null, null);
         for (int wait = 0; wait < 1000 && status(stack).endsWith("IN_PROGRESS"); wait++) {
             Thread.sleep(1);
         }

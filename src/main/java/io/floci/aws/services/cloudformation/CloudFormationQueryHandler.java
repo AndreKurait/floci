@@ -8,7 +8,6 @@ import io.floci.aws.core.common.AwsRequestIds;
 import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
-import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.common.XmlBuilder;
@@ -32,7 +31,6 @@ import io.floci.aws.services.cloudformation.model.StackSettings;
 import io.floci.aws.services.cloudformation.model.StackUpdateSnapshot;
 import io.floci.aws.services.cloudformation.model.TemplateSummary;
 import io.floci.aws.services.cloudformation.model.ValidationFinding;
-import io.floci.aws.services.iam.IamService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
@@ -79,39 +77,19 @@ public class CloudFormationQueryHandler {
     CloudFormationTypes cfnTypes;
 
     private final CloudFormationService cfnService;
-    /** Reads the delegation a caller holds, for the cap a stack's roles have to carry. */
-    private final IamService iamService;
-    /** The caller this request signed as, which says whether a delegation caps what it creates. */
-    private final RequestContext requestContext;
     private final IamEnforcementFilter enforcement;
     private final StackSetService stackSetService;
 
     public CloudFormationQueryHandler(CloudFormationService cfnService, StackSetService stackSetService) {
-        this(cfnService, stackSetService, null, null, null);
+        this(cfnService, stackSetService, null);
     }
 
     @Inject
     public CloudFormationQueryHandler(CloudFormationService cfnService, StackSetService stackSetService,
-                                      IamService iamService, RequestContext requestContext,
                                       IamEnforcementFilter enforcement) {
         this.cfnService = cfnService;
         this.stackSetService = stackSetService;
-        this.iamService = iamService;
-        this.requestContext = requestContext;
         this.enforcement = enforcement;
-    }
-
-    /**
-     * The permissions boundary a delegation registered for this caller, or null for any other
-     * caller. Read here because provisioning runs after the request returns: the stack remembers
-     * it so a role the deployment creates carries the cap, which the partner guide puts on roles
-     * "created or managed through temporary access".
-     */
-    private String delegatedRoleBoundary() {
-        if (iamService == null || requestContext == null) {
-            return null;
-        }
-        return iamService.delegatedRoleBoundaryArn(requestContext.getAccessKeyId()).orElse(null);
     }
 
     /**
@@ -244,7 +222,6 @@ public class CloudFormationQueryHandler {
                 params.getFirst("RoleARN"), terminationProtection, stackPolicy,
                 ChangeSetOptions.of(StackSettingsRequest.settings(params), deployment));
         initial.setDisableValidation(disablesValidation(params));
-        cfnService.recordDelegatedRoleBoundary(initial.getStackId(), region, delegatedRoleBoundary());
         try {
             cfnService.executeCreateChangeSet(initial.getStackId(), initial.getChangeSetId(), region, onFailure,
                     params.getFirst("ClientRequestToken"));
@@ -318,9 +295,6 @@ public class CloudFormationQueryHandler {
             return xmlError("ValidationError", "No updates are to be performed.", 400);
         }
         cs.setDisableValidation(disablesValidation(params));
-        // An update is managing the stack's roles, which the guide caps the same way as creating
-        // them, so the cap this caller's delegation registers travels with the stack from here too.
-        cfnService.recordDelegatedRoleBoundary(cs.getStackId(), region, delegatedRoleBoundary());
         cfnService.executeChangeSetWithToken(cs.getStackId(), cs.getChangeSetId(), region,
                 deployment.disableRollback(), params.getFirst("ClientRequestToken"));
 
@@ -384,7 +358,7 @@ public class CloudFormationQueryHandler {
         try {
             rollback = cfnService.rollbackStack(params.getFirst("StackName"),
                     booleanParam(params, "RetainExceptOnCreate"), region, params.getFirst("RoleARN"),
-                    params.getFirst("ClientRequestToken"), delegatedRoleBoundary());
+                    params.getFirst("ClientRequestToken"));
         } catch (AwsException e) {
             return xmlError(e.getErrorCode(), e.getMessage(), e.getHttpStatus());
         }

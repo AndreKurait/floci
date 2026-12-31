@@ -307,16 +307,20 @@ class IamServiceTest {
                 "000000000000", "live", role.getRoleId() + ":live", Map.of(), Map.of(), null);
         for (String served : Arrays.asList("ASIALIVES", "AKIAUSER", "000000000000", "test", null)) {
             assertDoesNotThrow(() -> service.refuseEndedSession(served), served);
+            assertTrue(service.delegatedRoleBoundaryArn(served).isEmpty(), served);
         }
 
         clock.advance(Duration.ofSeconds(901));
+        assertTrue(service.resolveCallerArns("ASIALIVES").isEmpty());
 
-        if (enforced) {
-            AwsRefusals.assertRefused("ExpiredTokenException", 403,
-                    "The security token included in the request has expired.",
-                    () -> service.refuseEndedSession("ASIALIVES"));
-        } else {
-            assertDoesNotThrow(() -> service.refuseEndedSession("ASIALIVES"));
+        for (Executable request : List.<Executable>of(() -> service.refuseEndedSession("ASIALIVES"),
+                () -> service.delegatedRoleBoundaryArn("ASIALIVES"))) {
+            if (enforced) {
+                AwsRefusals.assertRefused("ExpiredTokenException", 403,
+                        "The security token included in the request has expired.", request);
+            } else {
+                assertDoesNotThrow(request);
+            }
         }
     }
 

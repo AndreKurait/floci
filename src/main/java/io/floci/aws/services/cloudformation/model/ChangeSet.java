@@ -60,6 +60,9 @@ public class ChangeSet {
     /** The request's ClientToken, by which a repeated request is known. */
     @JsonInclude(JsonInclude.Include.NON_NULL)
     private String clientToken;
+    /** The permissions boundary the delegation of whoever made the change set puts on the roles it makes, or null. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String delegatedRoleBoundaryArn;
     /** The operation executing the change set began, for the answer of the CreateStack or UpdateStack it runs. */
     private volatile String executionOperationId;
 
@@ -81,6 +84,10 @@ public class ChangeSet {
     public void setDeploymentConfig(DeploymentConfig deploymentConfig) { this.deploymentConfig = deploymentConfig; }
     public boolean isDisableValidation() { return disableValidation; }
     public void setDisableValidation(boolean disableValidation) { this.disableValidation = disableValidation; }
+    public String getDelegatedRoleBoundaryArn() { return delegatedRoleBoundaryArn; }
+    public void setDelegatedRoleBoundaryArn(String delegatedRoleBoundaryArn) {
+        this.delegatedRoleBoundaryArn = delegatedRoleBoundaryArn;
+    }
     @JsonIgnore
     public String getExecutionOperationId() { return executionOperationId; }
     @JsonIgnore

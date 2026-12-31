@@ -9,6 +9,8 @@ import io.floci.aws.services.iam.IamService.CallerArns;
 import io.floci.aws.services.iam.model.CallerContext;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.List;
 import java.util.Optional;
@@ -72,6 +74,17 @@ class CfnOperationCallerTest {
         assertNull(operationCaller.caller("cn-north-1"));
         assertSame(NOTHING, operationCaller.asRequested(ROLE, ACCOUNT, "cn-north-1").apply(NOTHING));
         verifyNoInteractions(roleAuthorizer);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void theRoleBoundaryOfTheCallersDelegationIsReadWithEnforcementOffToo(boolean enforced) {
+        when(enforcement.enforces()).thenReturn(enforced);
+        when(roleAuthorizer.captureCaller(ACCOUNT, "aws-cn")).thenReturn(new ExecutionIdentity(
+                CallerArns.accountRoot("arn:aws-cn:iam::123456789012:root", ACCOUNT), CallerContext.of(List.of()))
+                .withRoleBoundary("boundary"));
+
+        assertEquals("boundary", operationCaller.delegatedRoleBoundary(ACCOUNT, "cn-north-1"));
     }
 
     @Test

@@ -68,6 +68,14 @@ public class CfnOperationCaller {
     }
 
     /**
+     * The permissions boundary the delegation behind the Cloud Control request being served puts on the roles it makes
+     * or changes, or null, whether or not IAM enforcement is on. The request is carried out after it was answered.
+     */
+    public String delegatedRoleBoundary(String accountId, String region) {
+        return roleAuthorizer.captureCaller(accountId, regionResolver.partitionForRegion(region)).roleBoundaryArn();
+    }
+
+    /**
      * Has what the Cloud Control request being served sets off run as {@code roleArn}, or as the request's caller without one, on
      * whatever thread it runs later: {@link #caller} then answers with that identity there. Nothing changes with IAM
      * enforcement off.

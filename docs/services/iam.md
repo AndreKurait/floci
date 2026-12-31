@@ -2942,16 +2942,19 @@ so `iam:PermissionsBoundary` on `CreateRole` is the boundary the call names, rea
 member as for any caller, and the role carries the registered cap whatever the call names. The guide
 also says the boundary "guarantees that the role's effective permissions will never exceed what you
 see during request approval", but not how a delegated session's `PutRolePermissionsBoundary` or
-`DeleteRolePermissionsBoundary` on that role is refused, so Floci decides those by the session's
-policies, as any other request. A registered ARN is accepted wherever a boundary is set, by a create
-or by a put, and is a policy nowhere else: `GetPolicy` does not answer it, no attach takes it and no
-list reports it. A role a stack provisions for a delegated caller carries the cap too, the stack
-recording the caller's registered boundary. Unset, which is the default, registers nothing: a request reports no
-restriction and a role created with delegated credentials carries only the boundary the call asks
-for, which is the partner that never onboarded. Nothing renders a request's
-`PermissionPolicy` either, so the credentials the token exchanges for are bounded by the
-permissions of the identity that approved the request instead, which holds a delegation to no more
-than that identity can do itself.
+`DeleteRolePermissionsBoundary` on that role is refused: Floci answers `AccessDenied`. A registered
+ARN is accepted wherever a boundary is set, by a create or by a put, and is a policy nowhere else:
+`GetPolicy` does not answer it, no attach takes it and no list reports it. A role that
+CloudFormation or Cloud Control makes or changes for a delegated caller carries the cap too. The
+boundary registered for the caller is kept with the change set the caller makes, the stack it
+deploys or rolls back and the stack set it makes or changes, so a change set that somebody else
+executes and a stack's later operations apply it as well. It goes on from a stack to the stacks
+nested in it and from a stack set to its instances. Unset, which is the default, registers nothing:
+a request reports no restriction and a role created with delegated credentials carries only the
+boundary the call asks for, which is the partner that never onboarded. Nothing renders a request's
+`PermissionPolicy` either, so the credentials the token exchanges for are bounded by the permissions
+of the identity that approved the request instead, which holds a delegation to no more than that
+identity can do itself.
 
 `GetHumanReadableSummary` answers a summary Floci writes rather than one it generates. AWS produces
 that text with a large language model, which an emulator cannot reproduce and should not imitate, so

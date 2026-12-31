@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.services.cloudformation.GetStackOutputRoleAuthorizer.ExecutionIdentity;
 import io.floci.aws.services.cloudformation.model.ChangeSet;
 import io.floci.aws.services.cloudformation.model.ResourceToImport;
 import io.floci.aws.services.cloudformation.model.Stack;
@@ -9,6 +10,8 @@ import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.CfnResourceDispatcher;
 import io.floci.aws.services.cloudformation.provisioners.CfnRollback;
 import io.floci.aws.services.cloudformation.provisioners.UpdateCleanupResult;
+import io.floci.aws.services.iam.IamService.CallerArns;
+import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import org.junit.jupiter.api.AfterEach;
@@ -268,7 +271,7 @@ class CloudFormationRollbackStackTest {
 
     private void assertRefused(String status) {
         AwsException refused = assertThrows(AwsException.class,
-                () -> service.rollbackStack(STACK, false, REGION, null, null, "refused-boundary"));
+                () -> rollbackForDelegation("refused-boundary"));
         assertEquals("boundary", service.describeStacks(STACK, REGION).getFirst().getDelegatedRoleBoundaryArn());
         assertEquals("ValidationError", refused.getErrorCode());
         assertEquals("Stack:" + service.describeStacks(STACK, REGION).getFirst().getStackId() + " is in " + status
@@ -276,8 +279,7 @@ class CloudFormationRollbackStackTest {
     }
 
     private String rollBack(Stack stack) {
-        CloudFormationService.ClaimedRollback rollback =
-                service.rollbackStack(STACK, false, REGION, null, null, "boundary");
+        CloudFormationService.ClaimedRollback rollback = rollbackForDelegation("boundary");
         assertEquals(stack.getStackId(), rollback.stackId());
         // Not for the status: a deleted stack is DELETE_COMPLETE a moment before its name is free.
         await().atMost(Duration.ofSeconds(10)).until(() -> rollback.done().isDone());
@@ -286,6 +288,14 @@ class CloudFormationRollbackStackTest {
                         "UPDATE_ROLLBACK_IN_PROGRESS", "DELETE_IN_PROGRESS").contains(event.getResourceStatus()))
                 .map(StackEvent::getResourceStatusReason).findFirst().orElseThrow());
         return stack.getStatus();
+    }
+
+    /** RollbackStack, asked for by a caller whose delegation puts {@code boundary} on roles. */
+    private CloudFormationService.ClaimedRollback rollbackForDelegation(String boundary) {
+        ExecutionIdentity caller = new ExecutionIdentity(
+                CallerArns.accountRoot("arn:aws:iam::" + ACCOUNT + ":root", ACCOUNT), CallerContext.accountRoot());
+        return CloudFormationExecutionScope.call(caller.withRoleBoundary(boundary),
+                () -> service.rollbackStack(STACK, false, REGION, null, null));
     }
 
     private void create(String template) throws Exception {

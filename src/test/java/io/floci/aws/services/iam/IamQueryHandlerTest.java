@@ -232,8 +232,9 @@ class IamQueryHandlerTest {
     /** IAM once the session {@code ASIAENDED} has ended and is removed, which leaves nothing to read of it. */
     private static IamService iamAfterTheSessionEnded() {
         IamService service = mock(IamService.class);
-        doThrow(new AwsException("ExpiredTokenException", IamEnforcementFilter.EXPIRED_TOKEN, 403)).when(service)
-                .refuseEndedSession("ASIAENDED");
+        AwsException ended = new AwsException("ExpiredTokenException", IamEnforcementFilter.EXPIRED_TOKEN, 403);
+        doThrow(ended).when(service).refuseEndedSession("ASIAENDED");
+        when(service.delegatedRoleBoundaryArn("ASIAENDED")).thenThrow(ended);
         return service;
     }
 

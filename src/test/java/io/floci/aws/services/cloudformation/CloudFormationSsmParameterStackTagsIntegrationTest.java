@@ -89,7 +89,7 @@ class CloudFormationSsmParameterStackTagsIntegrationTest {
         properties.putObject("Tags").put("team", "red");
 
         RequestScopes.runAs(ACCOUNT, REGION, () -> dispatcher.provisionStandalone(
-                "AWS::SSM::Parameter", properties, REGION, ACCOUNT));
+                "AWS::SSM::Parameter", properties, REGION, ACCOUNT, null));
 
         try {
             assertEquals(Map.of("team", "red"), tags(parameter()));

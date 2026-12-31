@@ -2625,7 +2625,7 @@ class CloudFormationServiceRollbackTest {
                     CloudFormationService failed = rollingBack.getAndSet(null);
                     if (failed != null) {
                         rolledBack.set(failed.rollbackStack(stack.getStackId(), retainExceptOnCreate, REGION, null,
-                                null, null).done());
+                                null).done());
                     }
                 }
             }
@@ -2660,7 +2660,7 @@ class CloudFormationServiceRollbackTest {
         stack.setStatus("UPDATE_IN_PROGRESS");
 
         AwsException refused = assertThrows(AwsException.class,
-                () -> service.rollbackStack("rollback-races", false, REGION, null, null, null));
+                () -> service.rollbackStack("rollback-races", false, REGION, null, null));
 
         assertEquals("ValidationError", refused.getErrorCode());
         assertTrue(refused.getMessage().contains("UPDATE_IN_PROGRESS"), refused.getMessage());

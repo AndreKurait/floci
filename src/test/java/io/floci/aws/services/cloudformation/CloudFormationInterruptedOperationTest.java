@@ -370,7 +370,7 @@ class CloudFormationInterruptedOperationTest {
                 Map.of(), REGION);
         first.executeChangeSetForRequest(STACK, "failing", REGION, true, null).get(10, TimeUnit.SECONDS);
         heldResource = "First";
-        first.rollbackStack(STACK, false, REGION, null, null, null);
+        first.rollbackStack(STACK, false, REGION, null, null);
 
         CloudFormationService service = start(kill());
         heldResource = null;

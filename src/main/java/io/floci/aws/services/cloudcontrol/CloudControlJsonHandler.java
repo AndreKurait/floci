@@ -60,7 +60,8 @@ public class CloudControlJsonHandler {
         String roleArn = assumableRole(request, accountId);
         return progressResponse(service.createResource(region, accountId, typeName,
                 JsonNodes.asText(request.path("DesiredState"), null),
-                authorizer.creates(typeName, roleArn, region, accountId), asRequested(roleArn, region, accountId)));
+                authorizer.creates(typeName, roleArn, region, accountId), asRequested(roleArn, region, accountId),
+                operationCaller.delegatedRoleBoundary(accountId, region)));
     }
 
     private Response updateResource(JsonNode request, String region, String accountId) {
@@ -73,7 +74,7 @@ public class CloudControlJsonHandler {
                 model -> authorizer.refusal(typeName, Handler.READ, identifier, model, roleArn, region, accountId),
                 (model, before, after) -> authorizer.refusal(typeName, Handler.UPDATE, identifier, model, roleArn,
                         region, accountId),
-                asRequested(roleArn, region, accountId)));
+                asRequested(roleArn, region, accountId), operationCaller.delegatedRoleBoundary(accountId, region)));
     }
 
     private Response deleteResource(JsonNode request, String region, String accountId) {

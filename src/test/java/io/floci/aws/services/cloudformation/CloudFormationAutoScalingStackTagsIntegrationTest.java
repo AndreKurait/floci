@@ -99,7 +99,7 @@ class CloudFormationAutoScalingStackTagsIntegrationTest {
         group.putArray("Tags").addObject().put("Key", "owner").put("Value", "platform").put("PropagateAtLaunch", true);
 
         RequestScopes.runAs(ACCOUNT, REGION, () -> dispatcher.provisionStandalone(
-                "AWS::AutoScaling::AutoScalingGroup", group, REGION, ACCOUNT));
+                "AWS::AutoScaling::AutoScalingGroup", group, REGION, ACCOUNT, null));
 
         try {
             assertEquals(Map.of("owner", "platform"), groupTags(true));

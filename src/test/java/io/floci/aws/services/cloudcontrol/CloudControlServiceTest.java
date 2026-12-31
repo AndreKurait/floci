@@ -84,7 +84,7 @@ class CloudControlServiceTest {
         resource.setAttributes(Map.of("VpcId", "vpc-account-a"));
         when(provisioner.provisionStandalone(eq("AWS::EC2::VPC"),
                 any(), eq("us-east-1"),
-                eq("111111111111"))).thenReturn(resource);
+                eq("111111111111"), any())).thenReturn(resource);
         CloudControlService service = track(new CloudControlService(
                 mock(S3Service.class), mock(Ec2Service.class), mock(IamService.class), provisioner,
                 JacksonConfig.jsonMapper()));
@@ -142,7 +142,7 @@ class CloudControlServiceTest {
         partial.setStatus("CREATE_FAILED");
         partial.setStatusReason("The log stream could not be configured.");
         CfnResourceDispatcher provisioner = mock(CfnResourceDispatcher.class);
-        when(provisioner.provisionStandalone(eq(type), any(), eq(region), eq(account))).thenReturn(partial);
+        when(provisioner.provisionStandalone(eq(type), any(), eq(region), eq(account), any())).thenReturn(partial);
         CloudControlService service = track(new CloudControlService(
                 mock(S3Service.class), mock(Ec2Service.class), mock(IamService.class), provisioner,
                 JacksonConfig.jsonMapper()));
@@ -176,7 +176,8 @@ class CloudControlServiceTest {
         partial.setStatus("CREATE_FAILED");
         partial.setStatusReason("The next role does not exist.");
         CfnResourceDispatcher provisioner = mock(CfnResourceDispatcher.class);
-        when(provisioner.provisionStandalone(eq(type), any(), eq(region), eq(account))).thenReturn(success, partial);
+        when(provisioner.provisionStandalone(eq(type), any(), eq(region), eq(account),
+                any())).thenReturn(success, partial);
         AccountAwareStorageBackend<CloudControlService.PersistedRequest> requests =
                 AccountAwareStorageBackend.inMemory(account);
         AccountAwareStorageBackend<CloudControlService.PersistedCreatedResource> created =
@@ -234,7 +235,8 @@ class CloudControlServiceTest {
         StackResource resource = new StackResource();
         resource.setPhysicalId(physicalId);
         resource.setAttributes(Map.of(idField, physicalId));
-        when(provisioner.provisionStandalone(eq(type), any(), eq("us-east-1"), eq("111111111111"))).thenReturn(resource);
+        when(provisioner.provisionStandalone(eq(type), any(), eq("us-east-1"), eq("111111111111"),
+                any())).thenReturn(resource);
         CloudControlService service = new CloudControlService(
                 mock(S3Service.class), mock(Ec2Service.class), mock(IamService.class), provisioner,
                 JacksonConfig.jsonMapper());
@@ -263,7 +265,8 @@ class CloudControlServiceTest {
         CfnResourceDispatcher provisioner = mock(CfnResourceDispatcher.class);
         StackResource resource = new StackResource();
         resource.setPhysicalId("u");
-        when(provisioner.provisionStandalone(eq(type), any(), eq("us-east-1"), eq(account))).thenReturn(resource);
+        when(provisioner.provisionStandalone(eq(type), any(), eq("us-east-1"), eq(account),
+                any())).thenReturn(resource);
         AccountAwareStorageBackend<CloudControlService.PersistedRequest> requests =
                 AccountAwareStorageBackend.inMemory("000000000000");
         AccountAwareStorageBackend<CloudControlService.PersistedCreatedResource> created =
@@ -304,8 +307,9 @@ class CloudControlServiceTest {
         StackResource resource = new StackResource();
         resource.setPhysicalId("u");
         when(provisioner.provisions(type)).thenReturn(true);
-        when(provisioner.provisionStandalone(eq(type), any(), eq("us-east-1"), eq(account))).thenReturn(resource);
-        when(provisioner.updateStandalone(eq(type), any(), any(), eq("us-east-1"), eq(account), eq("u"), any()))
+        when(provisioner.provisionStandalone(eq(type), any(), eq("us-east-1"), eq(account),
+                any())).thenReturn(resource);
+        when(provisioner.updateStandalone(eq(type), any(), any(), eq("us-east-1"), eq(account), eq("u"), any(), any()))
                 .thenReturn(resource);
         AccountAwareStorageBackend<CloudControlService.PersistedRequest> requests =
                 AccountAwareStorageBackend.inMemory("000000000000");
@@ -319,13 +323,13 @@ class CloudControlServiceTest {
 
         CloudControlService.ProgressEvent accepted = restarted.updateResource("us-east-1", account, type, "u", """
                 [{"op":"add","path":"/BackupRetentionPeriod","value":3}]""",
-                model -> Optional.empty(), (model, before, after) -> Optional.empty(), UnaryOperator.identity());
+                model -> Optional.empty(), (model, before, after) -> Optional.empty(), UnaryOperator.identity(), null);
         awaitSuccess(restarted, account, accepted.requestToken());
 
         assertFalse(accepted.resourceModel().contains("MasterUserPassword"), accepted.resourceModel());
         JsonNode before = JacksonConfig.jsonMapper().readTree(desired);
         verify(provisioner).updateStandalone(type, ((ObjectNode) before.deepCopy()).put("BackupRetentionPeriod", 3),
-                before, "us-east-1", account, "u", Map.of());
+                before, "us-east-1", account, "u", Map.of(), null);
     }
 
     /**
@@ -364,7 +368,7 @@ class CloudControlServiceTest {
         resource.setPhysicalId("igw-persisted");
         when(provisioner.provisionStandalone(eq("AWS::EC2::InternetGateway"),
                 any(), eq("us-east-1"),
-                eq("111111111111"))).thenReturn(resource);
+                eq("111111111111"), any())).thenReturn(resource);
         AccountAwareStorageBackend<CloudControlService.PersistedRequest> requests =
                 AccountAwareStorageBackend.inMemory("000000000000");
         AccountAwareStorageBackend<CloudControlService.PersistedCreatedResource> created =
@@ -418,7 +422,7 @@ class CloudControlServiceTest {
         for (String token : tokens) {
             awaitSuccess(service, accountId, token);
         }
-        verify(provisioner, times(3)).provisionStandalone(eq(typeName), any(), eq(region), eq(accountId));
+        verify(provisioner, times(3)).provisionStandalone(eq(typeName), any(), eq(region), eq(accountId), any());
         assertEquals(3, requestStore.scanAllAccountEntries(k -> true).size());
     }
 
@@ -470,7 +474,7 @@ class CloudControlServiceTest {
         StackResource ready = new StackResource();
         ready.setPhysicalId("i-ready");
         CfnResourceDispatcher provisioner = mock(CfnResourceDispatcher.class);
-        when(provisioner.provisionStandalone(eq(type), any(), eq(region), eq(account))).thenAnswer(call -> {
+        when(provisioner.provisionStandalone(eq(type), any(), eq(region), eq(account), any())).thenAnswer(call -> {
             launched.countDown();
             try {
                 new CountDownLatch(1).await(10, TimeUnit.SECONDS);
@@ -489,7 +493,8 @@ class CloudControlServiceTest {
         CloudControlService first = track(new CloudControlService(mock(S3Service.class), mock(Ec2Service.class),
                 mock(IamService.class), provisioner, JacksonConfig.jsonMapper(), requests, created));
         String desiredState = "{\"InstanceType\":\"t3.micro\"}";
-        String token = first.createResource(region, account, type, desiredState).requestToken();
+        String token = first.createResource(region, account, type, desiredState, state -> Optional.empty(),
+                UnaryOperator.identity(), "boundary").requestToken();
         assertTrue(launched.await(10, TimeUnit.SECONDS), "the worker never started");
         ShutdownOrdering.assertStopsBeforeStorageCloses(CloudControlService.class);
         first.onStop(new ShutdownEvent());
@@ -508,9 +513,9 @@ class CloudControlServiceTest {
         awaitSuccess(restarted, account, token);
         assertEquals("i-ready", restarted.requestStatus(account, token).identifier());
         InOrder order = inOrder(provisioner);
-        order.verify(provisioner).provisionStandalone(eq(type), any(), eq(region), eq(account));
+        order.verify(provisioner).provisionStandalone(eq(type), any(), eq(region), eq(account), eq("boundary"));
         order.verify(provisioner).deleteStandalone(type, "i-first", region, attributes);
-        order.verify(provisioner).provisionStandalone(eq(type), any(), eq(region), eq(account));
+        order.verify(provisioner).provisionStandalone(eq(type), any(), eq(region), eq(account), eq("boundary"));
         assertNull(restored.getForAccount(account, token).orElseThrow().deleteAttributes());
     }
 
@@ -539,7 +544,7 @@ class CloudControlServiceTest {
         assertEquals("FAILED", failed.operationStatus());
         assertEquals(id, failed.identifier());
         assertTrue(failed.statusMessage().contains("delete temporarily unavailable"));
-        verify(provisioner, never()).provisionStandalone(anyString(), any(), anyString(), anyString());
+        verify(provisioner, never()).provisionStandalone(anyString(), any(), anyString(), anyString(), any());
         assertEquals("SUCCESS", restarted.deleteResource(region, account, type, id).operationStatus());
         verify(provisioner, times(2)).deleteStandalone(type, id, region, attributes);
     }
@@ -702,7 +707,7 @@ class CloudControlServiceTest {
             StackResource resource = new StackResource();
             resource.setPhysicalId("vpc-" + props.get("Sequence").asInt());
             return resource;
-        }).when(recording).provisionStandalone(anyString(), any(), anyString(), anyString());
+        }).when(recording).provisionStandalone(anyString(), any(), anyString(), anyString(), any());
         track(new CloudControlService(
                 mock(S3Service.class), mock(Ec2Service.class), mock(IamService.class), recording,
                 new ObjectMapper(), requestStore, AccountAwareStorageBackend.inMemory("000000000000"),
@@ -732,7 +737,7 @@ class CloudControlServiceTest {
             StackResource resource = new StackResource();
             resource.setPhysicalId("vpc-" + completed.incrementAndGet());
             return resource;
-        }).when(provisioner).provisionStandalone(anyString(), any(), anyString(), anyString());
+        }).when(provisioner).provisionStandalone(anyString(), any(), anyString(), anyString(), any());
         return provisioner;
     }
 

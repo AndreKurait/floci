@@ -139,7 +139,7 @@ class CfnIgnoredPropertiesTest {
         properties.putObject("CognitoEvents");
 
         StackResource resource = dispatcher(pool, config(false)).provisionStandalone(POOL, properties,
-                "us-east-1", "000000000000");
+                "us-east-1", "000000000000", null);
 
         assertTrue(pool.provisioned);
         assertEquals("CREATE_COMPLETE", resource.getStatus());

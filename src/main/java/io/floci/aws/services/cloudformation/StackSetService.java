@@ -273,6 +273,7 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
         StackSet ss = new StackSet();
         ss.setStackSetName(name);
         ss.setStackSetId(name + ":" + UUID.randomUUID());
+        ss.setDelegatedRoleBoundaryArn(cfnService.delegatedRoleBoundary(regionResolver.getRegion()));
         requireAssumable(administrationRoleArn, ss);
         ss.setTemplateBody(templateBody);
         ss.setDescription(description);
@@ -631,7 +632,11 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
                 ? (parameters == null ? Map.of() : parameters)
                 : (parameters != null && !parameters.isEmpty() ? parameters : ss.getParameters());
         cfnService.requireParameterValues(keptTemplate, updatedParameters);
+        String roleBoundary = cfnService.delegatedRoleBoundary(regionResolver.getRegion());
         String operationId = reserveOperation(ss, "UPDATE", request, preferences, null).getOperationId();
+        if (roleBoundary != null) {
+            ss.setDelegatedRoleBoundaryArn(roleBoundary);
+        }
         if (templateBody != null && !templateBody.isBlank()) {
             ss.setTemplateBody(templateBody);
         }
@@ -1882,7 +1887,8 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
 
     private StackSetRoles roles(StackSet stackSet) {
         return new StackSetRoles(stackSetArn(stackSet, regionResolver.getRegion()), isServiceManaged(stackSet),
-                stackSet.getAdministrationRoleArn(), stackSet.getExecutionRoleName());
+                stackSet.getAdministrationRoleArn(), stackSet.getExecutionRoleName(),
+                stackSet.getDelegatedRoleBoundaryArn());
     }
 
     private static boolean isServiceManaged(StackSet stackSet) {
