@@ -87,6 +87,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -353,6 +354,7 @@ public class AutoScalingService implements PassedRoleLookup {
     private Map<String, LaunchConfiguration> launchConfigs = new ConcurrentHashMap<>();
     Map<String, AutoScalingGroup> groups = new ConcurrentHashMap<>();
     private final Map<String, Object> groupLocks = new ConcurrentHashMap<>();
+    private final Map<String, GroupDescriptions> groupDescriptions = new ConcurrentHashMap<>();
     private AccountAwareStorageBackend<AutoScalingGroup> groupsStore;
     private Map<String, LifecycleHook> hooks = new ConcurrentHashMap<>();
     Map<String, ScalingPolicy> policies = new ConcurrentHashMap<>();
@@ -1137,6 +1139,16 @@ public class AutoScalingService implements PassedRoleLookup {
     /** Adds the instances whose termination it starts to {@code terminating}. */
     private void deleteGroup(String region, String name, boolean forceDelete, List<String> terminating) {
         String key = asgKey(region, name);
+        GroupDescriptions descriptions = descriptionsOf(key);
+        // A second deletion waits here, where it holds up no description.
+        synchronized (descriptions) {
+            descriptions.heldUpDuring(() -> deleteGroup(region, name, forceDelete, terminating, descriptions));
+        }
+    }
+
+    private void deleteGroup(String region, String name, boolean forceDelete, List<String> terminating,
+                             GroupDescriptions descriptions) {
+        String key = asgKey(region, name);
         synchronized (lockFor(key)) {
             AutoScalingGroup asg = requireGroup(region, name);
             rejectProtectedDeletion(asg, forceDelete);
@@ -1170,7 +1182,8 @@ public class AutoScalingService implements PassedRoleLookup {
                 groups.put(key, asg);
                 List<AsgInstance> leaving = active.stream().filter(member -> member.getInstanceId() != null).toList();
                 if (!leaving.isEmpty()) {
-                    terminateOnGroupDeletion(asg, leaving, terminating);
+                    // Nothing changes on the group until EC2 has taken the terminations, which can take minutes.
+                    descriptions.answeredDuring(() -> terminateOnGroupDeletion(asg, leaving, terminating));
                 }
             }
             active.forEach(instance -> completeStandbyActivity(instance, "Cancelled",
@@ -1363,10 +1376,66 @@ public class AutoScalingService implements PassedRoleLookup {
         }
     }
 
-    /** Keep a group's Query response consistent with its reconciler and API mutations. */
+    /**
+     * Keep a group's Query response consistent with its reconciler and API mutations. It waits for the change that is
+     * being made, but not for EC2 to take the terminations of a deletion of the group.
+     */
     void withGroupDescriptionLock(AutoScalingGroup asg, Runnable description) {
-        synchronized (lockFor(asgKey(asg.getRegion(), asg.getAutoScalingGroupName()))) {
-            description.run();
+        String key = asgKey(asg.getRegion(), asg.getAutoScalingGroupName());
+        descriptionsOf(key).describe(lockFor(key), description);
+    }
+
+    private GroupDescriptions descriptionsOf(String key) {
+        return groupDescriptions.computeIfAbsent(regionResolver.getAccountId() + "::" + key,
+                ignored -> new GroupDescriptions());
+    }
+
+    /**
+     * Lets a group be described while its deletion, which holds the group's lock throughout, waits for EC2 to take the
+     * terminations of the group's instances. A deletion asks for this before it takes the group's lock, so that no
+     * description is left waiting for that lock behind it.
+     */
+    private static final class GroupDescriptions {
+        /** Read by descriptions, written by a deletion except while it waits for EC2. */
+        private final ReentrantReadWriteLock deletion = new ReentrantReadWriteLock();
+        /** Whether a deletion holds the group's lock and changes nothing on the group. Guarded by {@link #deletion}. */
+        private boolean settled;
+
+        void describe(Object groupLock, Runnable description) {
+            deletion.readLock().lock();
+            try {
+                if (settled) {
+                    description.run();
+                } else {
+                    synchronized (groupLock) {
+                        description.run();
+                    }
+                }
+            } finally {
+                deletion.readLock().unlock();
+            }
+        }
+
+        void heldUpDuring(Runnable change) {
+            deletion.writeLock().lock();
+            try {
+                change.run();
+            } finally {
+                deletion.writeLock().unlock();
+            }
+        }
+
+        /** Runs {@code termination} within {@link #heldUpDuring}. */
+        void answeredDuring(Runnable termination) {
+            settled = true;
+            deletion.writeLock().unlock();
+            try {
+                termination.run();
+            } finally {
+                // Waits for the descriptions being written, as the group changes again from here on.
+                deletion.writeLock().lock();
+                settled = false;
+            }
         }
     }
 

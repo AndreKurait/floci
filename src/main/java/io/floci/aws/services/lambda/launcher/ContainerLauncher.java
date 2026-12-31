@@ -651,12 +651,14 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
         // protected namespace names, or the embedded DNS on its network. Never with the host's credentials in it.
         LambdaVpcNetworkManager.Attachment namespace = vpcNetwork;
         Optional<SessionCreds> sessionCredentials = roleCredentials;
-        if (WorkloadEndpointEnvironment.removesEndpointVariables(config, "Lambda", vpcNetwork != null,
+        if (WorkloadEndpointEnvironment.removesEndpointVariables(config, "Lambda",
                 () -> functionWithoutFlociResolver(namespace, useEmbeddedDns),
                 () -> !awsEnv.forwardsHostCredentials(awsConfigMount, sessionCredentials, lambdaAccountId) ? null
                         : awsConfigMount.isPresent() ? WorkloadEndpointEnvironment.MOUNTED_AWS_CONFIG
                         : WorkloadEndpointEnvironment.HOST_CREDENTIALS)) {
             WorkloadEndpointEnvironment.strip(env);
+        } else if (vpcNetwork != null) {
+            WorkloadEndpointEnvironment.warnIfUnreachable(config, "Lambda");
         }
         LambdaRuntimeEnv.addFunctionEnvironment(env, fn, roleCredentials.isPresent());
         if (provisioned) {

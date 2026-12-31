@@ -84,7 +84,7 @@ class CfnSchemaCoverageTest {
     // against its provisioner). Two rows more are inline than there were: those of types read since.
     private static final int PROVISIONER_ROWS = 60;
     private static final int INLINE_ROWS = 4;
-    private static final int UNCHECKED_ROWS = 28;
+    private static final int UNCHECKED_ROWS = 27;
     private static final Path CHANGE_EXEMPT =
             Path.of("src/test/resources/cloudformation/change-exempt.tsv");
     private static final String PASSES_ROLE = "iam:PassRole";

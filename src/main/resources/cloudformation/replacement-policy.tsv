@@ -51,7 +51,7 @@ AWS::ApiGatewayV2::Integration	unchecked:not read yet
 AWS::ApiGatewayV2::IntegrationResponse	engine
 AWS::ApiGatewayV2::Route	unchecked:not read yet
 AWS::ApiGatewayV2::RouteResponse	engine
-AWS::ApiGatewayV2::Stage	unchecked:not read yet
+AWS::ApiGatewayV2::Stage	own:The cleanup record names the stage with its API, as the stage name alone finds none.
 AWS::ApiGatewayV2::VpcLink	provisioner
 AWS::AppConfig::Application	engine
 AWS::AppConfig::ConfigurationProfile	engine

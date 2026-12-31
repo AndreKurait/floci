@@ -3671,16 +3671,17 @@ class Ec2ContainerManagerTest {
     @CsvSource({
             "true, true, true, 172.29.0.2, false",
             "true, true, true, , true",
-            "false, true, true, 172.29.0.2, true",
-            "true, false, true, 172.29.0.2, true",
-            "true, true, false, 172.29.0.2, true"
+            "true, true, false, 172.29.0.2, true",
+            "true, false, true, 172.29.0.2, false",
+            "false, true, false, 172.29.0.2, true"
     })
-    void sdkEndpointOverrideRequiresAnUnroutedWorkload(boolean protectedNamespace, boolean routed,
-                                                      boolean publicApis, String namespaceResolver, boolean override)
+    void sdkEndpointOverrideIsLeftOutOnlyWhereFlociAnswersTheAwsNames(boolean protectedNamespace, boolean publicApis,
+                                                      boolean spoofed, String namespaceResolver, boolean override)
             throws Exception {
         ContainerSpec spec = launchGuestResolvedBy(Map.of(
-                "FLOCI_NETWORK_VPC_ROUTING_ENABLED", Boolean.toString(routed),
-                "FLOCI_NETWORK_VPC_ROUTING_PUBLIC_AWS_API", Boolean.toString(publicApis)),
+                "FLOCI_NETWORK_VPC_ROUTING_ENABLED", "true",
+                "FLOCI_NETWORK_VPC_ROUTING_PUBLIC_AWS_API", Boolean.toString(publicApis),
+                "FLOCI_DNS_SPOOF_AWS_ENDPOINTS", Boolean.toString(spoofed)),
                 protectedNamespace, true, null, namespaceResolver);
 
         assertEquals(override, spec.env().stream().anyMatch(value -> value.startsWith("AWS_ENDPOINT_URL=")));
@@ -3688,6 +3689,16 @@ class Ec2ContainerManagerTest {
         assertTrue(spec.env().contains("AWS_REGION=us-west-2"));
         assertFalse(spec.env().stream().anyMatch(value -> value.startsWith("AWS_ACCESS_KEY_ID=")
                 || value.startsWith("AWS_SECRET_ACCESS_KEY=") || value.startsWith("AWS_SESSION_TOKEN=")));
+    }
+
+    @Test
+    void anEndpointThatVpcRoutingCutsOffIsWarnedOfForAProtectedGuest() {
+        List<String> logged = LogCapture.formattedCalling(WorkloadEndpointEnvironment.class,
+                () -> launchGuestResolvedBy(Map.of("FLOCI_NETWORK_VPC_ROUTING_ENABLED", "true"),
+                        true, true, null, "172.29.0.2"));
+
+        assertTrue(logged.stream().anyMatch(line -> line.startsWith("EC2 workloads in a VPC cannot")),
+                logged.toString());
     }
 
     @ParameterizedTest

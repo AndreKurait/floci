@@ -2526,16 +2526,17 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
      * images ship only the {@code mariadb-*} names, and list roles in {@code mysql.user} next to
      * accounts, which {@code SHOW CREATE USER} refuses, so they are recreated with {@code CREATE ROLE}.
      * A MySQL role is an account, and {@code SHOW CREATE USER} names an account's default roles, so
-     * the accounts used as roles are created first. MySQL's dump leaves out the GTID state, which a
-     * fresh server would refuse to load.
+     * the accounts used as roles are created first, by a server of version 8, whose tables of roles an
+     * older one does not have. MySQL's dump leaves out the GTID state, which a fresh server would refuse to load.
      */
     record MysqlTools(String client, String dump, String dumpFlags, String accountClause, String roleFilter) {
         static MysqlTools of(DatabaseEngine engine) {
             return engine == DatabaseEngine.MARIADB
                     ? new MysqlTools("mariadb", "mariadb-dump", "", "AND is_role = 'N'", "is_role = 'Y'")
                     : new MysqlTools("mysql", "mysqldump", "--set-gtid-purged=OFF",
-                            "ORDER BY (user, host) IN (SELECT FROM_USER, FROM_HOST FROM mysql.role_edges"
-                                    + " UNION SELECT DEFAULT_ROLE_USER, DEFAULT_ROLE_HOST FROM mysql.default_roles) DESC",
+                            "/*!80000 ORDER BY (user, host) IN (SELECT FROM_USER, FROM_HOST FROM mysql.role_edges"
+                                    + " UNION SELECT DEFAULT_ROLE_USER, DEFAULT_ROLE_HOST FROM mysql.default_roles)"
+                                    + " DESC */",
                             "FALSE");
         }
     }
@@ -2569,8 +2570,32 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
                 unesc() { R=$(printf '%b.' "$1"); R=${R%.}; }
                 # Exit 2: the server does not accept the master user over TCP yet. Past this point a
                 # failure exits 1, even mysqldump's own exit 2, so it is not retried as one.
-                SQL "SELECT 1" >/dev/null 2>&1 || exit 2
+                VERSION=$(SQL "SELECT VERSION()" 2>/dev/null) || exit 2
                 trap 'rc=$?; if [ "$rc" = 2 ]; then exit 1; fi' EXIT
+                # A server prints some texts of an account as they stand. Of one that has to be escaped no copy is
+                # made, as SQL would read it as something else. ESCAPED is true for such a text. MySQL 5.6 does not
+                # print the plugin of an account either: most would come without a password, and no server takes the
+                # hash of a sha256_password account back.
+                ESCAPED() { echo "QUOTE($1) <> CONCAT('''', $1, '''')"; }
+                OF="SELECT CONCAT(QUOTE(user),'@',QUOTE(host)) FROM mysql"
+                COLUMNS="$OF.columns_priv WHERE column_name REGEXP '[^0-9A-Za-z_$]'"
+                PROXIES="$OF.proxies_priv WHERE $(ESCAPED "CONCAT(user, host, proxied_user, proxied_host)")"
+                # Every version prints what an account requires of a certificate as it stands, MySQL 8 the quotes of
+                # its attributes too.
+                CHECK="$OF.user WHERE $(ESCAPED "CONCAT(x509_issuer, x509_subject, ssl_cipher)") \\
+                  /*!80021 OR INSTR(user_attributes->>'$.metadata', '''') */"
+                case "$VERSION" in
+                  5.6.*) CHECK="$CHECK OR $(ESCAPED "CONCAT_WS('', user, host, authentication_string)")
+                    UNION $PROXIES UNION $COLUMNS" ;;
+                  5.7.*) CHECK="$CHECK UNION $COLUMNS" ;;
+                  *MariaDB*) CHECK="$CHECK OR $(ESCAPED authentication_string) UNION $PROXIES /*!100400 UNION
+                    $OF.global_priv WHERE $(ESCAPED "JSON_EXTRACT(priv, '\\$**.authentication_string')") */" ;;
+                esac
+                REFUSED=$(SQL "$CHECK")
+                if [ -n "$REFUSED" ]; then
+                  echo "Cannot copy accounts with a name, text or plugin the server cannot print as SQL: $REFUSED" >&2
+                  exit 1
+                fi
                 DBS=$(NAMES "SELECT schema_name FROM information_schema.schemata WHERE schema_name NOT IN \\
                   ('mysql','sys','performance_schema','information_schema')")
                 set --
@@ -2593,9 +2618,20 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
                 done <<EOF
                 $ROLES
                 EOF
+                # MySQL 5.6 has no SHOW CREATE USER. Its grants carry the password, and make the account, one without
+                # a password only while NO_AUTO_CREATE_USER is off, which it is not by default on MariaDB. They leave
+                # out a hash that stands in authentication_string alone, as an IAM user's may.
+                case "$VERSION" in 5.6.*)
+                  echo "SET SESSION sql_mode = '';"
+                  SQL "SELECT CONCAT('GRANT USAGE ON *.* TO ', QUOTE(user), '@', QUOTE(host),
+                    ' IDENTIFIED BY PASSWORD ', QUOTE(authentication_string), ';') FROM mysql.user
+                    WHERE user NOT IN ('', 'root') AND plugin = 'mysql_native_password' AND password = ''
+                    AND authentication_string <> ''" ;;
+                esac
                 while IFS= read -r acct; do
                   if [ -n "$acct" ]; then
                     unesc "$acct"; acct=$R
+                    case "$VERSION" in 5.6.*) continue ;; esac
                     # MySQL prints a binary password hash as hex only when asked; MariaDB has no such setting.
                     stmt=$(SQL "SET SESSION print_identified_with_as_hex = ON; SHOW CREATE USER $acct" 2>/dev/null \\
                            || SQL "SHOW CREATE USER $acct")
@@ -2607,7 +2643,10 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
                 while IFS= read -r grantee; do
                   # Batch mode without -r prints each statement on one line (a newline in a name is \\n), so one row is
                   # one statement whatever a name contains; %b undoes the escapes.
-                  if [ -n "$grantee" ]; then unesc "$grantee"; NAMES "SHOW GRANTS FOR $R" | while IFS= read -r g; do printf '%b;\\n' "$g"; done; fi
+                  if [ -n "$grantee" ]; then
+                    unesc "$grantee"; GRANTS=$(NAMES "SHOW GRANTS FOR $R")
+                    printf '%s\\n' "$GRANTS" | while IFS= read -r g; do printf '%b;\\n' "$g"; done
+                  fi
                 done <<EOF
                 $ROLES
                 $ACCOUNTS
