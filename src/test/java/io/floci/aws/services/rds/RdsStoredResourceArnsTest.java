@@ -248,12 +248,13 @@ class RdsStoredResourceArnsTest {
         snapshot.setEngineIdentifier("postgres");
         snapshot.setAllocatedStorage(100);
         snapshot.setStorageType("gp2");
+        snapshot.setDatabaseName("orders");
         when(rds.storedClusterSnapshot(arn)).thenReturn(Optional.of(snapshot));
         List<String> members = List.of("DBInstanceClass", "DBClusterInstanceClass", "Engine", "Iops",
-                "AllocatedStorage");
+                "AllocatedStorage", "DBName");
         assertEquals(Map.of("DBInstanceClass", List.of("db.m6gd.large"), "DBClusterInstanceClass",
-                List.of("db.m6gd.large"), "Engine", List.of("postgres"), "AllocatedStorage", List.of("100")),
-                lookup.recordedValues(arn, members));
+                List.of("db.m6gd.large"), "Engine", List.of("postgres"), "AllocatedStorage", List.of("100"),
+                "DBName", List.of("orders")), lookup.recordedValues(arn, members));
         snapshot.setStorageType("io1");
         assertEquals(List.of(), lookup.recordedValues(arn, members).get("Iops"));
         when(rds.storedClusterSnapshot(arn)).thenReturn(Optional.empty());

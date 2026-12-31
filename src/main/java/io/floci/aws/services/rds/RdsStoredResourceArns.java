@@ -246,6 +246,7 @@ public class RdsStoredResourceArns implements StoredResourceArns {
         put(members, "Engine", snapshot.getEngineIdentifier());
         putIops(members, snapshot.getStorageType(), null);
         put(members, "AllocatedStorage", String.valueOf(snapshot.getAllocatedStorage()));
+        put(members, "DBName", snapshot.getDatabaseName());
         return members;
     }
 
