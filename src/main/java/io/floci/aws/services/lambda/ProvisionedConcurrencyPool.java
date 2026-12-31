@@ -48,6 +48,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BiPredicate;
 
 import static io.floci.aws.core.storage.AccountAwareStorageBackend.deleteInAccount;
 import static io.floci.aws.core.storage.AccountAwareStorageBackend.putInAccount;
@@ -81,6 +82,8 @@ public class ProvisionedConcurrencyPool implements Resettable, AccountPurgeable 
     private final DeadlineWaits waits;
     /** Finds a call to serve with an environment that has none. */
     private volatile WaitingCalls waitingCalls = (functionName, environmentKey, qualifier) -> null;
+    /** Makes room for the function named here when a full limit has refused its launch; false when it cannot. */
+    private volatile BiPredicate<RuntimeException, String> room = (refusal, functionName) -> false;
     private final Map<String, Allocation> allocations = new HashMap<>();
     private final SignedMarkers listMarkers = new SignedMarkers();
     private final Map<ContainerHandle, Allocation> leases = new HashMap<>();
@@ -449,6 +452,10 @@ public class ProvisionedConcurrencyPool implements Resettable, AccountPurgeable 
 
     void setWaitingCalls(WaitingCalls waitingCalls) {
         this.waitingCalls = waitingCalls;
+    }
+
+    void setRoom(BiPredicate<RuntimeException, String> room) {
+        this.room = room;
     }
 
     /** Where launches that nobody waits for go behind all others; null where they start at once. */
@@ -862,7 +869,7 @@ public class ProvisionedConcurrencyPool implements Resettable, AccountPurgeable 
     private ContainerHandle launchProvisionedEnvironment(LambdaFunction fn) {
         for (int attempt = 1; ; attempt++) {
             try {
-                return launcher.launchProvisioned(fn);
+                return launchWithinLimits(fn);
             } catch (RuntimeException failure) {
                 if (attempt >= LAUNCH_ATTEMPTS || failure instanceof RetainedLaunchException
                         || !TransientDockerFailure.in(failure)) {
@@ -874,6 +881,18 @@ public class ProvisionedConcurrencyPool implements Resettable, AccountPurgeable 
                     Thread.sleep(250L * attempt);
                 } catch (InterruptedException interrupted) {
                     Thread.currentThread().interrupt();
+                    throw failure;
+                }
+            }
+        }
+    }
+
+    private ContainerHandle launchWithinLimits(LambdaFunction fn) {
+        while (true) {
+            try {
+                return launcher.launchProvisioned(fn);
+            } catch (RuntimeException failure) {
+                if (failure instanceof RetainedLaunchException || !room.test(failure, fn.getFunctionName())) {
                     throw failure;
                 }
             }
