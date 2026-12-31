@@ -91,6 +91,7 @@ import io.floci.aws.services.ec2.net.Cidr4;
 import io.floci.aws.services.ec2.net.VpcNetworkManager;
 import io.floci.aws.services.ec2.net.VpcRoutingManager;
 import io.floci.aws.services.ec2.portforward.Ec2PortForwardManager;
+import io.floci.aws.testing.AwsRefusals;
 import io.floci.aws.testing.Ec2ServiceFixtures;
 import io.floci.aws.testing.ParkingStore;
 import io.floci.aws.testing.ThreadStates;
@@ -14942,6 +14943,52 @@ class Ec2ServiceTest {
         service.revokeSecurityGroupIngress("us-east-1", groupId, List.of(permission));
         assertEquals("delete-complete", service.deleteManagedPrefixList("us-east-1",
                 list.getPrefixListId()).getState());
+    }
+
+    /** A client that sends each destination member sends the ones it has no value for empty. */
+    @Test
+    void anEmptyDestinationBesideTheRoutesOwnIsNotStored() {
+        Ec2Service service = mockModeService();
+        String vpc = service.createVpc("us-east-1", "10.0.0.0/16", false).getVpcId();
+        String gateway = service.createInternetGateway("us-east-1").getInternetGatewayId();
+        service.attachInternetGateway("us-east-1", gateway, vpc);
+        String table = service.createRouteTable("us-east-1", vpc).getRouteTableId();
+        service.createRoute("us-east-1", table, "", "", "pl-12345678", gateway, null, null, null);
+        service.createRoute("us-east-1", table, "192.0.2.0/24", "", "", gateway, null, null, null);
+
+        List<Route> stored = service.describeRouteTables("us-east-1", List.of(table), Map.of()).getFirst().getRoutes();
+
+        assertEquals(Arrays.asList("10.0.0.0/16", null, "192.0.2.0/24"),
+                stored.stream().map(Route::getDestinationCidrBlock).toList());
+        assertEquals(Arrays.asList(null, null, null),
+                stored.stream().map(Route::getDestinationIpv6CidrBlock).toList());
+        assertEquals(Arrays.asList(null, "pl-12345678", null),
+                stored.stream().map(Route::getDestinationPrefixListId).toList());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"route", "route table"})
+    void aPrefixListIsKeptUntilTheRouteThatNamesItIsGone(String removed) {
+        Ec2Service service = mockModeService();
+        String list = service.createManagedPrefixList("us-east-1", "in-use", "IPv4", 1,
+                List.of(new PrefixListEntry("192.0.2.0/24", null)), List.of()).getPrefixListId();
+        String vpc = service.createVpc("us-east-1", "10.0.0.0/16", false).getVpcId();
+        String gateway = service.createInternetGateway("us-east-1").getInternetGatewayId();
+        service.attachInternetGateway("us-east-1", gateway, vpc);
+        String table = service.createRouteTable("us-east-1", vpc).getRouteTableId();
+        service.createRoute("us-east-1", table, null, null, list, gateway, null, null, null);
+
+        AwsRefusals.assertRefused("DependencyViolation", "The prefix list " + list + " is referenced by a route table.",
+                () -> service.deleteManagedPrefixList("us-east-1", list));
+        assertEquals(Optional.of(List.of("192.0.2.0/24")), service.blocksOfRoutedPrefixList("us-east-1", list));
+
+        if ("route".equals(removed)) {
+            service.deleteRoute("us-east-1", table, null, null, list);
+        } else {
+            service.deleteRouteTable("us-east-1", table);
+        }
+        assertEquals("delete-complete", service.deleteManagedPrefixList("us-east-1", list).getState());
+        assertEquals(Optional.empty(), service.blocksOfRoutedPrefixList("us-east-1", list));
     }
 
     @ParameterizedTest

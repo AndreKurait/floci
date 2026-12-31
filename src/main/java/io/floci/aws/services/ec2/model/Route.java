@@ -75,18 +75,25 @@ public class Route {
      * DestinationIpv6CidrBlock is a separate member with its own field/setter.
      */
     public void setDestinationCidrBlock(String destinationCidrBlock) {
-        if (destinationCidrBlock == null || destinationCidrBlock.isBlank() || destinationCidrBlock.contains(":")) {
-            this.destinationCidrBlock = destinationCidrBlock;
-            return;
-        }
-        this.destinationCidrBlock = CidrCanonicalizer.canonicalize(destinationCidrBlock).orElse(destinationCidrBlock);
+        String destination = given(destinationCidrBlock);
+        this.destinationCidrBlock = destination == null || destination.contains(":") ? destination
+                : CidrCanonicalizer.canonicalize(destination).orElse(destination);
+    }
+
+    /** A destination member that a request or a stored route has empty is one it does not have. */
+    private static String given(String destination) {
+        return destination == null || destination.isBlank() ? null : destination;
     }
 
     public String getDestinationIpv6CidrBlock() { return destinationIpv6CidrBlock; }
-    public void setDestinationIpv6CidrBlock(String destinationIpv6CidrBlock) { this.destinationIpv6CidrBlock = destinationIpv6CidrBlock; }
+    public void setDestinationIpv6CidrBlock(String destinationIpv6CidrBlock) {
+        this.destinationIpv6CidrBlock = given(destinationIpv6CidrBlock);
+    }
 
     public String getDestinationPrefixListId() { return destinationPrefixListId; }
-    public void setDestinationPrefixListId(String destinationPrefixListId) { this.destinationPrefixListId = destinationPrefixListId; }
+    public void setDestinationPrefixListId(String destinationPrefixListId) {
+        this.destinationPrefixListId = given(destinationPrefixListId);
+    }
 
     public String getGatewayId() { return gatewayId; }
     public void setGatewayId(String gatewayId) { this.gatewayId = gatewayId; }

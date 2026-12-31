@@ -1092,6 +1092,37 @@ class CloudFormationEc2NetworkingIntegrationTest {
         CfnStackWaits.awaitStackDeleted(stack);
     }
 
+    /** EC2 keeps a list that a route names, so an update deletes the route to a list before the list. */
+    @Test
+    void anUpdateDeletesAPrefixListAfterTheRouteToItMovedOrWasDropped() {
+        String stack = "ec2-prefix-list-dropped-it";
+        String vpcId = between(ec2("CreateVpc", Map.of("CidrBlock", "10.45.0.0/16")), "<vpcId>", "</vpcId>");
+        String template = prefixListTemplate(vpcId, "IPv4", 1, "[{\"Cidr\": \"192.0.2.0/24\"}]", "", false);
+        cloudFormation(stack, "CreateStack", template);
+        String first = XmlParser.extractPairs(describeStacks(stack, "CREATE_COMPLETE"),
+                "Outputs", "OutputKey", "OutputValue").get("Ref");
+
+        cloudFormation(stack, "UpdateStack", template.replace("Firewall", "Branch").replace("office-egress", "branch"));
+
+        Map<String, String> out = XmlParser.extractPairs(describeStacks(stack, "UPDATE_COMPLETE"),
+                "Outputs", "OutputKey", "OutputValue");
+        String second = out.get("Ref");
+        String routes = ec2("DescribeRouteTables", Map.of("RouteTableId.1", out.get("RtId")));
+        assertTrue(routes.contains(second) && !routes.contains(first), routes);
+        assertFalse(ec2("DescribeManagedPrefixLists").contains(first));
+
+        cloudFormation(stack, "UpdateStack", """
+        {"Resources": {"Rt": {"Type": "AWS::EC2::RouteTable", "Properties": {"VpcId": "%s"}}}}
+        """.formatted(vpcId));
+
+        describeStacks(stack, "UPDATE_COMPLETE");
+        assertFalse(ec2("DescribeRouteTables", Map.of("RouteTableId.1", out.get("RtId"))).contains(second));
+        assertFalse(ec2("DescribeManagedPrefixLists").contains(second));
+        cloudFormation(stack, "DeleteStack", null);
+        CfnStackWaits.awaitStackDeleted(stack);
+        ec2("DeleteVpc", Map.of("VpcId", vpcId));
+    }
+
     /** EC2 checks a prefix list's tags; one it refuses fails the create and leaves no list behind. */
     @Test
     void aTagEc2RefusesFailsThePrefixListAndLeavesNoList() {

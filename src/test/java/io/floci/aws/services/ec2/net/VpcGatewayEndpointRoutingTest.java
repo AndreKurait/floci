@@ -247,6 +247,27 @@ class VpcGatewayEndpointRoutingTest {
         assertRevoked(latest());
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"Gateway", "Interface"})
+    void aRouteThatLeadsNobodyKnowsWhereRevokesTheEndpointOfItsOwnSubnetAlone(String type) {
+        if ("Interface".equals(type)) {
+            when(ec2.describeVpcEndpoints(REGION, List.of(), Map.of())).thenReturn(List.of(inspectorScan()));
+        }
+        register();
+        assertTrue(latest().contains("dnat to " + BACKEND + ":4566"));
+        Route lost = new Route();
+        lost.setDestinationPrefixListId("pl-gone");
+        isolated.setRoutes(new ArrayList<>(List.of(lost)));
+
+        manager.reconcile();
+
+        assertFalse(latest().contains("dnat to "), latest());
+        isolated.setRoutes(new ArrayList<>());
+        other.setRoutes(new ArrayList<>(List.of(lost)));
+        manager.reconcile();
+        assertTrue(latest().contains("dnat to " + BACKEND + ":4566"));
+    }
+
     @Test
     void theMainTableServesASubnetWithoutAnExplicitAssociation() {
         isolated.getAssociations().clear();

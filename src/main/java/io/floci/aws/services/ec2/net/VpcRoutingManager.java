@@ -35,7 +35,6 @@ import io.floci.aws.services.ec2.model.InternetGateway;
 import io.floci.aws.services.ec2.model.NatGateway;
 import io.floci.aws.services.ec2.model.NatGatewayAddress;
 import io.floci.aws.services.ec2.model.NetworkInterface;
-import io.floci.aws.services.ec2.model.PrefixListEntry;
 import io.floci.aws.services.ec2.model.Route;
 import io.floci.aws.services.ec2.model.RouteTable;
 import io.floci.aws.services.ec2.model.VpcEndpoint;
@@ -167,8 +166,8 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
     private int failedAttempts;
     /** The helpers that are closed alone, as they refused their routes. */
     private final Set<String> closedAlone = ConcurrentHashMap.newKeySet();
-    /** The subnets and blocks that {@link #warnIfUndecided} has named. */
-    private final Set<String> warnedUndecided = ConcurrentHashMap.newKeySet();
+    /** The subnets and destinations of their routes that a warning has named. */
+    private final Set<String> warnedRoutes = ConcurrentHashMap.newKeySet();
     /** Whether a pass has closed all namespaces since then. Used with the monitor held. */
     private boolean closedByAPass;
     /** Runs that pass. Unit tests put a queue in its place. */
@@ -2237,7 +2236,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
     }
 
     private String planNat(NatRuntime nat, Topology topology) {
-        List<VpcRouteSelection.Entry> routes = routes(nat.region, nat.vpc, nat.subnet, topology);
+        List<VpcRouteSelection.Entry> routes = routes(nat.vpc, nat.subnet, topology);
         List<VpcRoutingCommands.Hop> destinations = new ArrayList<>();
         for (String apiAddress : awsApi.destinations()) {
             if (awsApi.transport() != null && internet(apiAddress, routes, nat.vpc, topology)) {
@@ -2272,7 +2271,8 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
     private NatRuntime gatewayToFrontends(Endpoint endpoint, Topology topology) {
         SecurityGroupNftCompiler.Endpoint identity = endpoint.identity;
         String vpc = identity.vpcId();
-        if (endpoint.publicAddress != null || publicAddresses.containsKey(key(identity))) {
+        if (endpoint.publicAddress != null || publicAddresses.containsKey(key(identity))
+                || unreadable(vpc, endpoint.subnet, topology)) {
             return null;
         }
         Route route = VpcRouteSelection.onlyWayOut(FRONTEND_ADDRESSES, vpc, endpoint.subnet, topology.tables)
@@ -2280,7 +2280,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
         NatRuntime nat = VpcRouteSelection.nat(route, vpc, topology.nats).map(gateway -> nats.get(
                 key(identity.accountId(), identity.region(), gateway.getNatGatewayId()))).orElse(null);
         if (nat == null || nat.retiring || nat.applied == null || nat.namespace == null || nat.transport == null
-                || unavailableNamespaces.contains(nat.namespace.id())) {
+                || unavailableNamespaces.contains(nat.namespace.id()) || unreadable(nat.vpc, nat.subnet, topology)) {
             return null;
         }
         Route onward = VpcRouteSelection.onlyWayOut(FRONTEND_ADDRESSES, nat.vpc, nat.subnet, topology.tables)
@@ -2294,7 +2294,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
         String region = identity.region();
         String vpc = identity.vpcId();
         Topology topology = reads.topology(account, region);
-        List<VpcRouteSelection.Entry> routes = routes(region, vpc, endpoint.subnet, topology);
+        List<VpcRouteSelection.Entry> routes = routes(vpc, endpoint.subnet, topology);
         PublicAddress own = publicAddresses.get(key(account, region, identity.eniId()));
         if (own != null && own.transport == null) {
             // Its interface is still being made.
@@ -2399,7 +2399,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
             frontends.add(new VpcFrontendIngress(own.transport, own.device, own.listeners, decisions));
             if (own.externalTransport != null) {
                 VpcFrontendIngress.Ipv6 ipv6 = own.externalIpv6 == null ? null : VpcFrontendIngress.Ipv6.fromRoutes(
-                        own.externalIpv6, vpc, ipv6Routes(region, vpc, endpoint.subnet, topology),
+                        own.externalIpv6, vpc, ipv6Routes(vpc, endpoint.subnet, topology),
                         topology.gateways, identity.ipv6InVpc() ? endpoint.privateDevice : null);
                 frontends.add(new VpcFrontendIngress(own.externalTransport, own.externalDevice, own.listeners, decisions, ipv6));
             }
@@ -2448,6 +2448,9 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
         SecurityGroupNftCompiler.Endpoint identity = endpoint.identity;
         String region = identity.region();
         String vpc = identity.vpcId();
+        if (unreadable(vpc, endpoint.subnet, topology)) {
+            return List.of();
+        }
         List<String> local = reads.ipv6Blocks(identity.accountId(), region, vpc).local();
         if (!identity.ipv6InVpc()) {
             return local;
@@ -2457,9 +2460,8 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
 
     private List<String> ipv6Nodes(Endpoint endpoint, Topology topology) {
         SecurityGroupNftCompiler.Endpoint identity = endpoint.identity;
-        String region = identity.region();
         String vpc = identity.vpcId();
-        Map<String, Route> routes = ipv6Routes(region, vpc, endpoint.subnet, topology);
+        Map<String, Route> routes = ipv6Routes(vpc, endpoint.subnet, topology);
         List<String> nodes = new ArrayList<>();
         publicAddresses.forEach((key, node) -> {
             String address = node.externalIpv6;
@@ -2511,7 +2513,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
         return new VpcGuestIpv6Routes(endpoint.privateDevice, blocks.local(),
                 blocks.internet().stream().filter(block -> !shared.contains(block)).toList(),
                 own.stream().sorted().toList(), closed.stream().distinct().sorted().toList(),
-                VpcGuestIpv6Routes.ways(vpc, ipv6Routes(region, vpc, endpoint.subnet, topology), topology.gateways,
+                VpcGuestIpv6Routes.ways(vpc, ipv6Routes(vpc, endpoint.subnet, topology), topology.gateways,
                         topology.egressOnly));
     }
 
@@ -2519,10 +2521,6 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
     private boolean mayStillHoldIpv6(SecurityGroupNftCompiler.Endpoint identity) {
         return config.services().ec2().guestIpv6() && identity.instanceMetadataAllowed()
                 && !identity.logicalIpv6Addresses().isEmpty();
-    }
-
-    private List<String> prefixList(String region, String id) {
-        return ec2.getManagedPrefixListEntries(region, id, null).stream().map(PrefixListEntry::getCidr).toList();
     }
 
     /** The routes in the order given, each allowed only where it keeps its destination in the VPC. */
@@ -2538,7 +2536,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
             String account = identity.accountId();
             String region = identity.region();
             return RequestScopes.callAs(account, region, () -> new VpcRoutingCommands.AttachedInterface(each.device(),
-                    localRoutes(routes(region, identity.vpcId(), each.subnet(), reads.topology(account, region)),
+                    localRoutes(routes(identity.vpcId(), each.subnet(), reads.topology(account, region)),
                             vpcCidr(account, region, identity.vpcId()))));
         }).toList();
     }
@@ -2592,6 +2590,9 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
      */
     private List<VpcRoutingCommands.GatewayApi> gatewayApi(Endpoint endpoint, Topology topology, PassReads reads) {
         SecurityGroupNftCompiler.Endpoint identity = endpoint.identity;
+        if (unreadable(identity.vpcId(), endpoint.subnet, topology)) {
+            return List.of();
+        }
         Set<String> services = VpcRouteSelection.gatewayServices(identity.region(), identity.vpcId(),
                 endpoint.subnet, topology.tables, topology.vpcEndpoints);
         List<List<String>> destinations = new ArrayList<>(services.stream().sorted()
@@ -2696,7 +2697,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
                 value.getNatGatewayId()))).orElse(null);
         if (nat != null && !nat.retiring && nat.namespace != null
                 && !unavailableNamespaces.contains(nat.namespace.id())
-                && internet(address, routes(nat.region, nat.vpc, nat.subnet, topology), nat.vpc, topology)) {
+                && internet(address, routes(nat.vpc, nat.subnet, topology), nat.vpc, topology)) {
             hops.add(new VpcRoutingCommands.Hop(address, nat.privateIp, endpoint.privateDevice, false));
         } else if (own != null && VpcRouteSelection.internet(route, identity.vpcId(), topology.gateways)) {
             hops.add(new VpcRoutingCommands.Hop(address, transport, own.device, false));
@@ -2726,7 +2727,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
                 RequestScopes.runAs(nat.account, nat.region, () -> {
                     Topology topology = reads.topology(nat.account, nat.region);
                     if (internet(destination,
-                            routes(nat.region, nat.vpc, nat.subnet, topology), nat.vpc, topology)) {
+                            routes(nat.vpc, nat.subnet, topology), nat.vpc, topology)) {
                         callers.add(new VpcRoutingCommands.Hop(nat.publicIp, nat.transport, awsApi.device(), true));
                     }
                 });
@@ -2742,7 +2743,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
                 RequestScopes.runAs(identity.accountId(), identity.region(), () -> {
                     Topology topology = reads.topology(identity.accountId(), identity.region());
                     if (internet(destination,
-                            routes(identity.region(), identity.vpcId(), endpoint.subnet, topology),
+                            routes(identity.vpcId(), endpoint.subnet, topology),
                             identity.vpcId(), topology)) {
                         VpcAwsApiBridge.NetworkEndpoint api = reads.awsApi(address.apiNetwork());
                         String returnGateway = address.apiNetwork().equals(address.network())
@@ -2760,25 +2761,45 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
         return endpoints.values().stream().anyMatch(endpoint -> endpoint.publicAddress != null);
     }
 
-    private List<VpcRouteSelection.Entry> routes(String region, String vpc, String subnet, Topology topology) {
-        List<VpcRouteSelection.Entry> routes = VpcRouteSelection.entries(vpc, subnet, topology.tables, prefix ->
-                prefixList(region, prefix));
+    /** The IPv4 routes of the subnet, none where they are {@link #unreadable}. */
+    private List<VpcRouteSelection.Entry> routes(String vpc, String subnet, Topology topology) {
+        if (unreadable(vpc, subnet, topology)) {
+            return List.of();
+        }
+        List<VpcRouteSelection.Entry> routes = VpcRouteSelection.entries(vpc, subnet, topology.tables,
+                topology.prefixLists::get);
         routes.forEach(entry -> warnIfUndecided(subnet, entry.destination(), entry.route()));
         return routes;
     }
 
-    private Map<String, Route> ipv6Routes(String region, String vpc, String subnet, Topology topology) {
+    /** The IPv6 routes of the subnet by their blocks, none where they are {@link #unreadable}. */
+    private Map<String, Route> ipv6Routes(String vpc, String subnet, Topology topology) {
+        if (unreadable(vpc, subnet, topology)) {
+            return Map.of();
+        }
         Map<String, Route> routes = VpcRouteSelection.ipv6(VpcRouteSelection.subnetRoutes(vpc, subnet, topology.tables),
-                prefix -> prefixList(region, prefix));
+                topology.prefixLists::get);
         routes.forEach((block, route) -> warnIfUndecided(subnet, block, route));
         return routes;
     }
 
     private void warnIfUndecided(String subnet, Object block, Route route) {
-        if (VpcRouteSelection.undecided(route) && warnedUndecided.add(subnet + " " + block)) {
+        if (VpcRouteSelection.undecided(route) && warnedRoutes.add(subnet + " " + block)) {
             LOG.warnv("The route table of subnet {0} leads {1} to more than one target, of which AWS takes one at"
                     + " random. Floci follows none of them.", subnet, block);
         }
+    }
+
+    /**
+     * Whether nobody knows where the routes of the subnet lead. Nothing that routes decide leaves it then until they
+     * can be read. Every other subnet keeps its own routes.
+     */
+    private boolean unreadable(String vpc, String subnet, Topology topology) {
+        Optional<String> reason = topology.unreadable.computeIfAbsent(vpc + "/" + subnet, ignored ->
+                VpcRouteSelection.unreadable(vpc, subnet, topology.tables, topology.prefixLists::get));
+        reason.filter(why -> warnedRoutes.add(subnet + " " + why)).ifPresent(why -> LOG.warnv("Floci follows no route"
+                + " of subnet {0} for now: {1}.", subnet, why));
+        return reason.isPresent();
     }
 
     private boolean internet(String destination, List<VpcRouteSelection.Entry> routes, String vpc, Topology topology) {
@@ -2786,7 +2807,12 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
     }
 
     private Topology topology(String region) {
-        return new Topology(ec2.describeRouteTables(region, List.of(), Map.of()),
+        List<RouteTable> tables = ec2.describeRouteTables(region, List.of(), Map.of());
+        Map<String, List<String>> prefixLists = new HashMap<>();
+        tables.stream().flatMap(table -> table.getRoutes().stream()).map(Route::getDestinationPrefixListId)
+                .filter(Objects::nonNull).distinct().forEach(id -> ec2.blocksOfRoutedPrefixList(region, id)
+                        .ifPresent(blocks -> prefixLists.put(id, blocks)));
+        return new Topology(tables, prefixLists, new ConcurrentHashMap<>(),
                 ec2.natGatewaysAsStored(region),
                 ec2.describeInternetGateways(region, List.of(), Map.of()),
                 ec2.describeEgressOnlyInternetGateways(region, List.of(), Map.of()),
@@ -3197,7 +3223,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
         unavailableNamespaces.clear();
         withdrawnNamespaces.clear();
         deletingNats.clear();
-        warnedUndecided.clear();
+        warnedRoutes.clear();
     }
 
     @Override
@@ -3324,7 +3350,13 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
         }
     }
 
-    private record Topology(List<RouteTable> tables, List<NatGateway> nats, List<InternetGateway> gateways,
+    /**
+     * {@code prefixLists} are the blocks of those that a route names and an account has, {@code unreadable} the answers
+     * of {@link #unreadable} so far.
+     */
+    private record Topology(List<RouteTable> tables, Map<String, List<String>> prefixLists,
+                            Map<String, Optional<String>> unreadable,
+                            List<NatGateway> nats, List<InternetGateway> gateways,
                             List<EgressOnlyInternetGateway> egressOnly, List<VpcEndpoint> vpcEndpoints) {}
 
     /** A VPC's IPv6 blocks, and those of them that a gateway carries to the internet. */

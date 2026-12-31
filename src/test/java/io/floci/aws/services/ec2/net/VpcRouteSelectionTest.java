@@ -1,5 +1,6 @@
 package io.floci.aws.services.ec2.net;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.ec2.model.InternetGateway;
 import io.floci.aws.services.ec2.model.InternetGatewayAttachment;
 import io.floci.aws.services.ec2.model.NatGateway;
@@ -7,22 +8,29 @@ import io.floci.aws.services.ec2.model.NatGatewayAddress;
 import io.floci.aws.services.ec2.model.Route;
 import io.floci.aws.services.ec2.model.RouteTable;
 import io.floci.aws.services.ec2.model.RouteTableAssociation;
+import io.floci.aws.services.ec2.model.VpcEndpoint;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class VpcRouteSelectionTest {
@@ -38,6 +46,40 @@ class VpcRouteSelectionTest {
         explicit.getAssociations().getFirst().setAssociationState("disassociated");
         assertSame(mainRoute, selected(tables));
         assertTrue(VpcRouteSelection.entries("vpc-missing", "subnet-own", tables, ignored -> List.of()).isEmpty());
+    }
+
+    /** Neither table's routes are certain to be the subnet's, nor are the main table's. */
+    @Test
+    void aSubnetWithTwoTablesHasNoRouteUntilOneIsTakenAway() {
+        Route everywhere = route("0.0.0.0/0", "igw-main");
+        RouteTable first = table("vpc-own", "subnet-own", everywhere);
+        first.setRouteTableId("rtb-1");
+        RouteTable second = table("vpc-own", "subnet-own", everywhere);
+        second.setRouteTableId("rtb-2");
+        VpcEndpoint s3 = new VpcEndpoint();
+        s3.setVpcEndpointType("Gateway");
+        s3.setState("available");
+        s3.setVpcId("vpc-own");
+        s3.setServiceName("com.amazonaws.us-east-1.s3");
+        s3.setRouteTableIds(List.of("rtb-1", "rtb-2"));
+        List<RouteTable> tables = new ArrayList<>(List.of(table("vpc-own", null, everywhere), first, second));
+        Function<String, List<String>> none = id -> null;
+        Cidr4 range = VpcRouteSelection.cidr("192.0.2.0/24");
+
+        assertEquals("it has the route tables rtb-1, rtb-2",
+                VpcRouteSelection.unreadable("vpc-own", "subnet-own", tables, none).orElseThrow());
+        assertEquals(List.of(), VpcRouteSelection.subnetRoutes("vpc-own", "subnet-own", tables));
+        assertTrue(VpcRouteSelection.toAll(range, "vpc-own", "subnet-own", tables, none).isEmpty());
+        assertTrue(VpcRouteSelection.onlyWayOut(range, "vpc-own", "subnet-own", tables).isEmpty());
+        assertEquals(Set.of(), VpcRouteSelection.gatewayServices("us-east-1", "vpc-own", "subnet-own", tables,
+                List.of(s3)));
+        assertTrue(VpcRouteSelection.unreadable("vpc-own", "subnet-other", tables, none).isEmpty());
+
+        tables.remove(second);
+        assertTrue(VpcRouteSelection.unreadable("vpc-own", "subnet-own", tables, none).isEmpty());
+        assertSame(everywhere, selected(tables));
+        assertEquals(Set.of("s3"), VpcRouteSelection.gatewayServices("us-east-1", "vpc-own", "subnet-own", tables,
+                List.of(s3)));
     }
 
     @Test
@@ -133,7 +175,9 @@ class VpcRouteSelectionTest {
     void ambiguousAssociationsAndEqualPrefixTargetsFailClosed() {
         RouteTable first = table("vpc-own", null, route("0.0.0.0/0", "igw-one"));
         RouteTable second = table("vpc-own", null, route("0.0.0.0/0", "igw-two"));
-        assertThrows(IllegalStateException.class, () -> selected(List.of(first, second)));
+        assertTrue(VpcRouteSelection.unreadable("vpc-own", "subnet-own", List.of(first, second), id -> null)
+                .isPresent());
+        assertEquals(List.of(), VpcRouteSelection.entries("vpc-own", "subnet-own", List.of(first, second), id -> null));
         first.getRoutes().addAll(second.getRoutes());
         Route none = selected(List.of(first));
         assertTrue(VpcRouteSelection.undecided(none));
@@ -167,6 +211,59 @@ class VpcRouteSelectionTest {
         assertEquals(List.of(first, first), chosen(List.of(first, same)));
         Route fixed = both("igw-static", "CreateRoute");
         assertEquals(List.of(fixed, fixed), chosen(List.of(first, second, fixed)));
+    }
+
+    @ParameterizedTest
+    @CsvSource(nullValues = "-", value = {"office,-,-", "10.0.0.0/33,-,-", "2001:db8::/32,-,-", "-,2001:db8::/129,-",
+            "-,10.0.0.0/8,-", "10.0.0.0/8,2001:db8::1,-", "-,-,pl-gone", "-,-,pl-bad4", "-,-,pl-bad6", "-,-,pl-none"})
+    void aTableWithARouteThatLeadsNobodyKnowsWhereLeadsNothingToAll(String ipv4, String ipv6, String prefixList) {
+        Map<String, List<String>> held = Map.of("pl-empty", List.of(),
+                "pl-both", List.of("10.0.0.0/8", "2001:db8::/32"),
+                "pl-bad4", List.of("10.0.0.0/8", "10.0.0.0"), "pl-bad6", List.of("2001:db8::/32", "2001:db8::/129"),
+                "pl-none", Arrays.asList("10.0.0.0/8", null));
+        List<Route> known = List.of(route("0.0.0.0/0", "igw-main"), both("igw-main", "CreateRoute"),
+                listed("pl-empty", "igw-main"), listed("pl-both", "igw-main"), new Route());
+        assertTrue(unreadable(known, held).isEmpty());
+        Route lost = route(ipv4, null);
+        lost.setDestinationIpv6CidrBlock(ipv6);
+        lost.setDestinationPrefixListId(prefixList);
+        lost.setTransitGatewayId("tgw-any");
+        List<Route> routes = Stream.concat(known.stream(), Stream.of(lost)).toList();
+
+        assertEquals("its route table has a route to " + Stream.of(ipv4, ipv6, prefixList).filter(Objects::nonNull)
+                .collect(Collectors.joining(", ")) + ", which is no CIDR block and no prefix list of CIDR blocks that"
+                + " an account has", unreadable(routes, held).orElseThrow());
+        Cidr4 range = VpcRouteSelection.cidr("192.0.2.0/24");
+        assertTrue(VpcRouteSelection.toAll(range, "vpc-own", "subnet-own",
+                List.of(table("vpc-own", null, known.toArray(Route[]::new))), held::get).isPresent());
+        assertTrue(VpcRouteSelection.toAll(range, "vpc-own", "subnet-own",
+                List.of(table("vpc-own", null, routes.toArray(Route[]::new))), held::get).isEmpty());
+    }
+
+    /** The other members of a route have the last word on where it leads, as if the empty one were not there. */
+    @Test
+    void anEmptyDestinationOfAStoredRouteIsNone() {
+        List<Route> stored = List.of(stored("", "", "pl-both"), stored(" ", null, "pl-both"),
+                stored("10.0.0.0/8", "", ""), stored("", "2001:db8::/32", ""), stored("", "", ""));
+
+        assertTrue(unreadable(stored, Map.of("pl-both", List.of("10.0.0.0/8", "2001:db8::/32"))).isEmpty());
+        assertEquals(Arrays.asList(null, null, "10.0.0.0/8", null, null),
+                stored.stream().map(Route::getDestinationCidrBlock).toList());
+        assertEquals(Arrays.asList(null, null, null, "2001:db8::/32", null),
+                stored.stream().map(Route::getDestinationIpv6CidrBlock).toList());
+        assertEquals(Arrays.asList("pl-both", "pl-both", null, null, null),
+                stored.stream().map(Route::getDestinationPrefixListId).toList());
+    }
+
+    private static Route stored(String ipv4, String ipv6, String prefixList) {
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
+        return mapper.convertValue(mapper.createObjectNode().put("destinationCidrBlock", ipv4)
+                .put("destinationIpv6CidrBlock", ipv6).put("destinationPrefixListId", prefixList), Route.class);
+    }
+
+    private Optional<String> unreadable(List<Route> routes, Map<String, List<String>> prefixLists) {
+        return VpcRouteSelection.unreadable("vpc-own", "subnet-own",
+                List.of(table("vpc-own", null, routes.toArray(Route[]::new))), prefixLists::get);
     }
 
     /** The routes taken to 198.51.100.0/24 and to 2001:db8::/32, the blocks of each route and of each prefix list. */
