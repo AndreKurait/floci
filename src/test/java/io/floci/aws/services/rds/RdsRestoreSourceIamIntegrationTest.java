@@ -111,18 +111,44 @@ class RdsRestoreSourceIamIntegrationTest {
         removeTarget();
     }
 
-    /** The instance made is of its source's engine whatever the request asks for, so that is what is checked. */
+    /** It is checked with the engine it asks for, and a user who may not make one of its source's gets none by it. */
     @ParameterizedTest
-    @EnumSource(value = Source.class, names = "SNAPSHOT", mode = EnumSource.Mode.EXCLUDE)
-    void aRestoreAskingForAnotherEngineIsCheckedWithItsSources(Source from) {
+    @EnumSource(Source.class)
+    void aRestoreAskingForAnotherEngineMakesNoneOfItsSources(Source from) {
         String named = named(from);
-        refuse(ENGINE, "postgres");
-        denied(() -> restore(from, named, null, "mysql"));
         refuse(ENGINE, "mysql");
-        restore(from, named, null, "mysql");
-        assertEquals("postgres", root.describeDBInstances(request -> request.dbInstanceIdentifier(target))
-                .dbInstances().getFirst().engine());
-        removeTarget();
+        denied(() -> restore(from, named, null, "mysql"));
+        refuse(ENGINE, "postgres");
+        denied(() -> restore(from, named, null, "Postgres"));
+        assertEquals("InvalidParameterCombination", refusal(() -> restore(from, named, null, "mysql")));
+        assertEquals("DBInstanceNotFound", refusal(() -> root.describeDBInstances(
+                request -> request.dbInstanceIdentifier(target))));
+    }
+
+    /** MariaDB made from a MySQL 5.7 snapshot is checked as MariaDB, by a request and by a stack. */
+    @Test
+    void aMysqlSnapshotRestoredAsMariadbIsCheckedAsMariadb() {
+        String mysql = source + "-mysql";
+        root.createDBInstance(request -> request.dbInstanceIdentifier(mysql).engine("mysql").engineVersion("5.7")
+                .dbInstanceClass("db.t3.small").allocatedStorage(20).masterUsername("dbadmin")
+                .masterUserPassword("Password12345"));
+        root.createDBSnapshot(request -> request.dbInstanceIdentifier(mysql).dbSnapshotIdentifier(mysql));
+        try {
+            String asMariadb = ", \"Engine\": \"mariadb\"";
+            refuse(ENGINE, "mariadb");
+            denied(() -> restore(Source.SNAPSHOT, mysql, null, "mariadb"));
+            String reasons = stack(Source.SNAPSHOT.member, mysql, asMariadb, "ROLLBACK_COMPLETE");
+            assertTrue(reasons.contains("is not authorized to perform: rds:RestoreDBInstance"), reasons);
+            refuse(ENGINE, "mysql");
+            restore(Source.SNAPSHOT, mysql, null, "mariadb");
+            assertEquals("mariadb", root.describeDBInstances(request -> request.dbInstanceIdentifier(target))
+                    .dbInstances().getFirst().engine());
+            removeTarget();
+            stack(Source.SNAPSHOT.member, mysql, asMariadb, "CREATE_COMPLETE");
+        } finally {
+            root.deleteDBSnapshot(request -> request.dbSnapshotIdentifier(mysql));
+            root.deleteDBInstance(request -> request.dbInstanceIdentifier(mysql).skipFinalSnapshot(true));
+        }
     }
 
     /** A deleted instance has what its retained backup holds, though another instance has taken its name and ARN. */

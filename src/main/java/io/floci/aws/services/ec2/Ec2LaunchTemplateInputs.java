@@ -362,8 +362,8 @@ public final class Ec2LaunchTemplateInputs {
     }
 
     /** RunInstances' refusals of an instance's own groups, subnet and addresses beside network interfaces. */
-    public static void validateInstanceGroups(boolean instanceGroups, boolean interfaceGroups) {
-        if (instanceGroups && interfaceGroups) {
+    public static void validateInstanceGroups(boolean instanceGroups, boolean anyInterfaces) {
+        if (instanceGroups && anyInterfaces) {
             throw new AwsException("InvalidParameterCombination",
                     "Network interfaces and an instance-level security groups may not be specified on the same request", 400);
         }

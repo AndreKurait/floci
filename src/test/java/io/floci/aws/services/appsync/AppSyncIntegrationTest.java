@@ -35,6 +35,7 @@ import tools.jackson.databind.JsonNode;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -280,9 +281,9 @@ class AppSyncIntegrationTest {
             .body("""
                 {
                   "description": "test-key",
-                  "expires": "2027-01-01T00:00:00Z"
+                  "expires": "%s"
                 }
-                """)
+                """.formatted(Instant.now().plus(Duration.ofDays(30))))
         .when()
             .post("/v1/apis/" + apiId + "/apikeys")
         .then()

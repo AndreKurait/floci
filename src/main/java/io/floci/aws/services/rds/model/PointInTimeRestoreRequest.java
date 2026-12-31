@@ -10,7 +10,7 @@ import java.util.Map;
  * The RestoreDBInstanceToPointInTime request as the service consumes it. The source is named by
  * identifier, DbiResourceId or automated backups ARN; the time by RestoreTime or
  * UseLatestRestorableTime. A null override means the API reference's default: the source's
- * instance class, and the Region's defaults for everything else.
+ * instance class and engine, and the Region's defaults for everything else.
  */
 @RegisterForReflection
 public record PointInTimeRestoreRequest(String targetDbInstanceIdentifier,
@@ -41,7 +41,8 @@ public record PointInTimeRestoreRequest(String targetDbInstanceIdentifier,
                                         Integer allocatedStorage,
                                         Integer iops,
                                         Integer storageThroughput,
-                                        Boolean dedicatedLogVolume) {
+                                        Boolean dedicatedLogVolume,
+                                        String engine) {
 
     /** The storage the request asks for. */
     public RequestedStorage storage() {
@@ -79,7 +80,7 @@ public record PointInTimeRestoreRequest(String targetDbInstanceIdentifier,
                 dbParameterGroupName, publiclyAccessible, dbSubnetGroupName, vpcSecurityGroupIds,
                 copyTagsToSnapshot, iamDatabaseAuthenticationEnabled, backupRetentionPeriod,
                 preferredBackupWindow, deletionProtection, tags, storageType, caCertificateIdentifier,
-                null, null, null, null);
+                null, null, null, null, null);
     }
 
     public PointInTimeRestoreRequest(String targetDbInstanceIdentifier,

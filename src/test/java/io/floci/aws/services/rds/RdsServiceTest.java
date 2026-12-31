@@ -597,9 +597,14 @@ class RdsServiceTest {
     }
 
     private static PointInTimeRestoreRequest restoreLatest(String target, String identifier, String resourceId) {
+        return restoreLatest(target, identifier, resourceId, null);
+    }
+
+    private static PointInTimeRestoreRequest restoreLatest(String target, String identifier, String resourceId,
+                                                           String engine) {
         return new PointInTimeRestoreRequest(target, identifier, resourceId, null, null, true,
                 null, null, null, null, null, null, null, null, null, null, null, null, null, null,
-                null, null, Map.of());
+                null, null, Map.of(), null, null, null, null, null, null, engine);
     }
 
     @Test
@@ -10682,6 +10687,81 @@ class RdsServiceTest {
         verify(containerManager, never()).restorePostgresSnapshot(any(), any(), any());
     }
 
+    /**
+     * A snapshot restore runs the engine it names where that is compatible with the snapshot's: the snapshot's own
+     * keeps its version, and MariaDB from a MySQL snapshot, which "must use a DB snapshot that was created from an
+     * Amazon RDS DB instance running MySQL 5.6 or 5.7", takes the version RDS selects. A MySQL 8.0 snapshot as
+     * MariaDB, an Aurora engine and an engine of another family are refused before any instance is created.
+     */
+    @Test
+    void aSnapshotRestoreRunsTheCompatibleEngineItNames() {
+        rdsService.createDbInstance("mydb", "mysql", "8.0",
+                "admin", "password", "dbname", "db.t3.micro",
+                20, false, null, null, null, null, false);
+        when(containerManager.createMysqlSnapshot(eq(DatabaseEngine.MYSQL), any(), eq("admin"), eq("password")))
+                .thenReturn("MYSQL_DUMP");
+        rdsService.createDbSnapshot("mysnap", "mydb");
+
+        DbInstance same = restoreAs("same", "mysnap", "MySQL");
+        assertEquals(DatabaseEngine.MYSQL, same.getEngine());
+        assertEquals("8.0", same.getEngineVersion());
+        for (String engine : List.of("mariadb", "aurora-mysql", "postgres")) {
+            AwsException refused = assertThrows(AwsException.class,
+                    () -> restoreAs("refused", "mysnap", engine), engine);
+            assertEquals("InvalidParameterCombination", refused.getErrorCode(), engine);
+            assertEquals("Requested DBSnapshot and Engine are incompatible.", refused.getMessage(), engine);
+        }
+        assertEquals("DBInstanceNotFound", assertThrows(AwsException.class,
+                () -> rdsService.getDbInstance("refused")).getErrorCode());
+        // IAM compares the name as it is given, so one with a space before it is not read as the snapshot's engine.
+        for (String unknown : List.of("mongodb", " mysql")) {
+            assertEquals("InvalidParameterValue", assertThrows(AwsException.class,
+                    () -> restoreAs("unknown", "mysnap", unknown)).getErrorCode(), unknown);
+        }
+
+        for (String version : List.of("5.6", "5.7", "5.7.44")) {
+            rdsService.createDbInstance("db-" + version, "mysql", version,
+                    "admin", "password", "dbname", "db.t3.micro",
+                    20, false, null, null, null, null, false);
+            rdsService.createDbSnapshot("snap-" + version, "db-" + version);
+            DbInstance maria = restoreAs("maria-" + version, "snap-" + version, "mariadb");
+            assertEquals(DatabaseEngine.MARIADB, maria.getEngine());
+            assertEquals(RdsEngineCatalog.defaultVersion("mariadb"), maria.getEngineVersion());
+        }
+        verify(containerManager, times(3)).restoreMysqlSnapshot(eq(DatabaseEngine.MARIADB), any(), eq("admin"),
+                eq("password"), eq("MYSQL_DUMP"));
+    }
+
+    private DbInstance restoreAs(String instanceId, String snapshotId, String engine) {
+        return rdsService.restoreDbInstanceFromDbSnapshot(instanceId, snapshotId, null, null, false, null,
+                List.of(), Map.of(), "us-east-1", null, null, RequestedStorage.ofType(null), null, null, null, null,
+                engine);
+    }
+
+    /**
+     * A point-in-time restore runs the engine it names under the same constraint ("Must be compatible with the engine
+     * of the source"): a PostgreSQL source restores as PostgreSQL and refuses MySQL and Aurora PostgreSQL, which the
+     * restore does not apply to.
+     */
+    @Test
+    void aPointInTimeRestoreRefusesAnEngineIncompatibleWithItsSource() {
+        rdsService.createDbInstance("pitr-engine", "postgres", "13",
+                "admin", "password", "dbname", "db.t3.micro",
+                20, false, null, null, null, null, false);
+        for (String engine : List.of("mysql", "aurora-postgresql")) {
+            AwsException refused = assertThrows(AwsException.class,
+                    () -> rdsService.restoreDbInstanceToPointInTime(restoreLatest("pitr-refused", "pitr-engine", null,
+                            engine), "us-east-1"), engine);
+            assertEquals("InvalidParameterCombination", refused.getErrorCode(), engine);
+        }
+        assertEquals("DBInstanceNotFound", assertThrows(AwsException.class,
+                () -> rdsService.getDbInstance("pitr-refused")).getErrorCode());
+        DbInstance restored = rdsService.restoreDbInstanceToPointInTime(restoreLatest("pitr-postgres",
+                "pitr-engine", null, "postgres"), "us-east-1");
+        assertEquals(DatabaseEngine.POSTGRES, restored.getEngine());
+        assertEquals("13", restored.getEngineVersion());
+    }
+
     @Test
     void mysqlSnapshotThatCannotBeReadIsNotRecorded() {
         rdsService.createDbInstance("mydb", "mysql", "8.0",
@@ -11281,9 +11361,13 @@ class RdsServiceTest {
         rdsService.createDbCluster("source", engine, version, "admin", "password", "dbname", false, null);
         String snapshot = rdsService.createDbClusterSnapshot("csnap", "source", Map.of()).getDbClusterSnapshotArn();
 
+        assertEquals("InvalidParameterCombination", assertThrows(AwsException.class,
+                () -> rdsService.restoreDbInstanceFromDbClusterSnapshot("refused", snapshot, null, null, false, null,
+                        List.of(), Map.of(), "us-east-1", null, null, RequestedStorage.ofType(null), null, null, null,
+                        null, "mariadb")).getErrorCode());
         DbInstance restored = rdsService.restoreDbInstanceFromDbClusterSnapshot("restored", snapshot, null, null, false,
                 null, List.of(), Map.of(), "us-east-1", null, null, RequestedStorage.ofType(null), null, null,
-                null, null);
+                null, null, null);
 
         assertEquals(expected, restored.getEngine());
         assertEquals(version, restored.getEngineVersion());
@@ -11311,7 +11395,7 @@ class RdsServiceTest {
             AwsException failure = assertThrows(AwsException.class,
                     () -> rdsService.restoreDbInstanceFromDbClusterSnapshot("restored", refused.getFirst(), null, null,
                             false, null, List.of(), Map.of(), "us-east-1", null, null, RequestedStorage.ofType(null),
-                            null, null, null, null));
+                            null, null, null, null, null));
             assertEquals(refused.getLast(), failure.getErrorCode());
         }
         assertTrue(rdsService.listDbInstances(null).isEmpty());
@@ -11529,7 +11613,7 @@ class RdsServiceTest {
                 () -> rdsService.copyDbClusterSnapshot(arn, "csnap-copy", false, null),
                 () -> rdsService.restoreDbInstanceFromDbClusterSnapshot("restored", arn, null, null, false, null,
                         List.of(), Map.of(), "us-east-1", null, null, RequestedStorage.ofType(null), null, null,
-                null, null),
+                null, null, null),
                 () -> rdsService.restoreDbClusterFromSnapshot("restored-cluster", arn, "aurora-postgresql", null, null,
                         null, null, null, null, null, null, false, null, "us-east-1", null))) {
             assertEquals("DBClusterSnapshotNotFoundFault",
@@ -17356,14 +17440,14 @@ class RdsServiceTest {
 
         assertEquals("rds-ca-ecc384-g1", rdsService.restoreDbInstanceFromDbSnapshot("ca-restored", "ca-snapshot",
                 null, null, false, null, List.of(), Map.of(), "us-east-1", null, null, RequestedStorage.ofType(null),
-                "rds-ca-ecc384-g1", null, null, null)
+                "rds-ca-ecc384-g1", null, null, null, null)
                 .getCaCertificateIdentifier());
         assertEquals("rds-ca-rsa2048-g1", rdsService.restoreDbInstanceFromDbSnapshot("ca-default", "ca-snapshot",
                 null, null, false, null, List.of(), Map.of(), "us-east-1").getCaCertificateIdentifier());
         assertEquals("CertificateNotFound", assertThrows(AwsException.class, () ->
                 rdsService.restoreDbInstanceFromDbSnapshot("ca-refused", "ca-snapshot", null, null, false, null,
                         List.of(), Map.of(), "us-east-1", null, null, RequestedStorage.ofType(null), "rds-ca-2019",
-                        null, null, null)).getErrorCode());
+                        null, null, null, null)).getErrorCode());
 
         assertEquals("rds-ca-rsa4096-g1", rdsService.createDbInstanceReadReplica(new ReadReplicaRequest(
                 "ca-replica", "ca-source", null, null, null, null, null, null, null, null, null, null, null, null,

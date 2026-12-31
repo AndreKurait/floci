@@ -1727,8 +1727,7 @@ class SqsServiceTest {
         Queue queue = SqsFifoQueues.create(sqsService, "orders.fifo", "us-east-1");
         Map<String, String> original = Map.copyOf(queue.getAttributes());
 
-        assertRefused("QueueAlreadyExists",
-                "A queue already exists with the same name and a different value for attribute " + setting,
+        assertRefused("QueueAlreadyExists", SqsQueueNameRefusals.EXISTS + "attribute " + setting,
                 () -> SqsFifoQueues.create(sqsService, "orders.fifo", Map.of(setting, other), "us-east-1"));
 
         Queue retry = SqsFifoQueues.create(sqsService, "orders.fifo", Map.of(setting, defaultValue), "us-east-1");

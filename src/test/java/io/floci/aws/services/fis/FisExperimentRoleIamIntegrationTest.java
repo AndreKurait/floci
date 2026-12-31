@@ -3,6 +3,7 @@ package io.floci.aws.services.fis;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
+import io.floci.aws.testing.KinesisTestStreams;
 import io.floci.aws.testing.PartitionCleanup;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -11,11 +12,16 @@ import io.restassured.path.json.JsonPath;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import software.amazon.awssdk.core.SdkBytes;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.kinesis.KinesisClient;
+import software.amazon.awssdk.services.kinesis.model.KinesisException;
 import software.amazon.awssdk.services.kinesis.model.ProvisionedThroughputExceededException;
+import software.amazon.awssdk.services.kinesis.model.ShardIteratorType;
 
+import java.util.EnumSet;
 import java.util.UUID;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
@@ -84,16 +90,17 @@ class FisExperimentRoleIamIntegrationTest {
         assertRefused(throttleEc2("arn:aws:iam::" + ACCOUNT + ":role/missing"), "does not exist");
     }
 
-    @Test
-    void aStreamIsThrottledOnlyByARoleThatMayInjectTheError() {
+    @ParameterizedTest
+    @EnumSource(FisStreamFault.Kind.class)
+    void aStreamIsImpairedOnlyByARoleThatMayInjectTheError(FisStreamFault.Kind kind) {
         String stream = uniqueName("orders-");
         String streamArn = "arn:aws:kinesis:" + REGION + ":" + ACCOUNT + ":stream/" + stream;
         String targets = """
                 {"faulted":{"resourceType":"aws:kinesis:stream","resourceArns":["%s"],"selectionMode":"ALL"}}"""
                 .formatted(streamArn);
         String action = """
-                {"actionId":"aws:kinesis:stream-provisioned-throughput-exception",
-                 "targets":{"KinesisStreams":"faulted"},"parameters":{"percentage":"100","duration":"PT10M"}}""";
+                {"actionId":"%s","targets":{"KinesisStreams":"faulted"},
+                 "parameters":{"percentage":"100","duration":"PT10M"}}""".formatted(kind.actionId());
         String allowed = """
                 {"Effect":"Allow","Action":"kinesis:InjectApiError","Resource":"*","Condition":{
                   "StringEquals":{"kinesis:FisActionId":"%s"},"NumericEquals":{"kinesis:FisInjectPercentage":"100"},
@@ -107,13 +114,26 @@ class FisExperimentRoleIamIntegrationTest {
                 }
             });
 
-            assertRefused(run(role(FIS_TRUST, allowed.formatted("aws:kinesis:stream-expired-iterator-exception",
-                    streamArn)), SINGLE, null, targets, action), "kinesis:InjectApiError");
+            for (FisStreamFault.Kind other : EnumSet.complementOf(EnumSet.of(kind))) {
+                assertRefused(run(role(FIS_TRUST, allowed.formatted(other.actionId(), streamArn)), SINGLE, null,
+                        targets, action), "kinesis:InjectApiError");
+            }
             putRecord(kinesis, stream);
+            String iterator = kinesis.getShardIterator(request -> request.streamName(stream)
+                    .shardId(KinesisTestStreams.shardId(0)).shardIteratorType(ShardIteratorType.TRIM_HORIZON))
+                    .shardIterator();
+            assertEquals(1, kinesis.getRecords(request -> request.shardIterator(iterator)).records().size());
 
-            assertRuns(run(role(FIS_TRUST, allowed.formatted("aws:kinesis:stream-provisioned-throughput-exception",
-                    streamArn)), SINGLE, null, targets, action));
-            assertThrows(ProvisionedThroughputExceededException.class, () -> putRecord(kinesis, stream));
+            assertRuns(run(role(FIS_TRUST, allowed.formatted(kind.actionId(), streamArn)), SINGLE, null, targets,
+                    action));
+            KinesisException failed = assertThrows(KinesisException.class,
+                    () -> kinesis.getRecords(request -> request.shardIterator(iterator)));
+            assertEquals(kind.error().getErrorCode(), failed.awsErrorDetails().errorCode());
+            if (kind == FisStreamFault.Kind.THROUGHPUT_EXCEEDED) {
+                assertThrows(ProvisionedThroughputExceededException.class, () -> putRecord(kinesis, stream));
+            } else {
+                putRecord(kinesis, stream);
+            }
         }
     }
 

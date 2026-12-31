@@ -139,7 +139,7 @@ class SqsRedrivePermissionTest {
         assertRefused("InvalidParameterValue", permissionRefusal(arn("dead-letters"), 2),
                 () -> sqs.setFormerQueueAttributes(otherUrl, Map.of("RedrivePolicy", redrivePolicy), REGION));
         assertRefused("InvalidParameterValue", permissionRefusal(arn("dead-letters"), 2),
-                () -> sqs.recreateQueue("created", Map.of("RedrivePolicy", redrivePolicy), REGION));
+                () -> sqs.recreateQueue("created", Map.of("RedrivePolicy", redrivePolicy), null, REGION));
 
         assertNull(attribute(otherUrl, "RedrivePolicy"));
         assertFalse(sqs.hasQueue("created", REGION));

@@ -10,6 +10,7 @@ import io.floci.aws.core.common.StsRefusals;
 import io.floci.aws.core.common.StsResourceType;
 import io.floci.aws.services.cognitoidentity.model.CognitoIdentity;
 import io.floci.aws.services.cognitoidentity.model.IdentityPool;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.StsSessionTags;
 import io.floci.aws.services.iam.WebIdentityTrustPolicyEvaluator;
@@ -19,8 +20,6 @@ import jakarta.inject.Inject;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.node.ArrayNode;
-import tools.jackson.databind.node.ObjectNode;
 
 import java.security.SecureRandom;
 import java.time.Instant;
@@ -281,9 +280,13 @@ public class CognitoIdentityCredentials {
         if (!trust.allows(document, PRINCIPAL, PRINCIPAL, verified.trustClaims(), sessionName, context)) {
             throw new AwsException("AccessDenied", "The role does not trust this Cognito identity.", 403);
         }
+        // "If AWS STS determines that the request is cross-account, it checks to see if the role trust policy has an aud
+        // condition. The assume-role call fails if no such condition is present in the role trust policy."
+        // (https://docs.aws.amazon.com/cognito/latest/developerguide/iam-roles.html)
+        List<String> audienceKeys = IamAuthorizedActions.sharedOidcProviderKeys(PRINCIPAL);
         if (!AwsArnUtils.parse(role.getArn()).accountId().equals(verified.accountId())
-                && !trust.allows(audienceRestrictedPolicy(document), PRINCIPAL, PRINCIPAL, verified.trustClaims(),
-                        sessionName, context)) {
+                && (audienceKeys.isEmpty() || !trust.allows(document, PRINCIPAL, PRINCIPAL, verified.trustClaims(),
+                        sessionName, context, audienceKeys))) {
             throw new AwsException("AccessDenied", "Cross-account Cognito role trust must restrict the pool audience.", 403);
         }
         if (!tags.isEmpty() && !trust.allowsCompanion("sts:TagSession", document, PRINCIPAL, PRINCIPAL,
@@ -307,33 +310,6 @@ public class CognitoIdentityCredentials {
         }
         StsSessionTags.transitiveKeys(form);
         return StsSessionTags.readForm(form);
-    }
-
-    /** Retains all denies and only allow statements that positively constrain this provider's audience. */
-    private String audienceRestrictedPolicy(String document) {
-        try {
-            JsonNode original = mapper.readTree(document).path("Statement");
-            List<JsonNode> statements = new ArrayList<>();
-            if (original.isArray()) {
-                original.forEach(statements::add);
-            } else if (original.isObject()) {
-                statements.add(original);
-            }
-            ObjectNode result = mapper.createObjectNode().put("Version", "2012-10-17");
-            ArrayNode accepted = result.putArray("Statement");
-            for (JsonNode statement : statements) {
-                JsonNode conditions = statement.path("Condition");
-                if ("Deny".equalsIgnoreCase(statement.path("Effect").asString())
-                        || conditions.path("StringEquals").has(PRINCIPAL + ":aud")
-                        || conditions.path("StringLike").has(PRINCIPAL + ":aud")
-                        || conditions.path("ForAnyValue:StringEquals").has(PRINCIPAL + ":aud")) {
-                    accepted.add(statement);
-                }
-            }
-            return mapper.writeValueAsString(result);
-        } catch (JacksonException e) {
-            throw new AwsException("AccessDenied", "The role trust policy is invalid.", 403);
-        }
     }
 
     private Credentials issue(IamRole role, CognitoIdentityTokens.Verified verified, String sessionName,

@@ -2847,9 +2847,8 @@ public class IamConditionContextResolver {
      * {@code conditions}, those the members of a request for {@code action} give, with each key whose member AWS takes
      * from the source the request names where it is left out ({@link RequestConditionKeys#sourceMembers}): the
      * {@code rds:DatabaseEngine} of a DB instance restored from a snapshot is the snapshot's, found in {@code region} of
-     * {@code accountId}, the caller's. A member the source decides alone ({@link StoredResourceArns#sourceDecides}) is
-     * the source's whatever the request gives. A request naming no source, several, or one its service does not hold,
-     * which the handler refuses, gives none.
+     * {@code accountId}, the caller's. A request naming no source, several, or one its service does not hold, which the
+     * handler refuses, gives none.
      */
     private Map<String, List<String>> withSourceConditions(String action, Function<String, List<String>> values,
                                                            String region, String accountId,
@@ -2862,7 +2861,7 @@ public class IamConditionContextResolver {
         }
         Map<String, List<String>> found = new LinkedHashMap<>(conditions == null ? Map.of() : conditions);
         members.forEach((key, source) -> {
-            if (found.containsKey(key) && !stored.sourceDecides(source.member())) {
+            if (found.containsKey(key)) {
                 return;
             }
             Map<String, String> named = new LinkedHashMap<>();

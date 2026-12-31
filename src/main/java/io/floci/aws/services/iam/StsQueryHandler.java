@@ -1343,8 +1343,7 @@ public class StsQueryHandler {
                 || !issuer.startsWith("https://")
                 ? Optional.empty() : iamService.findOpenIDConnectProvider(roleAccountId, oidcProviderArn);
         if (provider.isPresent()) {
-            key = tokenVerifier.namesNoKey(token) ? registeredIssuerKey(issuer, null)
-                    : tokenVerifier.peekKeyId(token).flatMap(keyId -> registeredIssuerKey(issuer, keyId));
+            key = FederatedLoginVerifier.publishedKey(tokenVerifier, registeredIssuerKeys, issuer, token);
             if (key.isEmpty()) {
                 return WebIdentityOutcome.deny(invalidIdentityToken(StsRefusals.KEY_NOT_FOUND));
             }
@@ -1555,23 +1554,6 @@ public class StsQueryHandler {
         // Locally issued tokens have historically used the STS request validation error for malformed text.
         return registeredProvider ? federatedSourceIdentityValue(JsonNodes.asText(value), "token claim " + claim)
                 : StsSourceIdentity.resolve(JsonNodes.asText(value), null);
-    }
-
-    /**
-     * The key an issuer registered with {@code CreateOpenIDConnectProvider} publishes under
-     * {@code keyId}, fetched from its {@code jwks_uri}; for a token naming no key (a null {@code keyId}: no
-     * {@code kid}, or a null one), the key it publishes when its set holds only one. A {@code kid} that is no key id
-     * names a key no issuer publishes, so its token gets none. The IAM User Guide names no {@code kid} rule, so this
-     * follows OpenID Connect Core 1.0, which asks for one only where the key set holds several. Empty when the keys
-     * cannot be fetched or none is that key, which AWS answers as {@code InvalidIdentityToken}.
-     */
-    private Optional<RSAPublicKey> registeredIssuerKey(String issuer, String keyId) {
-        try {
-            return registeredIssuerKeys.signingKey(issuer, keyId);
-        } catch (JwtSignatureVerifier.JwtVerificationException e) {
-            LOG.debugv("Cannot fetch the keys of OIDC issuer {0}: {1}", issuer, e.getMessage());
-            return Optional.empty();
-        }
     }
 
     /**

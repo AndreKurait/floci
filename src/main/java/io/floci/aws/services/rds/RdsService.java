@@ -2167,12 +2167,13 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                                                        Integer requestedPort, Boolean iamEnabled, String storageType) {
         return restoreDbInstanceFromDbSnapshot(instanceId, snapshotId, dbInstanceClass, availabilityZone,
                 multiAz, dbSubnetGroupName, vpcSecurityGroupIds, tags, region, requestedPort, iamEnabled,
-                RequestedStorage.ofType(storageType), null, null, null, null);
+                RequestedStorage.ofType(storageType), null, null, null, null, null);
     }
 
     /**
      * As above, under the key {@code kmsKeyId} names, otherwise the snapshot's, which {@code caller} uses; null where
-     * the request is made for none, who is checked for nothing.
+     * the request is made for none, who is checked for nothing. It runs {@code engine}, or the snapshot's where that is
+     * null ({@link #restoredEngine}).
      */
     public DbInstance restoreDbInstanceFromDbSnapshot(String instanceId, String snapshotId, String dbInstanceClass,
                                                        String availabilityZone, boolean multiAz, String dbSubnetGroupName,
@@ -2180,7 +2181,8 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                                                        Map<String, String> tags, String region,
                                                        Integer requestedPort, Boolean iamEnabled,
                                                        RequestedStorage storage, String caCertificateIdentifier,
-                                                       Boolean publiclyAccessible, String kmsKeyId, Caller caller) {
+                                                       Boolean publiclyAccessible, String kmsKeyId, Caller caller,
+                                                       String engine) {
         String effectiveRegion = effectiveRegion(region);
         DbSnapshot snapshot = Optional.ofNullable(findSnapshotForScope(currentAccountId(), effectiveRegion, snapshotId))
                 .orElseThrow(() -> new AwsException("DBSnapshotNotFound", "DBSnapshot " + snapshotId + " not found.", 404));
@@ -2189,7 +2191,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                 .orElseThrow(() -> new AwsException("DBSnapshotNotFound", "DBSnapshot data for " + snapshotId + " not found.", 404));
         return restoredDbInstance(instanceId, snapshot, sqlDump, dbInstanceClass, availabilityZone, multiAz,
                 dbSubnetGroupName, vpcSecurityGroupIds, tags, effectiveRegion, requestedPort, iamEnabled, storage,
-                caCertificateIdentifier, publiclyAccessible, kmsKeyId, caller);
+                caCertificateIdentifier, publiclyAccessible, kmsKeyId, caller, engine);
     }
 
     /**
@@ -2205,7 +2207,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                                                               RequestedStorage storage,
                                                               String caCertificateIdentifier,
                                                               Boolean publiclyAccessible, String kmsKeyId,
-                                                              Caller caller) {
+                                                              Caller caller, String engine) {
         String effectiveRegion = effectiveRegion(region);
         DbClusterSnapshot source = requireNamedClusterSnapshot(clusterSnapshotId, effectiveRegion);
         String snapshotId = source.getDbClusterSnapshotIdentifier();
@@ -2228,33 +2230,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         snapshot.setPort(source.getPort());
         return restoredDbInstance(instanceId, snapshot, sqlDump, dbInstanceClass, availabilityZone, multiAz,
                 dbSubnetGroupName, vpcSecurityGroupIds, tags, effectiveRegion, requestedPort, iamEnabled, storage,
-                caCertificateIdentifier, publiclyAccessible, kmsKeyId, caller);
-    }
-
-    /**
-     * Refuses an {@code engine} asked of a restore that is not compatible with that of the snapshot it restores, the one
-     * of an instance or of a Multi-AZ DB cluster. AWS documents one other engine as compatible, MariaDB for a MySQL
-     * snapshot; Floci converts none, and makes that instance with the snapshot's engine.
-     */
-    public void requireSnapshotEngine(String engine, String snapshotId, String clusterSnapshotId, String region) {
-        if (isBlank(engine)) {
-            return;
-        }
-        String effectiveRegion = effectiveRegion(region);
-        String source;
-        if (isBlank(clusterSnapshotId)) {
-            DbSnapshot snapshot = findSnapshotForScope(currentAccountId(), effectiveRegion, snapshotId);
-            // One that isn't there is the restore's to refuse.
-            source = snapshot == null || snapshot.getEngine() == null ? engine : engineName(snapshot);
-        } else {
-            source = engineName(requireNamedClusterSnapshot(clusterSnapshotId, effectiveRegion));
-        }
-        String asked = engine.trim();
-        if (!asked.equalsIgnoreCase(source)
-                && !("mariadb".equalsIgnoreCase(asked) && "mysql".equalsIgnoreCase(source))) {
-            throw new AwsException("InvalidParameterCombination", "Requested DBSnapshot and Engine are incompatible.",
-                    400);
-        }
+                caCertificateIdentifier, publiclyAccessible, kmsKeyId, caller, engine);
     }
 
     /**
@@ -2316,7 +2292,9 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                                           Map<String, String> tags, String effectiveRegion, Integer requestedPort,
                                           Boolean iamEnabled, RequestedStorage storage,
                                           String caCertificateIdentifier, Boolean publiclyAccessible,
-                                          String kmsKeyId, Caller caller) {
+                                          String kmsKeyId, Caller caller, String engine) {
+        RestoredEngine restored = restoredEngine(engine, snapshot.getEngine().name().toLowerCase(Locale.ROOT),
+                snapshot.getEngineVersion());
         String targetClass = (dbInstanceClass != null && !dbInstanceClass.isBlank()) ? dbInstanceClass : snapshot.getDbInstanceClass();
         if (targetClass == null || targetClass.isBlank()) {
             targetClass = "db.t3.micro";
@@ -2330,7 +2308,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                         snapshot.getStorageThroughput(), snapshot.isDedicatedLogVolume())
                 .withMasterUserAuthenticationType(snapshot.getMasterUserAuthenticationType())
                 .withCaCertificateIdentifier(caCertificateIdentifier);
-        DbInstance instance = createDbInstance(instanceId, snapshot.getEngine().name().toLowerCase(), snapshot.getEngineVersion(),
+        DbInstance instance = createDbInstance(instanceId, restored.engine(), restored.version(),
                 snapshot.getMasterUsername(), snapshot.getMasterPassword(),
                 snapshot.getDbName(), targetClass, storage.allocatedStorageOr(snapshot.getAllocatedStorage()),
                 Boolean.TRUE.equals(iamEnabled),
@@ -2359,10 +2337,42 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         return instance;
     }
 
+    /**
+     * The engine and version a restore runs: its source's where the request names no engine or the source's own
+     * ("Default: The same as source"), else the engine it names where that is compatible with its source's ("Must be
+     * compatible with the engine of the source. For example, you can restore a MariaDB 10.1 DB instance from a MySQL
+     * 5.6 snapshot"). The RDS user guide documents the one such restore: a MySQL snapshot migrated to MariaDB, which
+     * must have been "created from an Amazon RDS DB instance running MySQL 5.6 or 5.7", at the version RDS picks
+     * ("Amazon RDS selects the DB engine version automatically"), the catalogue default. Any other pair is refused, as
+     * AWS's emulator refuses an incompatible one, before anything is created, an Aurora engine among them (the
+     * restores "don't apply to Aurora MySQL and Aurora PostgreSQL").
+     */
+    private RestoredEngine restoredEngine(String requested, String source, String sourceVersion) {
+        if (isBlank(requested) || requested.equalsIgnoreCase(source)) {
+            return new RestoredEngine(source, sourceVersion);
+        }
+        resolveEngine(requested);
+        String engine = requested.toLowerCase(Locale.ROOT);
+        if (!(MARIADB_ENGINE.equals(engine) && MYSQL_ENGINE.equalsIgnoreCase(source) && sourceVersion != null
+                && MIGRATES_TO_MARIADB.matcher(sourceVersion).lookingAt())) {
+            throw new AwsException("InvalidParameterCombination", "Requested DBSnapshot and Engine are incompatible.",
+                    400);
+        }
+        return new RestoredEngine(engine, RdsEngineCatalog.defaultVersion(engine));
+    }
+
+    /** The engine and engine version a restore creates its instance with. */
+    private record RestoredEngine(String engine, String version) {
+    }
+
     // ── Point in time restore ─────────────────────────────────────────────────
 
     // The RDS rule for a PostgreSQL DBName: a letter, then letters, digits or underscores, 63 at most.
     private static final Pattern POSTGRES_DB_NAME = Pattern.compile("[A-Za-z][A-Za-z0-9_]{0,62}");
+    private static final String MYSQL_ENGINE = "mysql";
+    private static final String MARIADB_ENGINE = "mariadb";
+    // A MySQL snapshot RDS migrates to MariaDB: "created from an Amazon RDS DB instance running MySQL 5.6 or 5.7".
+    private static final Pattern MIGRATES_TO_MARIADB = Pattern.compile("5\\.[67](\\.|$)");
 
     /**
      * The earliest time a DB instance can be restored to: the later of its creation and the start
@@ -2437,8 +2447,9 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                     + "up to 63 characters.", 400);
         }
 
-        String engineParam = source.getEngineIdentifier() != null
-                ? source.getEngineIdentifier() : source.getEngine().name().toLowerCase(Locale.ROOT);
+        RestoredEngine restored = restoredEngine(request.engine(), source.getEngineIdentifier() != null
+                ? source.getEngineIdentifier() : source.getEngine().name().toLowerCase(Locale.ROOT),
+                source.getEngineVersion());
         String keyArn = copyKeyArn("RestoreDBInstanceToPointInTime", caller, kmsKeyId, pointInTimeSource.kmsKeyId(),
                 instanceArn(effectiveRegion, targetId));
         // Encryption follows the source where the request names no key, as it does for a snapshot restore;
@@ -2451,7 +2462,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                         source.getStorageThroughput(), source.getEngineState().dedicatedLogVolume())
                 .withMasterUserAuthenticationType(source.getEngineState().masterUserAuthenticationType())
                 .withCaCertificateIdentifier(request.caCertificateIdentifier());
-        DbInstance instance = createDbInstance(targetId, engineParam, source.getEngineVersion(),
+        DbInstance instance = createDbInstance(targetId, restored.engine(), restored.version(),
                 source.getMasterUsername(), source.getMasterPassword(), dbName,
                 firstNonBlank(request.dbInstanceClass(), source.getDbInstanceClass()),
                 request.storage().allocatedStorageOr(source.getAllocatedStorage()),

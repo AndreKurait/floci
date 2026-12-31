@@ -7,7 +7,6 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.sqs.SqsQueueTags;
 import io.floci.aws.services.sqs.SqsService;
-import io.floci.aws.services.sqs.model.Queue;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -392,7 +391,6 @@ public class SqsCfnProvisioner implements CfnResourceProvisioner {
         // the queue URL SetQueueAttributes addresses. A replacing update derives a different name
         // and still creates.
         String queueUrl;
-        Queue made;
         boolean created = !ctx.isUpdate() || !queueName.equals(priorName);
         if (!created) {
             attrs.remove("FifoQueue");
@@ -403,6 +401,10 @@ public class SqsCfnProvisioner implements CfnResourceProvisioner {
             checkMovedTags(r, queueName, props, ctx);
             Map<String, String> before =
                     sqsService.attributesToRestore(ctx.priorPhysicalId(), attrs.keySet(), ctx.region());
+            if (!fifo) {
+                // A standard queue has no such attribute. One saved with it by an earlier version keeps it.
+                attrs.remove("ContentBasedDeduplication", before.get("ContentBasedDeduplication"));
+            }
             ObjectNode snapshot = MAPPER.createObjectNode();
             snapshot.put("queueUrl", ctx.priorPhysicalId());
             snapshot.put("region", ctx.region());
@@ -416,31 +418,22 @@ public class SqsCfnProvisioner implements CfnResourceProvisioner {
                 setAttributes(ctx.priorPhysicalId(), attrs, ctx);
             }
             queueUrl = ctx.priorPhysicalId();
-            made = null;
         } else {
             // CreateQueue hands back a queue of the same attributes, which this resource did not make.
             if (sqsService.hasQueue(queueName, ctx.region())) {
                 throw new AwsException("AlreadyExists", "Queue creation failed because the queue already exists", 400);
             }
-            made = ctx.takesFormerValues() ? sqsService.recreateQueue(queueName, attrs, ctx.region())
-                    : sqsService.createQueue(queueName, attrs, ctx.region());
-            queueUrl = made.getQueueUrl();
+            // With its tags, so that refused ones leave no queue behind.
+            Map<String, String> tags = ctx.resolveTags(props, "Tags");
+            queueUrl = (ctx.takesFormerValues() ? sqsService.recreateQueue(queueName, attrs, tags, ctx.region())
+                    : sqsService.createQueue(queueName, attrs, tags, ctx.region())).getQueueUrl();
         }
         // QueueArn is computed on demand in SqsService#getQueueAttributes and is not stored on the
         // Queue object, so build it here from region + accountId + queueName. Without this,
         // Fn::GetAtt [Queue, Arn] references resolve to an empty string.
         String queueArn = AwsArnUtils.Arn.of("sqs", ctx.region(), ctx.accountId(), queueName).toString();
         r.setPhysicalId(queueUrl);
-        if (made != null) {
-            CfnRollback.guardedCreate(r, ctx, () -> sqsService.hasGone(made, ctx.region()),
-                    () -> sqsService.deleteCreated(made, ctx.region()),
-                    () -> {
-                        Map<String, String> tags = ctx.resolveTags(props, "Tags");
-                        if (!tags.isEmpty()) {
-                            sqsService.tagQueue(queueUrl, tags, ctx.region());
-                        }
-                    });
-        } else {
+        if (!created) {
             MovedTags.move(r, props, ctx, queueUrl, this::tagCalls);
         }
         r.getAttributes().put("Arn", queueArn);
@@ -457,10 +450,7 @@ public class SqsCfnProvisioner implements CfnResourceProvisioner {
         Map<String, String> wanted = ctx.resolveTags(props, "Tags");
         Map<String, String> kept = new HashMap<>(sqsService.listQueueTags(ctx.priorPhysicalId(), ctx.region()));
         kept.keySet().removeAll(MovedTags.dropped(MovedTags.owned(r, ctx), wanted));
-        Map<String, String> changed = new HashMap<>(ctx.givenTags(r, wanted));
-        // Not sent again, so one the queue got before tags had limits stays.
-        changed.entrySet().removeAll(kept.entrySet());
-        SqsQueueTags.checkAdded(queueName, kept, changed);
+        SqsQueueTags.checkAdded(queueName, kept, ctx.givenTags(r, wanted));
     }
 
     private void setAttributes(String queueUrl, Map<String, String> attributes, ProvisionContext ctx) {

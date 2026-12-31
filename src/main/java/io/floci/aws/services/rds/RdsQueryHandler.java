@@ -2676,14 +2676,16 @@ public class RdsQueryHandler {
             Boolean publiclyAccessible = parseOptionalBoolean(params, "PubliclyAccessible");
             String caCertificate = params.getFirst("CACertificateIdentifier");
             String kmsKeyId = params.getFirst("KmsKeyId");
-            service.requireSnapshotEngine(params.getFirst("Engine"), snapshotId, clusterSnapshotId, region);
+            String engine = params.getFirst("Engine");
             DbInstance instance = ofCluster
                     ? service.restoreDbInstanceFromDbClusterSnapshot(instanceId, clusterSnapshotId, dbInstanceClass,
                             availabilityZone, multiAz, dbSubnetGroupName, vpcSecurityGroupIds, tags, region,
-                            requestedPort, iamEnabled, storage, caCertificate, publiclyAccessible, kmsKeyId, caller)
+                            requestedPort, iamEnabled, storage, caCertificate, publiclyAccessible, kmsKeyId, caller,
+                            engine)
                     : service.restoreDbInstanceFromDbSnapshot(instanceId, snapshotId, dbInstanceClass,
                             availabilityZone, multiAz, dbSubnetGroupName, vpcSecurityGroupIds, tags, region,
-                            requestedPort, iamEnabled, storage, caCertificate, publiclyAccessible, kmsKeyId, caller);
+                            requestedPort, iamEnabled, storage, caCertificate, publiclyAccessible, kmsKeyId, caller,
+                            engine);
             if (!backupTags.isEmpty()) {
                 instance = service.tagNewInstanceBackups(region, instanceId, backupTags);
             }
@@ -3609,7 +3611,8 @@ public class RdsQueryHandler {
                     parseOptionalBoolean(params, "DeletionProtection"),
                     parseTags(params), params.getFirst("StorageType"), params.getFirst("CACertificateIdentifier"),
                     parseIntegerParam(params, "AllocatedStorage"), parseIntegerParam(params, "Iops"),
-                    parseIntegerParam(params, "StorageThroughput"), parseOptionalBoolean(params, "DedicatedLogVolume"));
+                    parseIntegerParam(params, "StorageThroughput"), parseOptionalBoolean(params, "DedicatedLogVolume"),
+                    params.getFirst("Engine"));
             DbInstance instance = service.restoreDbInstanceToPointInTime(request, region,
                     params.getFirst("KmsKeyId"), caller);
             if (!backupTags.isEmpty()) {

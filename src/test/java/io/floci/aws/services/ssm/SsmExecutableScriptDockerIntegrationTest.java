@@ -2,6 +2,7 @@ package io.floci.aws.services.ssm;
 
 import com.github.dockerjava.api.DockerClient;
 import io.floci.aws.services.ec2.AmiImageResolver;
+import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.ResolvedAmiImage;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.TestImages;
@@ -48,6 +49,9 @@ class SsmExecutableScriptDockerIntegrationTest {
     @Inject
     DockerClient docker;
 
+    @Inject
+    Ec2Service ec2Service;
+
     @InjectMock
     AmiImageResolver images;
 
@@ -72,9 +76,8 @@ class SsmExecutableScriptDockerIntegrationTest {
             String instance = ec2.runInstances(request -> request.imageId("ami-ssm-script")
                     .instanceType("t3.micro").minCount(1).maxCount(1)).instances().getFirst().instanceId();
             try {
-                await().atMost(Duration.ofSeconds(30)).until(() -> ec2.describeInstances(request ->
-                        request.instanceIds(instance)).reservations().getFirst().instances().getFirst()
-                        .state().nameAsString().equals("running"));
+                // An instance is running before its guest has started.
+                ec2Service.awaitContainerLaunch(ec2Service.getInstance(Region.US_EAST_1.id(), instance).orElseThrow());
                 String script = "#!/bin/cat\nthis is input for cat, not a shell command";
                 GetCommandInvocationResponse result = run(ssm, instance, script);
                 assertEquals("Success", result.statusAsString());

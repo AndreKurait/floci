@@ -98,6 +98,27 @@ class StorageFactoryResetTest {
         again.shutdownAll();
     }
 
+    @Test
+    void aStoreThatOpensAfterAResetLeavesItsSeedFileToTheNextStart() throws IOException {
+        StorageFactory kept = open("persistent");
+        plain(kept, "used.json", WriteProfile.DEFAULT).put(BEFORE, "seed");
+        plain(kept, "unopened.json", WriteProfile.DEFAULT).put(BEFORE, "seed");
+        kept.releaseDataDirectory();
+
+        StorageFactory run = seeded();
+        AccountAwareStorageBackend<String> used = plain(run, "used.json", WriteProfile.DEFAULT);
+        assertEquals(Optional.of("seed"), used.get(BEFORE));
+        run.clearAll(Set.of());
+        assertEquals(Set.of(), used.keys());
+        assertEquals(Set.of(), plain(run, "unopened.json", WriteProfile.DEFAULT).keys());
+        run.shutdownAll();
+
+        StorageFactory next = seeded();
+        assertEquals(Optional.of("seed"), plain(next, "used.json", WriteProfile.DEFAULT).get(BEFORE));
+        assertEquals(Optional.of("seed"), plain(next, "unopened.json", WriteProfile.DEFAULT).get(BEFORE));
+        next.shutdownAll();
+    }
+
     @ParameterizedTest
     @CsvSource({
             // Some services keep their state beside those in memory: the reset is theirs alone.
@@ -206,6 +227,14 @@ class StorageFactoryResetTest {
                 .thenAnswer(call -> ownModes.getOrDefault(call.<String>getArgument(0), mode));
         when(access.storageModes()).thenReturn(ownModes);
         return new StorageFactory(config, access);
+    }
+
+    /** A run in memory that reads the seed files. */
+    private StorageFactory seeded() {
+        EmulatorConfig config = StorageFactories.config(directory, "000000000000");
+        when(config.storage().mode()).thenReturn("memory");
+        when(config.storage().memory().loadOnStart()).thenReturn(true);
+        return StorageFactories.open(config, "memory");
     }
 
     private StorageFactory open(String mode) {

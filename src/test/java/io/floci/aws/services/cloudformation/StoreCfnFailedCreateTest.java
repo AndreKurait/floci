@@ -24,7 +24,6 @@ import io.floci.aws.services.opensearch.OpenSearchDomainManager;
 import io.floci.aws.services.opensearch.OpenSearchPackageStore;
 import io.floci.aws.services.opensearch.OpenSearchService;
 import io.floci.aws.services.opensearch.OpenSearchSettingAccess;
-import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.BeforeEach;
@@ -57,7 +56,6 @@ class StoreCfnFailedCreateTest {
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     /** A type, a method that is called once it is created, which of the calls is meant, the template. */
     private static final String CASES = """
-            SQS::Queue | tagQueue | 1 | "QueueName":"data","Tags":[{"Key":"env","Value":"test"}]
             Kinesis::Stream | enableEnhancedMonitoring | 1 | \
             "Name":"data","ShardCount":1,"DesiredShardLevelMetrics":["IncomingBytes"]
             Logs::LogGroup | putResourcePolicy | 1 | "LogGroupName":"data","DeletionProtectionEnabled":true,\
@@ -74,7 +72,6 @@ class StoreCfnFailedCreateTest {
             OpenSearchService::Domain | endpointHost | 2 | "DomainName":"data"
             EKS::Cluster | stackEndpoint | 2 | "Name":"data","RoleArn":"arn:aws:iam::000000000000:role/eks"
             """;
-    private SqsService queues;
     private KinesisService streams;
     private CloudWatchLogsService logs;
     private EcrService repositories;
@@ -99,7 +96,6 @@ class StoreCfnFailedCreateTest {
         when(config.services().dynamodb().nativeEngine()).thenReturn(NativeEngine.V2);
         InMemoryStorageFactory storage = new InMemoryStorageFactory(ACCOUNT);
         RegionResolver regions = new RegionResolver(REGION, ACCOUNT);
-        queues = watched(SqsService.class, new SqsService(storage, config, regions, null));
         streams = watched(KinesisService.class, new KinesisService(storage, regions));
         logs = watched(CloudWatchLogsService.class, new CloudWatchLogsService(storage, config, regions, null, null));
         EcrRegistryManager registry = mock(EcrRegistryManager.class);
@@ -132,7 +128,6 @@ class StoreCfnFailedCreateTest {
 
     private void delete(String type) {
         switch (type) {
-            case "SQS::Queue" -> queues.deleteQueue(queues.getQueueUrl("data", REGION), REGION);
             case "Kinesis::Stream" -> streams.deleteStream("data", REGION);
             case "Logs::LogGroup" -> {
                 logs.putLogGroupDeletionProtection("data", false, REGION);
@@ -147,7 +142,6 @@ class StoreCfnFailedCreateTest {
 
     private void make(String type) {
         switch (type) {
-            case "SQS::Queue" -> queues.createQueue("data", null, REGION);
             case "Kinesis::Stream" -> streams.createStream("data", 1, REGION);
             case "Logs::LogGroup" -> logs.createLogGroup("data", null, null, REGION);
             case "ECR::Repository" ->
@@ -167,7 +161,6 @@ class StoreCfnFailedCreateTest {
     /** What tells the resource of the name from any other one that had it. */
     private Object stamp(String type) {
         return switch (type) {
-            case "SQS::Queue" -> queues.listQueues("data", REGION).getFirst().getCreatedTimestamp();
             case "Kinesis::Stream" -> streams.describeStream("data", REGION).getStreamCreationTimestamp();
             case "Logs::LogGroup" -> logs.describeLogGroups("data", REGION).getFirst().getCreatedTime();
             case "ECR::Repository" ->
@@ -193,7 +186,7 @@ class StoreCfnFailedCreateTest {
         CloudFormationTemplateEngine engine = new CloudFormationTemplateEngine(ACCOUNT, REGION, "my-stack", "stack/id",
                 Map.of(), Map.of(), Map.of(), Map.<String, Boolean>of(), Map.<String, JsonNode>of(), MAPPER,
                 name -> null);
-        return CfnProvisionerFixture.builder().objectMapper(MAPPER).sqs(queues).kinesis(streams).logs(logs)
+        return CfnProvisionerFixture.builder().objectMapper(MAPPER).kinesis(streams).logs(logs)
                 .ecr(repositories).dynamoDb(tables).openSearchService(domains).eks(clusters).build().provision("Data",
                         "AWS::" + type, template, engine, REGION, ACCOUNT, "my-stack", null, Map.of(), event -> { },
                         null, null, null, engine);

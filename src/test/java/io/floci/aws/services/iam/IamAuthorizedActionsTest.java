@@ -1742,6 +1742,21 @@ class IamAuthorizedActionsTest {
     }
 
     @Test
+    void theFileGivesTheKeysARoleTrustingASharedProviderEvaluates() {
+        assertEquals(List.of("cognito-identity.amazonaws.com:aud"),
+                IamAuthorizedActions.sharedOidcProviderKeys("cognito-identity.amazonaws.com"));
+        assertEquals(List.of("token.actions.githubusercontent.com:sub",
+                "token.actions.githubusercontent.com:job_workflow_ref"),
+                IamAuthorizedActions.sharedOidcProviderKeys("token.actions.githubusercontent.com"));
+        assertEquals(List.of(), IamAuthorizedActions.sharedOidcProviderKeys("oidc.example.com"));
+        for (String keys : List.of("[]", "[\"aud\"]", "[\":aud\"]")) {
+            assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.parse(json("{\"authorizedActions\": "
+                    + "{\"sqs\": {\"A\": \"sqs:B\"}}, \"actionsWithoutResourceTypes\": {}, "
+                    + "\"authorizedByMethod\": {}, \"sharedOidcProviders\": {\"a.example\": " + keys + "}}")), keys);
+        }
+    }
+
+    @Test
     void aMalformedWebIdentityClaimMappingIsRefused() throws IOException {
         String base = "\"authorizedActions\": {\"sqs\": {\"A\": \"sqs:B\"}}, \"actionsWithoutResourceTypes\": {}, "
                 + "\"authorizedByMethod\": {}, ";

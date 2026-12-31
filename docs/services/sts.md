@@ -914,21 +914,36 @@ AssumeRoleWithSAML does not require the use of AWS security credentials", and so
   `source_identity` claim that is not one such string, answer `InvalidIdentityToken` with a sentence
   of Floci's own: nothing published says what AWS answers.
 - **A token's claims are read by the Default mapping alone.** The IAM User Guide gives some identity
-  providers a mapping of their own, GitHub's `token.actions.githubusercontent.com:repository` or
-  Amazon Cognito's `aud` read without `azp` among them, which Floci does not read yet.
+  providers a mapping of their own, GitHub's `token.actions.githubusercontent.com:repository` among them,
+  which Floci does not read yet. Amazon Cognito's gives an identity pool's token the same keys.
 
 ## Web Identity Validation (IRSA)
 
-`AssumeRoleWithWebIdentity` validates tokens minted by an OIDC issuer Floci hosts - currently an EKS cluster's IRSA provider.
+`AssumeRoleWithWebIdentity` validates tokens minted by an OIDC issuer Floci hosts: an EKS cluster's IRSA
+provider, or a Cognito identity pool.
 
 When the token's `iss` names a known Floci issuer, all of the following are enforced:
 
-- the RS256 signature, against the issuer's public key
+- the RSA signature (RS256, RS384 or RS512), against the issuer's public key
 - `iss` matches that issuer exactly
 - `aud` contains `sts.amazonaws.com`, or `azp` is `sts.amazonaws.com` where the token sets one
 - a token whose `aud` lists more than one audience and that sets no `azp` is refused before its audiences are compared, with `InvalidIdentityToken` (400) and "Token audience contains more than one audience while authorized party is not present", as "AWS doesn't support JWT tokens with multiple audiences" ([AWS Knowledge Center](https://repost.aws/knowledge-center/iam-oidc-idp-federation)); an `aud` array holding one audience is read as that audience
 - `exp` / `nbf`, with 60s of clock-skew tolerance
 - the role's trust policy: `Principal.Federated` plus the `Condition` block, comparing the token's claims under the keys described above (`<oidcProvider>:sub`, `<oidcProvider>:aud` and the rest of the IAM User Guide's Default mapping) and `sts:RoleSessionName` (the session's name, as described below) with exact, **case-sensitive** equality (`StringEquals`, `StringNotEquals`, `StringLike`, and `StringNotLike` are supported)
+
+An identity pool's token (`GetOpenIdToken`, `GetOpenIdTokenForDeveloperIdentity`) differs in these ways, with IAM
+enforcement on or off:
+
+- its `aud` is the pool's id, and the trust policy decides which pools it admits
+- it is signed with RS512, and `Principal.Federated` and the condition keys take `cognito-identity.amazonaws.com`;
+  there is no OIDC provider to create
+- a role in another account than the pool's needs a condition on the token's `aud` in the statement that admits it, as
+  the Cognito guide says: "The assume-role call fails if no such condition is present in the role trust policy". Floci
+  counts one of `StringEquals`, `StringLike` and `ForAnyValue:StringEquals`. The key comes from the IAM User Guide's
+  table of shared OIDC providers, vendored by `tools/aws/fetch_iam_shared_oidc_providers.py` (`sharedOidcProviders` in
+  `iam-authorized-actions.json`)
+
+A token that names Cognito as its issuer always needs the signature of a pool's key.
 
 The response carries the token's real claims in `SubjectFromWebIdentityToken`, `Provider`, and `Audience`. A bad token returns `InvalidIdentityToken` (400), with "We don't accept unsigned JWTs" where its `alg` is `none` and "The web identity token provided could not be validated. See the AssumeRoleWithWebIdentity documentation for requirements." where its signature is not of the issuer's key, both as AWS's evaluation suite records them, an expired one returns `ExpiredTokenException` (400), and a role that does not exist or a trust policy that does not permit the subject returns `AccessDenied` (403).
 
