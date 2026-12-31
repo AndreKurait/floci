@@ -103,6 +103,20 @@ class AccountContainersTest {
         verify(lifecycle, never()).removeVolume(anyString());
     }
 
+    // Catches: a run in memory removes what a Floci on a state directory left running for an account of its files.
+    @Test
+    void aRunInMemoryKeepsTheContainersOfAStateDirectory() {
+        when(config.storage().mode()).thenReturn("memory");
+        Map<String, String> ofDirectory = new HashMap<>(labels("emr", ACCOUNT, null));
+        ofDirectory.put(ContainerStorageHelper.STATE_LABEL, "0".repeat(32));
+        listed(container("seeded", ofDirectory), container("own", labels("emr", ACCOUNT, null)));
+
+        own.removeContainers(component -> true);
+
+        verify(lifecycle).removeIfExistsStrict("own", true);
+        verify(lifecycle, never()).removeIfExistsStrict(eq("seeded"), anyBoolean());
+    }
+
     // Catches: a run in memory removes the data of an account that it read from a state directory's files.
     @Test
     void aRunInMemoryKeepsTheVolumesOfAStateDirectory() {
