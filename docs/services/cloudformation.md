@@ -3795,6 +3795,29 @@ into the `DefinitionBody`, and take precedence over it. Any other definition has
 - With `AWS_IAM` the function is called with the caller's credentials, or with those of the `InvokeRole` of the event or
   the API.
 
+## SAM HTTP API CORS
+
+The `CorsConfiguration` of an `AWS::Serverless::HttpApi`, on the resource or in `Globals.HttpApi`, sets the
+API's CORS configuration, which answers preflights and adds the CORS headers to responses
+([API Gateway](api-gateway.md)). `true` allows every origin. The object form takes `AllowOrigins`,
+`AllowMethods`, `AllowHeaders`, `ExposeHeaders`, `MaxAge` and `AllowCredentials`, with intrinsic functions
+as values. As in SAM, a property set here wins over the same one in the `x-amazon-apigateway-cors` of the
+`DefinitionBody`, and only a literal `AllowCredentials: true` turns credentials on.
+
+Floci refuses what SAM refuses: `CorsConfiguration` with `DefinitionUri` or with a `DefinitionBody` that is
+not OpenAPI 3, an unknown property, and `AllowCredentials: true` with `AllowOrigins: ['*']`.
+[AWS SAM HttpApiCorsConfiguration](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/sam-property-httpapi-httpapicorsconfiguration.html)
+
+Three differences remain:
+
+- The processed template carries the configuration in the API's `CorsConfiguration`, where SAM writes
+  `x-amazon-apigateway-cors` into the `Body`.
+- An intrinsic function as the whole value of `AllowOrigins` sets the origins. SAM puts it in place of the
+  whole configuration and drops the other properties, so list the origins and use the function in the list.
+- A string is the one allowed origin, as the page of
+  [`AWS::Serverless::HttpApi`](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/sam-resource-httpapi.html)
+  describes it. SAM's translator refuses a string.
+
 ## Explicit SAM REST API authentication
 
 [`AWS::Serverless::Api.Auth`](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/sam-property-api-apiauth.html)
@@ -3907,8 +3930,8 @@ apply as well:
 
 - `StageName` (`$default` without one), `StageVariables`, `AccessLogSettings`, `DefaultRouteSettings` and `RouteSettings`
   go to the stage. The `RouteSettings` of an event take precedence over those of the API for its route.
-- `CorsConfiguration` takes the settings, one origin as a string, or `true` for every origin. Like `Tags` and
-  `DisableExecuteApiEndpoint`, it fails the template next to a `DefinitionUri`.
+- `CorsConfiguration` is described under [SAM HTTP API CORS](#sam-http-api-cors). `Tags` and
+  `DisableExecuteApiEndpoint` fail the template next to a `DefinitionUri`.
 - An event sets the `TimeoutInMillis` and `PayloadFormatVersion` of its integration. One without `Path` and `Method` is
   the `$default` route.
 - `!Ref <ApiLogicalId>.Stage` and SAM's own
