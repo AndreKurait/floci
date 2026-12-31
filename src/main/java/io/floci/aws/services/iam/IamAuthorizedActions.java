@@ -171,7 +171,8 @@ public final class IamAuthorizedActions {
                  Map<String, String> byModel, Map<String, Versioned> versioned, Map<String, String> spellings,
                  Map<String, List<Companion>> companions, Map<String, List<PerEntry>> perEntry,
                  Map<String, List<Precondition>> preconditions, Map<String, List<ReturnedOnlyIf>> returnedOnlyIf,
-                 SamlClaims samlClaims, WebIdentityClaims webIdentityClaims, WebIdentitySession webIdentitySession,
+                 SamlClaims samlClaims, WebIdentityClaims webIdentityClaims,
+                 Map<String, List<String>> sharedOidcProviders, WebIdentitySession webIdentitySession,
                  Map<String, String> scopeNamespaces,
                  List<UrlInvocationAction> functionUrlInvocation, ExecuteApiInvocation executeApiInvocation,
                  Map<String, Map<String, List<String>>> eventSourceMappingRoleActions,
@@ -3210,6 +3211,14 @@ public final class IamAuthorizedActions {
     }
 
     /**
+     * The condition keys of which a role trusting {@code issuer} has to evaluate one, as the IAM User Guide lists them
+     * for each OIDC provider several organizations share; none for an issuer it does not list.
+     */
+    public static List<String> sharedOidcProviderKeys(String issuer) {
+        return Holder.TABLE.sharedOidcProviders().getOrDefault(issuer, List.of());
+    }
+
+    /**
      * The claims a web identity token names, limits and authorizes its session with. The file has to give them: the
      * model no longer requires RoleSessionName, so without the claims a request naming no session would go unrefused.
      */
@@ -3306,6 +3315,7 @@ public final class IamAuthorizedActions {
                 companions(document.path("companions")), perEntry(document.path("perEntry")),
                 preconditions(document.path("preconditions")), returnedOnlyIf(document.path("returnedOnlyIf")),
                 samlClaims(document.path("samlClaims")), webIdentityClaims(document.path("webIdentityClaims")),
+                sharedOidcProviders(document.path("sharedOidcProviders")),
                 webIdentitySession(document.path("webIdentitySession")),
                 scopeNamespaces(document.path("scopeNamespaces")),
                 functionUrlInvocation(document.path("functionUrlInvocation")),
@@ -5242,6 +5252,20 @@ public final class IamAuthorizedActions {
 
     private static List<String> claimNames(JsonNode claims, String member) {
         return claims.path(member).valueStream().map(key -> JsonNodes.asText(key, "")).toList();
+    }
+
+    /** The condition keys required of each shared issuer. */
+    private static Map<String, List<String>> sharedOidcProviders(JsonNode issuers) {
+        Map<String, List<String>> required = new LinkedHashMap<>();
+        for (Map.Entry<String, JsonNode> issuer : issuers.properties()) {
+            List<String> keys = issuer.getValue().valueStream().map(key -> JsonNodes.asText(key, "")).toList();
+            if (keys.isEmpty() || keys.stream().anyMatch(key -> key.lastIndexOf(':') < 1)) {
+                throw new IllegalStateException(RESOURCE_NAME + " gives sharedOidcProviders " + issuer.getKey() + " "
+                        + issuer.getValue() + ", which are not condition keys");
+            }
+            required.put(issuer.getKey(), keys);
+        }
+        return Map.copyOf(required);
     }
 
     /** The condition keys a web identity token's claims are read as, and the claims its audience is read from. */

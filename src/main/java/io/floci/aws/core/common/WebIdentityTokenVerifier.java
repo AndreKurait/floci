@@ -40,8 +40,11 @@ public class WebIdentityTokenVerifier {
 
     /** Tolerance for clock drift between Floci and a token minted elsewhere. */
     private static final long CLOCK_SKEW_SECONDS = 60;
+    /** The RSA signatures AWS lists for an OIDC provider's tokens; an identity pool signs its own with RS512. */
+    private static final Map<String, String> SIGNATURE_ALGORITHMS =
+            Map.of("RS256", "SHA256withRSA", "RS384", "SHA384withRSA", "RS512", "SHA512withRSA");
     /** The claim a JWT names its audiences in, RFC 7519's {@code aud}. */
-    private static final String AUDIENCE_CLAIM = "aud";
+    public static final String AUDIENCE_CLAIM = "aud";
     /**
      * The namespace AWS publishes a token's session tags under, whichever format they take: the claim the generated
      * {@code iam-authorized-actions.json} gives AssumeRoleWithWebIdentity's session tags, from the IAM user guide's
@@ -145,7 +148,7 @@ public class WebIdentityTokenVerifier {
     }
 
     /**
-     * Fully verifies {@code token}: RS256 signature against {@code publicKey}, {@code iss} equal to
+     * Fully verifies {@code token}: RSA signature against {@code publicKey}, {@code iss} equal to
      * {@code expectedIssuer}, {@code aud} containing {@code requiredAudience}, and {@code exp}/
      * {@code nbf} within {@link #CLOCK_SKEW_SECONDS}.
      *
@@ -153,13 +156,13 @@ public class WebIdentityTokenVerifier {
      */
     public WebIdentityToken verify(String token, RSAPublicKey publicKey, String expectedIssuer,
                                    String requiredAudience) throws InvalidTokenException {
-        return verify(token, publicKey, expectedIssuer, List.of(requiredAudience), List.of(AUDIENCE_CLAIM), "RS256", "SHA256withRSA");
+        return verify(token, publicKey, expectedIssuer, List.of(requiredAudience), List.of(AUDIENCE_CLAIM), null);
     }
 
     /** Verifies Cognito identity pool tokens with its separately selected RS512 algorithm. */
     public WebIdentityToken verifyRs512(String token, RSAPublicKey publicKey, String expectedIssuer,
                                         String requiredAudience) throws InvalidTokenException {
-        return verify(token, publicKey, expectedIssuer, List.of(requiredAudience), List.of(AUDIENCE_CLAIM), "RS512", "SHA512withRSA");
+        return verify(token, publicKey, expectedIssuer, List.of(requiredAudience), List.of(AUDIENCE_CLAIM), "RS512");
     }
 
     public WebIdentityToken verify(String token, RSAPublicKey publicKey, String expectedIssuer,
@@ -180,12 +183,12 @@ public class WebIdentityTokenVerifier {
     public WebIdentityToken verify(String token, RSAPublicKey publicKey, String expectedIssuer,
                                    List<String> acceptedAudiences, List<String> audienceClaims)
             throws InvalidTokenException {
-        return verify(token, publicKey, expectedIssuer, acceptedAudiences, audienceClaims, "RS256", "SHA256withRSA");
+        return verify(token, publicKey, expectedIssuer, acceptedAudiences, audienceClaims, null);
     }
 
     private WebIdentityToken verify(String token, RSAPublicKey publicKey, String expectedIssuer,
                                     List<String> acceptedAudiences, List<String> audienceClaims,
-                                    String expectedAlgorithm, String signatureAlgorithm)
+                                    String onlyAlgorithm)
             throws InvalidTokenException {
         // Limit -1 keeps trailing empty segments, so an unsigned "header.payload." token is seen as
         // three parts and rejected by the algorithm check below rather than as malformed.
@@ -197,7 +200,8 @@ public class WebIdentityTokenVerifier {
         JsonNode header = decodeJson(parts[0])
                 .orElseThrow(() -> new InvalidTokenException("The web identity token header is not valid JSON"));
         String alg = JsonNodes.asText(header.path("alg"), "");
-        if (!expectedAlgorithm.equals(alg)) {
+        String signatureAlgorithm = SIGNATURE_ALGORITHMS.get(alg);
+        if (signatureAlgorithm == null || (onlyAlgorithm != null && !onlyAlgorithm.equals(alg))) {
             throw new InvalidTokenException("Unsupported web identity token algorithm: "
                     + (alg.isEmpty() ? "none" : alg));
         }
