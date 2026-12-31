@@ -764,7 +764,7 @@ class AutoScalingStandbyTest {
     void deletingTheGroupCancelsItsMoves() {
         String activityId = ok(enterStandby(true, "i-a")).getString(ENTERED + ".ActivityId");
 
-        service.deleteAutoScalingGroup(REGION, GROUP, true);
+        service.deleteAutoScalingGroupIfPresent(REGION, GROUP);
 
         assertEquals("Cancelled", activity(describeScalingActivities(), activityId, "StatusCode"));
     }

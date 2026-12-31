@@ -90,7 +90,8 @@ class AutoScalingRefreshOwnershipTest {
                     ec2.terminateInstances(request -> request.instanceIds(instanceId));
                 }
             } finally {
-                autoScaling.deleteLaunchConfiguration(request -> request.launchConfigurationName(name));
+                DeletedGroups.onceGone(() ->
+                        autoScaling.deleteLaunchConfiguration(request -> request.launchConfigurationName(name)));
             }
         }
     }

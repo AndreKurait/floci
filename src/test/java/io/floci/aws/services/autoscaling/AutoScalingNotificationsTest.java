@@ -285,12 +285,12 @@ class AutoScalingNotificationsTest {
         group.setNotificationTypesByTopic(Map.of(TOPIC, List.of(Type.TERMINATE.event(), Type.LAUNCH.event())));
         failOnceEnding(IN_SERVICE, STANDBY);
 
-        assertThrows(IllegalStateException.class, () -> service.deleteAutoScalingGroup(REGION, GROUP, true));
+        assertThrows(IllegalStateException.class, () -> service.deleteAutoScalingGroupIfPresent(REGION, GROUP));
         onTerminated.accept(ended(IN_SERVICE));
         onTerminated.accept(ended(STANDBY));
 
         assertEquals(List.of(IN_SERVICE, STANDBY), toldAsTerminated(2));
-        service.deleteAutoScalingGroup(REGION, GROUP, true);
+        service.deleteAutoScalingGroupIfPresent(REGION, GROUP);
         // Messages leave in order, so once this one is sent, all those before it were.
         notifications.send(group, Type.LAUNCH, activity("Successful", null), List.of());
         sent("Auto Scaling: launch for group \"web\"");

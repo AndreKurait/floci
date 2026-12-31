@@ -256,7 +256,7 @@ class AutoScalingLaunchConfigurationMetadataIntegrationTest {
     private static void deleteGroupAndLaunchConfiguration(String name) {
         request("autoscaling", "DeleteAutoScalingGroup").formParam("AutoScalingGroupName", name)
                 .formParam("ForceDelete", "true").post("/");
-        deleteLaunchConfiguration(name);
+        DeletedGroups.onceGone(() -> deleteLaunchConfiguration(name));
     }
 
     private static void deleteLaunchConfiguration(String name) {

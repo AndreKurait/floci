@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudformation;
 
+import io.floci.aws.services.autoscaling.DeletedGroups;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.CfnTestStack;
 import io.quarkus.test.junit.QuarkusTest;
@@ -54,7 +55,8 @@ class AutoScalingLifecycleHookTakenNameCfnIntegrationTest {
 
     private void dropGroup(String name) {
         groups().deleteAutoScalingGroup(request -> request.autoScalingGroupName(name).forceDelete(true));
-        groups().deleteLaunchConfiguration(request -> request.launchConfigurationName(name));
+        DeletedGroups.onceGone(() ->
+                groups().deleteLaunchConfiguration(request -> request.launchConfigurationName(name)));
     }
 
     private void putHook(String group) {

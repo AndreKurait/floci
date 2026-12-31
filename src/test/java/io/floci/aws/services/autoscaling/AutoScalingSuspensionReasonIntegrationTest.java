@@ -151,7 +151,8 @@ class AutoScalingSuspensionReasonIntegrationTest {
     }
 
     private static void deleteConfiguration(String account, String region, String name) {
-        request(account, region, "DeleteLaunchConfiguration").formParam("LaunchConfigurationName", name)
-                .post("/").then().statusCode(200);
+        DeletedGroups.onceGone(() ->
+                request(account, region, "DeleteLaunchConfiguration").formParam("LaunchConfigurationName", name)
+                .post("/").then().statusCode(200));
     }
 }

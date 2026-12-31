@@ -61,8 +61,8 @@ class AutoScalingRegionScopedActivitiesIntegrationTest {
                 .formParam("Action", "DeleteAutoScalingGroup").formParam("AutoScalingGroupName", group)
                 .formParam("ForceDelete", "true")
             .when().post("/").then().statusCode(200);
-        given().header("Authorization", auth(HOME, "autoscaling"))
+        DeletedGroups.onceGone(() -> given().header("Authorization", auth(HOME, "autoscaling"))
                 .formParam("Action", "DeleteLaunchConfiguration").formParam("LaunchConfigurationName", launchConfig)
-            .when().post("/").then().statusCode(200);
+            .when().post("/").then().statusCode(200));
     }
 }

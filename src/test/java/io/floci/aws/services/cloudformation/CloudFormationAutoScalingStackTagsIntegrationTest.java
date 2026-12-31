@@ -4,6 +4,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.autoscaling.AutoScalingReconciler;
 import io.floci.aws.services.autoscaling.AutoScalingService;
+import io.floci.aws.services.autoscaling.DeletedGroups;
 import io.floci.aws.services.cloudformation.provisioners.CfnResourceDispatcher;
 import io.floci.aws.testing.CfnTestStack;
 import io.quarkus.test.junit.QuarkusTest;
@@ -105,7 +106,8 @@ class CloudFormationAutoScalingStackTagsIntegrationTest {
             assertEquals(Map.of(), groupTags(false));
         } finally {
             autoScaling.deleteAutoScalingGroup(request -> request.autoScalingGroupName(stack.name()).forceDelete(true));
-            autoScaling.deleteLaunchConfiguration(request -> request.launchConfigurationName(stack.name()));
+            DeletedGroups.onceGone(() ->
+                    autoScaling.deleteLaunchConfiguration(request -> request.launchConfigurationName(stack.name())));
         }
     }
 

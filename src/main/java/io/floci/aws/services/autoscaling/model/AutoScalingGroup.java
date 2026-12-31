@@ -27,9 +27,10 @@ public class AutoScalingGroup {
     private String launchTemplateName;
     private String launchTemplateVersion;
     private MixedInstancesPolicy mixedInstancesPolicy;
-    private int minSize;
-    private int maxSize;
-    private int desiredCapacity;
+    // Volatile, with the status and the deletion's cause: a deletion is stored without the group's lock.
+    private volatile int minSize;
+    private volatile int maxSize;
+    private volatile int desiredCapacity;
     private int defaultCooldown = 300;
     // When a scaling policy last changed the capacity, or an instance was last launched or terminated.
     private volatile Instant cooldownStartedAt;
@@ -55,7 +56,10 @@ public class AutoScalingGroup {
     private String region;
     private Map<String, String> tags = new ConcurrentHashMap<>();
     private Map<String, Boolean> tagPropagateAtLaunch = new ConcurrentHashMap<>();
-    private String status;  // null = active, "Delete in progress" = deleting
+    // What the activities of a force deletion name as their cause. It also tells a deletion that Floci has taken on
+    // from a status left by a version that did not, so it is set with every such deletion.
+    private volatile String deletionCause;
+    private volatile String status;  // null = active, "Delete in progress" = deleting
     // The four optional CreateAutoScalingGroup/UpdateAutoScalingGroup members below are boxed and
     // left null on purpose. DescribeAutoScalingGroups omits an unset optional member, so a
     // primitive field with an initialiser would leak that initialiser into the wire response for
@@ -190,6 +194,9 @@ public class AutoScalingGroup {
 
     public Map<String, Boolean> getTagPropagateAtLaunch() { return tagPropagateAtLaunch; }
     public void setTagPropagateAtLaunch(Map<String, Boolean> v) { this.tagPropagateAtLaunch = v; }
+
+    public String getDeletionCause() { return deletionCause; }
+    public void setDeletionCause(String v) { this.deletionCause = v; }
 
     public String getStatus() { return status; }
     public void setStatus(String v) { this.status = v; }

@@ -38,7 +38,7 @@ class AutoScalingCapacitySuspensionTest {
                     asg.deleteAutoScalingGroup(r -> r.autoScalingGroupName(name).forceDelete(true));
                 }
             } finally {
-                asg.deleteLaunchConfiguration(r -> r.launchConfigurationName(name));
+                DeletedGroups.onceGone(() -> asg.deleteLaunchConfiguration(r -> r.launchConfigurationName(name)));
             }
         }
     }

@@ -37,7 +37,7 @@ format was used keeps its earlier ARN.
 | `CreateAutoScalingGroup` | Creates a group with min/max/desired capacity, AZs, tags, launch configuration, `InstanceId`, launch template, or mixed instances policy; starts capacity reconciliation loop |
 | `DescribeAutoScalingGroups` | Filtered by name list and by `Filters` (`tag:<key>`, `tag-key`, `tag-value`; values ORed, filters ANDed); `MaxRecords`/`NextToken` paging; includes current instance list with lifecycle state and mixed instances policy shape when configured |
 | `UpdateAutoScalingGroup` | Updates capacity bounds, cooldown, launch source, AZs. A new minimum or maximum size without a `DesiredCapacity` becomes the desired capacity of a group that does not keep it. Sizes that exclude each other are refused here and on create |
-| `DeleteAutoScalingGroup` | `ForceDelete=true` terminates all instances before deletion, except in an [EKS nodegroup's group](eks.md#auto-scaling-group) |
+| `DeleteAutoScalingGroup` | Answers once the group is `Delete in progress`. `ForceDelete=true` then terminates all instances, and the group is gone when they are `terminated`, except in an [EKS nodegroup's group](eks.md#auto-scaling-group) |
 | `DescribeTags` | Group tags; filters `auto-scaling-group`, `key`, `value`, `propagate-at-launch` (values ORed, filters ANDed); `MaxRecords`/`NextToken` paging |
 | `CreateOrUpdateTags` | Creates or updates group tags and their propagate-at-launch setting |
 | `DeleteTags` | Removes named group tags |
@@ -45,9 +45,23 @@ format was used keeps its earlier ARN.
 | `DisableMetricsCollection` | Removes the named metrics from `EnabledMetrics`, or all of them when none are named. A group with no metrics enabled describes an empty `EnabledMetrics`, as on AWS |
 
 Force-deleting a group sets its minimum, maximum and desired capacity to zero. The members leave the load balancers
-before their termination. Floci skips instances that EC2 reports as already gone. If termination fails, Floci attempts
-to restore the registrations of the in-service members that stay and keeps the group, as `Delete in progress`, and its
-lifecycle hooks for a retry.
+before their termination. The request does not wait for any of that, as on AWS: the group stays, as `Delete in
+progress`, until all its instances are `terminated`, those in standby and those just launched included. Floci skips
+instances that EC2 reports as already gone. If a termination fails, a `Failed` scaling activity and the log say why,
+once for each reason, and Floci tries again within seconds, also after a restart. A group that an earlier version of
+Floci left as `Delete in progress` after a failure stays as it is, and can be changed, until it is deleted again.
+
+An instance belongs to the group that launched it, or whose member it is. The group's name in its
+`aws:autoscaling:groupName` tag alone does not end it with the group: an instance that an earlier group of the name
+left behind stays. So does one that an earlier version of Floci launched and that never became a member. Without
+`ForceDelete`, no instance ends: while a member, or another instance the group launched, still runs, the answer is
+`ResourceInUse`.
+
+Until the group is gone, its name is taken: `CreateAutoScalingGroup` answers `AlreadyExists`. A repeated deletion with
+`ForceDelete=true` succeeds and changes nothing. Tags, policies, lifecycle hooks, notifications and metrics can still be
+changed. What would change the group's sizes, instances, load balancers, processes, warm pool, scheduled actions or
+instance refreshes is refused with a `ValidationError`. A CloudFormation stack that deletes the group waits until it is
+gone, for 30 minutes at most.
 
 `CreateAutoScalingGroup` accepts both `subnet-a,subnet-b` and
 `subnet-a, subnet-b` in `VPCZoneIdentifier`. `DescribeAutoScalingGroups` returns the
@@ -232,10 +246,9 @@ as a terminated original. Detachment completes synchronously; Floci does not
 reproduce AWS's asynchronous Detaching transition.
 
 Group deletion retains a `Delete in progress` entry until child cleanup finishes.
-`DescribeAutoScalingGroups` answers with that entry while a forced deletion has EC2
-terminate the group's instances; it does not wait for that call.
-If a storage operation fails, retrying deletion continues cleanup; reconciliation
-does not launch replacement instances for the retained deleting group.
+If a storage operation fails, a deletion with `ForceDelete` is tried again, and one
+without it can be retried; reconciliation does not launch replacement instances for
+the retained deleting group.
 
 ### Standby
 

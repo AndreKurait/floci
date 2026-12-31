@@ -181,7 +181,7 @@ class AutoScalingCapacitySuspensionTest {
     @ValueSource(booleans = {false, true})
     void staleGroupCannotAdjustCapacityAfterDeletionOrRecreation(boolean recreate) {
         group.setDesiredCapacity(2);
-        service.deleteAutoScalingGroup(REGION, "suspended-group", true);
+        service.deleteAutoScalingGroupIfPresent(REGION, "suspended-group");
         if (recreate) {
             service.createAutoScalingGroup(REGION, "suspended-group", null, "lt-original", null, "1", null,
                     0, 3, 0, 300, List.of("us-east-1a"), List.of(), List.of(), List.of(), "EC2", 0,

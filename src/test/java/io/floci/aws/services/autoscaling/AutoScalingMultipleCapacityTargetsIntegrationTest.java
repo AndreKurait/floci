@@ -21,6 +21,7 @@ import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.ec2.model.Instance;
 
 import java.net.URI;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -28,6 +29,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
 
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -251,6 +253,8 @@ class AutoScalingMultipleCapacityTargetsIntegrationTest {
         if (!client.describeAutoScalingGroups(request -> request.autoScalingGroupNames(name))
                 .autoScalingGroups().isEmpty()) {
             client.deleteAutoScalingGroup(request -> request.autoScalingGroupName(name).forceDelete(true));
+            await().atMost(Duration.ofSeconds(30)).until(() -> client.describeAutoScalingGroups(
+                    request -> request.autoScalingGroupNames(name)).autoScalingGroups().isEmpty());
         }
     }
 

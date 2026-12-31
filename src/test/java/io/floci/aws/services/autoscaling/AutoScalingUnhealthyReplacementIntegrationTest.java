@@ -41,7 +41,8 @@ class AutoScalingUnhealthyReplacementIntegrationTest {
     void delete() {
         try (AutoScalingClient client = this.client) {
             client.deleteAutoScalingGroup(request -> request.autoScalingGroupName(name).forceDelete(true));
-            client.deleteLaunchConfiguration(request -> request.launchConfigurationName(name));
+            DeletedGroups.onceGone(() ->
+                    client.deleteLaunchConfiguration(request -> request.launchConfigurationName(name)));
         }
     }
 

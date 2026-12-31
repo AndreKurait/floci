@@ -41,6 +41,8 @@ def test_launched_instances_include_group_name(ec2_client, aws_config, group_tag
             AutoScalingGroupName=name, MinSize=0, MaxSize=1, DesiredCapacity=1,
             VPCZoneIdentifier=subnet,
             LaunchTemplate={"LaunchTemplateId": template, "Version": "1"}, Tags=tags)
+        cleanup.callback(autoscaling.get_waiter("group_not_exists").wait, AutoScalingGroupNames=[name],
+                         WaiterConfig={"Delay": 1, "MaxAttempts": 120})
         cleanup.callback(autoscaling.delete_auto_scaling_group,
                          AutoScalingGroupName=name, ForceDelete=True)
         deadline = time.monotonic() + 60

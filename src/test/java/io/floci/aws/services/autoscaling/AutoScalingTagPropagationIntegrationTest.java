@@ -231,7 +231,8 @@ class AutoScalingTagPropagationIntegrationTest {
                         client.deleteAutoScalingGroup(r -> r.autoScalingGroupName(name).forceDelete(true));
                     }
                 } finally {
-                    client.deleteLaunchConfiguration(r -> r.launchConfigurationName(name));
+                    DeletedGroups.onceGone(() ->
+                            client.deleteLaunchConfiguration(r -> r.launchConfigurationName(name)));
                 }
             }
         }
@@ -318,7 +319,8 @@ class AutoScalingTagPropagationIntegrationTest {
                         client.deleteAutoScalingGroup(request -> request.autoScalingGroupName(name).forceDelete(true));
                     }
                 } finally {
-                    client.deleteLaunchConfiguration(request -> request.launchConfigurationName(name));
+                    DeletedGroups.onceGone(() ->
+                            client.deleteLaunchConfiguration(request -> request.launchConfigurationName(name)));
                 }
             }
         }
@@ -402,8 +404,9 @@ class AutoScalingTagPropagationIntegrationTest {
                             .formParam("ForceDelete", true).post("/").then().statusCode(200);
                 }
             } finally {
-                request(ACCOUNT, "autoscaling", "DeleteLaunchConfiguration").formParam("LaunchConfigurationName", name)
-                        .post("/").then().statusCode(200);
+                DeletedGroups.onceGone(() ->
+                        request(ACCOUNT, "autoscaling", "DeleteLaunchConfiguration").formParam("LaunchConfigurationName", name)
+                        .post("/").then().statusCode(200));
             }
         }
     }

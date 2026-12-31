@@ -55,7 +55,8 @@ class AutoScalingSetInstanceHealthIntegrationTest {
             try {
                 closing.deleteAutoScalingGroup(request -> request.autoScalingGroupName(name).forceDelete(true));
             } finally {
-                closing.deleteLaunchConfiguration(request -> request.launchConfigurationName(name));
+                DeletedGroups.onceGone(() ->
+                        closing.deleteLaunchConfiguration(request -> request.launchConfigurationName(name)));
             }
         }
     }

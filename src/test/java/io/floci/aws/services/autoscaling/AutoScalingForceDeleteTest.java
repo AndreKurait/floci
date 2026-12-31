@@ -18,11 +18,13 @@ import java.util.Map;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -42,13 +44,13 @@ class AutoScalingForceDeleteTest {
         Ec2Service ec2 = mock(Ec2Service.class);
         AutoScalingService service = service(config, ec2);
         doAnswer(call -> {
-            assertEquals(List.of(), service.describeAutoScalingGroups(REGION, List.of(GROUP)), "The group goes first");
+            assertFalse(Thread.holdsLock(service.lockFor(REGION + "::" + GROUP)), "the wait holds up only the answer");
             return null;
         }).when(ec2).awaitFreedInterfaces(anyString(), any(), any());
 
         service.deleteAutoScalingGroup(REGION, GROUP, true);
 
-        verify(ec2).terminateInstances(REGION, List.of("i-1", "i-2"));
+        verify(ec2, timeout(10_000)).terminateInstances(REGION, List.of("i-1", "i-2"));
         verify(ec2, times(awaitsInstances ? 1 : 0))
                 .awaitFreedInterfaces(REGION, List.of("i-1", "i-2"), Duration.ofSeconds(25));
     }
@@ -66,10 +68,9 @@ class AutoScalingForceDeleteTest {
         when(ec2.terminateInstances(REGION, List.of("i-1", "i-2"))).thenThrow(missing);
         when(ec2.terminateInstances(REGION, List.of("i-1"))).thenThrow(missing);
 
-        service.deleteAutoScalingGroup(REGION, GROUP, true);
+        service.deleteAutoScalingGroupIfPresent(REGION, GROUP);
 
         verify(ec2).terminateInstances(REGION, List.of("i-2"));
-        verify(ec2).awaitFreedInterfaces(REGION, List.of("i-2"), Duration.ofSeconds(25));
         assertEquals(List.of(), service.describeAutoScalingGroups(REGION, List.of(GROUP)));
     }
 
