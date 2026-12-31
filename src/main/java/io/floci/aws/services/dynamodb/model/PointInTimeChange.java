@@ -2,6 +2,9 @@ package io.floci.aws.services.dynamodb.model;
 
 import com.fasterxml.jackson.annotation.JsonAlias;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.annotation.JsonProperty;
+import io.floci.aws.core.storage.StoredRecords;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 import tools.jackson.databind.JsonNode;
 
@@ -9,7 +12,8 @@ import java.time.Instant;
 
 /**
  * One item change to a table with point-in-time recovery enabled. {@code oldItem} is what the change
- * replaced, null when it created the item.
+ * replaced, null when it created the item. With a {@code block} it stands for the changes packed in it, and has the
+ * sequence and time of the oldest.
  */
 @RegisterForReflection
 @JsonIgnoreProperties(ignoreUnknown = true)
@@ -25,6 +29,11 @@ public class PointInTimeChange {
     // An earlier Floci stored it as completeFrom.
     @JsonAlias("completeFrom")
     private Instant historyStartDateTime;
+    // A version that reads past it would restore a table without the changes it holds. Some store it as block.
+    @JsonProperty(StoredRecords.MUST_BE_KNOWN + "block")
+    @JsonAlias("block")
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private PointInTimeBlock block;
 
     public PointInTimeChange() {
     }
@@ -36,6 +45,15 @@ public class PointInTimeChange {
         this.oldItem = oldItem;
         this.itemKeyVersion = CURRENT_ITEM_KEY_VERSION;
     }
+
+    public static PointInTimeChange ofBlock(long sequence, Instant time, PointInTimeBlock block) {
+        PointInTimeChange change = new PointInTimeChange(sequence, time, null, null);
+        change.block = block;
+        return change;
+    }
+
+    public PointInTimeBlock getBlock() { return block; }
+    public void setBlock(PointInTimeBlock block) { this.block = block; }
 
     public long getSequence() { return sequence; }
     public void setSequence(long sequence) { this.sequence = sequence; }
