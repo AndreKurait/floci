@@ -2,6 +2,7 @@ package io.floci.aws.services.redshiftserverless;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.redshift.model.Endpoint;
@@ -54,13 +55,16 @@ class RedshiftServerlessSnapshotCopyEngineTest {
 
     private AccountAwareStorageBackend<RedshiftServerlessSnapshot> snapshots;
     private AccountAwareStorageBackend<Namespace> namespaces;
+    private final StorageFactory storageFactory = mock(StorageFactory.class);
+    private final RegionResolver regionResolver = mock(RegionResolver.class);
+    private final RedshiftServerlessEndpoints endpoints = mock(RedshiftServerlessEndpoints.class);
     private final EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+    private final ServiceConfigAccess serviceConfigAccess = mock(ServiceConfigAccess.class);
     private RedshiftServerlessService service;
 
     @BeforeEach
     @SuppressWarnings({"unchecked", "rawtypes"})
     void setUp() {
-        StorageFactory storageFactory = mock(StorageFactory.class);
         for (String file : List.of("namespaces", "workgroups", "snapshots", "snapshotcopyconfigurations")) {
             AccountAwareStorageBackend<?> store = file.equals("snapshots")
                     ? spy(AccountAwareStorageBackend.inMemory(ACCOUNT_ID))
@@ -74,19 +78,21 @@ class RedshiftServerlessSnapshotCopyEngineTest {
             when(storageFactory.create(eq("redshiftserverless"), eq("redshiftserverless-" + file + ".json"),
                     any(TypeReference.class))).thenReturn((AccountAwareStorageBackend) store);
         }
-        RegionResolver regionResolver = mock(RegionResolver.class);
         when(regionResolver.getAccountId()).thenReturn(ACCOUNT_ID);
-        RedshiftServerlessEndpoints endpoints = mock(RedshiftServerlessEndpoints.class);
         when(endpoints.allocate()).thenReturn(new Endpoint("localhost", 7100));
         when(config.storage().persistentPath()).thenReturn(persistentPath.toString());
-        service = new RedshiftServerlessService(storageFactory, regionResolver, endpoints,
-                mock(RedshiftServerlessRuntime.class), config);
+        service = start();
         for (String account : List.of(ACCOUNT_ID, OTHER_ACCOUNT_ID)) {
             Namespace namespace = new Namespace();
             namespace.setNamespaceName(NAMESPACE);
             namespace.setNamespaceId(NAMESPACE_ID);
             namespaces.putForAccount(account, SOURCE + "::" + NAMESPACE, namespace);
         }
+    }
+
+    private RedshiftServerlessService start() {
+        return new RedshiftServerlessService(storageFactory, regionResolver, endpoints,
+                mock(RedshiftServerlessRuntime.class), config, null, serviceConfigAccess);
     }
 
     @Test
@@ -141,17 +147,37 @@ class RedshiftServerlessSnapshotCopyEngineTest {
         assertFalse(Files.exists(copiedFile));
     }
 
-    /** Its records can be another run's, read from the seed files. */
+    // Catches: a run in memory that deletes, expires, or clears away the dumps another run kept. It can have their
+    // records too, as seeds.
     @Test
-    void aRunInMemoryCopiesTheDumpAnotherRunKeptIntoItsOwnDirectory() throws IOException {
+    void aRunInMemoryReadsTheDumpsAnotherRunKeptAndLeavesThem() throws IOException {
         seed(ACCOUNT_ID, SOURCE, "nightly", TAKEN, "-- data");
-        when(config.storage().mode()).thenReturn("memory");
+        seed(ACCOUNT_ID, SOURCE, "expired", TAKEN, "-- data");
+        stored(ACCOUNT_ID, SOURCE, "expired").setRetentionPeriod(1);
+        when(serviceConfigAccess.storageMode("redshiftserverless")).thenReturn("memory");
+        service = start();
+        service.clear();
+        assertFalse(Files.exists(persistentPath.resolve("@memory")), "a run without dumps leaves nothing behind");
+        seed(ACCOUNT_ID, SOURCE, "nightly", TAKEN, "-- data");
+        seed(ACCOUNT_ID, SOURCE, "expired", TAKEN, "-- data");
+        stored(ACCOUNT_ID, SOURCE, "expired").setRetentionPeriod(1);
+        Namespace namespace = new Namespace();
+        namespace.setNamespaceName(NAMESPACE);
+        namespace.setNamespaceId(NAMESPACE_ID);
+        namespaces.putForAccount(ACCOUNT_ID, SOURCE + "::" + NAMESPACE, namespace);
 
         service.copySnapshots(NOW, List.of(rule(ACCOUNT_ID, null, null)));
+        Path copied = copiedDump(ACCOUNT_ID, "nightly");
+        assertEquals("-- data", Files.readString(copied));
+        assertTrue(copied.startsWith(persistentPath.resolve("@memory").toAbsolutePath()));
+        service.deleteSnapshot("nightly", SOURCE);
+        service.expireSnapshots(NOW, entry -> { });
+        assertTrue(snapshots.getForAccount(ACCOUNT_ID, SOURCE + "::expired").isEmpty());
+        service.clear();
 
-        assertEquals("-- data", Files.readString(copiedDump(ACCOUNT_ID, "nightly")));
-        assertFalse(Files.exists(dumpOf(ACCOUNT_ID, DESTINATION, "nightly").getParent()));
-        assertTrue(Files.exists(dumpOf(ACCOUNT_ID, SOURCE, "nightly")));
+        assertFalse(Files.exists(copied));
+        assertEquals("-- data", Files.readString(dumpOf(ACCOUNT_ID, SOURCE, "nightly")));
+        assertEquals("-- data", Files.readString(dumpOf(ACCOUNT_ID, SOURCE, "expired")));
     }
 
     // Catches: a sweep that runs before the closed account's records are gone writing its data to disk again.

@@ -234,8 +234,8 @@ class Ec2ShutdownTest {
     }
 
     /**
-     * Records in memory end with the process, so the volume manager hears which volumes and snapshots, of any account,
-     * no later process can find. Records on disk do not end, and nothing is reported.
+     * Records in memory end with the process, so the volume manager hears that no later one can find these volumes and
+     * snapshots, of any account. Records on disk do not end.
      */
     @ParameterizedTest
     @ValueSource(strings = {"memory", "persistent"})
@@ -255,12 +255,7 @@ class Ec2ShutdownTest {
         Set<String> volumeIds = Set.of("vol-node", "vol-plain", "vol-root",
                 "vol-0123456789abcdef0", "vol-0123456789abcdef1", "vol-0123456789abcdef2");
         verify(volumeManager).stored(argThat(ids -> volumeIds.equals(Set.copyOf(ids))), eq(List.of(snapshotId)));
-        if ("memory".equals(mode)) {
-            verify(volumeManager).forgottenAtShutdown(argThat(ids -> volumeIds.equals(Set.copyOf(ids))),
-                    eq(List.of(snapshotId)));
-        } else {
-            verify(volumeManager, never()).forgottenAtShutdown(any(), any());
-        }
+        verify(volumeManager, "memory".equals(mode) ? times(1) : never()).forgottenAtShutdown();
     }
 
     /** The records go with a reset, so nothing would find the disk afterwards. */

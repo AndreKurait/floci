@@ -394,7 +394,7 @@ class LambdaKeptLayerVersionTest {
         LambdaSharedLayers shared = new LambdaSharedLayers(store, new IamPolicyEvaluator(objectMapper),
                 new RequestCallerResolver(iamService, regions, mock(Instance.class)), iamService, regions,
                 objectMapper);
-        return new LambdaLayerService(store, functionStore, null, config, regions, null, null, shared);
+        return new LambdaLayerService(store, functionStore, null, config, regions, null, null, shared, false);
     }
 
     /** The Lambda service of {@code account} with {@code accept-external-layer-arns} on. */

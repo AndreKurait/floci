@@ -316,7 +316,12 @@ public class Ec2TransitGatewayCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private TransitGateway gateway(String region, String id) {
-        return ec2.describeTransitGateways(region, List.of(id), Map.of()).getFirst();
+        TransitGateway gateway = ec2.describeTransitGateways(region, List.of(id), Map.of()).getFirst();
+        // One deleted outside the stack is still described by its id.
+        if ("deleted".equals(gateway.getState())) {
+            throw Ec2Service.transitGatewayNotFound(id);
+        }
+        return gateway;
     }
 
     private TransitGatewayVpcAttachment attachment(String region, String id) {

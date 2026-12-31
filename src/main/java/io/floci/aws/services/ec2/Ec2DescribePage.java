@@ -58,7 +58,8 @@ final class Ec2DescribePage {
     private static final Limits OF_IPAM = ipam(1, 1000);
     /** AWS documents no lower limit, or takes a value below the documented one; below 1 counts as none given. */
     private static final Limits CAPPED = new Limits(1, 1000, INVALID_VALUE, null, null);
-    private static final Limits UP_TO_1000 = new Limits(1, 1000, INVALID_VALUE, null, INVALID_SIZE);
+    /** AWS's answer ends in a space here. */
+    private static final Limits UP_TO_1000 = new Limits(1, 1000, INVALID_VALUE, null, INVALID_SIZE + " ");
 
     private static final Map<String, Limits> LIMITS = Map.ofEntries(
             Map.entry("DescribeAddressesAttribute", OF_ADDRESSES),

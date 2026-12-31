@@ -624,10 +624,7 @@ class MySqlProtocolHandlerTest {
                         | clientCompressionCapability;
                 int sequence = 1;
                 if (tls) {
-                    clientOut.write(buildSslRequest());
-                    clientOut.flush();
-                    SSLSocket sslClient = trustedClientSocket(ourClient);
-                    sslClient.startHandshake();
+                    SSLSocket sslClient = upgradeToTls(ourClient);
                     clientIn = sslClient.getInputStream();
                     clientOut = sslClient.getOutputStream();
                     capabilities |= CLIENT_SSL;
@@ -1097,19 +1094,12 @@ class MySqlProtocolHandlerTest {
 
                 try {
                     InputStream clientIn = ourClient.getInputStream();
-                    OutputStream clientOut = ourClient.getOutputStream();
 
                     byte[] serverHandshake = readMysqlPacketRaw(clientIn);
                     assertNotNull(serverHandshake);
                     assertTrue((capabilityFlagsLower(serverHandshake) & CLIENT_SSL) != 0);
 
-                    // SSLRequest: 32-byte payload, CLIENT_SSL set, sequence 1 (right after the server's
-                    // handshake at sequence 0).
-                    clientOut.write(buildSslRequest());
-                    clientOut.flush();
-
-                    SSLSocket sslClient = trustedClientSocket(ourClient);
-                    sslClient.startHandshake();
+                    SSLSocket sslClient = upgradeToTls(ourClient);
                     InputStream tlsIn = sslClient.getInputStream();
                     OutputStream tlsOut = sslClient.getOutputStream();
 
@@ -1198,15 +1188,10 @@ class MySqlProtocolHandlerTest {
 
                 try {
                     InputStream clientIn = ourClient.getInputStream();
-                    OutputStream clientOut = ourClient.getOutputStream();
 
                     assertNotNull(readMysqlPacketRaw(clientIn));
 
-                    clientOut.write(buildSslRequest());
-                    clientOut.flush();
-
-                    SSLSocket sslClient = trustedClientSocket(ourClient);
-                    sslClient.startHandshake();
+                    SSLSocket sslClient = upgradeToTls(ourClient);
                     InputStream tlsIn = sslClient.getInputStream();
                     OutputStream tlsOut = sslClient.getOutputStream();
 
@@ -1561,14 +1546,17 @@ class MySqlProtocolHandlerTest {
         assertNull(login.backendResponse());
     }
 
-    @Test
-    void rejectsWrongMasterPasswordWithoutAuthSwitchWhenIamEnabled() throws Exception {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void rejectsWrongMasterPasswordWithTheNextPacketSequence(boolean tls) throws Exception {
+        int capabilities = tls ? FULL_RESPONSE_CAPABILITIES | CLIENT_SSL : FULL_RESPONSE_CAPABILITIES;
+        int sequence = tls ? 2 : 1;
         byte[] response = fullHandshakeResponse41("admin", scrambleNativePassword("wrong", fixedNonce()),
-                MYSQL_NATIVE_PASSWORD, FULL_RESPONSE_CAPABILITIES, 1);
+                MYSQL_NATIVE_PASSWORD, capabilities, sequence);
 
-        DirectLogin login = directLogin(response, true);
+        DirectLogin login = directLogin(response, true, tls);
 
-        assertAccessDenied(login.clientVerdict(), 2);
+        assertAccessDenied(login.clientVerdict(), sequence + 1);
         assertNull(login.backendResponse(), "a rejected master login must never reach the backend");
     }
 
@@ -1587,7 +1575,7 @@ class MySqlProtocolHandlerTest {
         byte[] response = fullHandshakeResponse41(user, scrambleNativePassword("secret", fixedNonce()),
                 MYSQL_NATIVE_PASSWORD, FULL_RESPONSE_CAPABILITIES, 1);
 
-        DirectLogin login = directLogin(response, true, version, iamUsers);
+        DirectLogin login = directLogin(response, true, false, version, iamUsers);
 
         if (loggedIn) {
             assertOk(login.clientVerdict(), 2);
@@ -1730,10 +1718,14 @@ class MySqlProtocolHandlerTest {
 
     /** One client HandshakeResponse against a single backend connection that accepts it. */
     private DirectLogin directLogin(byte[] clientResponse, boolean iamEnabled) throws Exception {
-        return directLogin(clientResponse, iamEnabled, "8.0.34", NO_IAM_USERS);
+        return directLogin(clientResponse, iamEnabled, false);
     }
 
-    private DirectLogin directLogin(byte[] clientResponse, boolean iamEnabled, String version,
+    private DirectLogin directLogin(byte[] clientResponse, boolean iamEnabled, boolean tls) throws Exception {
+        return directLogin(clientResponse, iamEnabled, tls, "8.0.34", NO_IAM_USERS);
+    }
+
+    private DirectLogin directLogin(byte[] clientResponse, boolean iamEnabled, boolean tls, String version,
                                     MySqlProtocolHandler.IamUserLogins iamUsers) throws Exception {
         AtomicReference<byte[]> backendResponse = new AtomicReference<>();
         try (ServerSocket backendServer = loopbackServerSocket();
@@ -1747,18 +1739,18 @@ class MySqlProtocolHandlerTest {
             ProxyTestTask<Void> authTask = startProxy(proxyClient, backend, NO_RECONNECT, iamEnabled,
                     testTlsCertificates(), iamUsers);
 
+            byte[] verdict;
             try {
-                InputStream clientIn = ourClient.getInputStream();
-                OutputStream clientOut = ourClient.getOutputStream();
-                assertNotNull(readMysqlPacketRaw(clientIn));
+                assertNotNull(readMysqlPacketRaw(ourClient.getInputStream()));
+                Socket client = tls ? upgradeToTls(ourClient) : ourClient;
+                OutputStream clientOut = client.getOutputStream();
                 clientOut.write(clientResponse);
                 clientOut.flush();
-                byte[] verdict = readMysqlPacketRaw(clientIn);
-
-                return new DirectLogin(verdict, backendResponse.get());
+                verdict = readMysqlPacketRaw(client.getInputStream());
             } finally {
                 finishDrivers(ourClient, authTask, backendTask);
             }
+            return new DirectLogin(verdict, backendResponse.get());
         }
     }
 
@@ -1790,10 +1782,7 @@ class MySqlProtocolHandlerTest {
                 int sequence = 1;
                 int capabilities = FULL_RESPONSE_CAPABILITIES;
                 if (tls) {
-                    client.getOutputStream().write(buildSslRequest());
-                    SSLSocket sslClient = trustedClientSocket(ourClient);
-                    sslClient.startHandshake();
-                    client = sslClient;
+                    client = upgradeToTls(ourClient);
                     sequence = 2;
                     capabilities |= CLIENT_SSL;
                 }
@@ -1897,10 +1886,7 @@ class MySqlProtocolHandlerTest {
                 int capabilities = FULL_RESPONSE_CAPABILITIES;
                 int sequence = 1;
                 if (tls) {
-                    clientOut.write(buildSslRequest());
-                    clientOut.flush();
-                    SSLSocket sslClient = trustedClientSocket(ourClient);
-                    sslClient.startHandshake();
+                    SSLSocket sslClient = upgradeToTls(ourClient);
                     clientIn = sslClient.getInputStream();
                     clientOut = sslClient.getOutputStream();
                     capabilities |= CLIENT_SSL;
@@ -2006,7 +1992,10 @@ class MySqlProtocolHandlerTest {
                 "123456789012", "db-ABCDEFGHIJKL01234", true);
     }
 
-    private static SSLSocket trustedClientSocket(Socket socket) throws Exception {
+    private static SSLSocket upgradeToTls(Socket socket) throws Exception {
+        OutputStream out = socket.getOutputStream();
+        out.write(buildSslRequest());
+        out.flush();
         SSLContext context = SSLContext.getInstance("TLS");
         context.init(null, new TrustManager[]{new X509TrustManager() {
             @Override
@@ -2023,6 +2012,7 @@ class MySqlProtocolHandlerTest {
         SSLSocket sslSocket = (SSLSocket) context.getSocketFactory()
                 .createSocket(socket, socket.getInetAddress().getHostAddress(), socket.getPort(), true);
         sslSocket.setUseClientMode(true);
+        sslSocket.startHandshake();
         return sslSocket;
     }
 

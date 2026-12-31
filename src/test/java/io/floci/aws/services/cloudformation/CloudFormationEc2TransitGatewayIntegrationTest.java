@@ -10,7 +10,6 @@ import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.cloudformation.model.Stack;
 import software.amazon.awssdk.services.ec2.Ec2Client;
-import software.amazon.awssdk.services.ec2.model.Ec2Exception;
 import software.amazon.awssdk.services.ec2.model.Tag;
 import software.amazon.awssdk.services.ec2.model.TransitGateway;
 import software.amazon.awssdk.services.ec2.model.TransitGatewayRoute;
@@ -28,7 +27,6 @@ import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** A transit gateway with its attachments, route tables and routes through the AWS SDK. */
@@ -107,8 +105,27 @@ class CloudFormationEc2TransitGatewayIntegrationTest {
 
         CfnStackWaits.deleteStack(cfn, stackName);
         stackLive = false;
-        assertEquals("InvalidTransitGatewayID.NotFound",
-                assertThrows(Ec2Exception.class, () -> gateway(gatewayId)).awsErrorDetails().errorCode());
+        assertEquals("deleted", gateway(gatewayId).stateAsString());
+    }
+
+    /** The deleted gateway is still described by its id, but there is nothing the update or its rollback could change. */
+    @Test
+    void anUpdateOfAGatewayDeletedOutsideTheStackFailsAndRollsBack() {
+        Stack stack = CfnStackWaits.createStack(cfn, stackName, gatewayAlone("before"), "CREATE_COMPLETE");
+        String gatewayId = CfnStackWaits.output(stack, "Gateway");
+        ec2.deleteTransitGateway(request -> request.transitGatewayId(gatewayId));
+
+        CfnStackWaits.updateStack(cfn, stackName, gatewayAlone("after"), "UPDATE_ROLLBACK_COMPLETE");
+
+        assertThat(CfnStackWaits.failedResourceReason(stackName),
+                containsString("Transit Gateway " + gatewayId + " was deleted or does not exist."));
+    }
+
+    private static String gatewayAlone(String description) {
+        return """
+                {"Resources": {"Gateway": {"Type": "AWS::EC2::TransitGateway", "Properties": {
+                   "Description": "%s"}}},
+                 "Outputs": {"Gateway": {"Value": {"Ref": "Gateway"}}}}""".formatted(description);
     }
 
     @Test
@@ -124,7 +141,7 @@ class CloudFormationEc2TransitGatewayIntegrationTest {
         assertNotEquals(CfnStackWaits.output(stack, "Gateway"), CfnStackWaits.output(replaced, "Gateway"));
         assertBefore(replaced);
         assertEquals(4200000001L, gateway(CfnStackWaits.output(replaced, "Gateway")).options().amazonSideAsn());
-        assertThrows(Ec2Exception.class, () -> gateway(CfnStackWaits.output(stack, "Gateway")));
+        assertEquals("deleted", gateway(CfnStackWaits.output(stack, "Gateway")).stateAsString());
     }
 
     @Test

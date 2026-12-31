@@ -91,6 +91,7 @@ import io.floci.aws.services.ec2.net.Cidr4;
 import io.floci.aws.services.ec2.net.VpcNetworkManager;
 import io.floci.aws.services.ec2.net.VpcRoutingManager;
 import io.floci.aws.services.ec2.portforward.Ec2PortForwardManager;
+import io.floci.aws.testing.Ec2ServiceFixtures;
 import io.floci.aws.testing.ParkingStore;
 import io.floci.aws.testing.ThreadStates;
 import io.floci.aws.testutil.LogCapture;
@@ -16014,9 +16015,9 @@ class Ec2ServiceTest {
 
         assertEquals("deleted", deleted.getState());
         assertTrue(routeTables.scan(k -> true).isEmpty(), "the default route table goes with the gateway");
-        AwsException gone = assertThrows(AwsException.class,
-                () -> service.describeTransitGateways("us-east-1", List.of(id), Map.of()));
-        assertEquals("InvalidTransitGatewayID.NotFound", gone.getErrorCode());
+        assertEquals("deleted",
+                service.describeTransitGateways("us-east-1", List.of(id), Map.of()).get(0).getState());
+        assertTrue(service.describeTransitGateways("us-east-1", List.of(), Map.of()).isEmpty());
     }
 
     /**
@@ -16522,6 +16523,74 @@ class Ec2ServiceTest {
         assertEquals("InvalidTransitGatewayConnectID.NotFound", assertThrows(AwsException.class,
                 () -> service.describeTransitGatewayConnects("us-east-1",
                         List.of("tgw-attach-0123456789abcdef0"), Map.of())).getErrorCode());
+    }
+
+    /**
+     * A repeat delete answers with the already-deleted gateway. The deleted-gateway record lives in
+     * its own store, like the peering attachment's (below), so {@code clear()} on its own does not
+     * forget it: the real reset wipes storage before it calls {@code clear()} (see the comment on
+     * {@code Ec2Service.clear()}), which this unit test, calling {@code clear()} directly, does not simulate.
+     */
+    @Test
+    void repeatedDeleteOfAGatewayStillAnswersDeletedAfterAPlainClear() {
+        Ec2Service service = Ec2ServiceFixtures.mockModeService();
+        TransitGateway requester = service.createTransitGateway("us-east-1", "a", null, List.of());
+        String gatewayId = requester.getTransitGatewayId();
+        service.deleteTransitGateway("us-east-1", gatewayId);
+
+        assertEquals("deleted", service.deleteTransitGateway("us-east-1", gatewayId).getState());
+
+        service.clear();
+
+        assertEquals("deleted", service.deleteTransitGateway("us-east-1", gatewayId).getState());
+    }
+
+    /**
+     * Like a deleted gateway (above), a deleted peering attachment stays in its own store, so
+     * {@code clear()} on its own does not forget it: the real reset path wipes storage before it
+     * calls {@code clear()} (see the comment on {@code Ec2Service.clear()}), which this unit test, calling
+     * {@code clear()} directly, does not simulate.
+     */
+    @Test
+    void repeatedDeleteOfAPeeringStillAnswersDeletedAfterAPlainClear() {
+        Ec2Service service = Ec2ServiceFixtures.mockModeService();
+        TransitGateway requester = service.createTransitGateway("us-east-1", "a", null, List.of());
+        String gatewayId = requester.getTransitGatewayId();
+        String peerId = service.createTransitGateway("us-east-1", "b", null, List.of()).getTransitGatewayId();
+        String peeringId = service.createTransitGatewayPeeringAttachment("us-east-1", gatewayId, peerId,
+                requester.getOwnerId(), "us-east-1", null, List.of()).getTransitGatewayAttachmentId();
+        service.deleteTransitGatewayPeeringAttachment("us-east-1", peeringId);
+
+        assertEquals("deleted",
+                service.deleteTransitGatewayPeeringAttachment("us-east-1", peeringId).getState());
+
+        service.clear();
+
+        assertEquals("deleted",
+                service.deleteTransitGatewayPeeringAttachment("us-east-1", peeringId).getState());
+    }
+
+    /**
+     * The resource-agnostic describe documents the policy-table association filter. Floci has no policy tables, so
+     * it is accepted and matches nothing, while the route-table one on the same attachment still matches.
+     */
+    @Test
+    void thePolicyTableAssociationFilterIsAcceptedAndMatchesNoAttachment() {
+        Ec2Service service = mockModeService();
+        String[] fixture = attachmentFixture(service);
+        TransitGatewayVpcAttachment created = service.createTransitGatewayVpcAttachment("us-east-1", fixture[0],
+                fixture[1], List.of(fixture[2]), null, List.of());
+        String attachmentId = created.getTransitGatewayAttachmentId();
+        String tableId = created.getAssociationRouteTableId();
+
+        assertEquals(List.of(attachmentId), service.describeTransitGatewayAttachments("us-east-1", List.of(),
+                List.of(Map.entry("association.transit-gateway-route-table-id", List.of(tableId)))).stream()
+                .map(TransitGatewayVpcAttachment::getTransitGatewayAttachmentId).toList());
+        assertEquals(0, service.describeTransitGatewayAttachments("us-east-1", List.of(),
+                List.of(Map.entry("association.transit-gateway-policy-table-id",
+                        List.of("ptb-0123456789abcdef0")))).size());
+        assertEquals(0, service.describeTransitGatewayAttachments("us-east-1", List.of(),
+                List.of(Map.entry("association.transit-gateway-policy-table-id", List.of("*")))).size());
     }
 
     /** The gateway's owner is its own field, sourced from the gateway rather than from the VPC. */

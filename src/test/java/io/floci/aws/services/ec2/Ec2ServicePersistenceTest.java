@@ -30,6 +30,7 @@ import io.floci.aws.services.ec2.model.Snapshot;
 import io.floci.aws.services.ec2.model.SpotInstanceRequest;
 import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.ec2.model.Tag;
+import io.floci.aws.services.ec2.model.TransitGateway;
 import io.floci.aws.services.ec2.model.UserIdGroupPair;
 import io.floci.aws.services.ec2.model.Volume;
 import io.floci.aws.services.ec2.model.Vpc;
@@ -514,6 +515,18 @@ class Ec2ServicePersistenceTest {
         assertEquals("10", created.getLatestVersionNumber());
         assertEquals("1", created.getDefaultVersionNumber());
         assertEquals("ami-original", created.getData().getImageId());
+    }
+
+    @Test
+    void deletedTransitGatewayStaysDescribableByIdAfterRestart(@TempDir Path dir) {
+        Ec2Service original = newService(dir);
+        String id = original.createTransitGateway(REGION, "gone", null, List.of()).getTransitGatewayId();
+        original.deleteTransitGateway(REGION, id);
+
+        TransitGateway described = newService(dir)
+                .describeTransitGateways(REGION, List.of(id), List.of()).getFirst();
+        assertEquals(id, described.getTransitGatewayId());
+        assertEquals("deleted", described.getState());
     }
 
     @Test
@@ -1436,7 +1449,7 @@ class Ec2ServicePersistenceTest {
                                  Ec2PortForwardManager ports, boolean mockMode) {
         EmulatorConfig config = config(mockMode);
         Ec2ImageCatalog imageCatalog = new Ec2ImageCatalog();
-        return new Ec2Service(config, containers, ports,
+        Ec2Service service = new Ec2Service(config, containers, ports,
                 new AmiImageResolver(imageCatalog), imageCatalog,
                 new Ec2InstanceTypeCatalog(),
                 load(dir, "ec2-vpcs.json", new TypeReference<Map<String, Vpc>>() {}),
@@ -1459,6 +1472,9 @@ class Ec2ServicePersistenceTest {
                 load(dir, "ec2-managed-prefix-lists.json", new TypeReference<Map<String, ManagedPrefixList>>() {}),
                 load(dir, "ec2-tags.json", new TypeReference<Map<String, List<Tag>>>() {}),
                 load(dir, "ec2-dhcp-options.json", new TypeReference<Map<String, DhcpOptions>>() {}));
+        service.deletedTransitGateways = load(dir, "ec2-deleted-transit-gateways.json",
+                new TypeReference<Map<String, TransitGateway>>() {});
+        return service;
     }
 
     private EmulatorConfig config(boolean mockMode) {
