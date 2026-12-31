@@ -4277,8 +4277,9 @@ address spaces. With it, Floci:
   subnet's reserved base + 3 address (in an isolated address space, at a Docker transport address), drops its IPv4 there, holds `fe80:ec2::1`, the link-local address the VPC User Guide lists as reserved for the VPC router ("The link-local IPv6 address FE80:ec2::1", "Subnet CIDR blocks"), and routes that VPC's IPv6 block.
   With VPC networks it also joins the VPC of each internet-facing `dualstack` load balancer and routes the one address of each
   node there, see [Elastic Load Balancing](elb.md).
-  IPv6 therefore reaches instances in other dual-stack VPCs, these nodes and nothing else: the router has no
-  default route, and the host gets no IPv6 address or route.
+  IPv6 therefore reaches instances in other dual-stack VPCs, these nodes and nothing else: the router drops all but what
+  goes between public blocks that one VPC alone has, between such a block and one of these nodes, and within one VPC.
+  The host gets no IPv6 address or route.
   It drops a packet whose sender is not where the route back leads. That needs nftables' `fib` expression in the
   kernel and in the helper image. Without it the router does not start, and neither do instances with guest IPv6.
 
@@ -4326,9 +4327,17 @@ read that: on the Docker host itself, or in a container with the host's network.
 
 Docker networks stay IPv4-only, and the Docker daemon needs no IPv6 setting. With security-group enforcement, the
 instance's groups filter its IPv6 traffic by their IPv6 ranges, and IPv6 neighbor discovery is exempt, as DHCP is.
-Not modelled: instances in two VPCs reach each other without an internet gateway or a `::/0` route, or not at
-all when `floci.network.vpc-routing.enabled` is on, and a rule that
-references a security group admits only its members' IPv4 addresses.
+With `floci.network.vpc-routing.enabled`, instances in two VPCs reach each other as on AWS: by the routes of
+their own subnets, of which the most specific decides, also when it is a blackhole. A route to an attached
+internet gateway lets either end open the connection, one to an egress-only internet gateway only the instance
+itself, and any other target neither. Both ends need such a route, what an instance sends stops with it, also
+on a connection that stands, and a private IPv6 block has no way out of its VPC ("Private IPv6 addresses are
+automatically dropped at the internet gateway edge", VPC User Guide).
+Not modelled: without VPC routing, instances in two VPCs reach each other without an internet gateway or a
+`::/0` route, though not from or to a private block. Only a VPC's first IPv6 block is routed to other VPCs, and none
+that overlaps another VPC's.
+IPv6 over a VPC peering connection or a transit gateway is not routed. A rule that references a security group
+admits only its members' IPv4 addresses.
 With the setting off (the default), addresses are assigned and reported, and no namespace changes.
 
 ## Requirements

@@ -132,6 +132,7 @@ import io.floci.aws.services.ec2.model.VpcPeeringConnection;
 import io.floci.aws.services.ec2.model.VpcPeeringConnectionStateReason;
 import io.floci.aws.services.ec2.model.VpcPeeringConnectionVpcInfo;
 import io.floci.aws.services.ec2.net.Cidr4;
+import io.floci.aws.services.ec2.net.VpcIpv6Blocks;
 import io.floci.aws.services.ec2.net.VpcNetworkManager;
 import io.floci.aws.services.ec2.net.VpcRouteSelection;
 import io.floci.aws.services.ec2.net.VpcRoutes;
@@ -2168,6 +2169,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             containerManager.setPersister(persister);
             containerManager.setGuestShutdownHandler(this::applyGuestShutdown);
             containerManager.setVpcDomainName(this::vpcDomainName);
+            containerManager.setVpcIpv6Blocks(() -> VpcIpv6Blocks.of(ipv6BlocksOfEachVpc()));
             containerManager.setGuestRebootHandler(this::applyGuestReboot);
             containerManager.setGuestGivenUpHandler(this::stopGivenUpGuest);
             instanceRoutes = new Ec2InstanceRoutes(this, containerManager,
@@ -14073,6 +14075,10 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         createDefaultSecurityGroup(region, vpcId, "sg-" + randomHex(17));
         createMainRouteTable(region, vpc, "rtb-" + randomHex(17), "rtbassoc-" + randomHex(17), List.of());
         createDefaultNetworkAcl(region, vpcId, "acl-" + randomHex(17), List.of());
+        if (ipamIpv6 != null) {
+            // It may overlap a block of another VPC, which an Amazon-provided one never does.
+            vpcIpv6BlocksChanged();
+        }
         return vpc;
     }
 
@@ -14276,6 +14282,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 vpcDependencyProviders.forEach(provider -> provider.vpcDeleted(region, vpcId));
             }
         }
+        vpcIpv6BlocksChanged();
         // A router holds an endpoint on the network, which Docker would refuse to remove.
         removePeeringRoutersOf(callerAccountId(), region, vpcId);
         removeTransitGatewayRoutersOf(callerAccountId(), region, vpcId);
@@ -14710,6 +14717,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 addDefaultIpv6Egress(region, vpcId);
             }
         }
+        vpcIpv6BlocksChanged();
         notifyPacketTopologyChanged(vpcId);
         // Store every group's rule before refreshing firewalls. A retry must refresh them even
         // when a previous refresh failed after the association and its rules were saved.
@@ -14761,17 +14769,21 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     /** The IPv6 blocks of the VPCs of every account and Region. */
     Set<String> ipv6BlocksOfAllVpcs() {
-        Set<String> held = new HashSet<>();
-        for (Vpc vpc : vpcs instanceof AccountAwareStorageBackend<Vpc> aware
-                ? aware.scanAllAccounts() : vpcs.scan(k -> true)) {
-            if (vpc.getIpv6CidrBlockAssociationSet() == null) {
-                continue;
-            }
-            for (VpcIpv6CidrBlockAssociation association : vpc.getIpv6CidrBlockAssociationSet()) {
-                held.add(association.getIpv6CidrBlock());
-            }
+        return ipv6BlocksOfEachVpc().stream().map(VpcIpv6CidrBlockAssociation::getIpv6CidrBlock).collect(Collectors.toSet());
+    }
+
+    /** As above, a block once for each VPC that has it: pools of different accounts can hand out the same one. */
+    public List<VpcIpv6CidrBlockAssociation> ipv6BlocksOfEachVpc() {
+        synchronized (amazonProvidedIpv6AllocationLock) {
+            return (vpcs instanceof AccountAwareStorageBackend<Vpc> aware ? aware.scanAllAccounts() : vpcs.scan(k -> true))
+                    .stream().map(Vpc::getIpv6CidrBlockAssociationSet).filter(Objects::nonNull).flatMap(List::stream).toList();
         }
-        return held;
+    }
+
+    private void vpcIpv6BlocksChanged() {
+        if (containerManager != null) {
+            containerManager.vpcIpv6BlocksChanged();
+        }
     }
 
     /** Whether {@code accountId}'s VPC {@code vpcId} still has the block {@code cidr}. */
@@ -14859,6 +14871,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 reprogramRoutesInside(region, vpcId, cidrBlock, changed.contains(vpcId)));
         Set<String> packetsOnly = new HashSet<>(changed);
         packetsOnly.removeAll(released.keySet());
+        vpcIpv6BlocksChanged();
         notifyPacketTopologyChanged(packetsOnly);
     }
 

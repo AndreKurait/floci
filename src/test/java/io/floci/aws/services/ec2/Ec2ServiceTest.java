@@ -12884,6 +12884,7 @@ class Ec2ServiceTest {
         verify(containers).setPersister(any());
         verify(containers).setGuestShutdownHandler(any());
         verify(containers).setVpcDomainName(any());
+        verify(containers).setVpcIpv6Blocks(any());
         verify(containers).setGuestRebootHandler(any());
         verify(containers).setGuestGivenUpHandler(any());
         verify(containers).setHeldGroups(any());

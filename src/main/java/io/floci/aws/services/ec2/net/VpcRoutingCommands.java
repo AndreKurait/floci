@@ -374,6 +374,21 @@ final class VpcRoutingCommands {
                                         List<String> localIpv6Routes, List<AttachedInterface> attached,
                                         ClosedDevices closed, Map<String, String> translatedRoutes,
                                         String translations) {
+        return endpointWithFrontends(privateAddress, privateDevice, localRoutes, hops, deniedDestinations, resolvers,
+                controls, instanceMetadataAllowed, publicDevice, inboundPublicSources, listeners, nativeApi,
+                frontends, instanceIngress, localIpv6Routes, attached, closed, translatedRoutes, translations, null);
+    }
+
+    /** As above, with the way of a guest's IPv6 beyond {@code localIpv6Routes}, null without IPv6. */
+    static String endpointWithFrontends(String privateAddress, String privateDevice, List<LocalRoute> localRoutes,
+                                        List<Hop> hops, List<String> deniedDestinations, List<String> resolvers,
+                                        List<ControlConnection> controls, boolean instanceMetadataAllowed,
+                                        String publicDevice, List<String> inboundPublicSources,
+                                        List<ControlListener> listeners, NativeApi nativeApi,
+                                        List<VpcFrontendIngress> frontends, VpcPublicInstanceIngress instanceIngress,
+                                        List<String> localIpv6Routes, List<AttachedInterface> attached,
+                                        ClosedDevices closed, Map<String, String> translatedRoutes,
+                                        String translations, VpcGuestIpv6Routes guestIpv6) {
         String source = VpcRouteSelection.ipv4(privateAddress);
         // A retained namespace can cache the retired MAC of a recreated next hop.
         List<String> refresh = hops.stream()
@@ -423,6 +438,9 @@ final class VpcRoutingCommands {
             }
             rules.append("add rule inet floci_vpc_routes ingress iifname \"").append(device)
                     .append("\" counter drop\n");
+        }
+        if (guestIpv6 != null) {
+            guestIpv6.appendIngress(rules);
         }
         rules.append("add rule inet floci_vpc_routes ingress counter accept\n");
         if (instanceMetadataAllowed) {
@@ -475,6 +493,9 @@ final class VpcRoutingCommands {
                 rules.append("add rule inet floci_vpc_routes egress oifname \"").append(device(privateDevice))
                         .append("\" ip6 daddr ").append(block).append(" counter accept\n");
             }
+        }
+        if (guestIpv6 != null) {
+            guestIpv6.appendEgress(rules);
         }
         rules.append("add rule inet floci_vpc_routes egress counter drop\n");
         return change(ENDPOINT_CHAINS, "inet floci_vpc_routes egress", routes, refresh, List.of(), rules + translations);
