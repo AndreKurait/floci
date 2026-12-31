@@ -252,6 +252,49 @@ class AutoScalingEksManagedGroupTest {
         verifyNoInteractions(ec2);
     }
 
+    // Catches: EKS's deletion of a group that waited for another and then takes the group made since with it.
+    @Test
+    void aDeletionThatWaitedForAnotherLeavesTheGroupTheNodeGroupHasSince() throws Exception {
+        service.createEksManagedGroup(REGION, FIRST, 1, 3, 2, List.of(), nodeGroupTags("workers"));
+        service.addEksManagedInstance(REGION, FIRST, node());
+        service.attachLoadBalancerTargetGroups(REGION, FIRST, List.of("tg-first"));
+        CountDownLatch deregistering = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        doAnswer(invocation -> {
+            deregistering.countDown();
+            assertTrue(release.await(5, TimeUnit.SECONDS), "the parked deregistration was not released");
+            return null;
+        }).when(targets).deregisterTargets(eq(REGION), eq("tg-first"), anyList());
+        CountDownLatch madeAgain = new CountDownLatch(1);
+        service.groups = new ConcurrentHashMap<>(service.groups) {
+            @Override
+            public AutoScalingGroup remove(Object key) {
+                AutoScalingGroup removed = super.remove(key);
+                if (madeAgain.getCount() > 0) {
+                    madeAgain.countDown();
+                    service.createEksManagedGroup(REGION, FIRST, 1, 5, 1, List.of(), nodeGroupTags("workers"));
+                }
+                return removed;
+            }
+        };
+        FutureTask<Void> first = new FutureTask<>(() -> service.deleteEksManagedGroup(REGION, FIRST), null);
+        FutureTask<Void> second = new FutureTask<>(() -> service.deleteEksManagedGroup(REGION, FIRST), null);
+        Thread.ofPlatform().daemon().start(first);
+        Thread waiting = Thread.ofPlatform().daemon().unstarted(second);
+        try {
+            assertTrue(deregistering.await(5, TimeUnit.SECONDS), "the deletion did not reach the deregistration");
+            waiting.start();
+            ThreadStates.awaitBlockedOrDone(waiting);
+            assertEquals(Thread.State.BLOCKED, waiting.getState());
+        } finally {
+            release.countDown();
+        }
+        first.get(5, TimeUnit.SECONDS);
+        second.get(5, TimeUnit.SECONDS);
+
+        assertEquals(5, service.requireGroup(REGION, FIRST).getMaxSize());
+    }
+
     @Test
     void attachingWhileAnotherGroupDetachesTheSameTargetGroupLeavesTheSharedNodeRegistered() throws Exception {
         groupsSharingTheNode(service);

@@ -89,6 +89,7 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.function.BiConsumer;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
@@ -1115,12 +1116,43 @@ public class AutoScalingService implements PassedRoleLookup {
     }
 
     public void deleteAutoScalingGroup(String region, String name, boolean forceDelete) {
+        if (!deleteGroup(region, requireGroup(region, name), forceDelete)) {
+            throw new AwsException("ValidationError", groupNotFoundMessage(name), 400);
+        }
+    }
+
+    /**
+     * Deletes the group {@code name} with its instances, for a caller that only wants it gone: there may be none, or
+     * another deletion may be faster. A group made under the name after this call stays.
+     */
+    public void deleteAutoScalingGroupIfPresent(String region, String name) {
+        AutoScalingGroup asked = groups.get(asgKey(region, name));
+        if (asked == null || !deleteGroup(region, asked, true)) {
+            LOG.debugv("Auto Scaling group {0} is already absent", name);
+        }
+    }
+
+    /**
+     * Deletes {@code asked}, the group that had its name when the deletion was called for. False when it is gone by
+     * the time the deletion has its turn, as an earlier one it waited for took it. Another group made under the name
+     * since stays.
+     */
+    private boolean deleteGroup(String region, AutoScalingGroup asked, boolean forceDelete) {
         List<String> terminating = new ArrayList<>();
-        withRegionLockForEksGroup(region, name, () -> deleteGroup(region, name, forceDelete, terminating));
+        boolean deleted;
+        if (asked.isEksManaged()) {
+            // Before the group's own lock, as every change to an EKS group's members or target groups takes it.
+            synchronized (lockFor(region)) {
+                deleted = deleteGroup(region, asked, forceDelete, terminating);
+            }
+        } else {
+            deleted = deleteGroup(region, asked, forceDelete, terminating);
+        }
         if (forceDeleteAwaitsInstances && !terminating.isEmpty()) {
             // The group is gone and its lock free, so this holds up nothing but the answer.
             ec2Service.awaitFreedInterfaces(region, terminating, INSTANCES_WAIT);
         }
+        return deleted;
     }
 
     /**
@@ -1137,20 +1169,23 @@ public class AutoScalingService implements PassedRoleLookup {
     }
 
     /** Adds the instances whose termination it starts to {@code terminating}. */
-    private void deleteGroup(String region, String name, boolean forceDelete, List<String> terminating) {
-        String key = asgKey(region, name);
-        GroupDescriptions descriptions = descriptionsOf(key);
+    private boolean deleteGroup(String region, AutoScalingGroup asked, boolean forceDelete, List<String> terminating) {
+        GroupDescriptions descriptions = descriptionsOf(asgKey(region, asked.getAutoScalingGroupName()));
         // A second deletion waits here, where it holds up no description.
         synchronized (descriptions) {
-            descriptions.heldUpDuring(() -> deleteGroup(region, name, forceDelete, terminating, descriptions));
+            return descriptions.heldUpDuring(
+                    () -> deleteGroup(region, asked, forceDelete, terminating, descriptions));
         }
     }
 
-    private void deleteGroup(String region, String name, boolean forceDelete, List<String> terminating,
-                             GroupDescriptions descriptions) {
+    private boolean deleteGroup(String region, AutoScalingGroup asg, boolean forceDelete, List<String> terminating,
+                                GroupDescriptions descriptions) {
+        String name = asg.getAutoScalingGroupName();
         String key = asgKey(region, name);
         synchronized (lockFor(key)) {
-            AutoScalingGroup asg = requireGroup(region, name);
+            if (groups.get(key) != asg) {
+                return false;
+            }
             rejectProtectedDeletion(asg, forceDelete);
             List<AsgInstance> active = asg.getInstances().stream()
                     .filter(i -> !"Terminated".equals(i.getLifecycleState()))
@@ -1202,6 +1237,7 @@ public class AutoScalingService implements PassedRoleLookup {
             }
             warmPools.remove(warmPoolKey(region, name));
             groups.remove(key);
+            return true;
         }
     }
 
@@ -1416,10 +1452,10 @@ public class AutoScalingService implements PassedRoleLookup {
             }
         }
 
-        void heldUpDuring(Runnable change) {
+        boolean heldUpDuring(BooleanSupplier change) {
             deletion.writeLock().lock();
             try {
-                change.run();
+                return change.getAsBoolean();
             } finally {
                 deletion.writeLock().unlock();
             }
@@ -2967,14 +3003,13 @@ public class AutoScalingService implements PassedRoleLookup {
     /**
      * Deletes the EKS group {@code name}, if there is one, as {@link #deleteAutoScalingGroup} deletes it: its
      * instance, which EKS owns, is not terminated, and leaves the group's target groups and Classic Load Balancers
-     * except those another group holding it has attached. Does nothing when there is no EKS group of that name.
+     * except those another group holding it has attached. Does nothing when there is no EKS group of that name, or
+     * another deletion was faster.
      */
     public void deleteEksManagedGroup(String region, String name) {
-        synchronized (lockFor(region)) {
-            AutoScalingGroup asg = groups.get(asgKey(region, name));
-            if (asg != null && asg.isEksManaged()) {
-                deleteAutoScalingGroup(region, name, true);
-            }
+        AutoScalingGroup asked = groups.get(asgKey(region, name));
+        if (asked != null && asked.isEksManaged()) {
+            deleteGroup(region, asked, true);
         }
     }
 
@@ -4183,7 +4218,11 @@ public class AutoScalingService implements PassedRoleLookup {
     }
 
     AutoScalingGroup requireGroup(String region, String name) {
-        return requireGroup(region, name, "Auto Scaling group '" + name + "' not found.");
+        return requireGroup(region, name, groupNotFoundMessage(name));
+    }
+
+    private static String groupNotFoundMessage(String name) {
+        return "Auto Scaling group '" + name + "' not found.";
     }
 
     private static String lcKey(String region, String name) {

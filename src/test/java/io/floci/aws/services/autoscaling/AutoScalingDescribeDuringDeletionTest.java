@@ -6,6 +6,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.autoscaling.model.AsgInstance;
 import io.floci.aws.services.autoscaling.model.AsgOptionalFields;
 import io.floci.aws.services.autoscaling.model.AutoScalingGroup;
+import io.floci.aws.services.cloudformation.provisioners.AutoScalingGroupCfnProvisioner;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.elbv2.ElbV2Service;
 import jakarta.ws.rs.core.MultivaluedHashMap;
@@ -14,27 +15,35 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /** Descriptions of a group whose deletion waits for EC2 to take its instances' terminations. */
@@ -57,9 +66,7 @@ class AutoScalingDescribeDuringDeletionTest {
         when(config.services().autoscaling().multipleCapacityReservationScopes()).thenReturn(Optional.empty());
         service = new AutoScalingService(null, mock(ElbV2Service.class), config, null);
         service.regionResolver = new RegionResolver(REGION, "000000000000");
-        service.createAutoScalingGroup(REGION, GROUP, null, "lt-test", null, "1", null, 1, 3, 1, 300,
-                List.of(REGION + "a"), List.of(), List.of(), List.of(), "EC2", 0, List.of("Default"), Map.of(), Map.of(),
-                AsgOptionalFields.none());
+        createGroup();
         service.ec2Service = ec2;
         group = service.describeAutoScalingGroups(REGION, List.of(GROUP)).getFirst();
         group.getInstances().add(member(null));
@@ -72,6 +79,12 @@ class AutoScalingDescribeDuringDeletionTest {
             assertTrue(end.await(30, TimeUnit.SECONDS));
             return List.of();
         });
+    }
+
+    private void createGroup() {
+        service.createAutoScalingGroup(REGION, GROUP, null, "lt-test", null, "1", null, 1, 3, 1, 300,
+                List.of(REGION + "a"), List.of(), List.of(), List.of(), "EC2", 0, List.of("Default"), Map.of(), Map.of(),
+                AsgOptionalFields.none());
     }
 
     @AfterEach
@@ -114,6 +127,90 @@ class AutoScalingDescribeDuringDeletionTest {
         first.get(10, TimeUnit.SECONDS);
         ExecutionException refused = assertThrows(ExecutionException.class, () -> second.get(10, TimeUnit.SECONDS));
         assertEquals("ValidationError", assertInstanceOf(AwsException.class, refused.getCause()).getErrorCode());
+    }
+
+    // Catches: a deletion that gives up, or takes the group for gone, because the one it waited for failed.
+    @Test
+    void aDeletionThatWaitedForOneThatFailedDeletesTheGroup() throws Exception {
+        AtomicBoolean refused = new AtomicBoolean();
+        when(ec2.terminateInstances(eq(REGION), anyList())).thenAnswer(call -> {
+            if (!refused.compareAndSet(false, true)) {
+                return List.of();
+            }
+            terminating.countDown();
+            assertTrue(end.await(30, TimeUnit.SECONDS));
+            throw new IllegalStateException("EC2 refuses");
+        });
+        CompletableFuture<Void> first = deletion();
+        assertTrue(terminating.await(10, TimeUnit.SECONDS));
+        AtomicReference<Thread> waiting = new AtomicReference<>();
+        CompletableFuture<Void> second = started("second-deletion", waiting,
+                () -> service.deleteAutoScalingGroup(REGION, GROUP, true));
+        await().atMost(Duration.ofSeconds(10)).until(() -> waiting.get().getState() == Thread.State.BLOCKED);
+
+        end.countDown();
+        ExecutionException failed = assertThrows(ExecutionException.class, () -> first.get(10, TimeUnit.SECONDS));
+        assertInstanceOf(IllegalStateException.class, failed.getCause());
+        second.get(10, TimeUnit.SECONDS);
+
+        assertTrue(service.describeAutoScalingGroups(REGION, List.of(GROUP)).isEmpty());
+        verify(ec2, times(2)).terminateInstances(eq(REGION), anyList());
+    }
+
+    /**
+     * Catches: a repeated deletion that waited for the first and then deletes the group made since under its name, and
+     * a stack's, which then fails because the name is taken again, although the stack's own group is gone.
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aDeletionThatWaitedForAnotherLeavesAGroupMadeSinceUnderTheName(boolean stack) throws Exception {
+        CompletableFuture<Void> first = deletion();
+        assertTrue(terminating.await(10, TimeUnit.SECONDS));
+        CountDownLatch madeAgain = new CountDownLatch(1);
+        AtomicReference<Thread> waiting = new AtomicReference<>();
+        // The deletion's last step: what is made here is there before the second deletion has its turn.
+        Map<String, AutoScalingGroup> stored = service.groups;
+        service.groups = new ConcurrentHashMap<>(stored) {
+            @Override
+            public AutoScalingGroup remove(Object key) {
+                super.remove(key);
+                if (madeAgain.getCount() > 0) {
+                    // Without EC2, which would look for the launch template.
+                    service.ec2Service = null;
+                    createGroup();
+                    service.ec2Service = ec2;
+                    madeAgain.countDown();
+                }
+                return group;
+            }
+        };
+        CompletableFuture<Void> second = started("second-deletion", waiting, () -> {
+            if (stack) {
+                new AutoScalingGroupCfnProvisioner(service, mock(AutoScalingNotifications.class))
+                        .delete("AWS::AutoScaling::AutoScalingGroup", GROUP, REGION);
+            } else {
+                service.deleteAutoScalingGroup(REGION, GROUP, true);
+            }
+        });
+        await().atMost(Duration.ofSeconds(10)).until(() -> waiting.get().getState() == Thread.State.BLOCKED);
+
+        end.countDown();
+        first.get(10, TimeUnit.SECONDS);
+        assertTrue(madeAgain.await(10, TimeUnit.SECONDS));
+
+        if (stack) {
+            second.get(10, TimeUnit.SECONDS);
+        } else {
+            ExecutionException refused = assertThrows(ExecutionException.class,
+                    () -> second.get(10, TimeUnit.SECONDS));
+            assertEquals("ValidationError", assertInstanceOf(AwsException.class, refused.getCause()).getErrorCode());
+        }
+        AutoScalingGroup made = service.describeAutoScalingGroups(REGION, List.of(GROUP)).getFirst();
+        assertNotSame(group, made);
+        assertNull(made.getStatus());
+
+        service.deleteAutoScalingGroup(REGION, GROUP, true);
+        assertTrue(service.describeAutoScalingGroups(REGION, List.of(GROUP)).isEmpty(), "a later one deletes it");
     }
 
     // Catches: a description that asked before the deletion and is then left waiting for the terminations.

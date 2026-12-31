@@ -128,20 +128,8 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
     public void delete(String resourceType, String physicalId, String region) {
         switch (resourceType) {
             case LAUNCH_CONFIGURATION -> deleteLaunchConfiguration(region, physicalId);
-            case GROUP -> deleteAutoScalingGroup(region, physicalId);
+            case GROUP -> autoScalingService.deleteAutoScalingGroupIfPresent(region, physicalId);
             default -> throw unsupported(resourceType);
-        }
-    }
-
-    private void deleteAutoScalingGroup(String region, String physicalId) {
-        try {
-            autoScalingService.deleteAutoScalingGroup(region, physicalId, true);
-        } catch (AwsException failure) {
-            if (!"ValidationError".equals(failure.getErrorCode())
-                    || !autoScalingService.describeAutoScalingGroups(region, List.of(physicalId)).isEmpty()) {
-                throw failure;
-            }
-            LOG.debugv("Auto Scaling group {0} is already absent", physicalId);
         }
     }
 
@@ -975,7 +963,8 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
             reconcileLifecycleHooks(region, name, List.of(), lifecycleHooks);
             reconcileNotificationConfigurations(region, name, Map.of(), topics);
         } catch (RuntimeException failure) {
-            CfnRollback.removeCreated(r, ctx, name, failure, () -> deleteAutoScalingGroup(region, name));
+            CfnRollback.removeCreated(r, ctx, name, failure,
+                    () -> autoScalingService.deleteAutoScalingGroupIfPresent(region, name));
             throw failure;
         }
     }

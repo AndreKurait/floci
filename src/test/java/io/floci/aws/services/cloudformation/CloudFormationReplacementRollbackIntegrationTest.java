@@ -33,7 +33,6 @@ import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
-import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doAnswer;
 
@@ -284,7 +283,7 @@ class CloudFormationReplacementRollbackIntegrationTest {
             }
             return call.callRealMethod();
         };
-        doAnswer(failWhileBlocked).when(autoScalingService).deleteAutoScalingGroup(anyString(), anyString(), anyBoolean());
+        doAnswer(failWhileBlocked).when(autoScalingService).deleteAutoScalingGroupIfPresent(anyString(), anyString());
         doAnswer(failWhileBlocked).when(autoScalingService).deleteLaunchConfiguration(anyString(), anyString());
         AutoScalingClient autoscaling = stack.client(AutoScalingClient.builder());
         stack.create(group.template(stack.name(), oldGroup, retain, ""));
