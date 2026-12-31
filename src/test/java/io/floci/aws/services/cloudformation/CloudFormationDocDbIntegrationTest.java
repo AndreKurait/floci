@@ -22,6 +22,7 @@ import software.amazon.awssdk.services.docdb.model.Parameter;
 import software.amazon.awssdk.services.docdb.model.Subnet;
 import software.amazon.awssdk.services.docdb.model.Tag;
 import software.amazon.awssdk.services.ec2.Ec2Client;
+import software.amazon.awssdk.services.ssm.SsmClient;
 
 import java.util.List;
 import java.util.Map;
@@ -166,6 +167,26 @@ class CloudFormationDocDbIntegrationTest {
         assertEquals(kept, output(created, "ResourceId").equals(output(updated, "ResourceId")));
         assertEquals(output(updated, kept ? "First" : "Second"),
                 cluster(output(updated, "Cluster")).dbSubnetGroup());
+    }
+
+    /** The template parameter gives the text of a reference, and what that one reads moves. */
+    @Test
+    void aFixedSettingWhoseParameterHoldsAReferenceReplacesTheClusterWhereItsValueMoved() {
+        String template = besideASecret("{\"Ref\": \"Group\"}", "").replaceFirst("\\{",
+                "{\"Parameters\": {\"Group\": {\"Type\": \"String\", \"Default\": \"{{resolve:ssm:"
+                        + stack.name() + "}}\"}},");
+        SsmClient ssm = stack.client(SsmClient.builder());
+        ssm.putParameter(request -> request.name(stack.name()).type("String").value(stack.name() + "-first"));
+        try {
+            Stack created = stack.create(template);
+            ssm.putParameter(request -> request.name(stack.name()).value(stack.name() + "-second").overwrite(true));
+
+            Stack updated = stack.update(template, "UPDATE_COMPLETE");
+            assertNotEquals(output(created, "ResourceId"), output(updated, "ResourceId"));
+            assertEquals(output(updated, "Second"), cluster(output(updated, "Cluster")).dbSubnetGroup());
+        } finally {
+            ssm.deleteParameter(request -> request.name(stack.name()));
+        }
     }
 
     static Stream<Arguments> subnetGroups() {
@@ -326,7 +347,7 @@ class CloudFormationDocDbIntegrationTest {
                   "Second": {"Type": "AWS::DocDB::DBSubnetGroup", "Properties": {"DBSubnetGroupName": "%1$s-second",
                     "DBSubnetGroupDescription": "second", "SubnetIds": %2$s}},
                   "Name": {"Type": "AWS::SSM::Parameter", "Properties": {"Type": "String", "Value": "%1$s-first"}},
-                  "Cluster": {"Type": "AWS::DocDB::DBCluster", "DependsOn": "First", "Properties": {
+                  "Cluster": {"Type": "AWS::DocDB::DBCluster", "DependsOn": ["First", "Second"], "Properties": {
                     "MasterUsername": {"Fn::Sub": "{{resolve:secretsmanager:${Secret}:SecretString:username}}"},
                     "MasterUserPassword": {"Fn::Sub": "{{resolve:secretsmanager:${Secret}:SecretString:password}}"},
                     "DBSubnetGroupName": %3$s}}%4$s},
