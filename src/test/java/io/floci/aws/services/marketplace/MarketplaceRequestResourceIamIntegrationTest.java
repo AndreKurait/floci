@@ -12,6 +12,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.net.URI;
 import java.util.Arrays;
@@ -225,6 +226,40 @@ class MarketplaceRequestResourceIamIntegrationTest {
         tagged(caller, "team-xyz", product).statusCode(200);
         tagged(caller, "team-xyz", tagged(NEW, "team-other")).statusCode(403);
         tagged(caller, "team-other", product).statusCode(403);
+    }
+
+    /**
+     * A change set or an entity gets no tags sent under a name the operation does not read, so a grant for requests
+     * with a tag, or for what has it, does not let either be made without.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"aws:RequestTag", "aws:ResourceTag"})
+    void tagsUnderANameThatIsNotReadDoNotMeetAConditionOnATag(String key) {
+        String user = uniqueName("marketplace-names");
+        String caller = user(user);
+        policy(user, "{\"Effect\":\"Allow\",\"Action\":[\"" + START + "\",\"aws-marketplace:TagResource\"],"
+                + "\"Resource\":\"*\",\"Condition\":{\"StringEquals\":{\"" + key + "/product-team\":\"team-xyz\"}}}");
+        String sent = "{\"Catalog\":\"AWSMarketplace\",\"ChangeSetTags\":[{\"Key\":\"product-team\","
+                + "\"Value\":\"team-xyz\"}],\"ChangeSet\":[" + tagged(NEW, "team-xyz") + "]}";
+
+        as(caller).body(sent).post("/StartChangeSet").then().statusCode(200);
+        as(caller).body(sent.replace("ChangeSetTags", "changeSetTags")).post("/StartChangeSet").then().statusCode(403)
+                .body(containsString(START));
+        as(caller).body(sent.replace("ChangeSetTags", "changeSetTags").replace("EntityTags", "entityTags"))
+                .post("/StartChangeSet").then().statusCode(403).body(containsString(START));
+    }
+
+    /** An entity it makes without the tag is refused where the condition is on the resource's own. */
+    @Test
+    void anEntitysTagsUnderANameThatIsNotReadAreNotItsOwn() {
+        String user = uniqueName("marketplace-entity-name");
+        String caller = user(user);
+        policy(user, "{\"Effect\":\"Allow\",\"Action\":[\"" + START + "\",\"aws-marketplace:TagResource\"],"
+                + "\"Resource\":\"*\",\"Condition\":{\"StringEquals\":{\"aws:ResourceTag/product-team\":\"team-xyz\"}}}");
+
+        tagged(caller, "team-xyz", tagged(NEW, "team-xyz")).statusCode(200);
+        tagged(caller, "team-xyz", tagged(NEW, "team-xyz").replace("EntityTags", "entityTags")).statusCode(403)
+                .body(containsString(START));
     }
 
     /** The tags a change gives an entity need the tagging action on that entity, those of the change set on it. */

@@ -452,7 +452,19 @@ public class DynamoDbStreamsEventSourcePoller implements Resettable, AccountPurg
         try {
             invokeResult = invoke(esm, fn, shardId, matched, window, false);
         } catch (AwsException e) {
-            if ("TooManyRequestsException".equals(e.getErrorCode())) {
+            // A batch the function never had is retried until it is older than MaximumRecordAgeInSeconds, as on AWS.
+            if (StreamBatchFailures.expiresByAge(e) && exists(esm)
+                    && hasExceededMaximumRecordAge(esm, matched, clock.getAsLong())) {
+                LOG.warnv("DynamoDB Streams ESM {0}: maximum record age exceeded for batch ending at {1}",
+                        esm.getUuid(), newestFetchedSeq);
+                int attempts = retryCounts.getOrDefault(batchKey, 0);
+                clearBatchState(batchKey);
+                dispose(esm, fn, shardId, persistedKey, new PendingFailure(matched, window,
+                        new InvokeResult(e.getHttpStatus(), null, null, null, null), attempts,
+                        StreamBatchFailures.MAXIMUM_RECORD_AGE_EXCEEDED, newestFetchedSeq));
+                return;
+            }
+            if (StreamBatchFailures.isThrottle(e)) {
                 LOG.infov("DynamoDB Streams ESM {0}: function {1} throttled, shard iterator not advanced",
                         esm.getUuid(), fn.getFunctionName());
                 return;

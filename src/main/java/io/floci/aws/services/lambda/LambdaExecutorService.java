@@ -10,6 +10,7 @@ import io.floci.aws.core.common.docker.DockerCapacityExceededException;
 import io.floci.aws.services.lambda.launcher.ContainerHandle;
 import io.floci.aws.services.lambda.launcher.EnvironmentKeyRefusedException;
 import io.floci.aws.services.lambda.launcher.FileSystemMountException;
+import io.floci.aws.services.lambda.launcher.HostStartFailure;
 import io.floci.aws.services.lambda.launcher.InvocationLogTail;
 import io.floci.aws.services.lambda.launcher.LambdaInitException;
 import io.floci.aws.services.lambda.model.FunctionEventInvokeConfig;
@@ -31,8 +32,6 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.io.UncheckedIOException;
-import java.net.SocketException;
-import java.net.UnknownHostException;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.Map;
@@ -428,7 +427,7 @@ public class LambdaExecutorService implements Resettable, AccountPurgeable {
         LambdaService lambdaService = resolveLambdaService();
 
         if (type == InvocationType.Event) {
-            AsyncEvent event = event(lambdaService, fn, payload, requestId, chainDepth, invokedQualifier, tenantId);
+            AsyncEvent event = event(lambdaService, fn, payload, requestId, chainDepth, invokedQualifier, tenantId, false);
             if (lambdaService != null && !lambdaService.isLive(fn)) {
                 return new InvokeResult(202, null, new byte[0], null, requestId);
             }
@@ -465,7 +464,8 @@ public class LambdaExecutorService implements Resettable, AccountPurgeable {
     CompletableFuture<InvokeResult> invokeEvent(LambdaFunction fn, byte[] payload, String invokedQualifier) {
         LambdaTenancy.requireTenant(fn, null);
         LambdaService lambdaService = resolveLambdaService();
-        AsyncEvent event = event(lambdaService, fn, payload, UUID.randomUUID().toString(), 0, invokedQualifier, null);
+        AsyncEvent event = event(lambdaService, fn, payload, UUID.randomUUID().toString(), 0, invokedQualifier, null,
+                true);
         if (lambdaService != null && !lambdaService.isLive(fn)) {
             event.ended().complete(deleted(event));
         } else {
@@ -480,7 +480,7 @@ public class LambdaExecutorService implements Resettable, AccountPurgeable {
      * store. So either that check sees the function gone, or the count moves after this and stale() drops the event.
      */
     private AsyncEvent event(LambdaService lambdaService, LambdaFunction fn, byte[] payload, String requestId,
-                             int chainDepth, String invokedQualifier, String tenantId) {
+                             int chainDepth, String invokedQualifier, String tenantId, boolean awaited) {
         FunctionEventInvokeConfig eventInvokeConfig = null;
         if (lambdaService != null) {
             try {
@@ -496,7 +496,7 @@ public class LambdaExecutorService implements Resettable, AccountPurgeable {
                 ? eventInvokeConfig.getMaximumEventAgeInSeconds() : 21600;
         return new AsyncEvent(fn, payload, requestId, chainDepth, invokedQualifier, tenantId, maxRetries,
                 clock.millis() + maxEventAgeSeconds * 1000L, generation.get(),
-                deletions.getOrDefault(functionKey(fn), 0L), new CompletableFuture<>());
+                deletions.getOrDefault(functionKey(fn), 0L), awaited, new CompletableFuture<>());
     }
 
     private LambdaService resolveLambdaService() {
@@ -574,7 +574,7 @@ public class LambdaExecutorService implements Resettable, AccountPurgeable {
             return;
         }
         if (refusal.isPresent()) {
-            waitForKey(event, attempt, previous, throttledWaitMs, refusal.get());
+            waitForLambda(event, attempt, previous, throttledWaitMs, refusal.get());
             return;
         }
         Capacity capacity;
@@ -605,8 +605,15 @@ public class LambdaExecutorService implements Resettable, AccountPurgeable {
                     null, null, false, capacity.provisioned(), event.tenantId());
         } catch (EnvironmentKeyRefusedException refused) {
             // The key went unusable between the check above and the start of a cold environment.
-            waitForKey(event, attempt, previous, throttledWaitMs, refused);
+            waitForLambda(event, attempt, previous, throttledWaitMs, refused);
             return;
+        } catch (HostStartFailure failure) {
+            if (!event.awaited()) {
+                waitForLambda(event, attempt, previous, throttledWaitMs, failure);
+                return;
+            }
+            // Whoever waits for the event learns the reason after its attempts, not hours later at its maximum age.
+            result = refused(event, failure);
         } catch (DockerCapacityExceededException throttled) {
             // Lambda's Docker budget is full: backed off like a throttled event, which it is to the caller.
             schedule(event, throttledWaitMs, attempt, previous, Math.min(throttledWaitMs * 2, throttledRetryMaxWaitMs));
@@ -626,10 +633,10 @@ public class LambdaExecutorService implements Resettable, AccountPurgeable {
     /**
      * AWS returns an event that fails with a system error (500-series) to the queue, to be tried again until its maximum
      * age, which is how a throttled one waits too: no attempt is spent, and the refusal is what the event ends with if
-     * the key stays unusable.
+     * Lambda cannot start the function until then.
      */
-    private void waitForKey(AsyncEvent event, int attempt, InvokeResult previous, long throttledWaitMs,
-                            AwsException refusal) {
+    private void waitForLambda(AsyncEvent event, int attempt, InvokeResult previous, long throttledWaitMs,
+                               AwsException refusal) {
         schedule(event, throttledWaitMs, attempt, previous != null ? previous : refused(event, refusal),
                 Math.min(throttledWaitMs * 2, throttledRetryMaxWaitMs));
     }
@@ -659,7 +666,7 @@ public class LambdaExecutorService implements Resettable, AccountPurgeable {
 
     /**
      * The outcome of an attempt Lambda would not start: the error {@code Invoke} lists for the refusal (the 502 of a
-     * disabled, unusable or missing environment key), with its message.
+     * disabled, unusable or missing environment key, or the 500 of a host that cannot start it), with its message.
      */
     private InvokeResult refused(AsyncEvent event, AwsException refusal) {
         return new InvokeResult(refusal.getHttpStatus(), "Unhandled",
@@ -698,7 +705,7 @@ public class LambdaExecutorService implements Resettable, AccountPurgeable {
             return initFailure.getMessage();
         }
         for (Throwable cause = e; dockerExecutor && cause != null; cause = cause.getCause()) {
-            if (cause instanceof SocketException || cause instanceof UnknownHostException) {
+            if (HostStartFailure.isUnreachable(cause)) {
                 return "Failed to start Lambda container: Docker is not reachable (" + cause.getMessage()
                         + "). Lambda functions run in Docker containers.";
             }
@@ -827,6 +834,11 @@ public class LambdaExecutorService implements Resettable, AccountPurgeable {
             FileSystemMountException notMounted = FileSystemMountException.findIn(e);
             if (notMounted != null) {
                 throw notMounted;
+            }
+            if (dockerExecutor && HostStartFailure.isCauseOf(e)) {
+                LOG.warnv("The host could not start a container for function {0}, which is no error of the function: {1}",
+                        fn.getFunctionName(), e.getMessage());
+                throw new HostStartFailure(initFailureMessage(e, true));
             }
             LOG.warnv("Failed to acquire container for function {0}: {1}", fn.getFunctionName(), e.getMessage());
             return new Run(new InvokeResult(200, "Unhandled",
@@ -999,10 +1011,14 @@ public class LambdaExecutorService implements Resettable, AccountPurgeable {
         purgedAccounts.clear();
     }
 
-    /** {@code ended} gets the result of the last attempt, once no retry follows. */
+    /**
+     * {@code ended} gets the result of the last attempt, once no retry follows, and {@code awaited} says that somebody
+     * waits for it.
+     */
     private record AsyncEvent(LambdaFunction fn, byte[] payload, String requestId, int chainDepth,
                               String invokedQualifier, String tenantId, int maxRetries, long expiresAtMs,
-                              long generation, long deletions, CompletableFuture<InvokeResult> ended) {}
+                              long generation, long deletions, boolean awaited,
+                              CompletableFuture<InvokeResult> ended) {}
 
     private byte[] buildErrorPayload(String message, String errorType) {
         try {

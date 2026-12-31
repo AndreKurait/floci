@@ -9,6 +9,8 @@ import io.floci.aws.testing.InMemoryStorageFactory;
 import io.floci.aws.testing.TestTime;
 import io.floci.aws.testing.TimelineDeadlineWaits;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.time.Duration;
 import java.util.concurrent.CountDownLatch;
@@ -29,6 +31,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -70,38 +73,46 @@ class Ec2ContainerLaunchDeadlineTest {
         }
     }
 
-    @Test
-    void theFiveMinutesCountFromTheLaunchsTurn() throws Exception {
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void theFiveMinutesCountFromTheTurnOfALaunchOrStart(boolean start) throws Exception {
         Instance instance = pendingInstance("i-queued");
         when(containerManager.cancelLaunch(instance)).thenReturn(true);
-        when(containerManager.awaitsLaunchTurn(instance)).thenReturn(true);
+        when(containerManager.awaitsTurn(instance)).thenReturn(true);
         try (ExecutorService executor = Executors.newSingleThreadExecutor()) {
-            Future<?> launch = executor.submit(() -> service.awaitContainerLaunch(instance));
+            Future<?> waiter = executor.submit(() -> {
+                if (start) {
+                    service.awaitContainerStart(instance);
+                } else {
+                    service.awaitContainerLaunch(instance);
+                }
+            });
             waits.awaitWaiting(1);
             time.advance(LAUNCH_TIMEOUT.multipliedBy(2));
             waits.awaitWaiting(1);
+            assertFalse(waiter.isDone(), "it is still to begin");
             verify(containerManager, never()).cancelLaunch(instance);
 
             CountDownLatch asked = new CountDownLatch(1);
             doAnswer(call -> {
                 asked.countDown();
                 return false;
-            }).when(containerManager).awaitsLaunchTurn(instance);
+            }).when(containerManager).awaitsTurn(instance);
             synchronized (instance) {
                 instance.notifyAll();
             }
-            assertTrue(asked.await(10, TimeUnit.SECONDS), "the waiter is woken by the launch's start");
+            assertTrue(asked.await(10, TimeUnit.SECONDS), "the waiter is woken at the turn");
             synchronized (instance) {
                 // The waiter gives this monitor up only inside its next wait, whose end is on the timeline then.
                 waits.awaitWaiting(1);
             }
             time.advance(LAUNCH_TIMEOUT.minusNanos(1));
-            assertFalse(launch.isDone(), "the time spent behind other launches is not the launch's own");
+            assertFalse(waiter.isDone(), "the time spent behind others is not its own");
             verify(containerManager, never()).cancelLaunch(instance);
 
             time.advance(Duration.ofNanos(1));
-            assertThrows(ExecutionException.class, launch::get);
-            verify(containerManager).cancelLaunch(instance);
+            assertThrows(ExecutionException.class, waiter::get);
+            verify(containerManager, times(start ? 0 : 1)).cancelLaunch(instance);
         }
     }
 

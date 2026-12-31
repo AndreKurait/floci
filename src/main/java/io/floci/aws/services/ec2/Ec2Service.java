@@ -3461,7 +3461,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         }
         // Reset discards ownership records, so even persistent guests must finish teardown first.
         if (!config.services().ec2().mock()) {
-            for (AccountAwareStorageBackend.AccountEntry<Instance> entry : entriesOfEveryAccount(instances)) {
+            // One that is just being launched is refused, but not before the launches that wait are all withdrawn: else
+            // the next would have begun by the time the reset is tried again.
+            AccountPurgeable.purgeEach(entriesOfEveryAccount(instances), entry -> {
                 Instance instance = entry.value();
                 if (instance != null) {
                     RequestScopes.runAs(entry.accountId(), instance.getRegion(),
@@ -3470,7 +3472,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                                 deleteLocalDisk(instance);
                             });
                 }
-            }
+            });
         }
         for (VpcRouters routers : Arrays.asList(peeringRouters, transitGatewayRouters)) {
             if (routers != null && routers.enabled()) {
@@ -8969,7 +8971,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         while (true) {
             synchronized (instance) {
                 String state = instance.getState() != null ? instance.getState().getName() : null;
-                boolean stillQueued = containerManager.awaitsLaunchTurn(instance);
+                boolean stillQueued = containerManager.awaitsTurn(instance);
                 if (queued || stillQueued) {
                     deadline = launchDeadline.nanoTime() + timeout.toNanos();
                 }

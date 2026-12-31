@@ -148,6 +148,7 @@ import java.util.stream.Collectors;
 import java.util.zip.GZIPOutputStream;
 
 import static org.awaitility.Awaitility.await;
+import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -5596,6 +5597,72 @@ class Ec2ContainerManagerTest {
         assertEquals(ContainerLiveness.UNKNOWN, seen.get());
     }
 
+    // Catches: the same for a stopped instance that is started again.
+    @Test
+    void aGuestThatEndsAsItsStartIsReportedMayBeRebooting() throws Exception {
+        try (LaunchHarness harness = launchHarness()) {
+            InspectContainerResponse response = inspectResponse("172.18.0.10");
+            inspects(harness.dockerClient, TEST_CONTAINER_ID, response);
+            when(harness.dockerClient.startContainerCmd(TEST_CONTAINER_ID)).thenReturn(mock(StartContainerCmd.class));
+            AtomicReference<Boolean> unhandled = new AtomicReference<>();
+            Instance instance = new Instance() {
+                @Override
+                public boolean compareAndSetState(InstanceState expected, InstanceState updated) {
+                    boolean set = super.compareAndSetState(expected, updated);
+                    if (set && "running".equals(updated.getName())) {
+                        unhandled.set(harness.manager.isExitUnhandled(this));
+                    }
+                    return set;
+                }
+            };
+            instance.setInstanceId("i-reboots-at-its-start");
+            instance.setOwnerId("000000000000");
+            instance.setDockerContainerId(TEST_CONTAINER_ID);
+            instance.setState(InstanceState.stopped());
+
+            harness.manager.start(instance);
+
+            awaitUntil(() -> unhandled.get() != null, Duration.ofSeconds(5));
+            assertTrue(unhandled.get());
+        }
+    }
+
+    // Catches: a start counted as begun while launches are in front of it, or as waiting once it is given up.
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aStartWaitsUntilItsTurnOrTheShutdown(boolean begins) throws Exception {
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        LaunchHarness harness = launchHarness(executor, Duration.ofSeconds(1));
+        CountDownLatch turn = new CountDownLatch(1);
+        AtomicReference<Boolean> waitsAtItsTurn = new AtomicReference<>();
+        Instance instance = instance("i-start-waits");
+        instance.setDockerContainerId(TEST_CONTAINER_ID);
+        instance.setState(InstanceState.stopped());
+        when(harness.dockerClient.startContainerCmd(TEST_CONTAINER_ID)).thenAnswer(call -> {
+            waitsAtItsTurn.set(harness.manager.awaitsTurn(instance));
+            throw new IllegalStateException("the container cannot be started");
+        });
+        try {
+            executor.submit(() -> turn.await(30, TimeUnit.SECONDS));
+
+            harness.manager.start(instance);
+
+            assertTrue(harness.manager.awaitsTurn(instance));
+            if (begins) {
+                turn.countDown();
+                awaitUntil(() -> "stopped".equals(instance.getState().getName()), Duration.ofSeconds(5));
+                assertEquals(false, waitsAtItsTurn.get());
+            } else {
+                harness.manager.stop();
+                assertNull(waitsAtItsTurn.get());
+            }
+            assertFalse(harness.manager.awaitsTurn(instance));
+        } finally {
+            turn.countDown();
+            harness.manager.stop();
+        }
+    }
+
     // Catches: a guest that ended for good in that moment, and counts as rebooting ever after.
     @Test
     void aGuestThatEndsForGoodBeforeItsLaunchIsOverHasShutDown() throws Exception {
@@ -5654,6 +5721,14 @@ class Ec2ContainerManagerTest {
         awaitUntil(() -> last.equals(instance.getState().getName()), Duration.ofSeconds(5));
         running.set(false);
         assertEquals(ContainerLiveness.NOT_RUNNING, ec2.instanceContainerLiveness("i-no-watch"));
+
+        if (!"terminated".equals(end)) {
+            // That one has come to its own watch, which Docker ends.
+            awaitUntil(() -> !harness.manager.isLaunching(instance), Duration.ofSeconds(5));
+            instance.setDockerContainerId(TEST_CONTAINER_ID);
+            instance.setState(InstanceState.running());
+            assertFalse(harness.manager.isExitUnhandled(instance), "nothing is kept of a launch that is over");
+        }
     }
 
     @Test
@@ -6324,6 +6399,57 @@ class Ec2ContainerManagerTest {
         verify(harness.portAllocator, times(1)).release(2201);
     }
 
+    // Catches: a launch that fails once its instance is terminated, and frees an address or a port another has by then.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aLaunchWhoseInstanceIsTerminatedMeanwhileFreesItsAddressAndPortOnce(boolean guestStarts) throws Exception {
+        try (LaunchHarness harness = launchHarness()) {
+            onVpcNetwork(harness);
+            when(harness.dockerClient.removeContainerCmd(anyString()))
+                    .thenReturn(mock(RemoveContainerCmd.class, RETURNS_SELF));
+            CountDownLatch starting = new CountDownLatch(1);
+            CountDownLatch terminated = new CountDownLatch(1);
+            when(harness.lifecycleManager.startCreated(eq(TEST_CONTAINER_ID), any())).thenAnswer(invocation -> {
+                starting.countDown();
+                assertTrue(terminated.await(10, TimeUnit.SECONDS));
+                if (!guestStarts) {
+                    throw new NotFoundException(TEST_CONTAINER_ID);
+                }
+                return null;
+            });
+            List<String> states = new CopyOnWriteArrayList<>();
+            Instance instance = new Instance() {
+                @Override
+                public void setState(InstanceState state) {
+                    states.add(state.getName());
+                    super.setState(state);
+                }
+            };
+            instance.setInstanceId("i-terminated-while-starting");
+            instance.setOwnerId("000000000000");
+            instance.setRegion("us-west-2");
+            instance.setVpcId("vpc-lease");
+            instance.setSubnetId("subnet-lease");
+            instance.setPrivateIpAddress("10.0.1.10");
+
+            harness.manager.launch(instance, "ubuntu:24.04", null, "us-west-2");
+            assertTrue(starting.await(10, TimeUnit.SECONDS));
+            CountDownLatch gone = new CountDownLatch(1);
+            harness.manager.terminate(instance, gone::countDown);
+            assertTrue(gone.await(10, TimeUnit.SECONDS));
+            assertEquals("terminated", instance.getState().getName());
+            states.clear();
+            terminated.countDown();
+            awaitUntil(() -> !harness.manager.isLaunching(instance), Duration.ofSeconds(10));
+
+            assertAll(
+                    () -> assertEquals(List.of(), states, "it stays terminated"),
+                    () -> verify(harness.vpcNetworkManager)
+                            .releasePrivateIp("000000000000", "us-west-2", "subnet-lease", "10.0.1.10"),
+                    () -> verify(harness.portAllocator).release(2201));
+        }
+    }
+
     @Test
     void cancelledLaunchRemovesContainerCreatedAfterCancellation() throws Exception {
         LaunchHarness harness = launchHarness();
@@ -6514,7 +6640,7 @@ class Ec2ContainerManagerTest {
                 }
             });
             assertEquals(200, launches.getQueue().size());
-            assertTrue(waiting.stream().allMatch(harness.manager()::awaitsLaunchTurn));
+            assertTrue(waiting.stream().allMatch(harness.manager()::awaitsTurn));
 
             List<Runnable> before = List.copyOf(launches.getQueue());
             for (Instance instance : waiting) {
@@ -6523,7 +6649,7 @@ class Ec2ContainerManagerTest {
 
             assertTrue(launches.getQueue().stream().noneMatch(before::contains), "their places are free at once");
             assertTrue(waiting.stream().noneMatch(harness.manager()::isLaunching));
-            assertTrue(waiting.stream().noneMatch(harness.manager()::awaitsLaunchTurn));
+            assertTrue(waiting.stream().noneMatch(harness.manager()::awaitsTurn));
             release.countDown();
             awaitUntil(() -> waiting.stream().allMatch(instance -> "terminated".equals(instance.getState().getName())),
                     Duration.ofSeconds(20));
@@ -11360,36 +11486,63 @@ class Ec2ContainerManagerTest {
         }
     }
 
+    // Catches: a reset or an account's purge that is refused until every launch in the queue has had its turn.
     @Test
-    void shutdownTerminationWaitsForQueuedLaunch() throws Exception {
+    void shutdownTerminationWithdrawsAWaitingLaunch() throws Exception {
         ExecutorService executor = Executors.newSingleThreadExecutor();
         LaunchHarness harness = launchHarness(executor, Duration.ofSeconds(1));
         CountDownLatch release = new CountDownLatch(1);
-        Future<?> parked = executor.submit(() -> {
-            try {
-                assertTrue(release.await(5, TimeUnit.SECONDS));
-            } catch (InterruptedException interrupted) {
-                Thread.currentThread().interrupt();
-                throw new IllegalStateException(interrupted);
-            }
-        });
+        Future<?> parked = executor.submit(() -> release.await(10, TimeUnit.SECONDS));
         Instance instance = instance("i-shutdown-queued-launch");
+        AtomicInteger prepared = new AtomicInteger();
         try {
             harness.manager.launch(instance, ResolvedAmiImage.minimal("ubuntu:24.04"), null, "us-west-2",
                     null, List.of(), Map.of(), () -> {
-                        throw new IllegalStateException("mount preparation refused");
+                        prepared.incrementAndGet();
+                        return List.of();
                     }, null);
-            IllegalStateException failure = assertThrows(IllegalStateException.class,
-                    () -> harness.manager.terminateForShutdown(instance));
-            assertTrue(failure.getMessage().contains("launch has not completed"));
-            assertEquals("pending", instance.getState().getName());
+            assertTrue(harness.manager.isLaunching(instance));
+
+            harness.manager.terminateForShutdown(instance);
+
+            assertEquals("terminated", instance.getState().getName());
+            assertFalse(harness.manager.isLaunching(instance));
             release.countDown();
             parked.get(5, TimeUnit.SECONDS);
             executor.submit(() -> { }).get(5, TimeUnit.SECONDS);
-            harness.manager.terminateForShutdown(instance);
+            assertEquals(0, prepared.get());
             assertEquals("terminated", instance.getState().getName());
         } finally {
             release.countDown();
+            harness.manager.stop();
+            executor.shutdownNow();
+        }
+    }
+
+    // Catches: a shutdown that fails the waiting launches one by one, however many and however long that takes.
+    @Test
+    void aShutdownWithoutTimeLeavesWaitingLaunchesToWhatEndsTheirInstancesNext() throws Exception {
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        LaunchHarness harness = launchHarness(executor, Duration.ofSeconds(1));
+        CountDownLatch parked = new CountDownLatch(1);
+        executor.submit(() -> {
+            parked.countDown();
+            return new CountDownLatch(1).await(10, TimeUnit.SECONDS);
+        });
+        Instance instance = instance("i-waits-at-shutdown");
+        try {
+            assertTrue(parked.await(5, TimeUnit.SECONDS));
+            harness.manager.launch(instance, "ubuntu:24.04", null, "us-west-2");
+
+            harness.manager.stop(Duration.ZERO);
+
+            assertEquals("pending", instance.getState().getName());
+            assertFalse(harness.manager.isLaunching(instance));
+            verify(harness.metadataServer, never()).unregisterInstance(instance);
+
+            harness.manager.terminateForShutdown(instance);
+            assertEquals("terminated", instance.getState().getName());
+        } finally {
             harness.manager.stop();
             executor.shutdownNow();
         }
