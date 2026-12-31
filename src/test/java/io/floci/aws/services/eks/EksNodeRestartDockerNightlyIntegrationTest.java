@@ -71,6 +71,8 @@ class EksNodeRestartDockerNightlyIntegrationTest {
 
     private Cluster cluster;
     private String volumeId;
+    /** A data volume the test made itself, which DeleteCluster keeps as another cluster's. */
+    private String dataVolume;
 
     @BeforeEach
     void requireDocker() {
@@ -107,17 +109,22 @@ class EksNodeRestartDockerNightlyIntegrationTest {
                 LOG.warnv("Failed to stop test cluster: {0}", e.getMessage());
             }
         }
+        if (dataVolume != null) {
+            try {
+                dockerClient.removeVolumeCmd(dataVolume).exec();
+            } catch (Exception e) {
+                LOG.warnv("Failed to remove data volume {0}: {1}", dataVolume, e.getMessage());
+            }
+        }
     }
 
     @Test
     @Timeout(value = 10, unit = TimeUnit.MINUTES)
     void aNodeKilledOutsideFlociRunsAgainWithItsVolumesDevice() {
         Assumptions.assumeTrue(volumeBlockDevices.isAvailable(), "EBS block devices must be available");
-        cluster = EksTestNode.cluster(ACCOUNT, "restart-" + UUID.randomUUID().toString().substring(0, 8));
-        EksTestNode.start(dockerClient, eksClusterManager, cluster, Duration.ofSeconds(120));
-        // Stored, as EksService, which handles a node's exit, only starts an existing cluster's node again.
-        cluster.setStatus(ClusterStatus.ACTIVE);
-        eksService.putClusterForAccount(ACCOUNT, cluster);
+        // Recorded from its start: a node that k3s ends by itself before that is made again too.
+        startRecordedCluster(newCluster("restart-"));
+        awaitActive();
         String containerId = cluster.getContainerId();
         Instance node = nodeInstance(containerId).orElseThrow();
         // Attached as the EBS CSI driver's AttachVolume attaches it: through EC2, to the node's instance.
@@ -157,8 +164,7 @@ class EksNodeRestartDockerNightlyIntegrationTest {
 
         assertTrue(container(first).isEmpty(), "the exited container is removed");
         assertNotEquals(0, inNode(second, "test -e " + MARKER).exitCode(), "the data volume is a new one");
-        await("cluster ACTIVE").atMost(Duration.ofMinutes(4)).pollInterval(Duration.ofSeconds(3))
-                .until(() -> cluster.getStatus() == ClusterStatus.ACTIVE);
+        awaitActive();
         assertEquals(second, cluster.getContainerId());
     }
 
@@ -185,6 +191,7 @@ class EksNodeRestartDockerNightlyIntegrationTest {
         String volume = eksClusterManager.clusterResourceName(created);
         Map<String, String> labels = eksClusterManager.dataVolumeIdentity(deleted);
         dockerClient.createVolumeCmd().withName(volume).withLabels(labels).exec();
+        dataVolume = volume;
         startRecordedCluster(created);
         String node = cluster.getContainerId();
         assertEquals(0, inNode(node, "touch " + MARKER).exitCode(), "a file in the data volume");
@@ -210,6 +217,11 @@ class EksNodeRestartDockerNightlyIntegrationTest {
         cluster.setStatus(ClusterStatus.CREATING);
         eksService.putClusterForAccount(ACCOUNT, cluster);
         eksClusterManager.startCluster(cluster);
+    }
+
+    private void awaitActive() {
+        await("cluster ACTIVE").atMost(Duration.ofMinutes(4)).pollInterval(Duration.ofSeconds(3))
+                .until(() -> cluster.getStatus() == ClusterStatus.ACTIVE);
     }
 
     /** The new node's container, once it is the cluster's instance: killed earlier, its start would fail. */

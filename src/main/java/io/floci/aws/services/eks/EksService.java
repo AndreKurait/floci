@@ -408,7 +408,8 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
      * A surviving container is adopted (and started if stopped); a missing one is recreated
      * against the cluster's retained data volume. Restored clusters go back to CREATING so the
      * readiness poller re-verifies the API server and re-extracts the certificate authority
-     * before marking them ACTIVE again.
+     * before marking them ACTIVE again. One left ACTIVE without its certificate data stays ACTIVE
+     * and the poller finalizes it, as {@link EksClusterManager#mayHaveDataWithoutCertificate} says.
      */
     private void restorePersistedClusters() {
         for (AccountAwareStorageBackend.AccountEntry<Cluster> entry : allClusterEntries()) {
@@ -441,7 +442,11 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
             }
             try {
                 LOG.infov("Restoring k3s container for persisted EKS cluster {0}", cluster.getName());
-                cluster.setStatus(ClusterStatus.CREATING);
+                if (clusterManager.mayHaveDataWithoutCertificate(cluster)) {
+                    cluster.setFinalizePending(true);
+                } else {
+                    cluster.setStatus(ClusterStatus.CREATING);
+                }
                 cluster.setPodCidr(EksClusterManager.DEFAULT_POD_CIDR);
                 if (cluster.getNodeInstanceType() == null) {
                     firstNodeGroup(clusterKey(cluster), entry.accountId()).ifPresent(group ->
@@ -1351,6 +1356,7 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
      */
     private void markMetadataOnlyActive(Cluster cluster) {
         cluster.setStatus(ClusterStatus.ACTIVE);
+        cluster.setFinalizePending(false);
         cluster.setEndpoint("https://localhost:" + config.services().eks().apiServerBasePort());
     }
 
@@ -3474,7 +3480,8 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
                 nodeGroup.setHealth(failedNodeGroupHealth(nodeGroup.getNodegroupName(),
                         "Floci restarted before the launch template user data of this node group finished, "
                                 + "and cannot resume it"));
-            } else if (cluster.getStatus() == ClusterStatus.CREATING) {
+            } else if (cluster.getStatus() == ClusterStatus.CREATING
+                    || cluster.getStatus() == ClusterStatus.ACTIVE && cluster.isFinalizePending()) {
                 awaitNodes(capacityKey(accountId, clusterKey), nodeGroup.getNodegroupName());
                 continue;
             } else if (cluster.getStatus() == ClusterStatus.FAILED) {
@@ -4797,8 +4804,8 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
                 boolean replacedNode = cluster.getStatus() == ClusterStatus.ACTIVE
                         && (cluster.isFinalizePending() || restart != 0);
                 if (cluster.getStatus() == ClusterStatus.CREATING || replacedNode) {
-                    if (clusterManager.isReady(cluster)) {
-                        clusterManager.finalizeCluster(cluster);
+                    // A node whose certificate data can't be read yet is finalized by a later poll.
+                    if (clusterManager.isReady(cluster) && clusterManager.finalizeCluster(cluster)) {
                         // A delete that ran while the API server was probed must not get its
                         // cluster written back.
                         synchronized (clustersBeingDeleted) {
