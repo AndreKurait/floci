@@ -31,7 +31,11 @@ native public IPv4 address needs only its own internet-gateway route: it reaches
 other public instances and public frontends from that address, and a rule of the
 destination's security group can name it. A public frontend
 needs its own internet-gateway route. Route selection uses the subnet's explicit
-association or the VPC's main table, then longest prefix match. Unsupported
+association or the VPC's main table, then longest prefix match. Of the routes
+to one block, a static one counts before one by a prefix list, [as on
+AWS](https://docs.aws.amazon.com/vpc/latest/userguide/route-tables-priority.html).
+Where two prefix lists lead a block to different targets, AWS takes one of them
+at random; Floci then shuts that block alone and logs a warning. Unsupported
 targets and absent routes drop traffic instead of falling back to Docker's
 default internet route.
 

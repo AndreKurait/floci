@@ -44,11 +44,13 @@ class VpcGuestIpv6RoutesTest {
 
     @Test
     void twoTargetsForTheSameBlockOpenNeither() {
-        Route listed = new Route();
-        listed.setDestinationPrefixListId("pl-1");
-        listed.setEgressOnlyInternetGatewayId("eigw-1");
-        listed.setState("active");
-        assertEquals(Map.of("::/0", VpcGuestIpv6Routes.Way.NONE), ways(route("::/0", "igw-1", null, "active"), listed));
+        Route first = route(null, "igw-1", null, "active");
+        first.setDestinationPrefixListId("pl-1");
+        Route second = route(null, null, "eigw-1", "active");
+        second.setDestinationPrefixListId("pl-2");
+        assertEquals(Map.of("::/0", VpcGuestIpv6Routes.Way.NONE), ways(first, second));
+        assertEquals(Map.of("::/0", VpcGuestIpv6Routes.Way.EGRESS_ONLY),
+                ways(first, route("::/0", null, "eigw-1", "active")), "a static route comes before a prefix list");
     }
 
     @Test
@@ -85,8 +87,10 @@ class VpcGuestIpv6RoutesTest {
     }
 
     private static Map<String, VpcGuestIpv6Routes.Way> ways(Route... routes) {
-        return VpcGuestIpv6Routes.ways("vpc-1", List.of(routes), List.of(internet("igw-1", "vpc-1"), internet("igw-2", "vpc-2")),
-                List.of(egressOnly("eigw-1", "vpc-1"), egressOnly("eigw-2", "vpc-2")), list -> List.of("::/0", "0.0.0.0/0"));
+        return VpcGuestIpv6Routes.ways("vpc-1",
+                VpcRouteSelection.ipv6(List.of(routes), list -> List.of("::/0", "0.0.0.0/0")),
+                List.of(internet("igw-1", "vpc-1"), internet("igw-2", "vpc-2")),
+                List.of(egressOnly("eigw-1", "vpc-1"), egressOnly("eigw-2", "vpc-2")));
     }
 
     private static InternetGateway internet(String id, String vpc) {

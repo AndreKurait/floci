@@ -8,7 +8,6 @@ import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.function.Function;
 
 /**
  * The way of a guest's IPv6 out of its VPC and back in, by the routes of its subnet. Each end decides for itself, so
@@ -45,13 +44,12 @@ record VpcGuestIpv6Routes(String device, List<String> local, List<String> intern
         ways = ordered;
     }
 
-    static Map<String, Way> ways(String vpc, List<Route> routes, List<InternetGateway> gateways,
-                                 List<EgressOnlyInternetGateway> egressOnly, Function<String, List<String>> prefixLists) {
+    /** {@code routes} are those the guest's subnet takes, by their blocks. */
+    static Map<String, Way> ways(String vpc, Map<String, Route> routes, List<InternetGateway> gateways,
+                                 List<EgressOnlyInternetGateway> egressOnly) {
         Map<String, Way> ways = new LinkedHashMap<>();
-        // AWS takes one of two targets for the same block at random, so neither is certain.
-        VpcFrontendIngress.Ipv6.byPrefix(routes, prefixLists, (block, first, second) -> new Route())
-                .forEach((block, route) -> ways.put(block, VpcRouteSelection.internet(route, vpc, gateways) ? Way.INTERNET
-                        : VpcRouteSelection.egressOnly(route, vpc, egressOnly) ? Way.EGRESS_ONLY : Way.NONE));
+        routes.forEach((block, route) -> ways.put(block, VpcRouteSelection.internet(route, vpc, gateways) ? Way.INTERNET
+                : VpcRouteSelection.egressOnly(route, vpc, egressOnly) ? Way.EGRESS_ONLY : Way.NONE));
         return ways;
     }
 

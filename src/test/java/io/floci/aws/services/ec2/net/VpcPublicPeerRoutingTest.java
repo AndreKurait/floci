@@ -35,6 +35,7 @@ import io.floci.aws.services.ec2.model.NatGateway;
 import io.floci.aws.services.ec2.model.NatGatewayAddress;
 import io.floci.aws.services.ec2.model.NetworkInterface;
 import io.floci.aws.services.ec2.model.NetworkInterfaceListResult;
+import io.floci.aws.services.ec2.model.PrefixListEntry;
 import io.floci.aws.services.ec2.model.Route;
 import io.floci.aws.services.ec2.model.RouteTable;
 import io.floci.aws.services.ec2.model.RouteTableAssociation;
@@ -2220,6 +2221,129 @@ class VpcPublicPeerRoutingTest {
 
         assertFalse(latest("private").contains("198.51.100.0/24 via"), latest("private"));
         assertTrue(latest("private").contains("\n" + address + " "), latest("private"));
+    }
+
+    // Catches: a pass that fails for a block named twice, and so closes every account's namespaces until a route goes.
+    @Test
+    void aBlockThatARouteAndAPrefixListNameFollowsTheRoute() throws Exception {
+        List<Route> own = installPrivateSubnet();
+        String address = frontend("frontend", 3);
+        registerPrivate("private", 4);
+        stranger(false);
+        int written = scripts.get("stranger").size();
+        Route route = toNat("198.51.100.0/24");
+        own.addAll(List.of(listed("pl-1", route("198.51.100.0/24", "igw", "active"), "198.51.100.0/24"), route));
+
+        manager.reconcile();
+
+        assertTrue(latest("private").contains("\n" + address + " via 10.0.9.10 "), latest("private"));
+
+        route.setState("blackhole");
+        manager.reconcile();
+
+        assertFalse(latest("private").contains("\n" + address + " via "), latest("private"));
+        assertEquals(written, scripts.get("stranger").size(), "nothing changes for another account");
+    }
+
+    // Catches: a pass that fails for such a block, a target taken by chance, and a warning in each pass or in none.
+    @Test
+    void aBlockThatTwoPrefixListsLeadElsewhereIsClosedAloneUntilOneIsGone() throws Exception {
+        List<Route> own = installPrivateSubnet();
+        String shut = frontend("frontend", 3);
+        String open = frontend("other", 5);
+        registerPrivate("private", 4);
+        stranger(false);
+        int written = scripts.get("stranger").size();
+        Route second = listed("pl-2", route(null, "igw", "active"), shut + "/32");
+        own.addAll(List.of(listed("pl-1", toNat(null), shut + "/32"), second));
+
+        List<String> logged = LogCapture.formatted(VpcRoutingManager.class, () -> {
+            manager.reconcile();
+            manager.reconcile();
+        });
+
+        assertFalse(latest("private").contains("\n" + shut + " via "), latest("private"));
+        assertTrue(latest("private").contains("\n" + open + " via 10.0.9.10 "), latest("private"));
+        assertEquals(List.of("The route table of subnet private-subnet leads " + shut + "/32 to more than one target,"
+                        + " of which AWS takes one at random. Floci follows none of them."),
+                logged.stream().filter(line -> line.contains("private-subnet")).toList());
+
+        own.remove(second);
+        manager.reconcile();
+
+        assertTrue(latest("private").contains("\n" + shut + " via 10.0.9.10 "), latest("private"));
+        assertEquals(written, scripts.get("stranger").size(), "nothing changes for another account");
+    }
+
+    // Catches: a pass that fails once another VPC has a load balancer with IPv6, to whose nodes the routes lead.
+    @Test
+    void anIpv6BlockOfTwoPrefixListsKeepsAGuestFromAnotherVpcsNodeAlone() throws Exception {
+        List<Route> own = stranger(true);
+        ipv6Namespace("node", 2, true);
+        publishOverIpv6("node", 2);
+        routeOthers();
+        own.add(listed("pl-1", route(null, "other-igw", "active"), "::/0"));
+        manager.reconcile();
+        assertTrue(latest("stranger").contains("fd00::2"), latest("stranger"));
+        String node = latest("node");
+        Route second = listed("pl-2", route(null, "igw", "active"), "::/0");
+        own.add(second);
+
+        manager.reconcile();
+
+        assertFalse(latest("stranger").contains("fd00::2"), latest("stranger"));
+        assertTrue(latest("stranger").contains(" 198.51.100.1 "), "over IPv4 it still reaches the node");
+        assertEquals(node, latest("node"));
+
+        Route fixed = route(null, "other-igw", "active");
+        fixed.setDestinationIpv6CidrBlock("::/0");
+        own.add(fixed);
+        manager.reconcile();
+
+        assertTrue(latest("stranger").contains("fd00::2"), "a static route comes before both");
+    }
+
+    /** A namespace of another account, in a VPC of its own with an internet gateway; the routes of its subnet. */
+    private List<Route> stranger(boolean ipv6) {
+        String account = "222222222222";
+        prepareNamespace("stranger", 7, true);
+        NetworkInterface eni = new NetworkInterface();
+        eni.setVpcId("other-vpc");
+        eni.setSubnetId("other-subnet");
+        eni.setPrivateIpAddress("10.0.7.10");
+        when(ec2.describeNetworkInterfaces(account, REGION, List.of("stranger"), Map.of()))
+                .thenReturn(new NetworkInterfaceListResult(List.of(eni), null));
+        when(vpcs.effectiveVpcCidr(account, REGION, "other-vpc")).thenReturn(Optional.of("10.0.0.0/16"));
+        InternetGateway other = new InternetGateway();
+        other.setInternetGatewayId("other-igw");
+        other.setAttachments(List.of(new InternetGatewayAttachment("other-vpc", "available")));
+        when(ec2.describeInternetGateways(REGION, List.of(), Map.of())).thenReturn(List.of(gateway, other));
+        List<Route> own = new ArrayList<>(List.of(route("0.0.0.0/0", "other-igw", "active")));
+        RouteTableAssociation explicit = new RouteTableAssociation();
+        explicit.setSubnetId("other-subnet");
+        explicit.setAssociationState("associated");
+        RouteTable table = new RouteTable();
+        table.setVpcId("other-vpc");
+        table.setRoutes(own);
+        table.setAssociations(List.of(explicit));
+        List<RouteTable> tables = new ArrayList<>(ec2.describeRouteTables(REGION, List.of(), Map.of()));
+        tables.add(table);
+        when(ec2.describeRouteTables(REGION, List.of(), Map.of())).thenReturn(tables);
+        manager.register(new SecurityGroupNftCompiler.Endpoint(account, REGION, "other-vpc", "stranger", "10.0.7.10",
+                ipv6 ? List.of("2001:db8::7") : List.of(), "172.18.0.7", null, Set.of("sg"), List.of(), List.of(), true,
+                Set.of("10.0.7.10"), List.of(), Map.of(), false, ipv6), "stranger", List.of());
+        routeOthers();
+        return own;
+    }
+
+    /** {@code route} by a prefix list that holds {@code block}. */
+    private Route listed(String prefixList, Route route, String block) {
+        route.setDestinationCidrBlock(null);
+        route.setDestinationPrefixListId(prefixList);
+        PrefixListEntry entry = new PrefixListEntry();
+        entry.setCidr(block);
+        when(ec2.getManagedPrefixListEntries(REGION, prefixList, null)).thenReturn(List.of(entry));
+        return route;
     }
 
     @ParameterizedTest

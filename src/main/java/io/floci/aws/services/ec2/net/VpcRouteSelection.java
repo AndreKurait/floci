@@ -1,6 +1,7 @@
 package io.floci.aws.services.ec2.net;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.CidrCanonicalizer;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.EgressOnlyInternetGateway;
 import io.floci.aws.services.ec2.model.InternetGateway;
@@ -11,6 +12,7 @@ import io.floci.aws.services.ec2.model.VpcEndpoint;
 
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -19,14 +21,19 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.function.Function;
+import java.util.function.Predicate;
 
 /** Selects a native subnet route before any local packet path is admitted. */
 public final class VpcRouteSelection {
     /** The services AWS offers as Gateway endpoints, in a fixed order. */
     public static final List<String> GATEWAY_SERVICES = List.of("s3", "dynamodb");
 
+    /** Stands for the routes to a block that AWS chooses from at random, so that none of them is certain. */
+    private static final Route UNDECIDED = new Route().withState("blackhole");
+
     private VpcRouteSelection() {}
 
+    /** A block that a route table names, and the one route it takes there. */
     public record Entry(Cidr4 destination, Route route) {}
 
     public static List<Entry> entries(String vpc, String subnet, List<RouteTable> tables,
@@ -72,18 +79,60 @@ public final class VpcRouteSelection {
     }
 
     private static List<Entry> entries(List<Route> routes, Function<String, List<String>> prefixLists) {
-        List<Entry> result = new ArrayList<>();
+        return byBlock(routes, Route::getDestinationCidrBlock, block -> !block.contains(":"), VpcRouteSelection::cidr,
+                prefixLists).entrySet().stream().map(each -> new Entry(each.getKey(), each.getValue()))
+                .sorted(Comparator.comparingInt((Entry entry) -> entry.destination().prefix()).reversed()).toList();
+    }
+
+    /** The IPv6 blocks that {@code routes} name, in canonical form, and the one route taken to each. */
+    static Map<String, Route> ipv6(List<Route> routes, Function<String, List<String>> prefixLists) {
+        return byBlock(routes, Route::getDestinationIpv6CidrBlock, block -> block.contains(":"),
+                block -> CidrCanonicalizer.canonicalize(block).orElseThrow(), prefixLists);
+    }
+
+    private static <T> Map<T, Route> byBlock(List<Route> routes, Function<Route, String> named,
+                                             Predicate<String> family, Function<String, T> block,
+                                             Function<String, List<String>> prefixLists) {
+        Map<T, List<Route>> all = new LinkedHashMap<>();
         for (Route route : routes) {
-            if (route.getDestinationCidrBlock() != null) {
-                result.add(new Entry(cidr(route.getDestinationCidrBlock()), route));
+            List<String> blocks = List.of();
+            if (named.apply(route) != null) {
+                blocks = List.of(named.apply(route));
             } else if (route.getDestinationPrefixListId() != null) {
-                prefixLists.apply(route.getDestinationPrefixListId()).stream()
-                        .filter(value -> !value.contains(":"))
-                        .forEach(value -> result.add(new Entry(cidr(value), route)));
+                blocks = prefixLists.apply(route.getDestinationPrefixListId());
             }
+            blocks.stream().filter(family).forEach(each ->
+                    all.computeIfAbsent(block.apply(each), ignored -> new ArrayList<>()).add(route));
         }
-        result.sort(Comparator.comparingInt((Entry entry) -> entry.destination().prefix()).reversed());
-        return List.copyOf(result);
+        Map<T, Route> taken = new LinkedHashMap<>();
+        all.forEach((each, candidates) -> taken.put(each, first(candidates)));
+        return taken;
+    }
+
+    /**
+     * Of the routes to one block, the one AWS takes: a static one before one by a prefix list, and that before a
+     * propagated one. Between two prefix lists with different targets it chooses at random, so the block leads nowhere.
+     *
+     * @see <a href="https://docs.aws.amazon.com/vpc/latest/userguide/route-tables-priority.html">How route priority
+     *      works</a>
+     */
+    private static Route first(List<Route> candidates) {
+        int order = candidates.stream().mapToInt(VpcRouteSelection::order).min().orElseThrow();
+        List<Route> equal = candidates.stream().filter(route -> order(route) == order).toList();
+        Route first = equal.getFirst();
+        return equal.stream().allMatch(route -> sameTarget(route, first)) ? first : UNDECIDED;
+    }
+
+    private static int order(Route route) {
+        if ("EnableVgwRoutePropagation".equals(route.getOrigin())) {
+            return 2;
+        }
+        return route.getDestinationPrefixListId() == null ? 0 : 1;
+    }
+
+    /** Whether {@code route} leads nowhere because the table leads its block to more than one target. */
+    static boolean undecided(Route route) {
+        return route == UNDECIDED;
     }
 
     static List<Route> subnetRoutes(String vpc, String subnet, List<RouteTable> tables) {
@@ -162,19 +211,11 @@ public final class VpcRouteSelection {
         };
     }
 
+    /** The route to {@code address}, the most specific that holds it; {@code entries} come in that order. */
     public static Optional<Route> to(String address, List<Entry> entries) {
         long destination = cidr(ipv4(address) + "/32").network();
-        List<Entry> matches = entries.stream().filter(entry -> entry.destination().containsAddress(destination))
-                .toList();
-        if (matches.isEmpty()) {
-            return Optional.empty();
-        }
-        Entry selected = matches.getFirst();
-        if (matches.stream().skip(1).anyMatch(entry -> entry.destination().prefix() == selected.destination().prefix()
-                && !sameTarget(entry.route(), selected.route()))) {
-            throw new IllegalStateException("Conflicting native routes for " + address);
-        }
-        return Optional.of(selected.route());
+        return entries.stream().filter(entry -> entry.destination().containsAddress(destination)).findFirst()
+                .map(Entry::route);
     }
 
     public static boolean local(Route route) {
