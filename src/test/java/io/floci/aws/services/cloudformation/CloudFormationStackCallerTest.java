@@ -1,8 +1,10 @@
 package io.floci.aws.services.cloudformation;
 
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.cloudformation.GetStackOutputRoleAuthorizer.ExecutionIdentity;
+import io.floci.aws.services.cloudformation.model.Stack;
 import io.floci.aws.services.eks.EksService;
 import io.floci.aws.services.eks.model.Cluster;
 import io.floci.aws.services.eks.model.ClusterStatus;
@@ -15,6 +17,8 @@ import io.floci.aws.testing.InMemoryStorageFactory;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
@@ -23,6 +27,8 @@ import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
@@ -129,6 +135,34 @@ class CloudFormationStackCallerTest {
         create("internal", CLUSTER.formatted("internal"));
 
         verify(eks).createClusterFor(argThat(request -> "internal".equals(request.getName())), isNull(), isNull());
+    }
+
+    // Catches: a stack left in progress with nothing at work on it, which then takes no other operation.
+    @ParameterizedTest
+    @ValueSource(strings = {"UPDATE_ROLLBACK_FAILED", "UPDATE_FAILED"})
+    void aRollbackWhoseCallersSessionHasEndedLeavesTheStackAsItWas(String status) throws Exception {
+        startedBy(identity(DEPLOYER));
+        create("ended", CLUSTER.formatted("ended"));
+        Stack stack = service.describeStacks("ended", REGION).getFirst();
+        stack.setStatus(status);
+        int events = stack.getEvents().size();
+        int operations = stack.getOperations().size();
+        when(identities.captureCaller(any(), any()))
+                .thenThrow(new AwsException("ExpiredTokenException", "expired", 403));
+
+        AwsException refused = assertThrows(AwsException.class, () -> {
+            if ("UPDATE_FAILED".equals(status)) {
+                service.rollbackStack("ended", false, REGION, EXECUTION_ROLE, "token", null);
+            } else {
+                service.continueUpdateRollback("ended", List.of(), false, REGION, EXECUTION_ROLE, "token");
+            }
+        });
+
+        assertEquals("ExpiredTokenException", refused.getErrorCode());
+        assertEquals(status, stack.getStatus());
+        assertNull(stack.getRoleArn());
+        assertEquals(events, stack.getEvents().size());
+        assertEquals(operations, stack.getOperations().size());
     }
 
     private void startedBy(ExecutionIdentity caller) {

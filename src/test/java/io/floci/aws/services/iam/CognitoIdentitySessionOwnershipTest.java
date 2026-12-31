@@ -1,5 +1,6 @@
 package io.floci.aws.services.iam;
 
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.FederatedLogins;
 import io.floci.aws.core.common.IdentityPoolSessions;
 import io.floci.aws.core.common.JacksonConfig;
@@ -27,8 +28,10 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -110,6 +113,17 @@ class CognitoIdentitySessionOwnershipTest {
 
         assertEquals(List.of("ASIAENHANCED"),
                 Stream.of("ASIAENHANCED", "ASIABASIC", "ASIAPOD", "ASIAUNKNOWN").filter(pools::opened).toList());
+    }
+
+    // Catches: a session removed as ended taken for one no identity pool opened, which may call the pool's operations.
+    @Test
+    void aSessionThatHasEndedIsRefusedAndNotTakenForAnApplicationsOwn() {
+        IamService iam = mock(IamService.class);
+        doThrow(new AwsException("ExpiredTokenException", "expired", 403)).when(iam).refuseEndedSession("ASIAENDED");
+        StsIdentityPoolSessions pools = new StsIdentityPoolSessions(null, null, iam, null);
+
+        assertEquals("ExpiredTokenException",
+                assertThrows(AwsException.class, () -> pools.opened("ASIAENDED")).getErrorCode());
     }
 
     private static void store(AccountAwareStorageBackend<SessionCredential> sessions, String account, String key,

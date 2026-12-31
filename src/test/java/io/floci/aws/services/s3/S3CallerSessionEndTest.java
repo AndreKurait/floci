@@ -10,9 +10,12 @@ import io.floci.aws.core.common.RequestEndpoints;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.testing.AwsRefusals;
 import io.floci.aws.testing.InMemoryStorageFactory;
+import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.api.parallel.ResourceAccessMode;
+import org.junit.jupiter.api.parallel.ResourceLock;
 
 import java.nio.file.Path;
 import java.time.Clock;
@@ -32,6 +35,7 @@ import static org.mockito.Mockito.when;
  * ended when its caller is read: it is refused as expired, where the account's root would pass what is denied to the
  * session's role.
  */
+@ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class S3CallerSessionEndTest {
 
     private static final String ACCOUNT = "000000000000";

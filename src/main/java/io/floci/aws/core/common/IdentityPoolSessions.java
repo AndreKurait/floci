@@ -15,7 +15,10 @@ public interface IdentityPoolSessions {
      */
     Optional<Session> open(String roleArn, String token, boolean guest);
 
-    /** Whether {@code accessKeyId} is of a session {@link #open} gave, which one an application opened at STS is not. */
+    /**
+     * Whether {@code accessKeyId} is of a session {@link #open} gave, which one an application opened at STS is not.
+     * With IAM enforcement on, a session that has ended is refused, as nothing tells any more who opened it.
+     */
     boolean opened(String accessKeyId);
 
     record Session(String accessKeyId, String secretKey, String sessionToken, Instant expiration) {
