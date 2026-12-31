@@ -149,6 +149,12 @@ keys"). A key of an attribute no row maps to is listed as such, since no page gi
 names the prefix a subject type is written without. tools/aws/fetch_sts_saml_claim_keys.py copies all of it unchanged
 into tools/aws/sources/sts-saml-claim-keys.json (`samlClaims`).
 
+The guide's page on identity-provider controls lists the OIDC providers whose issuer several organizations share, each
+with the condition keys of which a role trusting it has to evaluate one: "These required claims, called
+identity-provider controls, are evaluated by IAM during role creation and trust policy updates". Every row is copied
+into tools/aws/sources/iam-shared-oidc-providers.json by tools/aws/fetch_iam_shared_oidc_providers.py
+(`sharedOidcProviders`).
+
 The AWS STS API reference names the claims a web identity token names and limits its session with, beside the
 RoleSessionName and DurationSeconds parameters: "When the token carries that claim, its value names the session;
 otherwise the RoleSessionName parameter names it", the two having to agree, and "AWS STS uses the lower of the claim
@@ -455,6 +461,8 @@ SAML_CLAIMS = REPO_ROOT / "tools/aws/sources/sts-saml-claim-keys.json"
 SAML_KEY_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*$")
 SAML_IDENTIFIER_RE = re.compile(r"^(?:urn:oid:)?(?P<identifier>[0-9]+(?:\.[0-9]+)+)$")
 SAML_FORMAT_RE = re.compile(r"^urn:[A-Za-z0-9:.-]*[A-Za-z0-9-]$")
+# The IAM user guide's table of shared OIDC providers, as tools/aws/fetch_iam_shared_oidc_providers.py copies it.
+SHARED_OIDC_PROVIDERS = REPO_ROOT / "tools/aws/sources/iam-shared-oidc-providers.json"
 # The AWS STS API reference's sentences on the token claims naming, limiting and authorizing an AssumeRoleWithWebIdentity
 # session, and the IAM User Guide's on the key the roles claim sets, as tools/aws/fetch_sts_web_identity_session_claims.py
 # copies them.
@@ -873,6 +881,8 @@ SCOPE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.-]{0,63}$")
 # An action, its namespace and its name.
 # A condition key a companion checked on `*` is checked with: a namespace and a name, neither empty.
 CONDITION_KEY_RE = re.compile(r"^[a-z0-9][a-z0-9-]*:\S+$")
+# A condition key under an OIDC issuer's host and path, or one of AWS STS.
+ISSUER_KEY_RE = re.compile(r"^[a-z0-9][A-Za-z0-9./_~-]*:[A-Za-z][A-Za-z0-9_]*$")
 REGION_ID_RE = re.compile(r"^[a-z]{2}(?:-[a-z]+)+-\d+$")
 ACTION_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}:[A-Za-z][A-Za-z0-9]{0,127}$")
 # An HTTP header botocore sends a member in.
@@ -1654,6 +1664,19 @@ def saml_claims(source: dict) -> dict:
                              if row["attribute"] and row["key"] in mapped and not row["list"]),
             "session": sorted(source["session"]["keys"]),
             "subjectTypePrefix": source["values"]["subjectType"]["prefix"]}
+
+
+def load_shared_oidc_providers(source: Path = SHARED_OIDC_PROVIDERS) -> dict:
+    """The vendored table of shared OIDC providers. The file is required: without it a role trusting one would need no
+    condition."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
+def shared_oidc_providers(source: dict) -> dict:
+    """The `sharedOidcProviders` section, from the IAM user guide's table (`source`, `load_shared_oidc_providers`): each
+    issuer several organizations share, without its scheme, with the condition keys of which a role trusting it has to
+    evaluate one."""
+    return dict(sorted((issuer, keys) for row in source["providers"] for issuer, keys in row["required"].items()))
 
 
 def load_web_identity_session(source: Path = WEB_IDENTITY_SESSION) -> dict:
@@ -13863,6 +13886,7 @@ def build(documents: list[dict], provenance: str, routed: list[str],
         "stepFunctionsTasks": stepfunctions_tasks(documents, load_stepfunctions_task_permissions()),
         "samlClaims": saml_claims(load_saml_claims()),
         "webIdentityClaims": web_identity_claims(load_web_identity_claims()),
+        "sharedOidcProviders": shared_oidc_providers(load_shared_oidc_providers()),
         "webIdentitySession": web_identity_session(load_web_identity_session()),
         "functionUrlInvocation": function_url_invocation(documents, load_function_url_permissions()),
         "executeApiInvocation": execute_api_invocation(documents, load_execute_api_permissions()),
@@ -14634,6 +14658,11 @@ def _section_problems(document: dict, types: dict[str, frozenset[str]]) -> list[
         problems.append("samlClaims is not the key each attribute of an assertion is read as, the keys holding its "
                         "other parts, those no attribute is named for, the ones of its other parts a session keeps, "
                         "and the prefix a subject type is written without")
+    shared = document.get("sharedOidcProviders")
+    if shared is not None and not (isinstance(shared, dict) and shared and list(shared) == sorted(shared) and all(
+            isinstance(keys, list) and keys and all(isinstance(key, str) and ISSUER_KEY_RE.match(key)
+                                                    for key in keys) for keys in shared.values())):
+        problems.append("sharedOidcProviders is not each issuer, sorted, with the condition keys required of it")
     scopes = document.get("scopeNamespaces")
     if not isinstance(scopes, dict) or list(scopes) != sorted(scopes) or not all(
             isinstance(name, str) and SCOPE_NAME_RE.match(name) and isinstance(namespace, str)
@@ -15638,6 +15667,15 @@ def main(argv: list[str] | None = None) -> int:
                     print(f"error: {SAML_CLAIMS.relative_to(REPO_ROOT)} no longer says what the IAM user guide and the "
                           f"AWS STS API reference do (run tools/aws/fetch_sts_saml_claim_keys.py)", file=sys.stderr)
                     return 1
+            shared_providers = load_shared_oidc_providers()
+            if args.source_dir is None:
+                import fetch_iam_shared_oidc_providers
+                if fetch_iam_shared_oidc_providers.stale(shared_providers, fetch_iam_shared_oidc_providers.fetch_url(
+                        fetch_iam_shared_oidc_providers.PAGE)):
+                    print(f"error: {SHARED_OIDC_PROVIDERS.relative_to(REPO_ROOT)} no longer says what "
+                          f"{fetch_iam_shared_oidc_providers.PAGE} does (run "
+                          f"tools/aws/fetch_iam_shared_oidc_providers.py)", file=sys.stderr)
+                    return 1
             web_session = load_web_identity_session()
             if args.source_dir is None:
                 import fetch_sts_web_identity_session_claims
@@ -16290,6 +16328,7 @@ def main(argv: list[str] | None = None) -> int:
                     "stepFunctionsTasks": stepfunctions_tasks(documents, load_stepfunctions_task_permissions()),
                     "samlClaims": saml_claims(saml_keys),
                     "webIdentityClaims": web_identity_claims(claim_keys),
+                    "sharedOidcProviders": shared_oidc_providers(shared_providers),
                     "webIdentitySession": web_identity_session(web_session),
                     "functionUrlInvocation": function_url_invocation(documents, function_url_permissions),
                     "executeApiInvocation": execute_api_invocation(documents, execute_api_permissions),

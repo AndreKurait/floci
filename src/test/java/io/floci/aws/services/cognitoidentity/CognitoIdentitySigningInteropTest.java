@@ -56,7 +56,7 @@ class CognitoIdentitySigningInteropTest {
     private final InMemoryStorageFactory factory = new InMemoryStorageFactory(ACCOUNT)
             .withStore("cognitoidentity-pools.json", pools);
     private final CognitoIdentityService service = new CognitoIdentityService(factory,
-            new RegionResolver(REGION, ACCOUNT), mapper, null, Clock.systemUTC(),
+            new RegionResolver(REGION, ACCOUNT), mapper, null, null, Clock.systemUTC(),
             deleted -> this.tokens.onPoolDeleted(deleted));
     private final CognitoIdentityTokens tokens = new CognitoIdentityTokens(
             mapper, new WebIdentityTokenVerifier(mapper), service);
