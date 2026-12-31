@@ -95,6 +95,7 @@ public class NativeDynamoDbBackend implements DynamoDbBackend {
     public void beforeReset() {
         ttlService.pause();
         dynamoDbService.suspendTableStateWindows();
+        dynamoDbService.suspendPointInTimePacking();
     }
 
     @Override
@@ -104,6 +105,7 @@ public class NativeDynamoDbBackend implements DynamoDbBackend {
 
     @Override
     public void afterReset() {
+        dynamoDbService.resumePointInTimePacking();
         dynamoDbService.finishSuspendedTableStateWindows();
         ttlService.resume();
     }

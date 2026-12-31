@@ -10,11 +10,10 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Supplier;
 
 /**
- * When Floci answers the real AWS service names itself (DNS spoofing, or VPC routing of the public AWS API), a
- * workload that resolves names through Floci reaches a service by its regional name as it does on AWS, so no variable
- * names Floci's address in it. An {@code AWS_ENDPOINT_URL} there would send the SDK to Floci under a name that no AWS
- * endpoint carries. The variables a function, task or guest declares itself are applied after these and are never
- * removed.
+ * When Floci answers the real AWS service names itself ({@code floci.dns.spoof-aws-endpoints}), a workload that
+ * resolves names through Floci reaches a service by its regional name as it does on AWS, so no variable names Floci's
+ * address in it. An {@code AWS_ENDPOINT_URL} there would send the SDK to Floci under a name that no AWS endpoint
+ * carries. The variables a function, task or guest declares itself are applied after these and are never removed.
  *
  * <p>The variables stay whenever Floci cannot tell that its resolver answers the workload, and whenever the workload
  * carries credentials of the host: without Floci's resolver the SDK would resolve the real AWS names and send those
@@ -39,22 +38,23 @@ public final class WorkloadEndpointEnvironment {
 
     /** The launchers and reasons already said at INFO, which later launches say at debug level. */
     private static final Set<String> KEPT_NOTICES = ConcurrentHashMap.newKeySet();
+    /** The launchers whose unreachable endpoint was already warned of. */
+    private static final Set<String> UNREACHABLE_NOTICES = ConcurrentHashMap.newKeySet();
 
     private WorkloadEndpointEnvironment() {
     }
 
     /**
-     * Whether a workload reaches AWS services by their own names, with Floci answering them.
+     * Whether a workload reaches AWS services by their own names, with Floci answering them. VPC routing of the public
+     * AWS API alone does not count: it carries the calls, but only DNS spoofing makes Floci's DNS answer the names,
+     * which would otherwise resolve to AWS itself.
      *
-     * @param inVpc                whether the workload is attached to a VPC, where routing of the public AWS API
-     *                             applies
      * @param resolvesThroughFloci whether the workload's resolver is Floci's: the resolver Floci set in its protected
      *                             namespace, or Floci's embedded DNS, reachable on its network, with no DNS server of
      *                             the workload's own
      */
-    public static boolean reachesAwsByName(EmulatorConfig config, boolean inVpc, boolean resolvesThroughFloci) {
-        return resolvesThroughFloci && (config.dns().spoofAwsEndpoints()
-                || inVpc && config.network().vpcRouting().enabled() && config.network().vpcRouting().publicAwsApi());
+    public static boolean reachesAwsByName(EmulatorConfig config, boolean resolvesThroughFloci) {
+        return resolvesThroughFloci && config.dns().spoofAwsEndpoints();
     }
 
     /**
@@ -68,10 +68,10 @@ public final class WorkloadEndpointEnvironment {
      * @param hostCredentials which of the host's credentials it carries, {@link #HOST_CREDENTIALS} or
      *                        {@link #MOUNTED_AWS_CONFIG}; null for none. Asked only when Floci answers the AWS names
      */
-    public static boolean removesEndpointVariables(EmulatorConfig config, String launcher, boolean inVpc,
+    public static boolean removesEndpointVariables(EmulatorConfig config, String launcher,
                                                    Supplier<String> withoutResolver,
                                                    Supplier<String> hostCredentials) {
-        if (!reachesAwsByName(config, inVpc, true)) {
+        if (!reachesAwsByName(config, true)) {
             return false;
         }
         String kept = Optional.ofNullable(withoutResolver.get()).orElseGet(hostCredentials);
@@ -94,6 +94,24 @@ public final class WorkloadEndpointEnvironment {
         } else {
             LOG.debugv("{0} keeps Floci''s endpoint variables in a workload: {1}", launcher, reason);
         }
+    }
+
+    /**
+     * Warns that the endpoint variables kept in a workload of {@code launcher}, in a protected namespace, name an
+     * address it cannot reach: with VPC routing its namespace drops what goes to Floci's own address. Its calls then
+     * time out, which says nothing of the cause. At WARN once per launcher, and at debug level after that. Silent
+     * without VPC routing, and where both settings are on, as {@link #keptBecause} then said what keeps the variables.
+     */
+    public static void warnIfUnreachable(EmulatorConfig config, String launcher) {
+        if (!config.network().vpcRouting().enabled()
+                || config.network().vpcRouting().publicAwsApi() && config.dns().spoofAwsEndpoints()) {
+            return;
+        }
+        LOG.logv(UNREACHABLE_NOTICES.add(launcher) ? Logger.Level.WARN : Logger.Level.DEBUG,
+                "{0} workloads in a VPC cannot reach the AWS_ENDPOINT_URL Floci gives them, so their AWS calls time out: "
+                        + "VPC routing drops their traffic to Floci''s own address. Set both "
+                        + "FLOCI_NETWORK_VPC_ROUTING_PUBLIC_AWS_API=true and FLOCI_DNS_SPOOF_AWS_ENDPOINTS=true to let "
+                        + "them call AWS by its own names along the routes of their subnet.", launcher);
     }
 
     /** Why a workload on {@code network}, Docker's default bridge when empty, has no resolver of Floci's. */
