@@ -4282,6 +4282,30 @@ address spaces. With it, Floci:
   It drops a packet whose sender is not where the route back leads. That needs nftables' `fib` expression in the
   kernel and in the helper image. Without it the router does not start, and neither do instances with guest IPv6.
 
+An instance gets no answer over IPv6 on a host that filters IPv6 on its bridges and drops what no rule accepts, so
+where both of these hold:
+
+- The kernel module `br_netfilter` is loaded and
+  [`net.bridge.bridge-nf-call-ip6tables`](https://docs.kernel.org/networking/ip-sysctl.html) is 1, its default. Docker
+  loads the module for a network with `com.docker.network.bridge.enable_icc=false`, such as Floci's own for MSK and
+  for internal VPC networks, and for a daemon without the userland proxy. Kubernetes nodes have it too.
+- The policy of the `FORWARD` chain of `ip6tables` is `DROP`. Docker 27 sets it at each start of the daemon, as it
+  [manages `ip6tables` by default](https://docs.docker.com/engine/release-notes/27/). Docker 28 and later set it
+  [when they turn IPv6 forwarding on](https://docs.docker.com/engine/release-notes/28/), for the first network with
+  IPv6. Earlier versions leave it alone by default.
+
+Docker accepts IPv6 there only on networks that it gave IPv6 itself, and a VPC's is not one. The owner of the host can:
+
+- accept it on the bridge of each VPC network, in
+  [Docker's chain for such rules](https://docs.docker.com/engine/network/firewall-iptables/):
+  `ip6tables -I DOCKER-USER -i br-<id> -o br-<id> -j ACCEPT`, where `<id>` is the first 12 characters of the
+  network's ID, as `docker network ls` shows it; or
+- end the filtering on all bridges with `sysctl net.bridge.bridge-nf-call-ip6tables=0`. Containers on a network with
+  IPv6 and `enable_icc=false` then reach each other over IPv6.
+
+Floci changes nothing on the host. It warns once in its log when the first of the two holds, where it can read that: on
+the Docker host itself, or in a container with the host's network. The policy it cannot read.
+
 Docker networks stay IPv4-only, and the Docker daemon needs no IPv6 setting. With security-group enforcement, the
 instance's groups filter its IPv6 traffic by their IPv6 ranges, and IPv6 neighbor discovery is exempt, as DHCP is.
 Not modelled: instances in two VPCs reach each other without an internet gateway or a `::/0` route, or not at
