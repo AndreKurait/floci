@@ -199,20 +199,41 @@ public class MySqlProtocolHandler {
         String clientUsername = parsed.username();
         boolean masterUser = masterUsername.equals(clientUsername);
         boolean tlsEstablished = client instanceof SSLSocket ssl && ssl.getSession().isValid();
-        boolean iamLogin = iamEnabled && tlsEstablished && MYSQL_CLEAR_PASSWORD.equals(parsed.authPlugin())
+        boolean iamToken = iamEnabled && MYSQL_CLEAR_PASSWORD.equals(parsed.authPlugin())
                 && isIamToken(clearPassword(parsed.authData()));
+        boolean iamLogin = iamToken && tlsEstablished;
+
+        // A client whose default plugin is not the advertised one answers for its own plugin, often with nothing:
+        // libmysqlclient 8.0 starts with caching_sha2_password. MySQL asks it to switch, and so does the proxy,
+        // which needs an answer to the advertised plugin's challenge to check the master password.
+        byte[] masterAnswer = parsed.authData();
+        boolean switched = masterUser && !iamToken && parsed.authPlugin() != null
+                && !parsed.authPlugin().equals(backendAuthPlugin);
+        if (switched) {
+            writeMysqlPacket(clientOut, (clientResponseRaw[3] & 0xFF) + sequenceOffset + 1,
+                    buildAuthSwitchRequest(backendAuthPlugin, backendNonce));
+            clientOut.flush();
+            byte[] reply = readMysqlPacketRaw(clientIn);
+            if (reply == null || reply.length < 4) {
+                closeQuietly(client);
+                closeQuietly(backend);
+                return;
+            }
+            masterAnswer = Arrays.copyOfRange(reply, 4, reply.length);
+            // The backend sees neither the switch nor the reply.
+            sequenceOffset += 2;
+        }
 
         boolean valid;
         try {
-            if (iamEnabled && MYSQL_CLEAR_PASSWORD.equals(parsed.authPlugin())
-                    && isIamToken(clearPassword(parsed.authData())) && !tlsEstablished) {
+            if (iamToken && !tlsEstablished) {
                 valid = false;
             } else if (iamLogin) {
                 valid = sigV4.validate(clearPassword(parsed.authData()), clientUsername, binding);
             } else if (masterUser) {
                 byte[] expected = scramblePassword(
                         masterPassword, backendNonce, backendAuthPlugin);
-                valid = Arrays.equals(expected, parsed.authData());
+                valid = MessageDigest.isEqual(expected, masterAnswer);
             } else {
                 // Non-master user: defer to backend — it knows their password.
                 valid = true;
@@ -225,11 +246,15 @@ public class MySqlProtocolHandler {
         if (!valid) {
             byte[] err = buildErrorPacket(ER_ACCESS_DENIED_ERROR,
                     "Access denied for user '" + clientUsername + "'@'localhost' (using password: YES)");
-            writeMysqlPacket(clientOut, 2, err);
+            writeMysqlPacket(clientOut, (clientResponseRaw[3] & 0xFF) + sequenceOffset + 1, err);
             clientOut.flush();
             closeQuietly(client);
             closeQuietly(backend);
             return;
+        }
+        if (switched) {
+            clientResponseRaw = rewriteHandshakeCredentials(
+                    clientResponseRaw, parsed, clientUsername, masterAnswer, backendAuthPlugin);
         }
 
         if (iamLogin) {
@@ -248,7 +273,7 @@ public class MySqlProtocolHandler {
         }
 
         // Phase 5: Forward client's HandshakeResponse to backend, then relay the rest of the
-        // connection phase (renumbering if a TLS upgrade shifted the shared sequence counter)
+        // connection phase (renumbering if a TLS upgrade or auth switch shifted the shared sequence counter)
         // before handing off to the plain byte-for-byte bridge. With IAM auth enabled, a non-master
         // login may be an IAM user whose client only sends its token after an auth switch, so the
         // backend's verdict is inspected before it reaches the client.
