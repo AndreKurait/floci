@@ -10,11 +10,15 @@ import com.github.dockerjava.api.command.InspectExecResponse;
 import com.github.dockerjava.api.command.StopContainerCmd;
 import com.github.dockerjava.api.exception.ConflictException;
 import com.github.dockerjava.api.model.Container;
+import io.floci.aws.services.ec2.model.IpPermission;
+import io.floci.aws.services.ec2.model.IpRange;
+import io.floci.aws.services.ec2.model.SecurityGroup;
 import io.floci.aws.testutil.LogCapture;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Random;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
@@ -69,6 +73,33 @@ class SecurityGroupFirewallRemoteWriterTest extends SecurityGroupFirewallPeerFix
         assertEquals(1, installs.size());
         assertTrue(stoppedHelpers.isEmpty());
         assertFinal(1);
+    }
+
+    // Catches: a policy that is sent although no command can carry it, which Linux would refuse without saying why.
+    @Test
+    void aPolicyLargerThanACommandIsRefusedBeforeItIsSent() {
+        SecurityGroupFirewallManager manager = manager();
+        SecurityGroupNftCompiler.Endpoint small = endpoint(0);
+        IpPermission permission = new IpPermission();
+        permission.setIpProtocol("tcp");
+        permission.setFromPort(8080);
+        permission.setToPort(8080);
+        // Without an order, which would make them small once they are packed.
+        permission.setIpRanges(new Random(1).ints(0, 1 << 24).distinct().limit(300_000)
+                .mapToObj(i -> new IpRange("10." + (i >> 16) + "." + (i >> 8 & 255) + "." + (i & 255) + "/32")).toList());
+        SecurityGroup group = new SecurityGroup();
+        group.setGroupId("sg-a");
+        group.setIpPermissions(List.of(permission));
+        SecurityGroupNftCompiler.Endpoint large = new SecurityGroupNftCompiler.Endpoint(small.accountId(),
+                small.region(), small.vpcId(), small.eniId(), small.logicalAddress(), small.transportAddress(),
+                small.groupIds(), List.of(group));
+
+        IllegalStateException refused = assertThrows(IllegalStateException.class,
+                () -> manager.register(large, helper(0), Map.of()));
+
+        assertTrue(refused.getMessage().startsWith("The security-group policy is too large to install"),
+                refused.getMessage());
+        assertTrue(installs.stream().noneMatch(install -> install[1].contains("8080")));
     }
 
     @Test

@@ -152,7 +152,7 @@ This foundation release provides opt-in security-group filtering for EC2 Docker 
 | Variable | Default | Description |
 |---|---|---|
 | `FLOCI_NETWORK_SECURITY_GROUP_ENFORCEMENT_ENABLED` | `false` | Opt in to filtering Docker-backed EC2 and ECS `awsvpc` traffic by attached security groups |
-| `FLOCI_NETWORK_SECURITY_GROUP_ENFORCEMENT_HELPER_IMAGE` | `floci/network-helper:local` | Linux helper image containing nftables; Floci builds the default image locally when missing |
+| `FLOCI_NETWORK_SECURITY_GROUP_ENFORCEMENT_HELPER_IMAGE` | `floci/network-helper:local` | Linux helper image containing nftables, `sh`, `base64` and `gunzip`; Floci builds the default image locally when missing |
 | `FLOCI_NETWORK_SECURITY_GROUP_ENFORCEMENT_POLICY_WRITE_CONCURRENCY` | `64` | How many protected namespaces Floci writes at once when it updates security group policies or VPC routes. A launch, a removal and a load balancer change wait for these writes. A write mostly waits for the kernel, so a high number costs little CPU, but each is a Docker request |
 | `FLOCI_DOCKER_DOCKER_HOST` | `unix:///var/run/docker.sock` | Docker daemon socket path or TCP address |
 | `FLOCI_DOCKER_PUBLISHED_PORT_BIND_ADDRESS` | _(none)_ | Host address container ports Floci publishes bind (OpenSearch, Amazon MQ, EKS, MSK, the web console, EC2 SSH, backends in a native run). Unset follows Floci's own listener: `127.0.0.1` when Floci is reachable on loopback only, every interface otherwise. An address other than loopback needs `FLOCI_SECURITY_ALLOW_UNSAFE_NETWORK_EXPOSURE`. See [Docker Configuration](docker.md#published-port-address) |

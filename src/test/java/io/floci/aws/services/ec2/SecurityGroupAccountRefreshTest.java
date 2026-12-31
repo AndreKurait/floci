@@ -2,7 +2,7 @@ package io.floci.aws.services.ec2;
 
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.async.ResultCallback;
-import com.github.dockerjava.api.command.CopyArchiveToContainerCmd;
+import com.github.dockerjava.api.command.ExecCreateCmd;
 import com.github.dockerjava.api.command.ExecStartCmd;
 import com.github.dockerjava.api.command.InspectContainerResponse;
 import io.floci.aws.config.EmulatorConfig;
@@ -13,12 +13,10 @@ import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.services.ec2.model.IpPermission;
 import io.floci.aws.services.ec2.model.PrefixListId;
 import io.floci.aws.services.ec2.model.SecurityGroup;
-import org.apache.commons.compress.archivers.tar.TarArchiveInputStream;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
-import java.io.InputStream;
-import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -55,8 +53,8 @@ class SecurityGroupAccountRefreshTest {
     void aMissingGroupClosesOnlyItsOwnNamespace(String boundary) throws Exception {
         Fixture fixture = new Fixture(boundary);
         // Its namespace takes no policy any more, so it is stopped.
-        doThrow(new IllegalStateException("injected quarantine-copy failure"))
-                .when(fixture.docker).copyArchiveToContainerCmd("helper-owner");
+        doThrow(new IllegalStateException("injected quarantine failure"))
+                .when(fixture.docker).execCreateCmd("helper-owner");
         InspectContainerResponse helper = fixture.docker.inspectContainerCmd("helper-owner").exec();
         when(helper.getId()).thenReturn("helper-owner");
         InspectContainerResponse.ContainerState owner = helper.getState();
@@ -115,19 +113,15 @@ class SecurityGroupAccountRefreshTest {
                     boundary.equals("region") ? "us-west-2" : "us-east-1", "other", otherGroup),
                     "helper-other", originalLists);
             for (String helper : List.of("helper-owner", "helper-other")) {
-                CopyArchiveToContainerCmd copy = mock(CopyArchiveToContainerCmd.class, RETURNS_SELF);
-                when(docker.copyArchiveToContainerCmd(helper)).thenReturn(copy);
-                doAnswer(invocation -> {
-                    InputStream input = invocation.getArgument(0);
-                    try (TarArchiveInputStream tar = new TarArchiveInputStream(input)) {
-                        assertNotNull(tar.getNextEntry());
-                        scripts.put(helper, new String(tar.readAllBytes(), StandardCharsets.UTF_8));
-                    }
-                    return copy;
-                }).when(copy).withTarInputStream(any(InputStream.class));
                 when(docker.inspectContainerCmd(helper).exec().getState().getRunning()).thenReturn(true);
-                when(docker.execCreateCmd(helper).withAttachStdout(true).withAttachStderr(true)
-                        .withCmd("nft", "-f", "/tmp/floci-sg.nft").exec().getId()).thenReturn(helper);
+                ExecCreateCmd create = docker.execCreateCmd(helper).withAttachStdout(true).withAttachStderr(true);
+                ExecCreateCmd policy = mock(ExecCreateCmd.class, RETURNS_DEEP_STUBS);
+                when(policy.exec().getId()).thenReturn(helper);
+                when(create.withCmd(any(String[].class))).thenAnswer(invocation -> {
+                    scripts.put(helper, SecurityGroupFirewallPeerFixture.policyIn(
+                            Arrays.stream(invocation.getArguments()).toArray(String[]::new)));
+                    return policy;
+                });
                 when(docker.inspectExecCmd(helper).exec().getExitCodeLong()).thenReturn(0L);
                 when(docker.inspectExecCmd(helper).exec().getId()).thenReturn(helper);
                 when(docker.inspectExecCmd(helper).exec().getContainerID()).thenReturn(helper);

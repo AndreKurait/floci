@@ -1,6 +1,7 @@
 package io.floci.aws.services.ec2;
 
 import com.github.dockerjava.api.DockerClient;
+import com.github.dockerjava.api.command.ExecCreateCmd;
 import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.command.StopContainerCmd;
 import com.github.dockerjava.api.exception.NotFoundException;
@@ -15,6 +16,7 @@ import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.RETURNS_SELF;
 import static org.mockito.Mockito.clearInvocations;
@@ -57,8 +59,12 @@ class SecurityGroupMissingHelperRecoveryTest {
         } else {
             when(docker.inspectContainerCmd("helper-missing").exec()).thenReturn(helperInspect);
         }
-        when(docker.copyArchiveToContainerCmd("helper-missing"))
-                .thenThrow(new NotFoundException(helperMissing ? "No such container" : "No such exec"));
+        ExecCreateCmd ordinary = docker.execCreateCmd("helper-missing");
+        ExecCreateCmd refused = mock(ExecCreateCmd.class, RETURNS_SELF);
+        when(refused.withCmd(any(String[].class))).thenAnswer(call ->
+                List.of(call.getArguments()).contains("floci-policy") ? refused : ordinary);
+        when(refused.exec()).thenThrow(new NotFoundException(helperMissing ? "No such container" : "No such exec"));
+        when(docker.execCreateCmd("helper-missing")).thenReturn(refused);
         StopContainerCmd stopWorker = mock(StopContainerCmd.class, RETURNS_SELF);
         when(docker.stopContainerCmd("namespace-worker")).thenReturn(stopWorker);
         doAnswer(ignored -> {
@@ -77,10 +83,10 @@ class SecurityGroupMissingHelperRecoveryTest {
 
         assertTrue(workerStopped.get(), "A joined workload can retain the namespace after its helper disappears");
         if (!helperRunning) {
-            verify(docker, never()).copyArchiveToContainerCmd("helper-missing");
+            verify(refused, never()).exec();
             verify(docker, never()).stopContainerCmd("helper-missing");
         } else {
-            verify(docker).copyArchiveToContainerCmd("helper-missing");
+            verify(refused).exec();
             assertTrue(helperStopped.get(), "A missing exec must not be mistaken for a missing helper");
         }
     }
