@@ -257,6 +257,7 @@ public class LogsCfnProvisioner implements CfnResourceProvisioner {
             boolean setsBearerTokens = bearerTokens != null && !left.test(BEARER_TOKENS);
             String writtenPolicy = left.test("ResourcePolicyDocument") ? null : resourcePolicy;
             boolean retains = !left.test("RetentionInDays");
+            boolean retainsShorter = retains && isShorter(retentionInDays, held);
             // Only a template that changed the policy acts on it: one that left it alone keeps what the group holds.
             boolean indexes = !left.test(FIELD_INDEX_POLICIES);
             boolean indexDropped = indexes && fieldIndexPolicy == null
@@ -264,6 +265,9 @@ public class LogsCfnProvisioner implements CfnResourceProvisioner {
             // The update handler of AWS's schema has no request that deletes the policy: one the template drops stays.
             boolean protectsData = dataProtectionPolicy != null && !left.test(DATA_PROTECTION_POLICY);
             // Refused before the first change, so an update that is refused records nothing to put back.
+            if (retains && retentionInDays != null) {
+                CloudWatchLogsService.validateRetentionInDays(retentionInDays);
+            }
             String heldKey = setsKey || keyDropped ? logsService.logGroupKey(name, ctx.region()) : null;
             String key = setsKey
                     ? keys.requireDeclared(kmsKeyId, heldKey, logsService.buildArn(name, ctx.region())) : null;
@@ -284,7 +288,7 @@ public class LogsCfnProvisioner implements CfnResourceProvisioner {
             } else if (keyDropped) {
                 logsService.disassociateKmsKey(name, ctx.region());
             }
-            if (retains) {
+            if (retains && !retainsShorter) {
                 reconcileRetention(name, retentionInDays, ctx.region());
             }
             MovedTags.moveAll(r, tags, ctx, name, this::tagCalls);
@@ -301,6 +305,10 @@ public class LogsCfnProvisioner implements CfnResourceProvisioner {
             }
             if (indexes) {
                 reconcileFieldIndexPolicy(name, fieldIndexPolicy, indexDropped, ctx.region());
+            }
+            if (retainsShorter) {
+                // Last, since a rollback does not bring back an event that the shorter retention has dropped.
+                reconcileRetention(name, retentionInDays, ctx.region());
             }
         } else {
             ctx.requireCreate(r, props);
@@ -577,6 +585,12 @@ public class LogsCfnProvisioner implements CfnResourceProvisioner {
             logsService.putLogGroupDeletionProtection(name, false, region);
             logsService.deleteLogGroup(name, region);
         }, "ResourceNotFoundException");
+    }
+
+    /** Whether {@code retentionInDays}, null for ever, is shorter than what the group keeps its events for. */
+    private static boolean isShorter(Integer retentionInDays, LogGroup held) {
+        Integer current = held == null ? null : held.getRetentionInDays();
+        return retentionInDays != null && (current == null || retentionInDays < current);
     }
 
     private void reconcileRetention(String name, Integer retentionInDays, String region) {

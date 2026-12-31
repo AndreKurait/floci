@@ -10,6 +10,7 @@ import com.github.dockerjava.api.command.InspectContainerCmd;
 import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.command.InspectExecCmd;
 import com.github.dockerjava.api.command.InspectExecResponse;
+import com.github.dockerjava.api.command.InspectVolumeCmd;
 import com.github.dockerjava.api.command.LogContainerCmd;
 import com.github.dockerjava.api.command.PauseContainerCmd;
 import com.github.dockerjava.api.command.UnpauseContainerCmd;
@@ -1563,6 +1564,49 @@ class RdsContainerManagerTest {
         manager.stop(handle);
         manager.removeVolume(runtime, "db1", volume);
         verify(lifecycleManager).removeOwnedVolumeStrict(volume);
+    }
+
+    @Test
+    void aVolumeDockerDoesNotHaveIsSetUpByItsServer() {
+        RdsContainerManager manager = volumeManager(Path.of("data"),
+                new NotFoundException("no such volume: floci-aws-rds-db1"));
+
+        assertTrue(manager.setsUpNewVolume(DatabaseEngine.MYSQL, "floci-aws-rds-db1"));
+        assertTrue(manager.setsUpNewVolume(DatabaseEngine.MARIADB, "floci-aws-rds-db1"));
+        assertTrue(manager.setsUpNewVolume(DatabaseEngine.POSTGRES, "floci-aws-rds-db1"));
+        assertFalse(manager.setsUpNewVolume(DatabaseEngine.SQLSERVER, "floci-aws-rds-db1"));
+        assertFalse(manager.setsUpNewVolume(DatabaseEngine.MYSQL, null));
+    }
+
+    @Test
+    void aVolumeDockerHasOrSaysNothingAboutIsNotNew() {
+        assertFalse(volumeManager(Path.of("data"), null)
+                .setsUpNewVolume(DatabaseEngine.MYSQL, "floci-aws-rds-db1"));
+        assertFalse(volumeManager(Path.of("data"), new IllegalStateException("Docker does not answer"))
+                .setsUpNewVolume(DatabaseEngine.MYSQL, "floci-aws-rds-db1"));
+    }
+
+    @Test
+    void aHostPathIsNotANewVolume() {
+        assertFalse(volumeManager(tempDir.resolve("host-root"), new NotFoundException("no such volume"))
+                .setsUpNewVolume(DatabaseEngine.MYSQL, "floci-aws-rds-db1"));
+    }
+
+    /** A manager whose Docker answers a look at any volume, or fails it with {@code failure}. */
+    private static RdsContainerManager volumeManager(Path storage, RuntimeException failure) {
+        InspectVolumeCmd inspect = mock(InspectVolumeCmd.class);
+        if (failure != null) {
+            when(inspect.exec()).thenThrow(failure);
+        }
+        DockerClient docker = mock(DockerClient.class);
+        when(docker.inspectVolumeCmd(anyString())).thenReturn(inspect);
+        ContainerLifecycleManager lifecycleManager = mock(ContainerLifecycleManager.class);
+        when(lifecycleManager.getDockerClient()).thenReturn(docker);
+        EmulatorConfig config = config(storage);
+        return new RdsContainerManager(
+                new ContainerBuilder(config, mock(DockerHostResolver.class), mock(EmbeddedDnsServer.class)),
+                lifecycleManager, mock(ContainerLogStreamer.class), mock(ContainerDetector.class), config,
+                new RegionResolver("us-east-1", "000000000000"), mock(ServiceConfigAccess.class));
     }
 
     @Test

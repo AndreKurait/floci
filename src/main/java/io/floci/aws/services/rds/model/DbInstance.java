@@ -128,6 +128,16 @@ public class DbInstance {
      * engine's own files, which tie it to the engine version, but nobody was ever connected to write to it.
      */
     private boolean backendRefusedFirstStart;
+    /**
+     * The volume that the instance's server still sets up, null once it accepts connections: until then nobody is let
+     * into the instance. A start of Floci replaces the volume only if {@code rds-volume-setups.json} names it too. An
+     * earlier version drops this member when it writes the record, and so keeps the volume of an instance it finished.
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String volumeBeingSetUp;
+    /** Whether that volume took the place of one whose set-up had failed: if it fails too, none takes its place. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private Boolean volumeSetUpAgain;
     private boolean backendCleanupRequired;
     // An accepted deletion while Docker is starting must keep its backup choice across a restart.
     private Boolean deleteAutomatedBackupsAfterStart;
@@ -410,6 +420,12 @@ public class DbInstance {
     public void setDeleteAutomatedBackupsAfterStart(Boolean deleteAutomatedBackupsAfterStart) {
         this.deleteAutomatedBackupsAfterStart = deleteAutomatedBackupsAfterStart;
     }
+
+    public String getVolumeBeingSetUp() { return volumeBeingSetUp; }
+    public void setVolumeBeingSetUp(String volumeBeingSetUp) { this.volumeBeingSetUp = volumeBeingSetUp; }
+
+    public Boolean getVolumeSetUpAgain() { return volumeSetUpAgain; }
+    public void setVolumeSetUpAgain(Boolean volumeSetUpAgain) { this.volumeSetUpAgain = volumeSetUpAgain; }
 
     public boolean isBackendCleanupRequired() { return backendCleanupRequired; }
     public void setBackendCleanupRequired(boolean backendCleanupRequired) {

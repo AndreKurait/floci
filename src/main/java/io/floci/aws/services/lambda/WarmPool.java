@@ -12,6 +12,7 @@ import io.floci.aws.services.lambda.launcher.ContainerHandle;
 import io.floci.aws.services.lambda.launcher.LambdaRuntimeLauncher;
 import io.floci.aws.services.lambda.model.ContainerState;
 import io.floci.aws.services.lambda.model.LambdaFunction;
+import io.floci.aws.services.lambda.runtime.RuntimeApiPortsExhaustedException;
 import io.floci.core.docker.ContainerTeardown;
 import io.floci.core.lifecycle.Resettable;
 import io.quarkus.runtime.Startup;
@@ -797,7 +798,7 @@ public class WarmPool implements ContainerTeardown, Resettable, AccountPurgeable
                 String environmentKey = lease == null ? executionEnvironmentKey(fn) : lease.environmentKey();
                 launches.put(launch, environmentKey);
                 // Only a call may cost another function its idle container.
-                handle = ahead ? lambdaRuntimeLauncher.launch(fn) : launchWithinBudget(fn);
+                handle = ahead ? lambdaRuntimeLauncher.launch(fn) : launchWithinLimits(fn);
                 owned.put(handle, environmentKey);
             } else {
                 LOG.debugv("Reusing warm container for function: {0}", fn.getFunctionName());
@@ -1045,33 +1046,41 @@ public class WarmPool implements ContainerTeardown, Resettable, AccountPurgeable
     }
 
     /**
-     * Launches a container for {@code fn}. When Lambda's Docker budget
-     * ({@code floci.docker.service-max-containers.lambda}) refuses it, the least recently used idle
-     * container of any function is stopped and the launch tried once more, so the budget bounds the
-     * containers doing work rather than the warm ones; the refusal stands only when none is idle.
+     * Launches a container for {@code fn}. While Lambda's Docker budget
+     * ({@code floci.docker.service-max-containers.lambda}) refuses it, or every port of the Runtime API
+     * range is taken, the least recently used idle container of any function is stopped and the launch
+     * tried again, so both limits bound the containers doing work rather than the warm ones; the refusal
+     * stands when none is idle. Another launch can take the room first, hence more than one try. A
+     * container that could not be stopped made no room, and ends the tries: the next one would not either.
      */
-    private ContainerHandle launchWithinBudget(LambdaFunction fn) {
-        try {
-            return lambdaRuntimeLauncher.launch(fn);
-        } catch (RuntimeException e) {
-            if (DockerCapacityExceededException.findIn(e) == null) {
-                throw e;
+    private ContainerHandle launchWithinLimits(LambdaFunction fn) {
+        while (true) {
+            try {
+                return lambdaRuntimeLauncher.launch(fn);
+            } catch (RuntimeException e) {
+                boolean noPort = RuntimeApiPortsExhaustedException.isIn(e);
+                if (!noPort && DockerCapacityExceededException.findIn(e) == null) {
+                    throw e;
+                }
+                List<ContainerHandle> evicted;
+                synchronized (capLock) {
+                    int idle = idleTotal();
+                    evicted = idle == 0 ? List.of() : evictIdleBeyond(idle - 1);
+                }
+                if (evicted.isEmpty()) {
+                    throw e;
+                }
+                for (ContainerHandle victim : evicted) {
+                    LOG.infov("{0}; stopping least-recently-used idle container {1} of function {2} to launch one"
+                            + " for {3}", noPort ? "No Lambda Runtime API port is free"
+                            : "Lambda's Docker budget is full", victim.getContainerId(), victim.getFunctionName(),
+                            fn.getFunctionName());
+                    stopQuietly(victim);
+                }
+                if (evicted.stream().allMatch(owned::containsKey)) {
+                    throw e;
+                }
             }
-            List<ContainerHandle> evicted;
-            synchronized (capLock) {
-                int idle = idleTotal();
-                evicted = idle == 0 ? List.of() : evictIdleBeyond(idle - 1);
-            }
-            if (evicted.isEmpty()) {
-                throw e;
-            }
-            for (ContainerHandle victim : evicted) {
-                LOG.infov("Lambda''s Docker budget is full; stopping least-recently-used idle container {0} of"
-                        + " function {1} to launch one for {2}", victim.getContainerId(), victim.getFunctionName(),
-                        fn.getFunctionName());
-                stopQuietly(victim);
-            }
-            return lambdaRuntimeLauncher.launch(fn);
         }
     }
 

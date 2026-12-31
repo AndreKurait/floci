@@ -63,6 +63,33 @@ class CloudFormationDynamoDbTableImportIntegrationTest {
         CfnStackWaits.deleteStack(cloudFormation, stack.name());
     }
 
+    /** Catches: a stack whose template repeats another one's import and its token, and that takes that one's table. */
+    @Test
+    void theTokenOfAnotherStacksImportDoesNotGiveItsTable() {
+        s3().createBucket(request -> request.bucket(stack.name()));
+        s3().putObject(request -> request.bucket(stack.name()).key("items/one.json"), RequestBody.fromString("""
+                {"Item": {"id": {"S": "a"}, "date": {"S": "monday"}}}
+                """));
+        String template = template("items/", "STANDARD").replace("\"InputFormat\"",
+                "\"ClientToken\": \"same\", \"InputFormat\"");
+        stack.create(template);
+        String tableId = dynamoDb().describeTable(request -> request.tableName(stack.name())).table().tableId();
+        CloudFormationClient cloudFormation = stack.client(CloudFormationClient.builder());
+        String second = stack.name() + "-second";
+
+        CfnStackWaits.createStackUnvalidated(cloudFormation, second, template.replaceFirst("}}\\s*$",
+                CfnStackWaits.failingResourceAfter("Table") + "}}"), "ROLLBACK_COMPLETE");
+
+        assertEquals(1, dynamoDb().scan(request -> request.tableName(stack.name())).count());
+        assertEquals(tableId, dynamoDb().describeTable(request -> request.tableName(stack.name())).table().tableId());
+        String reasons = cloudFormation.describeStackEvents(request -> request.stackName(second)).stackEvents().stream()
+                .map(event -> event.logicalResourceId() + ": " + event.resourceStatusReason()).toList().toString();
+        assertTrue(reasons.contains("Table: Resource of type 'AWS::DynamoDB::Table' with identifier '" + stack.name()
+                + "' already exists."), reasons);
+        CfnStackWaits.deleteStack(cloudFormation, second);
+        assertEquals(tableId, dynamoDb().describeTable(request -> request.tableName(stack.name())).table().tableId());
+    }
+
     private S3Client s3() {
         return stack.client(S3Client.builder().forcePathStyle(true));
     }

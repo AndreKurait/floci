@@ -105,6 +105,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.ArgumentMatchers;
@@ -429,10 +430,13 @@ class RdsServiceTest {
                 () -> rdsService.getDbInstance("of-a-stack")).getErrorCode());
     }
 
-    /** Floci stops while the container of a stack's instance starts: {@code starts} is what its next start meets. */
+    /** What an instance's container does at the next start of Floci. */
+    private enum NextStart { RUNS, FAILS, NO_DOCKER }
+
+    /** Floci stops while the container of a stack's instance starts. */
     @ParameterizedTest
-    @ValueSource(booleans = {true, false})
-    void anInstanceWhoseContainerStillStartedWhenFlociStoppedIsStartedAgain(boolean starts) throws Exception {
+    @EnumSource(NextStart.class)
+    void anInstanceWhoseContainerStillStartedWhenFlociStoppedIsStartedAgain(NextStart next) throws Exception {
         InMemoryStorage<String, DbInstance> stopped = new InMemoryStorage<>();
         InMemoryStorage<String, DbInstance> instances = new InMemoryStorage<>();
         when(containerManager.tryStart(any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
@@ -450,19 +454,22 @@ class RdsServiceTest {
         RdsContainerManager after = mock(RdsContainerManager.class);
         when(after.tryStart(any(), any(), any(), eq(volume), any(), any(), any(), any(), any(), any()))
                 .thenAnswer(call -> {
-                    if (!starts) {
+                    if (next == NextStart.FAILS) {
                         throw new IllegalStateException("no start");
                     }
-                    return new RdsContainerHandle("next-container", "of-a-stack", "localhost", 3306);
+                    return next == NextStart.NO_DOCKER ? null
+                            : new RdsContainerHandle("next-container", "of-a-stack", "localhost", 3306);
                 });
         RdsService restarted = newService(after, mock(RdsProxyManager.class), stopped, new InMemoryStorage<>(),
                 new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>());
         restarted.restorePersistedRuntime();
-        assertEquals(starts ? DbInstanceStatus.AVAILABLE : DbInstanceStatus.FAILED,
+        assertEquals(next == NextStart.FAILS ? DbInstanceStatus.FAILED : DbInstanceStatus.AVAILABLE,
                 restarted.getDbInstance("of-a-stack").getStatus());
 
         restarted.deleteDbInstance("of-a-stack");
 
+        // The container of the stopped start may still run, unless the next one took its place.
+        verify(after, times(next == NextStart.RUNS ? 0 : 1)).stopForDelete(any(), eq(volume));
         verify(after).removeVolume(any(), any(), eq(volume));
         assertTrue(stopped.get("us-east-1::of-a-stack").isEmpty());
     }
