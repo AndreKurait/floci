@@ -2896,7 +2896,8 @@ class Ec2NetworkCfnProvisionerTest {
         ManagedPrefixList changed = prefixList(3, 3, new PrefixListEntry("192.0.2.0/24", "head office"),
                 new PrefixListEntry("198.51.100.0/24", "branch"));
         describesPrefixList(prefixList(1, 3, OFFICE), changed, changed);
-        when(ec2.modifyManagedPrefixList(eq(REGION), eq(PREFIX_LIST_ID), any(), any(), any(), any(), any()))
+        when(ec2.modifyManagedPrefixList(eq(REGION), eq(PREFIX_LIST_ID), any(), any(), any(), any(), any(),
+                anyBoolean()))
                 .thenReturn(prefixList(2, 3), changed, prefixList(4, 3), prefixList(5, 3, OFFICE));
         StackResource r = prior("AWS::EC2::PrefixList", "Firewall", PREFIX_LIST_ID,
                 Map.of("PrefixListId", PREFIX_LIST_ID, "Version", "1"));
@@ -2925,7 +2926,8 @@ class Ec2NetworkCfnProvisionerTest {
     void aCidrWrittenWithHostBitsIsMatchedByBlockWhenItsDescriptionChanges() {
         describesPrefixList(prefixList(1, 2, new PrefixListEntry("192.0.2.19/24", "office")));
         StackResource r = prior("AWS::EC2::PrefixList", "Firewall", PREFIX_LIST_ID, Map.of("PrefixListId", PREFIX_LIST_ID));
-        when(ec2.modifyManagedPrefixList(eq(REGION), eq(PREFIX_LIST_ID), any(), any(), any(), any(), any()))
+        when(ec2.modifyManagedPrefixList(eq(REGION), eq(PREFIX_LIST_ID), any(), any(), any(), any(), any(),
+                anyBoolean()))
                 .thenReturn(prefixList(2, 2), prefixList(3, 2, new PrefixListEntry("192.0.2.0/24", "head office")));
 
         provisioner.provision(r, prefixListProps(2, "192.0.2.0/24", "head office"), ctx(PREFIX_LIST_ID));
@@ -2941,7 +2943,8 @@ class Ec2NetworkCfnProvisionerTest {
         carries(PREFIX_LIST_ID, List.of(new Tag("team", "network")));
         describesPrefixList(current);
         // What EC2 would answer: a removal goes through, an addition past the capacity does not.
-        when(ec2.modifyManagedPrefixList(eq(REGION), eq(PREFIX_LIST_ID), any(), any(), any(), any(), any()))
+        when(ec2.modifyManagedPrefixList(eq(REGION), eq(PREFIX_LIST_ID), any(), any(), any(), any(), any(),
+                anyBoolean()))
                 .thenReturn(prefixList(2, 2))
                 .thenThrow(new AwsException("InvalidParameterValue", "The number of entries exceeds the maximum of 2.", 400));
         StackResource r = prior("AWS::EC2::PrefixList", "Firewall", PREFIX_LIST_ID, Map.of("PrefixListId", PREFIX_LIST_ID));
@@ -2963,7 +2966,8 @@ class Ec2NetworkCfnProvisionerTest {
         ManagedPrefixList renamed = prefixList(1, 2, OFFICE);
         renamed.setPrefixListName("firewall-renamed");
         describesPrefixList(prefixList(1, 2, OFFICE), renamed, renamed);
-        when(ec2.modifyManagedPrefixList(eq(REGION), eq(PREFIX_LIST_ID), any(), any(), any(), any(), any()))
+        when(ec2.modifyManagedPrefixList(eq(REGION), eq(PREFIX_LIST_ID), any(), any(), any(), any(), any(),
+                anyBoolean()))
                 .thenReturn(renamed, prefixList(1, 2, OFFICE));
         StackResource r = prior("AWS::EC2::PrefixList", "Firewall", PREFIX_LIST_ID, Map.of("PrefixListId", PREFIX_LIST_ID));
 
@@ -2987,7 +2991,8 @@ class Ec2NetworkCfnProvisionerTest {
         assertEquals("1", r.getAttributes().get("Version"));
         assertFalse(r.getAttributes().containsKey(Ec2NetworkCfnProvisioner.IN_PLACE_PRIOR_ATTR),
                 "an unchanged canonical entry needs no update");
-        verify(ec2, never()).modifyManagedPrefixList(any(), any(), any(), any(), any(), any(), any());
+        verify(ec2, never()).modifyManagedPrefixList(any(), any(), any(), any(), any(), any(), any(),
+                anyBoolean());
         verify(ec2, never()).createManagedPrefixList(any(), any(), any(), any(), any(), any());
     }
 
@@ -3003,7 +3008,8 @@ class Ec2NetworkCfnProvisionerTest {
 
         assertEquals("InvalidParameterValue", error.getErrorCode());
         assertFalse(r.getAttributes().containsKey(Ec2NetworkCfnProvisioner.IN_PLACE_PRIOR_ATTR));
-        verify(ec2, never()).modifyManagedPrefixList(any(), any(), any(), any(), any(), any(), any());
+        verify(ec2, never()).modifyManagedPrefixList(any(), any(), any(), any(), any(), any(), any(),
+                anyBoolean());
         verify(ec2, never()).createTags(any(), any(), any());
         verify(ec2, never()).deleteTags(any(), any(), any());
     }
@@ -3012,7 +3018,8 @@ class Ec2NetworkCfnProvisionerTest {
     void aResizeAloneChangesOnlyMaxEntriesAndARollbackPutsTheCapacityBack() {
         ManagedPrefixList resized = prefixList(1, 5, OFFICE);
         describesPrefixList(prefixList(1, 2, OFFICE), resized, resized);
-        when(ec2.modifyManagedPrefixList(eq(REGION), eq(PREFIX_LIST_ID), any(), any(), any(), any(), any()))
+        when(ec2.modifyManagedPrefixList(eq(REGION), eq(PREFIX_LIST_ID), any(), any(), any(), any(), any(),
+                anyBoolean()))
                 .thenReturn(resized, prefixList(1, 2, OFFICE));
         StackResource r = prior("AWS::EC2::PrefixList", "Firewall", PREFIX_LIST_ID, Map.of("PrefixListId", PREFIX_LIST_ID));
 
@@ -3031,7 +3038,8 @@ class Ec2NetworkCfnProvisionerTest {
 
         provisioner.provision(r, prefixListProps(5, "192.0.2.0/24", "office").without("MaxEntries"), ctx(PREFIX_LIST_ID));
 
-        verify(ec2, never()).modifyManagedPrefixList(any(), any(), any(), any(), any(), any(), any());
+        verify(ec2, never()).modifyManagedPrefixList(any(), any(), any(), any(), any(), any(), any(),
+                anyBoolean());
     }
 
     @Test
@@ -3045,7 +3053,8 @@ class Ec2NetworkCfnProvisionerTest {
         assertEquals("ValidationError", e.getErrorCode());
         assertEquals("AWS::EC2::PrefixList cannot change the AddressFamily of prefix list " + PREFIX_LIST_ID
                 + " from IPv4 to IPv6", e.getMessage());
-        verify(ec2, never()).modifyManagedPrefixList(any(), any(), any(), any(), any(), any(), any());
+        verify(ec2, never()).modifyManagedPrefixList(any(), any(), any(), any(), any(), any(), any(),
+                anyBoolean());
         verify(ec2, never()).createTags(any(), any(), any());
         verify(ec2, never()).createManagedPrefixList(any(), any(), any(), any(), any(), any());
         assertFalse(r.getAttributes().containsKey(Ec2NetworkCfnProvisioner.IN_PLACE_PRIOR_ATTR));
@@ -3063,7 +3072,8 @@ class Ec2NetworkCfnProvisionerTest {
         assertEquals("ValidationError", e.getErrorCode());
         assertEquals("AWS::EC2::PrefixList cannot change MaxEntries (from 2 to 3) and Entries (1 to add, 0 to remove)"
                 + " in the same update", e.getMessage());
-        verify(ec2, never()).modifyManagedPrefixList(any(), any(), any(), any(), any(), any(), any());
+        verify(ec2, never()).modifyManagedPrefixList(any(), any(), any(), any(), any(), any(), any(),
+                anyBoolean());
         verify(ec2, never()).createTags(any(), any(), any());
         assertFalse(r.getAttributes().containsKey(Ec2NetworkCfnProvisioner.IN_PLACE_PRIOR_ATTR));
     }
@@ -3118,7 +3128,8 @@ class Ec2NetworkCfnProvisionerTest {
         carries(PREFIX_LIST_ID, List.of(new Tag("team", "network")));
         describesPrefixList(current);
         doThrow(new AwsException("InvalidParameterValue", "The number of entries exceeds the maximum of 1.", 400))
-                .when(ec2).modifyManagedPrefixList(any(), any(), any(), any(), any(), any(), any());
+                .when(ec2).modifyManagedPrefixList(any(), any(), any(), any(), any(), any(), any(),
+                anyBoolean());
         StackResource r = prior("AWS::EC2::PrefixList", "Firewall", PREFIX_LIST_ID, Map.of("PrefixListId", PREFIX_LIST_ID));
         ObjectNode props = withTags(prefixListProps(1, "192.0.2.0/24", "office", "198.51.100.0/24", "branch"),
                 "team", "platform");
@@ -3130,7 +3141,8 @@ class Ec2NetworkCfnProvisionerTest {
         verify(ec2, times(2)).createTags(eq(REGION), eq(List.of(PREFIX_LIST_ID)), written.capture());
         assertEquals(List.of("team=platform"), pairs(written.getAllValues().get(0)));
         assertEquals(List.of("team=network"), pairs(written.getAllValues().get(1)), "the prior tags are written back");
-        verify(ec2, times(1)).modifyManagedPrefixList(any(), any(), any(), any(), any(), any(), any());
+        verify(ec2, times(1)).modifyManagedPrefixList(any(), any(), any(), any(), any(), any(), any(),
+                anyBoolean());
         assertFalse(r.getAttributes().containsKey(Ec2NetworkCfnProvisioner.IN_PLACE_PRIOR_ATTR));
     }
 
@@ -3157,7 +3169,8 @@ class Ec2NetworkCfnProvisionerTest {
         PrefixListEntry outside = new PrefixListEntry("203.0.113.0/24", "added outside the stack");
         ManagedPrefixList resized = prefixList(2, 6, outside);
         describesPrefixList(prefixList(2, 5, outside), resized);
-        when(ec2.modifyManagedPrefixList(eq(REGION), eq(PREFIX_LIST_ID), any(), any(), any(), any(), any()))
+        when(ec2.modifyManagedPrefixList(eq(REGION), eq(PREFIX_LIST_ID), any(), any(), any(), any(), any(),
+                anyBoolean()))
                 .thenReturn(resized);
         StackResource r = prior("AWS::EC2::PrefixList", "Firewall", PREFIX_LIST_ID, Map.of("PrefixListId", PREFIX_LIST_ID));
 
@@ -3169,7 +3182,8 @@ class Ec2NetworkCfnProvisionerTest {
     @Test
     void droppingTheEntriesThePreviousTemplateDeclaredClearsThem() {
         describesPrefixList(prefixList(1, 2, OFFICE), prefixList(2, 2));
-        when(ec2.modifyManagedPrefixList(eq(REGION), eq(PREFIX_LIST_ID), any(), any(), any(), any(), any()))
+        when(ec2.modifyManagedPrefixList(eq(REGION), eq(PREFIX_LIST_ID), any(), any(), any(), any(), any(),
+                anyBoolean()))
                 .thenReturn(prefixList(2, 2));
         StackResource r = prior("AWS::EC2::PrefixList", "Firewall", PREFIX_LIST_ID, Map.of("PrefixListId", PREFIX_LIST_ID));
 

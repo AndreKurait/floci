@@ -1620,7 +1620,7 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
      * The first call carries everything EC2 could refuse, and the capacity the second needs is checked
      * before the first, so a change EC2 refuses leaves the list as it was; only another change to the
      * list landing between the two calls can still fail the second. Each call that changes entries
-     * makes a version.
+     * makes a version. The packet routes follow the last call alone, so they never lack the entry.
      */
     private ManagedPrefixList modifyPrefixList(String region, ManagedPrefixList list, String name, int maxEntries,
                                                EntryChanges changes) {
@@ -1640,10 +1640,11 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
         List<String> removals = new ArrayList<>(changes.remove());
         removals.addAll(changes.redescribe());
         ManagedPrefixList current = ec2Service.modifyManagedPrefixList(region, list.getPrefixListId(),
-                list.getVersion(), name, resized ? maxEntries : null, changes.add(), removals);
+                list.getVersion(), name, resized ? maxEntries : null, changes.add(), removals,
+                changes.readd().isEmpty());
         if (!changes.readd().isEmpty()) {
             current = ec2Service.modifyManagedPrefixList(region, current.getPrefixListId(), current.getVersion(),
-                    null, null, changes.readd(), List.of());
+                    null, null, changes.readd(), List.of(), true);
         }
         return current;
     }

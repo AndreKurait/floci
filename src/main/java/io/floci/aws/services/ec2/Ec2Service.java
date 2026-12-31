@@ -1132,13 +1132,21 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      * namespace that is closed for refusing its routes fails the call only if it is in one of them.
      */
     private void notifyPacketTopologyChanged(Collection<String> vpcIds) {
+        notifyPacketTopologyChanged(vpcIds, vpcIds);
+    }
+
+    /**
+     * The same for a call that only the {@code own} VPCs among them fail, by a NAT gateway that can't be made ahead of
+     * the pass or by a closed namespace.
+     */
+    private void notifyPacketTopologyChanged(Collection<String> vpcIds, Collection<String> own) {
         VpcRoutingManager routing = packetRouting();
         if (routing != null && vpcIds.stream().anyMatch(vpcId -> vpcId == null || !routing.isIdle(vpcId))) {
-            routing.makeRoutedNats(vpcIds);
+            routing.makeRoutedNats(own);
             try {
                 routing.reconcile();
             } catch (VpcRoutingManager.ClosedNamespaceException closed) {
-                if (closed.isIn(vpcIds)) {
+                if (closed.isIn(own)) {
                     throw closed;
                 }
             }
@@ -4555,9 +4563,24 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     public ManagedPrefixList modifyManagedPrefixList(String region, String prefixListId, Long currentVersion,
                                                      String prefixListName, Integer maxEntries,
                                                      List<PrefixListEntry> addEntries, List<String> removeCidrs) {
+        return modifyManagedPrefixList(region, prefixListId, currentVersion, prefixListName, maxEntries, addEntries,
+                removeCidrs, true);
+    }
+
+    /**
+     * As above. Without {@code routesFollow} the routes that name the list keep to the entries it had, for a caller
+     * that has the rest of its change in a second call: an entry it takes off and adds again is never out of them.
+     */
+    public ManagedPrefixList modifyManagedPrefixList(String region, String prefixListId, Long currentVersion,
+                                                     String prefixListName, Integer maxEntries,
+                                                     List<PrefixListEntry> addEntries, List<String> removeCidrs,
+                                                     boolean routesFollow) {
+        boolean entriesChanged = (addEntries != null && !addEntries.isEmpty())
+                || (removeCidrs != null && !removeCidrs.isEmpty());
+        ManagedPrefixList list;
         synchronized (attachmentTopologyLock(region)) {
             synchronized (lockFor(key(region, prefixListId))) {
-                ManagedPrefixList list = getRequiredOwnManagedPrefixList(region, prefixListId);
+                list = getRequiredOwnManagedPrefixList(region, prefixListId);
                 requireCustomerManaged(list, "modified");
                 if (currentVersion != null && currentVersion != list.getVersion()) {
                     throw new AwsException("PrefixListVersionMismatch",
@@ -4597,8 +4620,6 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     list.setPrefixListName(prefixListName);
                 }
 
-                boolean entriesChanged = (addEntries != null && !addEntries.isEmpty())
-                        || (removeCidrs != null && !removeCidrs.isEmpty());
                 if (entriesChanged) {
                     long nextVersion = list.getVersion() + 1;
                     list.getEntriesByVersion().put(String.valueOf(nextVersion), updated);
@@ -4608,9 +4629,28 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 managedPrefixLists.put(key(region, prefixListId), list);
                 reconcileFirewallPolicies(region);
                 reconcileFirewallPoliciesOfConsumers(region, prefixListId);
-                return list;
             }
         }
+        if (entriesChanged && routesFollow) {
+            notifyRoutesToPrefixList(region, prefixListId);
+        }
+        return list;
+    }
+
+    /**
+     * One pass over the packet routes for the routes to {@code prefixListId}, in every account that names it. Another
+     * account's namespace that refuses its routes is closed without failing the owner's call.
+     */
+    private void notifyRoutesToPrefixList(String region, String prefixListId) {
+        Set<String> all = new LinkedHashSet<>();
+        Set<String> own = new LinkedHashSet<>();
+        for (AccountAwareStorageBackend.AccountEntry<RouteTable> table : routeTablesNaming(region, prefixListId)) {
+            all.add(table.value().getVpcId());
+            if (table.accountId().equals(callerAccountId())) {
+                own.add(table.value().getVpcId());
+            }
+        }
+        notifyPacketTopologyChanged(all, own);
     }
 
     public ManagedPrefixList deleteManagedPrefixList(String region, String prefixListId) {
@@ -4622,7 +4662,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     throw new AwsException("DependencyViolation",
                             "The prefix list " + prefixListId + " is referenced by a security group.", 400);
                 }
-                if (aRouteNamesPrefixList(region, prefixListId)) {
+                if (!routeTablesNaming(region, prefixListId).isEmpty()) {
                     throw new AwsException("DependencyViolation",
                             "The prefix list " + prefixListId + " is referenced by a route table.", 400);
                 }
@@ -4686,11 +4726,13 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 .map(list -> list.currentEntries().stream().map(PrefixListEntry::getCidr).toList());
     }
 
-    /** Whether a route table of any account in {@code region} has a route to {@code prefixListId}. */
-    private boolean aRouteNamesPrefixList(String region, String prefixListId) {
+    /** The route tables of every account in {@code region} that have a route to {@code prefixListId}. */
+    private List<AccountAwareStorageBackend.AccountEntry<RouteTable>> routeTablesNaming(String region,
+                                                                                        String prefixListId) {
         return entriesOnceInEveryAccount(routeTables, defaultAccountId, k -> k.startsWith(region + "::")).stream()
-                .flatMap(entry -> entry.value().getRoutes().stream())
-                .anyMatch(route -> prefixListId.equals(route.getDestinationPrefixListId()));
+                .filter(entry -> entry.value().getRoutes().stream()
+                        .anyMatch(route -> prefixListId.equals(route.getDestinationPrefixListId())))
+                .toList();
     }
 
     /** The customer-managed prefix list {@code prefixListId} in the account that stores it, whichever that is. */

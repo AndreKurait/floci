@@ -2167,7 +2167,7 @@ With VPC networks (`floci.services.ec2.vpc-networks.enabled`) and `floci.service
 | CreateManagedPrefixList | Creates a customer-managed prefix list with its initial entries. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once its required members are given and its numbers parse; as on AWS, the address family and entries aren't checked first. |
 | DescribeManagedPrefixLists | Lists customer-managed and AWS-managed prefix lists. Every documented filter name (`owner-id`, `prefix-list-id`, `prefix-list-name`, `tag-key` and `tag:<key>`) is answered from what the list stores, and so is `tag-value`, which AWS does not list; a filter with no values matches no list, and any other name is refused with `InvalidParameterValue` instead of matching every list. `DryRun=true` is answered with `DryRunOperation` before any id is looked up, so a well-formed id that names nothing still gets it. |
 | GetManagedPrefixListEntries | Returns the entries of a prefix list, optionally at an earlier version. `DryRun=true` is answered with `DryRunOperation` once `PrefixListId` is given, before anything is looked up, as AWS answers it. |
-| ModifyManagedPrefixList | Adds or removes entries, renames the list, or raises its entry limit. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once `PrefixListId` is given and its numbers parse; as on AWS, the prefix list isn't looked up first. |
+| ModifyManagedPrefixList | Adds or removes entries, renames the list, or raises its entry limit. Changed entries apply at once to the security group rules and routes that name the list. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once `PrefixListId` is given and its numbers parse; as on AWS, the prefix list isn't looked up first. |
 | DeleteManagedPrefixList | Deletes a customer-managed prefix list. While a security group rule or a route names it, it is refused with `DependencyViolation`: [references are removed first](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_DeleteManagedPrefixList.html). `DryRun=true` is answered with `DryRunOperation` and changes nothing, once `PrefixListId` is given; as on AWS, the prefix list isn't looked up first. |
 
 Two AWS-managed prefix lists exist in every region without being created —
@@ -2245,7 +2245,8 @@ is not limited to the accounts of the owner's organization.
   a rule that names the list keeps naming it, and applies the list's latest ranges, after the share has ended: the
   account can still read the rule and revoke it, but a new rule or a rule updated to name the list gets
   `InvalidPrefixListID.NotFound`. The firewall policies of the account's guests follow a change of the owner's list.
-- **Routes:** a route of the account that names the list follows its latest ranges, also after the share has ended.
+- **Routes:** a route of the account that names the list follows a change of its ranges at once, also after the share
+  has ended.
 - **Owner:** `DeleteManagedPrefixList` answers `DependencyViolation` while a security group or a route table of any
   account names the list, also after the share ended, and `ModifyManagedPrefixList` that raises `MaxEntries` is held to
   the rule quota of the groups of every account that name the list. The `DependencyViolation` for another account's rule
