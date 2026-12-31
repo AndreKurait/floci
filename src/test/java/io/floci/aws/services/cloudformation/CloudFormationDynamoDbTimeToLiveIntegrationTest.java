@@ -21,6 +21,7 @@ import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
 
@@ -230,14 +231,15 @@ class CloudFormationDynamoDbTimeToLiveIntegrationTest {
             Mockito.doThrow(new IllegalStateException("simulated DeleteTable failure"))
                     .doCallRealMethod()
                     .when(dynamoDbService)
-                    .deleteTable(anyString(), anyString());
+                    .deleteCreated(any(), anyString());
             try {
                 cloudFormation(stack, "UpdateStack", TEMPLATE.formatted(replacement, "prod", TTL_ENABLED, ""));
                 assertEquals("UPDATE_ROLLBACK_COMPLETE", CfnStackWaits.awaitTerminal(stack, CFN_AUTH).status());
+                dynamoDb("DescribeTable", "{\"TableName\": \"" + replacement + "\"}").statusCode(200);
             } finally {
                 Mockito.doCallRealMethod().when(dynamoDbService)
                         .updateTimeToLive(anyString(), anyString(), anyBoolean(), anyString());
-                Mockito.doCallRealMethod().when(dynamoDbService).deleteTable(anyString(), anyString());
+                Mockito.doCallRealMethod().when(dynamoDbService).deleteCreated(any(), anyString());
             }
 
             dynamoDb("ListTagsOfResource", "{\"ResourceArn\": \"" + tableArn + "\"}")
