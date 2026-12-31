@@ -269,6 +269,23 @@ class EksPodIdentityAssociationServiceTest {
         assertEquals(created.associationId(), found.get().associationId());
     }
 
+    /** An EKS cluster's pods go on with their roles while its version is updated. */
+    @Test
+    void aPodsAssociationIsFoundWhileItsClusterIsUpdating() {
+        Fixture fixture = fixture();
+        PodIdentityAssociation created = fixture.service.create(fixture.cluster,
+                new CreatePodIdentityAssociationRequest(fixture.cluster.getName(), NAMESPACE, SERVICE_ACCOUNT, ROLE,
+                        null, Map.of(), null, null, null));
+
+        fixture.cluster.setStatus(ClusterStatus.UPDATING);
+
+        assertEquals(created.associationId(), fixture.service.findAssociation(fixture.cluster, NAMESPACE,
+                SERVICE_ACCOUNT).orElseThrow().associationId());
+        fixture.cluster.setStatus(ClusterStatus.DELETING);
+        assertEquals(Optional.empty(),
+                fixture.service.findAssociation(fixture.cluster, NAMESPACE, SERVICE_ACCOUNT));
+    }
+
     @Test
     void anAssociationOnAClusterWithoutAnArnLivesInTheDeploymentRegionAndPartition() {
         Cluster cluster = new Cluster();

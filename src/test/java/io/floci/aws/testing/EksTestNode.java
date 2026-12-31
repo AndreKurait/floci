@@ -20,6 +20,7 @@ import java.time.Instant;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BiConsumer;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -104,6 +105,28 @@ public final class EksTestNode {
      */
     public static EksTestNode of(DockerClient dockerClient, EksClusterManager eksClusterManager, Cluster cluster) {
         return new EksTestNode(dockerClient, eksClusterManager, cluster, false);
+    }
+
+    /**
+     * Deletes {@code cluster}, stored with EksService, through {@code deleteCluster}, which takes its account and name,
+     * then stops its node, which may never have started. A step that fails is logged and doesn't keep the other from
+     * running. {@code cluster} is null when the test made none.
+     */
+    public static void delete(BiConsumer<String, String> deleteCluster, EksClusterManager eksClusterManager,
+                              Cluster cluster) {
+        if (cluster == null) {
+            return;
+        }
+        try {
+            deleteCluster.accept(cluster.getAccountId(), cluster.getName());
+        } catch (Exception e) {
+            LOG.warnv("Failed to delete the test cluster: {0}", e.getMessage());
+        }
+        try {
+            eksClusterManager.stopCluster(cluster);
+        } catch (Exception e) {
+            LOG.warnv("Failed to stop test cluster: {0}", e.getMessage());
+        }
     }
 
     /** The node's container, as the cluster names it now. */

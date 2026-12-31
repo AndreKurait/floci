@@ -16,6 +16,7 @@ import io.floci.aws.services.eks.model.ComputeConfig;
 import io.floci.aws.services.eks.model.ControlPlaneScalingConfig;
 import io.floci.aws.services.eks.model.CreateClusterRequest;
 import io.floci.aws.services.eks.model.ElasticLoadBalancing;
+import io.floci.aws.services.eks.model.ErrorDetail;
 import io.floci.aws.services.eks.model.KubeApiServerConfig;
 import io.floci.aws.services.eks.model.KubeControllerManagerConfig;
 import io.floci.aws.services.eks.model.KubeSchedulerConfig;
@@ -27,6 +28,7 @@ import io.floci.aws.services.eks.model.RemoteNetworkConfig;
 import io.floci.aws.services.eks.model.ResourcesVpcConfig;
 import io.floci.aws.services.eks.model.RollbackConfig;
 import io.floci.aws.services.eks.model.StorageConfig;
+import io.floci.aws.services.eks.model.Update;
 import io.floci.aws.services.eks.model.UpdateClusterConfigRequest;
 import io.floci.aws.services.eks.model.UpdateClusterVersionRequest;
 import io.floci.aws.services.eks.model.UpgradePolicy;
@@ -41,6 +43,7 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.math.BigDecimal;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
@@ -53,6 +56,7 @@ import java.util.Set;
 import java.util.TreeSet;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 /**
@@ -83,6 +87,8 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
                     "KubernetesNetworkConfig", "DeletionProtection", "ZonalShiftConfig", "RemoteNetworkConfig",
                     "ControlPlaneScalingConfig", "KubeApiServerConfig", "KubeSchedulerConfig",
                     "KubeControllerManagerConfig", "Version", "Force", "RollbackConfig");
+    /** Longer than EksService waits for a node of a new version, whose image is pulled first. */
+    private static final Duration VERSION_UPDATE_TIMEOUT = Duration.ofMinutes(30);
     private static final String NODEGROUP_SNAPSHOT_ATTR = CfnRollback.EKS_NODEGROUP_UPDATE_SNAPSHOT_ATTR;
     /** The nodegroup properties updateNodegroupInPlace applies through EksService.updateNodeGroup, besides Tags. */
     private static final Set<String> NODEGROUP_APPLIED =
@@ -328,7 +334,7 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
                     snapshotNodeEntry(snapshot, current, configRequest);
                 }, () -> {
                     if (versionFirst) {
-                        eksService.updateClusterVersion(live.getName(), versionRequest);
+                        updateVersion(live.getName(), versionRequest);
                     }
                     if (configRequest != null) {
                         applyConfig(live.getName(), configRequest);
@@ -339,7 +345,7 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
                         eksService.restoreClusterConfig(live.getName(), null, null, null, unstoredPolicy);
                     }
                     if (versionRequest != null && !versionFirst) {
-                        eksService.updateClusterVersion(live.getName(), versionRequest);
+                        updateVersion(live.getName(), versionRequest);
                     }
                 });
     }
@@ -356,6 +362,23 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
         RollbackConfig rollback = createSetting(props, "RollbackConfig", ctx, new TypeReference<>() { });
         return version == null || !changed(changes, "Version", ctx) || version.equals(live.getVersion()) ? null
                 : new UpdateClusterVersionRequest(version, null, force, rollback);
+    }
+
+    /**
+     * Sends the request and waits for its update to end, as CloudFormation does: the cluster is UPDATING, and takes no
+     * other change, until a node of the new version answers. An update that fails fails the resource with its errors.
+     */
+    private void updateVersion(String name, UpdateClusterVersionRequest request) {
+        String updateId = eksService.updateClusterVersion(name, request).id();
+        Update ended = EksMemberProvisioner.settled("cluster " + name, VERSION_UPDATE_TIMEOUT,
+                () -> eksService.describeClusterUpdate(name, updateId),
+                update -> "InProgress".equals(update.status()));
+        if (!"Successful".equals(ended.status())) {
+            throw new AwsException("NotStabilized", "Resource of type '" + CLUSTER + "' with identifier '" + name
+                    + "' did not stabilize: its update to Kubernetes " + request.version() + " is " + ended.status()
+                    + ". " + ended.errors().stream().map(ErrorDetail::errorMessage).collect(Collectors.joining(" ")),
+                    400);
+        }
     }
 
     /**

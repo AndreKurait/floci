@@ -340,10 +340,12 @@ public class EksPodIdentityAssociationService {
         }
     }
 
+    /** The association of a pod's service account, also while the cluster is UPDATING: its pods keep their roles. */
     public synchronized Optional<PodIdentityAssociation> findAssociation(Cluster cluster,
                                                                          String namespace,
                                                                          String serviceAccount) {
-        if (cluster == null || cluster.getStatus() != ClusterStatus.ACTIVE) {
+        if (cluster == null || (cluster.getStatus() != ClusterStatus.ACTIVE
+                && cluster.getStatus() != ClusterStatus.UPDATING)) {
             return Optional.empty();
         }
         String prefix = prefix(cluster);

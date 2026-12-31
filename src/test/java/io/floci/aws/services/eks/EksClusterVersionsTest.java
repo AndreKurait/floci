@@ -22,7 +22,8 @@ class EksClusterVersionsTest {
     private static final Instant NOW = Instant.parse("2026-10-01T00:00:00Z");
 
     @ParameterizedTest
-    @CsvSource({"1.35, 1.35", "1.35, 1.37", "1.35, 1.33", "1.28, 1.27", "1.35, two", "1.35, 1.36.1", "1.35, 2.36"})
+    @CsvSource({"1.35, 1.35", "1.35, 1.37", "1.35, 1.33", "1.28, 1.27", "1.35, two", "1.35, 1.36.1", "1.35, 2.36",
+            "1.35, 1.99999999999"})
     void aClusterMovesByOneMinorVersionAlone(String from, String to) {
         // Catches: an update that skips a minor version, stays, or leaves the versions Floci has.
         AwsException refused = assertThrows(AwsException.class, () -> update(cluster(from), to, true, List.of(),

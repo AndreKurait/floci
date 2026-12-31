@@ -17,6 +17,7 @@ import io.floci.aws.services.eks.model.ClusterStatus;
 import io.floci.aws.services.eks.model.CreateAddonRequest;
 import io.floci.aws.services.eks.model.Update;
 import io.floci.aws.services.eks.model.UpdateAddonRequest;
+import io.floci.aws.services.eks.model.UpdateParam;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.IamRole;
 import io.floci.core.storage.InMemoryStorage;
@@ -513,6 +514,59 @@ class EksAddonServiceTest {
                     .id());
         }
         assertEquals(made, fixture.service.listUpdateIds(fixture.cluster, null, "arn:ng", null, null).items());
+    }
+
+    @Test
+    void aVersionUpdateIsDescribedWhileTheClusterIsUpdatingAndEndsWithItsReason() {
+        // Catches: an update nobody can poll until it has ended, and one whose failure says nothing.
+        Fixture fixture = fixture();
+        List<UpdateParam> next = List.of(new UpdateParam("Version", "1.36"));
+        fixture.cluster.setStatus(ClusterStatus.UPDATING);
+        Update started = fixture.service.startVersionUpdate(fixture.cluster, next, null);
+
+        assertEquals("InProgress", fixture.service.describeUpdate(fixture.cluster, started.id(), null, null).status());
+        assertEquals(Optional.of("1.36"), fixture.service.versionUpdateInProgress(fixture.cluster));
+        fixture.service.finishVersionUpdate(fixture.cluster, "no node");
+
+        Update ended = fixture.service.describeUpdate(fixture.cluster, started.id(), null, null);
+        assertEquals("Failed", ended.status());
+        assertEquals("no node", ended.errors().getFirst().errorMessage());
+        assertEquals(started.createdAt(), ended.createdAt());
+        assertEquals(next, ended.params());
+        assertEquals(Optional.empty(), fixture.service.versionUpdateInProgress(fixture.cluster));
+    }
+
+    @Test
+    void aFailedVersionUpdateIsNoVersionChangeThatCanBeRolledBack() {
+        // Catches: a rollback that a failed upgrade allows, to a version the cluster never left.
+        Fixture fixture = fixture();
+        List<UpdateParam> next = List.of(new UpdateParam("Version", "1.36"));
+        fixture.service.startVersionUpdate(fixture.cluster, next, null);
+        fixture.service.finishVersionUpdate(fixture.cluster, "no node");
+        assertEquals(Optional.empty(), fixture.service.lastVersionChange(fixture.cluster));
+
+        Update made = fixture.service.startVersionUpdate(fixture.cluster, next, null);
+        fixture.service.finishVersionUpdate(fixture.cluster, null);
+        fixture.service.startVersionUpdate(fixture.cluster, next, null);
+        fixture.service.finishVersionUpdate(fixture.cluster, "no node");
+
+        assertEquals(made.id(), fixture.service.lastVersionChange(fixture.cluster).orElseThrow().id());
+    }
+
+    @Test
+    void theAddonOfAnUpdateIsNamedWhileTheClusterIsUpdating() {
+        // Catches: a DescribeUpdate that IAM can't decide, for want of the add-on's ARN, while it would be answered.
+        Fixture fixture = fixture();
+        fixture.cluster.setVersion("1.29");
+        String addonArn = fixture.service.create(fixture.cluster,
+                new CreateAddonRequest("vpc-cni", null, null, null, null, null, null, null)).addonArn();
+        Update update = fixture.service.update(fixture.cluster, "vpc-cni",
+                new UpdateAddonRequest("v1.18.1-eksbuild.1", null, null, null, null, null));
+
+        fixture.cluster.setStatus(ClusterStatus.UPDATING);
+
+        assertEquals(Optional.of(addonArn), fixture.service.updatedResourceArn(fixture.cluster, update.id()));
+        assertEquals(update.id(), fixture.service.describeUpdate(fixture.cluster, update.id(), "vpc-cni", null).id());
     }
 
     @Test

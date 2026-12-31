@@ -15,6 +15,7 @@ import io.floci.aws.services.eks.model.ComputeConfig;
 import io.floci.aws.services.eks.model.ControlPlaneScalingConfig;
 import io.floci.aws.services.eks.model.CreateClusterRequest;
 import io.floci.aws.services.eks.model.ElasticLoadBalancing;
+import io.floci.aws.services.eks.model.ErrorDetail;
 import io.floci.aws.services.eks.model.KubeApiServerConfig;
 import io.floci.aws.services.eks.model.KubeApiServerConfig.ServiceNodePortRange;
 import io.floci.aws.services.eks.model.KubeControllerManagerConfig;
@@ -29,8 +30,10 @@ import io.floci.aws.services.eks.model.RemoteNetworkConfig.RemoteNetwork;
 import io.floci.aws.services.eks.model.ResourcesVpcConfig;
 import io.floci.aws.services.eks.model.RollbackConfig;
 import io.floci.aws.services.eks.model.StorageConfig;
+import io.floci.aws.services.eks.model.Update;
 import io.floci.aws.services.eks.model.UpdateClusterConfigRequest;
 import io.floci.aws.services.eks.model.UpdateClusterVersionRequest;
+import io.floci.aws.services.eks.model.UpdateParam;
 import io.floci.aws.services.eks.model.UpgradePolicy;
 import io.floci.aws.services.eks.model.ZonalShiftConfig;
 import org.junit.jupiter.api.Test;
@@ -245,6 +248,8 @@ class EksCfnProvisionerTest {
         live.setUpgradePolicy(new UpgradePolicy("EXTENDED"));
         when(eks.createClusterFor(any(CreateClusterRequest.class), any(), any())).thenReturn(live);
         when(eks.describeCluster("prod")).thenReturn(live);
+        when(eks.updateClusterVersion(any(), any())).thenReturn(versionUpdate("InProgress"));
+        when(eks.describeClusterUpdate("prod", "u-1")).thenReturn(versionUpdate("Successful"));
         StackResource r = resource("AWS::EKS::Cluster", "Control");
         JsonNode before = props(PROD_ROLE + "\"Version\": \"1.31\"}");
         provisioner.provision(r, before, ctx());
@@ -278,6 +283,45 @@ class EksCfnProvisionerTest {
                 new UpdateClusterConfigRequest(null, null, null, new UpgradePolicy("EXTENDED"), null));
         rollback.verify(eks).updateClusterVersion("prod",
                 new UpdateClusterVersionRequest("1.31", null, true, new RollbackConfig(240)));
+    }
+
+    @Test
+    void aChangedVersionWaitsForItsUpdateAndFailsWithItsErrors() throws Exception {
+        // Catches: a policy sent while the cluster is still UPDATING, which refuses it, and a stack that ends its
+        // update on a cluster whose node never came up on the new version.
+        Cluster live = activeCluster();
+        live.setName("prod");
+        live.setArn("arn:aws:eks:us-east-1:000000000000:cluster/prod");
+        live.setVersion("1.31");
+        when(eks.createClusterFor(any(CreateClusterRequest.class), any(), any())).thenReturn(live);
+        when(eks.describeCluster("prod")).thenReturn(live);
+        StackResource r = resource("AWS::EKS::Cluster", "Control");
+        JsonNode before = props(PROD_ROLE + "\"Version\": \"1.31\"}");
+        provisioner.provision(r, before, ctx());
+        JsonNode up = props(PROD_ROLE
+                + "\"Version\": \"1.32\", \"UpgradePolicy\": {\"SupportType\": \"STANDARD\"}}");
+        when(eks.updateClusterVersion(any(), any())).thenReturn(versionUpdate("InProgress"));
+        when(eks.describeClusterUpdate("prod", "u-1")).thenReturn(versionUpdate("InProgress"),
+                versionUpdate("InProgress"), versionUpdate("Successful"));
+
+        provisioner.provision(r, up, update(before, up));
+
+        InOrder waited = inOrder(eks);
+        waited.verify(eks).updateClusterVersion(eq("prod"), any());
+        waited.verify(eks, times(3)).describeClusterUpdate("prod", "u-1");
+        waited.verify(eks).updateClusterConfig(eq("prod"), any());
+
+        when(eks.describeClusterUpdate("prod", "u-1")).thenReturn(versionUpdate("Failed"));
+        AwsException failed = assertThrows(AwsException.class, () -> provisioner.provision(r, up, update(before, up)));
+        assertEquals("NotStabilized", failed.getErrorCode());
+        assertTrue(failed.getMessage().contains("the node did not come up"), failed.getMessage());
+        verify(eks, times(1)).updateClusterConfig(any(), any());
+    }
+
+    private static Update versionUpdate(String status) {
+        return new Update("u-1", status, "VersionUpdate", List.of(new UpdateParam("Version", "1.32")), 0,
+                "Failed".equals(status)
+                        ? List.of(new ErrorDetail("Unknown", "the node did not come up", List.of("prod"))) : List.of());
     }
 
     @Test

@@ -112,8 +112,10 @@ public class Cluster {
     private boolean explicitVersion;
 
     /**
-     * The Kubernetes version the cluster was created with, once an update has changed {@code version}: the one its
-     * k3s runs, which no update changes. Persisted for a restart, and left out of every response by EksController.
+     * The Kubernetes version the cluster's k3s runs, once an update has changed {@code version}: the version its data
+     * volume was last written by, or may have been. An upgrade whose node is replaced stores the next one before the
+     * new node starts; any other update leaves it. Persisted for a restart, and left out of every response by
+     * EksController.
      */
     @JsonProperty("k3sVersion")
     @JsonInclude(JsonInclude.Include.NON_NULL)

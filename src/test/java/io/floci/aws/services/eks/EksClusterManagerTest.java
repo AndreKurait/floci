@@ -2860,6 +2860,174 @@ class EksClusterManagerTest {
             verify(lifecycleManager, never()).removeOwnedVolume(anyString());
         }
 
+        /** The node of the next version runs on the volume of the one before, whose record names it by then. */
+        @Test
+        void aNodeOfTheNextVersionReplacesTheOldOneOnceItsVersionIsStored() {
+            when(lifecycleManager.create(any())).thenReturn("cid-new");
+            when(lifecycleManager.startCreated(any(), any())).thenReturn(new ContainerInfo("cid-new", Map.of()));
+            Cluster cluster = runningVersion135();
+            List<String> stored = new ArrayList<>();
+            Runnable store = Mockito.mock(Runnable.class);
+            doAnswer(call -> stored.add(cluster.getVersion() + " " + cluster.getK3sVersion())).when(store).run();
+
+            assertTrue(manager.replaceNodeForVersion(cluster, "1.36", store));
+
+            assertEquals(List.of("1.35 1.36"), stored);
+            assertEquals("cid-new", cluster.getContainerId());
+            assertTrue(cluster.isExplicitVersion());
+            verify(containerBuilder).newContainer(argThat(image -> image.startsWith("rancher/k3s:v1.36.0-k3s1")));
+            InOrder order = inOrder(store, dockerClient, lifecycleManager);
+            order.verify(store).run();
+            order.verify(dockerClient).stopContainerCmd("cid-old");
+            order.verify(lifecycleManager).startCreated(eq("cid-new"), any());
+            order.verify(lifecycleManager).removeIfExistsStrict("cid-old", true);
+            verify(lifecycleManager, never()).removeOwnedVolume(anyString());
+        }
+
+        /** Nothing is stopped for a version that a start of Floci in between would not know. */
+        @Test
+        void aNextVersionThatCannotBeStoredLeavesTheNodeAlone() {
+            Cluster cluster = runningVersion135();
+
+            assertFalse(manager.replaceNodeForVersion(cluster, "1.36", () -> {
+                throw new IllegalStateException("disk full");
+            }));
+
+            assertEquals("cid-old", cluster.getContainerId());
+            assertEquals("1.35", cluster.runningVersion());
+            assertNull(cluster.getK3sVersion());
+            verify(dockerClient, never()).stopContainerCmd(anyString());
+            verify(lifecycleManager, never()).create(any());
+        }
+
+        /** Docker made no container, or says that it never started: no newer k3s has opened the volume. */
+        @ParameterizedTest
+        @ValueSource(booleans = {true, false})
+        void aNodeOfTheNextVersionThatNeverRanIsReplacedByTheOldOne(boolean created) {
+            if (created) {
+                when(lifecycleManager.create(any())).thenReturn("cid-new");
+                when(lifecycleManager.startCreated(any(), any())).thenThrow(new IllegalStateException("port taken"));
+                when(dockerClient.inspectContainerCmd("cid-new").exec().getState().getStartedAt())
+                        .thenReturn("0001-01-01T00:00:00Z");
+            } else {
+                when(lifecycleManager.create(any())).thenThrow(new IllegalStateException("no such image"));
+            }
+            when(lifecycleManager.adopt("cid-old", List.of(6443), Optional.empty()))
+                    .thenReturn(new ContainerInfo("cid-old", Map.of(), Map.of(6443, 6441)));
+            Cluster cluster = runningVersion135();
+
+            assertFalse(manager.replaceNodeForVersion(cluster, "1.36", () -> { }));
+
+            assertEquals("cid-old", cluster.getContainerId());
+            assertEquals("1.35", cluster.runningVersion());
+            assertNull(cluster.getK3sVersion());
+            assertEquals("https://localhost:6441", cluster.getEndpoint());
+            verify(lifecycleManager, never()).removeOwnedVolume(anyString());
+        }
+
+        /**
+         * Once the new k3s ran, or Docker can't tell, no older one is started on its data: the old node stays stopped
+         * under its backup name until the cluster is deleted, and the volume stays.
+         */
+        @ParameterizedTest
+        @ValueSource(strings = {"2026-12-31T10:00:00Z", ""})
+        void aNodeOfTheNextVersionThatFailedAfterItRanIsNotReplacedByTheOldOne(String startedAt) {
+            when(lifecycleManager.create(any())).thenReturn("cid-new");
+            when(lifecycleManager.startCreated(any(), any())).thenThrow(new IllegalStateException("no address"));
+            if (startedAt.isEmpty()) {
+                when(dockerClient.inspectContainerCmd("cid-new").exec()).thenThrow(new IllegalStateException("gone"));
+            } else {
+                when(dockerClient.inspectContainerCmd("cid-new").exec().getState().getStartedAt())
+                        .thenReturn(startedAt);
+            }
+            Cluster cluster = runningVersion135();
+
+            IllegalStateException failed = assertThrows(IllegalStateException.class,
+                    () -> manager.replaceNodeForVersion(cluster, "1.36", () -> { }));
+
+            assertTrue(failed.getMessage().contains("no address"), failed.getMessage());
+            assertTrue(failed.getMessage().contains("floci-eks-demo"), failed.getMessage());
+            assertEquals("1.36", cluster.runningVersion());
+            assertNotEquals("cid-old", cluster.getContainerId());
+            verify(lifecycleManager, never()).adopt(any(), any(), any());
+            verify(dockerClient, never()).startContainerCmd(anyString());
+            verify(dockerClient.renameContainerCmd("cid-old"), never()).withName("floci-eks-demo");
+            verify(lifecycleManager, never()).removeIfExistsStrict("cid-old", true);
+            verify(lifecycleManager, never()).removeOwnedVolume(anyString());
+
+            manager.stopCluster(cluster);
+
+            verify(lifecycleManager, times(2)).removeIfFlociCreatedExistsStrict(
+                    eq("floci-aws-eks-capacity-backup.demo"), eq(true), any());
+        }
+
+        /** A node replaced for another reason has a newer k3s too, where Floci's default image became a newer one. */
+        @ParameterizedTest
+        @CsvSource({"rancher/k3s:v1.29.14-k3s1, false", "rancher/k3s:v1.30.9-k3s1, true"})
+        void aReplacementForAnotherReasonGoesBackOnlyToAK3sThatIsNotOlder(String oldImage, boolean goesBack) {
+            when(containerBuilder.resolveImage(anyString())).thenAnswer(call -> call.getArgument(0));
+            when(dockerClient.inspectContainerCmd("cid-old").exec().getConfig().getImage()).thenReturn(oldImage);
+            when(lifecycleManager.create(any())).thenReturn("cid-new");
+            when(lifecycleManager.startCreated(any(), any())).thenThrow(new IllegalStateException("no address"));
+            when(lifecycleManager.adopt("cid-old", List.of(6443), Optional.empty()))
+                    .thenReturn(new ContainerInfo("cid-old", Map.of(), Map.of(6443, 6441)));
+            Cluster cluster = runningVersion135();
+            // One made without a version, which reports 1.29 and runs the default image.
+            cluster.setVersion("1.29");
+            cluster.setExplicitVersion(false);
+            cluster.setNodeInstanceType("t3.medium");
+
+            if (goesBack) {
+                assertFalse(manager.restartForNodeCapacity(cluster, "m5.large"));
+                assertEquals("cid-old", cluster.getContainerId());
+            } else {
+                assertThrows(IllegalStateException.class, () -> manager.restartForNodeCapacity(cluster, "m5.large"));
+                verify(lifecycleManager, never()).adopt(any(), any(), any());
+            }
+        }
+
+        private Cluster runningVersion135() {
+            Cluster cluster = cluster();
+            cluster.setDockerName("floci-eks-demo");
+            cluster.setContainerId("cid-old");
+            cluster.setHostPort(6441);
+            cluster.setVersion("1.35");
+            cluster.setExplicitVersion(true);
+            return cluster;
+        }
+
+        /** Floci stopped once the next version was stored: the node starts with it, whatever the cluster reports. */
+        @Test
+        void aClusterWhoseUpdateWasInterruptedStartsTheNodeOfTheNextVersion() {
+            when(lifecycleManager.findByName("floci-eks-demo")).thenReturn(Optional.empty());
+            stubFreshStart("cid-new", 6440);
+            Cluster cluster = cluster();
+            cluster.setStatus(ClusterStatus.UPDATING);
+            cluster.setVersion("1.35");
+            cluster.setK3sVersion("1.36");
+            cluster.setExplicitVersion(true);
+
+            manager.restoreCluster(cluster);
+
+            verify(containerBuilder).newContainer(argThat(image -> image.startsWith("rancher/k3s:v1.36.0-k3s1")));
+            verify(lifecycleManager, never()).removeOwnedVolume(anyString());
+        }
+
+        @ParameterizedTest
+        @CsvSource(nullValues = "none", value = {
+                "rancher/k3s:v1.35.0-k3s1, rancher/k3s:v1.36.0-k3s1@sha256:00, true",
+                "rancher/k3s:v1.36.0-k3s1, rancher/k3s:v1.36.2-k3s1, false",
+                "rancher/k3s:v1.36.0-k3s1, rancher/k3s:v1.35.0-k3s1, false",
+                "rancher/k3s:v1.9.0-k3s1, rancher/k3s:v1.10.0-k3s1, true",
+                "registry:5000/k3s:1.35, registry:5000/k3s:1.36, true",
+                "example/k3s:stable, example/k3s:stable, false",
+                "example/k3s:stable, example/k3s:next, true",
+                "example/k3s:stable, rancher/k3s:v1.35.0-k3s1, true",
+                "none, rancher/k3s:v1.36.0-k3s1, false"})
+        void anImageIsNewerByTheMinorVersionItsTagNames(String before, String after, boolean newer) {
+            assertEquals(newer, EksClusterManager.newerK3s(before, after));
+        }
+
         @Test
         void backupCleanupFailureKeepsTheNewNodeRunning() {
             when(lifecycleManager.findByName("floci-eks-demo"))
@@ -6864,6 +7032,19 @@ class EksClusterManagerTest {
             Cluster reloadedUnversioned = mapper.readValue(jsonUnversioned, Cluster.class);
             assertFalse(reloadedUnversioned.isExplicitVersion());
             assertEquals("rancher/k3s:v1.36.0-k3s1", manager.resolveClusterImage(reloadedUnversioned));
+        }
+
+        /** The next version has an image of its own unless one image is set for all versions, whatever its k3s is. */
+        @ParameterizedTest
+        @CsvSource(nullValues = "none", value = {"none, true", "example/k3s:v%s.0, true", "example/k3s:stable, false"})
+        void theNextVersionHasAnImageOfItsOwnUnlessOneIsSetForAll(String template, boolean hasImage) {
+            when(eks.imageTemplate()).thenReturn(Optional.ofNullable(template));
+            Cluster cluster = new Cluster();
+            cluster.setVersion("1.35");
+            cluster.setExplicitVersion(true);
+
+            assertEquals(hasImage, manager.hasImageForVersion(cluster, "1.36"));
+            assertEquals("1.35", cluster.runningVersion());
         }
 
         @Test
