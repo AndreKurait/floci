@@ -127,7 +127,7 @@ psql -h localhost -p 7001 -U admin
 
 Floci binds a Runtime API port in `12000–12499` for each warm Lambda container to poll. These ports are consumed by containers on the shared Docker network only — they are never accessed from the host and must **not** be mapped in `docker-compose.yml`.
 
-One port is held for the lifetime of each running Lambda container, so the width of this range is a hard ceiling on **concurrent Lambda executions** — 500 with the default. This range was previously `9200–9299`; if you pinned that in your own configuration, raise it.
+One port is held for the lifetime of each running Lambda container, so the width of this range is a hard ceiling on **concurrent Lambda executions** — 500 with the default. When every port is taken, a call that needs another container ends the least recently used idle one, but none that provisioned concurrency keeps ready; the call is refused while there is no such idle container. This range was previously `9200–9299`; if you pinned that in your own configuration, raise it.
 
 Configure the range with `FLOCI_SERVICES_LAMBDA_RUNTIME_API_BASE_PORT` and `FLOCI_SERVICES_LAMBDA_RUNTIME_API_MAX_PORT`.
 

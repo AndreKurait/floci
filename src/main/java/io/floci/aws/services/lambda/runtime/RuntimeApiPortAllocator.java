@@ -79,7 +79,7 @@ public class RuntimeApiPortAllocator {
         // this text buried in floci's own log. It has to carry its own diagnosis: which pool
         // ran dry, how wide it was, and the property that widens it. Otherwise the only way to
         // learn the knob exists is to find this class in the source (issue #2206).
-        throw new IllegalStateException(
+        throw new RuntimeApiPortsExhaustedException(
                 "Lambda Runtime API port pool exhausted: no free ports in range "
                         + basePort + "-" + maxPort + " (" + poolSize
                         + " ports, all in use by this floci or held by another process). One port "
