@@ -2217,7 +2217,8 @@ On MySQL, `AWSAuthenticationPlugin` is proprietary to RDS and ships in no public
 `CREATE USER ... IDENTIFIED WITH AWSAuthenticationPlugin AS 'RDS'` would fail against the container
 because the plugin is unavailable. The proxy rewrites that
 clause to `IDENTIFIED WITH mysql_native_password AS '*000...0'`, an authentication string no
-password hashes to. The account is therefore created, can be granted to and can be dropped, but
+password hashes to (on MySQL 5.6 to `IDENTIFIED BY PASSWORD '*000...0'`, as that version reads the
+hash there). The account is therefore created, can be granted to and can be dropped, but
 no password a client knows logs it in, which is what an IAM DB user is: an account whose credentials
 come from IAM rather than from MySQL. This is the MySQL counterpart of the empty `rds_iam` role Floci
 pre-creates for PostgreSQL.
@@ -2243,7 +2244,9 @@ with, the proxy, as the master user, gives each of the user's accounts that stil
 password's hash, in one `UPDATE` of the grant table that changes a row only while it still holds
 `*000...0`, runs `FLUSH PRIVILEGES` and logs the user in. On MariaDB only the
 `mysql_native_password` method of the account changes, so its other authentication methods stay.
-After that `SHOW CREATE USER` reports that hash instead of `*000...0`. If the RDS state is lost while
+After that `SHOW CREATE USER` reports that hash instead of `*000...0`. On MySQL 5.6 the proxy checks
+before each login but the master's that every IAM user has its hash as its password, and refuses the
+login when it cannot. If the RDS state is lost while
 a database keeps its IAM users, their IAM logins are refused until
 `ALTER USER ... IDENTIFIED WITH AWSAuthenticationPlugin AS 'RDS'` is run for each of them again.
 

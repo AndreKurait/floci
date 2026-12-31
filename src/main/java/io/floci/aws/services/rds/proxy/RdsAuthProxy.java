@@ -325,15 +325,9 @@ public class RdsAuthProxy {
 
             @Override
             public boolean settle(String user) {
-                try {
-                    BackendEndpoint endpoint = backendEndpointResolver.resolve();
-                    Properties properties = RdsBackendConnector.connectionProperties(engine, master, password);
-                    properties.setProperty("socketTimeout", Integer.toString(handshakeTimeoutMillis));
-                    try (Connection connection = JdbcConnections.open(
-                            RdsBackendConnector.jdbcUrl(engine, endpoint.host(), endpoint.port(), ""), properties)) {
-                        if (mysqlIamLogins.settle(connection, engine, user)) {
-                            return true;
-                        }
+                try (Connection connection = masterConnection()) {
+                    if (mysqlIamLogins.settle(connection, engine, user)) {
+                        return true;
                     }
                     LOG.infov("IAM login of {0} to RDS instance {1} refused: no account of the user holds the IAM "
                             + "password, or the hash an IAM user is created with", user, instanceId);
@@ -343,6 +337,25 @@ public class RdsAuthProxy {
                             user, instanceId);
                     return false;
                 }
+            }
+
+            @Override
+            public boolean fillPasswordColumn() {
+                try (Connection connection = masterConnection()) {
+                    mysqlIamLogins.fillPasswordColumn(connection);
+                    return true;
+                } catch (IOException | SQLException e) {
+                    LOG.warnv(e, "Refusing a login to RDS instance {0}: its IAM users could not be read", instanceId);
+                    return false;
+                }
+            }
+
+            private Connection masterConnection() throws IOException, SQLException {
+                BackendEndpoint endpoint = backendEndpointResolver.resolve();
+                Properties properties = RdsBackendConnector.connectionProperties(engine, master, password);
+                properties.setProperty("socketTimeout", Integer.toString(handshakeTimeoutMillis));
+                return JdbcConnections.open(
+                        RdsBackendConnector.jdbcUrl(engine, endpoint.host(), endpoint.port(), ""), properties);
             }
         };
     }
