@@ -13,6 +13,7 @@ import software.amazon.awssdk.services.eks.model.InvalidParameterException;
 import software.amazon.awssdk.services.eks.model.InvalidRequestException;
 import software.amazon.awssdk.services.eks.model.ResourceNotFoundException;
 import software.amazon.awssdk.services.eks.model.Update;
+import software.amazon.awssdk.services.eks.model.UpdateStatus;
 import software.amazon.awssdk.services.eks.model.UpdateType;
 
 import java.net.URI;
@@ -43,15 +44,18 @@ class EksUpdatesSdkIntegrationTest {
     @Test
     void theClusterVersionGoesUpAndBackByOneThroughTheSdk() {
         // Catches: a version that isn't stored or shows Floci's own record of what the node runs, an upgrade made
-        // twice by a repeated request, and a rollback from the version the cluster was created with.
+        // twice by a repeated request, a rollback from the version the cluster was created with, and a version whose
+        // number is too long for an int.
         String name = "version-sdk-" + UUID.randomUUID().toString().substring(0, 8);
         try (EksClient eks = AwsTestClients.create(EksClient.builder(), ACCOUNT, Region.US_EAST_1, endpoint)) {
             eks.createCluster(r -> r.name(name).version("1.31").roleArn("arn:aws:iam::" + ACCOUNT + ":role/eks-role"));
             try {
                 assertThrows(InvalidRequestException.class,
                         () -> eks.updateClusterVersion(r -> r.name(name).version("1.30")));
-                assertThrows(InvalidParameterException.class,
-                        () -> eks.updateClusterVersion(r -> r.name(name).version("1.33")));
+                for (String refused : List.of("1.33", "1.31", "latest", "1.99999999999")) {
+                    assertThrows(InvalidParameterException.class,
+                            () -> eks.updateClusterVersion(r -> r.name(name).version(refused)), refused);
+                }
                 assertThrows(ResourceNotFoundException.class,
                         () -> eks.updateClusterVersion(r -> r.name(name + "-missing").version("1.32")));
                 given().contentType("application/json")
@@ -62,6 +66,9 @@ class EksUpdatesSdkIntegrationTest {
                 Update up = eks.updateClusterVersion(
                         r -> r.name(name).version("1.32").clientRequestToken("up")).update();
                 assertEquals(UpdateType.VERSION_UPDATE, up.type());
+                assertEquals(UpdateStatus.IN_PROGRESS, up.status());
+                assertEquals(UpdateStatus.SUCCESSFUL,
+                        eks.describeUpdate(r -> r.name(name).updateId(up.id())).update().status());
                 assertEquals(List.of("Version=1.32", "PlatformVersion=eks.1"), up.params().stream()
                         .map(param -> param.typeAsString() + "=" + param.value()).toList());
                 assertEquals(up.id(), eks.updateClusterVersion(
