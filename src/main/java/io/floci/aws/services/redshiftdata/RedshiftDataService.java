@@ -552,7 +552,7 @@ public class RedshiftDataService implements Resettable, AccountPurgeable, Stored
                                               String principal, Caller caller, String resultFormat) {
         String sql = requiredText(request, "Sql");
         rejectMultiStatement(sql);
-        Map<String, String> parameters = RedshiftDataSqlParameters.parseParameters(request, "Parameters");
+        Map<String, String> parameters = RedshiftDataSqlParameters.parseParameters(request, List.of(sql));
 
         ResolvedTarget resolved = resolveTarget(request, region, owner, principal, caller);
         RedshiftDataResourceResolver.DatabaseTarget target = resolved.target();
@@ -1165,7 +1165,7 @@ public class RedshiftDataService implements Resettable, AccountPurgeable, Stored
             throw SmithyValidationErrors.validationException(
                     SmithyValidationErrors.notInEnum(executionMode, "executionMode", EXECUTION_MODES));
         }
-        Map<String, String> parameters = RedshiftDataSqlParameters.parseBatchParameters(request, sqls);
+        Map<String, String> parameters = RedshiftDataSqlParameters.parseParameters(request, sqls);
 
         ResolvedTarget resolved = resolveTarget(request, region, owner, principal, caller);
         RedshiftDataResourceResolver.DatabaseTarget target = resolved.target();
