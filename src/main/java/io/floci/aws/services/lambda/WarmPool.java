@@ -8,6 +8,7 @@ import io.floci.aws.core.common.ContainerTeardowns;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.concurrent.DeadlineWaits;
 import io.floci.aws.core.common.docker.DockerCapacityExceededException;
+import io.floci.aws.core.common.docker.LaunchActivity;
 import io.floci.aws.services.lambda.launcher.ContainerHandle;
 import io.floci.aws.services.lambda.launcher.LambdaRuntimeLauncher;
 import io.floci.aws.services.lambda.model.ContainerState;
@@ -25,6 +26,7 @@ import org.jboss.logging.Logger;
 import java.time.Clock;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
@@ -52,7 +54,7 @@ import java.util.function.Predicate;
  *    after {@code container-idle-timeout-seconds} of inactivity. Idle containers are
  *    bounded per function by {@code warm-pool-max-per-function} and, when
  *    {@code warm-pool-max-total} is set, across all functions by stopping the
- *    least-recently-used idle container of any function to make room.
+ *    least-recently-used idle containers of any function, once no container starts.
  *  - {@code true}: each invocation gets a fresh container that is stopped immediately
  *    after the invocation completes.
  *
@@ -88,6 +90,20 @@ public class WarmPool implements ContainerTeardown, Resettable, AccountPurgeable
      * call that starts an environment meanwhile waits behind them.
      */
     private static final int EVICTED_TOGETHER = 4;
+    /**
+     * How far the pool goes over its cap while containers start: by the cap divided by this, as people set the cap for
+     * the memory they have, and by no more than {@link #MAX_OVER_CAP}. Each idle environment also holds a port of the
+     * Runtime API and a place on its network, which has room for about a thousand.
+     */
+    private static final int OVER_CAP_DIVISOR = 4;
+    private static final int MAX_OVER_CAP = 64;
+    /**
+     * How long the stops at the cap let the starts go first. Then they go on beside them, also because a container that
+     * never stays up and is started again and again would otherwise hold them up for good.
+     */
+    static final long OVER_CAP_WAIT_NANOS = TimeUnit.SECONDS.toNanos(30);
+    /** How long nothing has started when no container is starting: a launch has pauses between its requests to Docker. */
+    static final long QUIET_NANOS = TimeUnit.MILLISECONDS.toNanos(300);
     /** How often a call whose own environment did not start looks whether another one is still at work. */
     private static final long FREED_CHECK_MILLIS = 20;
 
@@ -97,6 +113,7 @@ public class WarmPool implements ContainerTeardown, Resettable, AccountPurgeable
     private final Clock clock;
     private final int maxPoolSizePerFunction;
     private final int maxIdleTotal;
+    private final int maxOverCap;
     private final long drainTimeoutNanos;
     private final DeadlineWaits waits;
     private final PreInitializedFunctions preInitialized;
@@ -131,6 +148,8 @@ public class WarmPool implements ContainerTeardown, Resettable, AccountPurgeable
             r -> { Thread t = new Thread(r, "warm-pool-evictor"); t.setDaemon(true); return t; });
     /** Stops what the pool has no room for: the call that has just ended does not wait with its answer. */
     Executor evictions = task -> Thread.ofVirtual().name("warm-pool-evict").start(task);
+    /** The starts of all services' containers, which the stops at the cap let go first. */
+    LaunchActivity starts = LaunchActivity.PROCESS;
 
     private static final class LifecycleState {
         private boolean draining;
@@ -139,6 +158,10 @@ public class WarmPool implements ContainerTeardown, Resettable, AccountPurgeable
         /** Those of the active launches that a call waits for. */
         private int callLaunches;
         private long deadlineNanos;
+        /** Whether a thread takes the pool back to its cap ({@link #cutToCap}). */
+        private boolean cutting;
+        /** When the pool last went over its cap. */
+        private long overCapSinceNanos;
     }
 
     private static final class PoolState {
@@ -198,10 +221,12 @@ public class WarmPool implements ContainerTeardown, Resettable, AccountPurgeable
         this.clock = clock;
         this.maxPoolSizePerFunction = resolveMaxPerFunction(config);
         this.maxIdleTotal = resolveMaxTotal(config);
+        this.maxOverCap = Math.min(MAX_OVER_CAP, maxIdleTotal / OVER_CAP_DIVISOR);
         this.drainTimeoutNanos = TimeUnit.SECONDS.toNanos(resolveDrainTimeout(config));
         this.waits = waits;
         if (provisioned != null) {
             provisioned.setWaitingCalls(this::takeWaitingCall);
+            provisioned.setRoom((refusal, functionName) -> makeRoom(refusal, functionName, true));
         }
         this.preInitialized = config.services().lambda().preInitializedFunctions()
                 .map(PreInitializedFunctions::of).orElse(PreInitializedFunctions.NONE);
@@ -219,6 +244,7 @@ public class WarmPool implements ContainerTeardown, Resettable, AccountPurgeable
         this.clock = Clock.systemUTC();
         this.maxPoolSizePerFunction = DEFAULT_MAX_POOL_SIZE;
         this.maxIdleTotal = 0;
+        this.maxOverCap = 0;
         this.drainTimeoutNanos = TimeUnit.SECONDS.toNanos(15);
         this.waits = DeadlineWaits.SYSTEM;
         this.preInitialized = PreInitializedFunctions.NONE;
@@ -797,8 +823,7 @@ public class WarmPool implements ContainerTeardown, Resettable, AccountPurgeable
                         fn.getFunctionName());
                 String environmentKey = lease == null ? executionEnvironmentKey(fn) : lease.environmentKey();
                 launches.put(launch, environmentKey);
-                // Only a call may cost another function its idle container.
-                handle = ahead ? lambdaRuntimeLauncher.launch(fn) : launchWithinLimits(fn);
+                handle = launchWithinLimits(fn, ahead);
                 owned.put(handle, environmentKey);
             } else {
                 LOG.debugv("Reusing warm container for function: {0}", fn.getFunctionName());
@@ -1010,14 +1035,18 @@ public class WarmPool implements ContainerTeardown, Resettable, AccountPurgeable
                 returned = !stale && waiting == null
                         && idleSize(lease.poolState(), lease.functionScope()) < maxPoolSizePerFunction;
                 if (returned) {
+                    int before = maxOverCap > 0 ? idleTotal() : 0;
                     if (maxIdleTotal > 0) {
-                        evicted = evictIdleBeyond(maxIdleTotal - 1);
+                        evicted = evictIdleBeyond(maxIdleTotal + maxOverCap - 1);
                     }
                     handle.setState(ContainerState.WARM);
                     handle.touchLastUsed(clock.millis());
                     lease.poolState().idleByEnvironment
                             .computeIfAbsent(lease.environmentKey(), ignored -> new ArrayDeque<>())
                             .addFirst(handle);
+                    if (maxOverCap > 0 && before >= maxIdleTotal) {
+                        cutToCapInTime(before == maxIdleTotal);
+                    }
                 }
             }
         }
@@ -1028,9 +1057,8 @@ public class WarmPool implements ContainerTeardown, Resettable, AccountPurgeable
             waiting.complete(handle);
             return;
         }
+        logOverCap(evicted);
         for (ContainerHandle victim : evicted) {
-            LOG.infov("Warm pool global cap {0} reached; stopping least-recently-used container {1} for function {2}",
-                    maxIdleTotal, victim.getContainerId(), victim.getFunctionName());
             evictions.execute(() -> stopQuietly(victim));
         }
         if (stale) {
@@ -1045,43 +1073,107 @@ public class WarmPool implements ContainerTeardown, Resettable, AccountPurgeable
         }
     }
 
+    private void logOverCap(List<ContainerHandle> evicted) {
+        for (ContainerHandle victim : evicted) {
+            LOG.infov("Warm pool global cap {0} reached; stopping least-recently-used container {1} for function {2}",
+                    maxIdleTotal, victim.getContainerId(), victim.getFunctionName());
+        }
+    }
+
+    /** Has a thread take the pool, which is over its cap, back to it. Called with {@link #capLock} held. */
+    private void cutToCapInTime(boolean overSinceNow) {
+        LifecycleState admission = lifecycleState;
+        if (overSinceNow) {
+            admission.overCapSinceNanos = waits.nanoTime();
+        }
+        if (!admission.cutting) {
+            admission.cutting = true;
+            BackgroundLaunches.lookAfter("warm-pool-cap", () -> cutToCap(admission));
+        }
+    }
+
     /**
-     * Launches a container for {@code fn}. While Lambda's Docker budget
-     * ({@code floci.docker.service-max-containers.lambda}) refuses it, or every port of the Runtime API
-     * range is taken, the least recently used idle container of any function is stopped and the launch
-     * tried again, so both limits bound the containers doing work rather than the warm ones; the refusal
-     * stands when none is idle. Another launch can take the room first, hence more than one try. A
-     * container that could not be stopped made no room, and ends the tries: the next one would not either.
+     * Stops up to {@link #EVICTED_TOGETHER} of the environments that the pool has over its cap, the least recently used
+     * first, and waits for them. The one that joined last stays, even when all others wait for their first call: its
+     * function is the most likely to be called again. Docker takes one container after another out of its network and
+     * into it, so the stops let every start of a container go first, whichever service it is of, for
+     * {@link #OVER_CAP_WAIT_NANOS} at most. Until then the environments are in the pool like any other. A stop that
+     * hangs holds up the next ones; the pool is then bounded by {@link #maxOverCap} alone.
+     *
+     * @return false once the pool is down to its cap, or drained
      */
-    private ContainerHandle launchWithinLimits(LambdaFunction fn) {
+    private boolean cutToCap(LifecycleState admission) {
+        List<ContainerHandle> evicted;
+        synchronized (capLock) {
+            int idle = idleTotal();
+            if (idle <= maxIdleTotal || isOver(admission)) {
+                admission.cutting = false;
+                return false;
+            }
+            if (!starts.isQuietFor(QUIET_NANOS)
+                    && waits.nanoTime() - admission.overCapSinceNanos < OVER_CAP_WAIT_NANOS) {
+                return true;
+            }
+            evicted = evictIdleBeyond(Math.max(maxIdleTotal, idle - EVICTED_TOGETHER), true);
+        }
+        logOverCap(evicted);
+        try {
+            stopEvicted(evicted);
+        } catch (RuntimeException | Error failure) {
+            // The next ones are stopped all the same: without this thread the pool would stay over its cap.
+            LOG.errorv(failure, "Could not stop the warm containers over the global cap {0}", maxIdleTotal);
+        }
+        return true;
+    }
+
+    /**
+     * Launches a container for {@code fn}, and tries it again as long as a full limit refuses it and {@link #makeRoom}
+     * makes room: another launch can take that first.
+     *
+     * @param ahead whether no call waits for the container
+     */
+    private ContainerHandle launchWithinLimits(LambdaFunction fn, boolean ahead) {
         while (true) {
             try {
                 return lambdaRuntimeLauncher.launch(fn);
             } catch (RuntimeException e) {
-                boolean noPort = RuntimeApiPortsExhaustedException.isIn(e);
-                if (!noPort && DockerCapacityExceededException.findIn(e) == null) {
-                    throw e;
-                }
-                List<ContainerHandle> evicted;
-                synchronized (capLock) {
-                    int idle = idleTotal();
-                    evicted = idle == 0 ? List.of() : evictIdleBeyond(idle - 1);
-                }
-                if (evicted.isEmpty()) {
-                    throw e;
-                }
-                for (ContainerHandle victim : evicted) {
-                    LOG.infov("{0}; stopping least-recently-used idle container {1} of function {2} to launch one"
-                            + " for {3}", noPort ? "No Lambda Runtime API port is free"
-                            : "Lambda's Docker budget is full", victim.getContainerId(), victim.getFunctionName(),
-                            fn.getFunctionName());
-                    stopQuietly(victim);
-                }
-                if (evicted.stream().allMatch(owned::containsKey)) {
+                if (!makeRoom(e, fn.getFunctionName(), ahead)) {
                     throw e;
                 }
             }
         }
+    }
+
+    /**
+     * Stops the least recently used idle container of any function when a launch has failed because Lambda's Docker
+     * budget ({@code floci.docker.service-max-containers.lambda}) is full or every port of the Runtime API range is
+     * taken, so that both limits bound the containers doing work rather than the warm ones. A launch of an environment
+     * ahead of its calls or for provisioned concurrency gets only one that is over the cap: such a launch costs no other
+     * function a container that the pool has room for.
+     *
+     * @param ahead whether the launch is one of those two
+     * @return whether there is room now. Not when none is idle, or when the container could not be stopped: the next
+     *         one would not be either
+     */
+    private boolean makeRoom(RuntimeException refusal, String functionName, boolean ahead) {
+        boolean noPort = RuntimeApiPortsExhaustedException.isIn(refusal);
+        if (!noPort && DockerCapacityExceededException.findIn(refusal) == null) {
+            return false;
+        }
+        List<ContainerHandle> evicted;
+        synchronized (capLock) {
+            int idle = idleTotal();
+            int keep = !ahead ? 0 : maxIdleTotal > 0 ? maxIdleTotal : idle;
+            evicted = idle <= keep ? List.of() : evictIdleBeyond(idle - 1);
+        }
+        for (ContainerHandle victim : evicted) {
+            LOG.infov("{0}; stopping least-recently-used idle container {1} of function {2} to launch one"
+                    + " for {3}", noPort ? "No Lambda Runtime API port is free"
+                    : "Lambda's Docker budget is full", victim.getContainerId(), victim.getFunctionName(),
+                    functionName);
+            stopQuietly(victim);
+        }
+        return evicted.stream().anyMatch(victim -> !owned.containsKey(victim));
     }
 
     /** Idle containers across every function. Must be called under {@link #capLock}. */
@@ -1107,6 +1199,11 @@ public class WarmPool implements ContainerTeardown, Resettable, AccountPurgeable
      * the deque is still the live one for its environment, so a drained handle is not stopped twice.
      */
     private List<ContainerHandle> evictIdleBeyond(int keep) {
+        return evictIdleBeyond(keep, false);
+    }
+
+    /** @param spareLast whether the one that joined the pool last stays, whatever the others wait for; {@code keep} counts it */
+    private List<ContainerHandle> evictIdleBeyond(int keep, boolean spareLast) {
         List<IdleEntry> entries = new ArrayList<>();
         for (PoolState poolState : poolStates.values()) {
             synchronized (poolState) {
@@ -1124,6 +1221,9 @@ public class WarmPool implements ContainerTeardown, Resettable, AccountPurgeable
         }
         entries.sort(Comparator.comparing(IdleEntry::awaitsFirstCall)
                 .thenComparingLong(entry -> entry.handle().getLastUsedMs()));
+        if (spareLast) {
+            entries.remove(Collections.max(entries, Comparator.comparingLong(entry -> entry.handle().getLastUsedMs())));
+        }
         List<ContainerHandle> evicted = new ArrayList<>(excess);
         for (IdleEntry entry : entries.subList(0, excess)) {
             synchronized (entry.poolState()) {

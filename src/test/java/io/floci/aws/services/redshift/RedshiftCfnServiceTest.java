@@ -6,9 +6,9 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.DockerHostResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.cloudformation.CfnOperationCaller;
-import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.ProvisionContext;
+import io.floci.aws.services.cloudformation.provisioners.ProvisionContexts;
 import io.floci.aws.services.cloudformation.provisioners.RedshiftClusterCfnProvisioner;
 import io.floci.aws.services.redshift.container.RedshiftContainerManager;
 import io.floci.aws.services.redshift.model.Cluster;
@@ -16,6 +16,7 @@ import io.floci.aws.services.redshift.model.Snapshot;
 import io.floci.aws.services.redshift.proxy.RedshiftProxyManager;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -26,7 +27,6 @@ import tools.jackson.databind.ObjectMapper;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -41,6 +41,7 @@ import static org.mockito.Mockito.when;
 /** A stack's update of a cluster against the snapshots Floci keeps of it and their copies in another Region. */
 class RedshiftCfnServiceTest {
 
+    private static final String TYPE = "AWS::Redshift::Cluster";
     private static final String REGION = "us-east-1";
     private static final String COPIES = "us-west-2";
     private static final String ACCOUNT = "000000000000";
@@ -170,6 +171,22 @@ class RedshiftCfnServiceTest {
         assertRefused(code, status, message, () -> update("dc2.large", target
                 + (grant == null ? "" : ", \"SnapshotCopyGrantName\": \"" + grant + "\"")));
 
+        assertStillCopying();
+    }
+
+    /** The grant of the last stable state can be gone by the time the stack goes back to it. */
+    @Test
+    void aStackThatGoesBackToAGrantThatIsGoneLeavesTheSnapshotCopyOn() {
+        JsonNode stable = template("dc2.large", shortened(30, 30, false) + """
+                , "SnapshotCopyGrantName": "gone\"""");
+
+        assertRefused("SnapshotCopyGrantNotFoundFault", "Snapshot copy grant gone not found", () -> provision(stable,
+                ProvisionContexts.goingBack(TYPE, "warehouse", template("dc2.large", BEFORE), stable)));
+
+        assertStillCopying();
+    }
+
+    private void assertStillCopying() {
         assertKept(ALL, ALL);
         Cluster cluster = clusters.get("warehouse").orElseThrow();
         assertEquals(COPIES, cluster.getSnapshotCopyDestinationRegion());
@@ -194,17 +211,16 @@ class RedshiftCfnServiceTest {
     }
 
     private void update(String nodeType, String properties) {
-        StackResource r = new StackResource();
-        r.setLogicalId("Warehouse");
-        r.setResourceType("AWS::Redshift::Cluster");
+        provision(template(nodeType, properties),
+                ProvisionContexts.standalone("warehouse", template("dc2.large", BEFORE)));
+    }
+
+    private void provision(JsonNode properties, ProvisionContext ctx) {
+        StackResource r = ProvisionContexts.resource(TYPE, "Warehouse");
         r.setPhysicalId("warehouse");
-        r.setAttributes(new HashMap<>());
-        CloudFormationTemplateEngine engine = CloudFormationTemplateEngine.standalone(ACCOUNT, REGION, "my-stack",
-                MAPPER, reference -> reference);
         new RedshiftClusterCfnProvisioner(service, mock(CfnOperationCaller.class),
                 new RedshiftResourcePolicies(service, null, regions, MAPPER), mock(RedshiftKeyAccess.class))
-                .provision(r, template(nodeType, properties), new ProvisionContext(engine, REGION, ACCOUNT, "my-stack",
-                        "warehouse", event -> { }, template("dc2.large", BEFORE)));
+                .provision(r, properties, ctx);
     }
 
     private static JsonNode template(String nodeType, String properties) {
