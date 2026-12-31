@@ -95,6 +95,7 @@ import java.util.logging.Level;
 import java.util.logging.LogRecord;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import static org.awaitility.Awaitility.await;
@@ -1397,6 +1398,57 @@ class VpcNetworkManagerTest {
         when(config.services().ec2().vpcNetworks().isolateAddressSpaces()).thenReturn(true);
         when(config.services().ec2().awsFaithfulPrivateIp()).thenReturn(true);
         when(config.network().securityGroupEnforcement().enabled()).thenReturn(true);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void withGuestIpv6EachCreationNamesItsBridgeAnew(boolean isolated) {
+        if (isolated) {
+            enableAddressSpaceIsolation();
+        }
+        when(config.services().ec2().guestIpv6()).thenReturn(true);
+        List<Map<String, String>> options = optionsOfCreations(isolated);
+
+        Set<String> bridges = options.stream().map(created -> created.get("com.docker.network.bridge.name"))
+                .collect(Collectors.toSet());
+        assertEquals(2, bridges.size(), options.toString());
+        bridges.forEach(bridge -> assertTrue(bridge.matches("br-floci[0-9a-z]{7}"), bridge));
+        assertEquals(isolated, options.stream().allMatch(created ->
+                "false".equals(created.get("com.docker.network.bridge.enable_ip_masquerade"))));
+        assertEquals(isolated ? 4 : 1, options.getFirst().size(), options.toString());
+    }
+
+    /** A driver other than bridge has no use for the name. */
+    @ParameterizedTest
+    @CsvSource({"false, false, bridge", "true, false, bridge", "false, true, macvlan"})
+    void otherwiseDockerNamesTheBridge(boolean isolated, boolean guestIpv6, String driver) {
+        if (isolated) {
+            enableAddressSpaceIsolation();
+        }
+        when(config.services().ec2().guestIpv6()).thenReturn(guestIpv6);
+        when(config.services().ec2().vpcNetworks().driver()).thenReturn(driver);
+
+        assertEquals(List.of(), optionsOfCreations(isolated).stream()
+                .filter(created -> created.containsKey("com.docker.network.bridge.name")).toList());
+    }
+
+    /** The options of the networks that two VPCs get, those with any. */
+    private List<Map<String, String>> optionsOfCreations(boolean isolated) {
+        List<Map<String, String>> options = new ArrayList<>();
+        CreateNetworkCmd create = docker.createNetworkCmd();
+        when(create.withOptions(any())).thenAnswer(call -> {
+            options.add(Map.copyOf(call.getArgument(0)));
+            return create;
+        });
+        for (int number = 1; number <= 2; number++) {
+            String vpc = "vpc-" + number;
+            manager.declareVpc("111111111111", REGION, vpc, "10." + number + ".0.0/16");
+            createdNativeNetwork(manager.networkNameFor("111111111111", REGION, vpc).orElseThrow(), vpc + "-id",
+                    isolated ? "172.2" + number + ".0.0/16" : "10." + number + ".0.0/16");
+            manager.attachContainerHoldingAddress("111111111111", REGION, vpc, "helper-" + number);
+        }
+        verify(create, times(2)).exec();
+        return options;
     }
 
     @ParameterizedTest

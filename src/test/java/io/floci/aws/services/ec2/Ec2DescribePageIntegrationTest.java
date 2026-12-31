@@ -317,7 +317,7 @@ class Ec2DescribePageIntegrationTest {
                 "GetTransitGatewayRouteTablePropagations", action)) {
             assertRefused(listing, "MaxResults=1001&Filter.1.Name=resource-type&Filter.1.Value.1=vpc"
                             + "&TransitGatewayRouteTableId=" + table, "InvalidParameterValue",
-                    "Value (1001) for parameter MaxResults is invalid.");
+                    "Value (1001) for parameter MaxResults is invalid. ");
         }
     }
 
@@ -377,8 +377,8 @@ class Ec2DescribePageIntegrationTest {
                     + "than 0 and less than or equal to 100.",
             "DescribeManagedPrefixLists|1000|InvalidMaxResults|The requested max results (1000) is larger than "
                     + "limit (100).",
-            "DescribeTransitGatewayAttachments|1001|InvalidParameterValue|Value (1001) for parameter MaxResults is "
-                    + "invalid.",
+            "DescribeTransitGatewayAttachments|1001|InvalidParameterValue|\"Value (1001) for parameter MaxResults is "
+                    + "invalid. \"",
             "DescribeInstanceTypes|4|InvalidMaxResults|Value ( 4 ) for parameter maxResults is invalid. "
                     + "Expecting a value from ( 5 ) to  ( 100 ).",
             "DescribeInstanceTypes|101|InvalidMaxResults|Value ( 101 ) for parameter maxResults is invalid. "

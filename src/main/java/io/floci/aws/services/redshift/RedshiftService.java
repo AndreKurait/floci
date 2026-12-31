@@ -15,6 +15,7 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
+import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.core.common.concurrent.ResetGate;
 import io.floci.aws.core.common.docker.ContainerRejectedException;
 import io.floci.aws.core.common.docker.VpcResource;
@@ -60,6 +61,7 @@ import io.floci.aws.services.secretsmanager.model.Secret;
 import io.floci.core.docker.DockerHostResolver;
 import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.StorageJson;
+import io.floci.core.storage.StorageSettings;
 import io.quarkus.runtime.ShutdownEvent;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.annotation.PostConstruct;
@@ -144,6 +146,8 @@ public class RedshiftService implements ManagedSecretRotator, AccountPurgeable, 
     private final RedshiftCredentialBroker credentialBroker;
     private final SecretsManagerService secretsManagerService;
     private final RedshiftManagedSecretAccess secretAccess;
+    /** Whether the snapshots' records are in memory. */
+    private final boolean inMemory;
     private final ObjectMapper objectMapper;
     private final DynamoDbStreamReader streamReader;
     private final RedshiftAuditLogPublisher auditLogPublisher;
@@ -284,8 +288,27 @@ public class RedshiftService implements ManagedSecretRotator, AccountPurgeable, 
                             RedshiftEventService events, RedshiftIntegrationEventPublisher integrationEvents,
                             Ec2Service ec2Service, RedshiftZeroEtlEndpoints zeroEtlEndpoints,
                             S3Service s3Service, ServiceCallAuthorizer serviceCallAuthorizer,
-                            RedshiftS3AutoCopyConsumer autoCopyConsumer, RedshiftManagedSecretAccess secretAccess) {
+                            RedshiftS3AutoCopyConsumer autoCopyConsumer, RedshiftManagedSecretAccess secretAccess,
+                            ServiceConfigAccess serviceConfigAccess) {
+        this(storageFactory, containerManager, config, regionResolver, proxyManager, dockerHostResolver,
+                credentialBroker, secretsManagerService, objectMapper, streamReader, auditLogPublisher, events,
+                integrationEvents, ec2Service, zeroEtlEndpoints, s3Service, serviceCallAuthorizer, autoCopyConsumer,
+                secretAccess, StorageSettings.MEMORY.equals(serviceConfigAccess.storageMode("redshift")));
+    }
+
+    RedshiftService(StorageFactory storageFactory, RedshiftContainerManager containerManager,
+                    EmulatorConfig config, RegionResolver regionResolver,
+                    RedshiftProxyManager proxyManager, DockerHostResolver dockerHostResolver,
+                    RedshiftCredentialBroker credentialBroker,
+                    SecretsManagerService secretsManagerService, ObjectMapper objectMapper,
+                    DynamoDbStreamReader streamReader, RedshiftAuditLogPublisher auditLogPublisher,
+                    RedshiftEventService events, RedshiftIntegrationEventPublisher integrationEvents,
+                    Ec2Service ec2Service, RedshiftZeroEtlEndpoints zeroEtlEndpoints,
+                    S3Service s3Service, ServiceCallAuthorizer serviceCallAuthorizer,
+                    RedshiftS3AutoCopyConsumer autoCopyConsumer, RedshiftManagedSecretAccess secretAccess,
+                    boolean inMemory) {
         this.secretAccess = secretAccess;
+        this.inMemory = inMemory;
         this.clusters = storageFactory.create("redshift", "redshift-clusters.json", new TypeReference<Map<String, Cluster>>() {});
         this.snapshots = storageFactory.create("redshift", "redshift-snapshots.json", new TypeReference<Map<String, Snapshot>>() {});
         this.snapshotCopies = storageFactory.create("redshift", "redshift-snapshot-copies.json", new TypeReference<Map<String, Snapshot>>() {});
@@ -329,7 +352,8 @@ public class RedshiftService implements ManagedSecretRotator, AccountPurgeable, 
                            S3Service s3Service, ServiceCallAuthorizer serviceCallAuthorizer) {
         this(storageFactory, containerManager, config, regionResolver, proxyManager, dockerHostResolver,
                 credentialBroker, secretsManagerService, objectMapper, streamReader, auditLogPublisher, events,
-                integrationEvents, ec2Service, zeroEtlEndpoints, s3Service, serviceCallAuthorizer, null, null);
+                integrationEvents, ec2Service, zeroEtlEndpoints, s3Service, serviceCallAuthorizer, null, null,
+                false);
     }
 
     RedshiftService(StorageFactory storageFactory, RedshiftContainerManager containerManager,
@@ -342,7 +366,8 @@ public class RedshiftService implements ManagedSecretRotator, AccountPurgeable, 
                     ServiceCallAuthorizer serviceCallAuthorizer) {
         this(storageFactory, containerManager, config, regionResolver, proxyManager, dockerHostResolver,
                 credentialBroker, secretsManagerService, objectMapper, streamReader, auditLogPublisher, events,
-                integrationEvents, null, zeroEtlEndpoints, null, serviceCallAuthorizer, autoCopyConsumer, null);
+                integrationEvents, null, zeroEtlEndpoints, null, serviceCallAuthorizer, autoCopyConsumer, null,
+                false);
     }
 
     RedshiftService(StorageFactory storageFactory, RedshiftContainerManager containerManager,
@@ -433,7 +458,7 @@ public class RedshiftService implements ManagedSecretRotator, AccountPurgeable, 
     /** Deletes the dumps, which no record names any more, and lets an account that was closed have clusters again. */
     @Override
     public void clear() {
-        SnapshotDumpDirectories.deleteAllForReset(config, DUMPS, inMemory());
+        SnapshotDumpDirectories.deleteAllForReset(config, DUMPS, inMemory);
         purgedAccounts.clear();
     }
 
@@ -457,7 +482,7 @@ public class RedshiftService implements ManagedSecretRotator, AccountPurgeable, 
         }
         List<Runnable> owned = new ArrayList<>(clusterPurges(accountId::equals, containerManager::stop));
         owned.add(() -> purgeUnrecordedBackends(accountId));
-        owned.add(() -> SnapshotDumpDirectories.deleteOfAccount(config, DUMPS, inMemory(), accountId));
+        owned.add(() -> SnapshotDumpDirectories.deleteOfAccount(config, DUMPS, inMemory, accountId));
         AccountPurgeable.purgeEach(owned, Runnable::run);
     }
 
@@ -506,15 +531,15 @@ public class RedshiftService implements ManagedSecretRotator, AccountPurgeable, 
 
     /** Nobody knows the snapshots of a memory run after its stop, so their dumps go with it. */
     void onStop(@Observes ShutdownEvent event) {
-        SnapshotDumpDirectories.deleteOfMemoryRun(config, DUMPS, inMemory());
+        SnapshotDumpDirectories.deleteOfMemoryRun(config, DUMPS, inMemory);
     }
 
     // Recreate Docker containers for persisted clusters on app restart (across every account, not just default)
     void onStart(@Observes StartupEvent event) {
-        SnapshotDumpDirectories.deleteOfMemoryRun(config, DUMPS, inMemory());
+        SnapshotDumpDirectories.deleteOfMemoryRun(config, DUMPS, inMemory);
         List<AccountAwareStorageBackend.AccountEntry<Cluster>> persistedClusters =
                 clusters.scanAllAccountEntries(k -> true);
-        if (inMemory()) {
+        if (inMemory) {
             persistedClusters.forEach(entry ->
                     containerManager.seeded(entry.accountId(), entry.value().getClusterIdentifier()));
         }
@@ -2382,7 +2407,7 @@ public class RedshiftService implements ManagedSecretRotator, AccountPurgeable, 
 
     /** Absolute, normalised directory of the account for the dumps this run writes and deletes. */
     private Path accountDumpDir(String accountId) {
-        return dumpRoot(inMemory()).resolve(accountId).normalize();
+        return dumpRoot(inMemory).resolve(accountId).normalize();
     }
 
     /**
@@ -2397,10 +2422,6 @@ public class RedshiftService implements ManagedSecretRotator, AccountPurgeable, 
 
     private Path dumpRoot(boolean inMemory) {
         return SnapshotDumpDirectories.root(config, DUMPS, inMemory);
-    }
-
-    private boolean inMemory() {
-        return MemoryRunDirectory.inMemory(config, config.storage().services().redshift().mode());
     }
 
     /**
@@ -4469,10 +4490,7 @@ public class RedshiftService implements ManagedSecretRotator, AccountPurgeable, 
                 .filter(s -> scheduleIdentifier == null || scheduleIdentifier.isBlank()
                         || scheduleIdentifier.equals(s.getScheduleIdentifier()))
                 .filter(s -> byCluster == null || byCluster.equals(s.getScheduleIdentifier()))
-                .filter(s -> tagKeys == null || tagKeys.isEmpty()
-                        || tagKeys.stream().anyMatch(s.getTags()::containsKey))
-                .filter(s -> tagValues == null || tagValues.isEmpty()
-                        || tagValues.stream().anyMatch(s.getTags()::containsValue))
+                .filter(s -> RedshiftTags.hasAnyTag(s.getTags(), tagKeys, tagValues))
                 .toList();
         return Pagination.paginate(matching, SnapshotSchedule::getScheduleIdentifier, maxRecords, marker,
                 SNAPSHOT_SCHEDULE_PAGE_MAX, SNAPSHOT_SCHEDULE_PAGE_MAX, "InvalidParameterValue", "Marker");
@@ -4648,9 +4666,7 @@ public class RedshiftService implements ManagedSecretRotator, AccountPurgeable, 
 
     public List<TaggedResource> describeTags(String resourceName, String resourceType,
                                              List<String> tagKeys, List<String> tagValues) {
-        BiPredicate<String, String> tagFilter = (key, value) ->
-                (tagKeys == null || tagKeys.isEmpty() || tagKeys.contains(key))
-                        && (tagValues == null || tagValues.isEmpty() || tagValues.contains(value));
+        BiPredicate<String, String> tagFilter = RedshiftTags.filter(tagKeys, tagValues);
         List<TaggedResource> result = new ArrayList<>();
         if (resourceName != null && !resourceName.isBlank()) {
             TagHandle handle = resolveTagHandle(resourceName);

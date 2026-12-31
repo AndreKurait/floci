@@ -2340,13 +2340,19 @@ is slow, so callers see `available` and `deleted` immediately. `ModifyTransitGat
 `DeleteTransitGateway` echo the gateway without its `tagSet`, matching AWS; `CreateTransitGateway`
 and `DescribeTransitGateways` include it.
 
+Deleting a gateway again answers it in state `deleted`, and `DescribeTransitGateways` by id still
+returns a deleted gateway with that state, while a list without ids leaves it out. A peering
+attachment whose peer gateway should be in the caller's own account and is not there is refused
+with `InvalidTransitGatewayID.NotFound`, and the account that requested a peering cannot accept it
+in the Region it requested it from.
+
 ### Transit Gateway VPC Attachments
 
 | Action | Description |
 |--------|-------------|
 | CreateTransitGatewayVpcAttachment | Attaches a VPC to a transit gateway through one subnet per availability zone. As on AWS, a missing `SubnetIds`, `TransitGatewayId` or `VpcId` is refused first (`MissingParameter`, naming each, in AWS's words: "The request must include the SubnetIds parameter. ..." for one, "The request must include the following parameters: ..." for several), then a subnet that doesn't exist, a malformed id among them (`InvalidSubnetID.NotFound`), before the gateway and the VPC are looked up. `DryRun=true` is answered with `DryRunOperation` and changes nothing after every check the real call makes, as AWS looks the subnets up before it answers. |
 | DescribeTransitGatewayVpcAttachments | Lists or returns VPC attachments with their subnets and options. `DryRun=true` is answered with `DryRunOperation` before any id is looked up, so a well-formed id that names nothing still gets it. Every documented filter name is answered from the attachment; a name AWS does not document for this call is refused with `InvalidParameterValue` instead of matching every attachment. |
-| DescribeTransitGatewayAttachments | Returns the same attachments in the resource-agnostic shape, including the route table association. `DryRun=true` is answered with `DryRunOperation` before any id is looked up, so a well-formed id that names nothing still gets it. Every documented filter name is answered from the attachment, including its association (an attachment with no association matches none of the `association.*` names) and its owners; a name AWS does not document for this call is refused with `InvalidParameterValue` instead of matching every attachment. |
+| DescribeTransitGatewayAttachments | Returns the same attachments in the resource-agnostic shape, including the route table association. `DryRun=true` is answered with `DryRunOperation` before any id is looked up, so a well-formed id that names nothing still gets it. Every documented filter name is answered from the attachment, including its association (an attachment with no association matches none of the `association.*` names, and none matches `association.transit-gateway-policy-table-id`, since Floci has no policy tables) and its owners; a name AWS does not document for this call is refused with `InvalidParameterValue` instead of matching every attachment. |
 | DescribeTransitGatewayConnects | Always returns an empty list, since Connect attachments cannot be created yet; requested ids are still validated. `DryRun=true` is answered with `DryRunOperation` before that validation. |
 | ModifyTransitGatewayVpcAttachment | Adds or removes attachment subnets and updates its options. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once `TransitGatewayAttachmentId` is given; as on AWS, the attachment isn't looked up first. |
 | DeleteTransitGatewayVpcAttachment | Deletes a VPC attachment. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once `TransitGatewayAttachmentId` is given; as on AWS, the attachment isn't looked up first. |
@@ -4305,11 +4311,21 @@ The owner of the host can:
   `ip6tables` rule of the host then applies inside a bridge, so containers on a network with IPv6 and
   `enable_icc=false` reach each other over IPv6. Not on a Kubernetes node, as
   [its Services can need this setting at 1](https://github.com/flannel-io/flannel/blob/92b985e7f928c306039a300a743dfd07d73ddee3/Documentation/troubleshooting.md#br_netfilter); or
-- accept IPv6 on the bridge of each VPC network, in
+- accept IPv6 on the bridges of all VPC networks, in
   [Docker's chain for such rules](https://docs.docker.com/engine/network/firewall-iptables/):
-  `ip6tables -I DOCKER-USER -i br-<id> -o br-<id> -j ACCEPT`, where `<id>` is the first 12 characters of the
-  network's ID, as `docker network ls` shows it. That helps in the first case only: with Docker 28.2 or later the
-  instances then reach each other over IPv6, and a load balancer over IPv4.
+  `ip6tables -I DOCKER-USER -i br-floci+ -o br-floci+ -j ACCEPT`. With guest IPv6, Floci gives the bridge of each VPC
+  network it creates a name that begins with `br-floci`. A network from before has the name Docker gave it, `br-` and
+  the first 12 characters of its ID, and needs a rule of its own. The host has no IPv6 route to a VPC's block, so the
+  rule opens no way from one VPC to another. A Kubernetes node takes this way.
+
+The rule helps in the first case only: with Docker 28.2 or later instances then reach each other over IPv6, and a load
+balancer over IPv4 as before. For IPv6 to a load balancer, too, create Floci's own network with the option
+`com.docker.network.bridge.trusted_host_interfaces=br-floci+`. An existing network has to be created anew for it. What
+comes from the bridges of these VPC networks can then reach
+[published ports at the containers' own addresses](https://docs.docker.com/engine/network/port-publishing/#direct-routing-to-containers-in-bridge-networks)
+on Floci's network, over IPv4 too, also those published on `127.0.0.1` alone. Unpublished ports stay closed to it, and
+nothing changes for other Docker networks and other hosts. The rule and the option are for Docker's default `iptables`
+backend.
 
 Floci changes nothing on the host. It warns once in its log when the host filters IPv6 on its bridges, where it can
 read that: on the Docker host itself, or in a container with the host's network. The policy it cannot read.

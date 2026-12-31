@@ -1,6 +1,7 @@
 package io.floci.aws.services.ec2;
 
 import com.github.dockerjava.api.DockerClient;
+import io.floci.aws.services.ec2.net.VpcNetworkManager;
 import org.jboss.logging.Logger;
 
 import java.io.IOException;
@@ -56,7 +57,7 @@ final class BridgedIpv6Filter {
                         + " of its other networks, with \"sysctl net.bridge.bridge-nf-call-ip6tables=0\". For IPv6"
                         + " between instances alone it is enough to accept it on the bridge of each VPC network, here"
                         + " with \"ip6tables -I DOCKER-USER -i {0} -o {0} -j ACCEPT\".",
-                bridge));
+                bridge.startsWith(VpcNetworkManager.BRIDGE_PREFIX) ? VpcNetworkManager.BRIDGE_PREFIX + "+" : bridge));
     }
 
     /** The bridge of {@code network} if the host filters IPv6 on it. Empty if it does not, or if this cannot tell. */
@@ -66,7 +67,7 @@ final class BridgedIpv6Filter {
             if (!Files.exists(everyBridge)) {
                 return Optional.empty();
             }
-            String bridge = "br-" + docker.inspectNetworkCmd().withNetworkId(network).exec().getId().substring(0, 12);
+            String bridge = VpcNetworkManager.bridgeOf(docker.inspectNetworkCmd().withNetworkId(network).exec());
             boolean here = Files.readAllLines(root.resolve(INTERFACES)).stream()
                     .anyMatch(line -> line.strip().startsWith(bridge + ":"));
             return here && (isOn(everyBridge) || isOn(root.resolve("sys/class/net/" + bridge

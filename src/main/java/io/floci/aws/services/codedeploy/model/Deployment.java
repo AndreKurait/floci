@@ -14,6 +14,7 @@ public class Deployment {
     private String applicationName;
     private String deploymentGroupName;
     private String deploymentConfigName;
+    // State transitions publish preceding deployment metadata to readers on other threads.
     private volatile String status;
     private Map<String, Object> revision;
     private Double createTime;

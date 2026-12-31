@@ -73,25 +73,6 @@ This also applies to the journaled stores under `persistent` mode described abov
 
 This build's journaled stores, in `wal` mode and under `persistent` mode, use their own journal writer, which does not create these archives yet.
 
-## Files of a run in memory mode
-
-Some services keep files beside their records. When such a service runs in `memory` mode, its records end with the run,
-while the same directory can hold what a run with another mode has kept. Floci then writes and deletes files only in a
-directory of its own there, `@memory/<number>`. The number is the first one that no other running Floci uses, so several
-of them can have the same directory. What a [seeded record](shared-core.md) names is read where it is and is not deleted.
-
-| Service | Directory | Files |
-| --- | --- | --- |
-| Lambda | `FLOCI_SERVICES_LAMBDA_CODE_PATH` | Code of functions and web functions, content of layers |
-| Redshift, Redshift Serverless | `FLOCI_STORAGE_PERSISTENT_PATH` | Dumps of snapshots, saved databases of namespaces |
-| Timestream for InfluxDB | `FLOCI_STORAGE_PERSISTENT_PATH` | Backups |
-
-Redshift's dumps and saved databases go when the run stops, or at the next start in `memory` mode if it was killed. The
-next run uses the directory again, but does not clean up all of Lambda's files or InfluxDB's backups in it. Where Floci
-cannot lock a numbered directory, for example on a filesystem without file locks, it logs a warning and uses one with a
-random name, which no later run uses again or cleans up. You can delete `@memory` while no Floci in `memory` mode runs. A
-version of Floci from before this directory neither reads nor deletes it.
-
 ## Going back to an earlier version
 
 A newer version of Floci can store members that an older one does not know. The older one reads such a record without them and logs a `WARN` that names the file, the member and its class once. When it writes the record again, the members are gone, so keep a copy of the data directory before you go back.
@@ -225,6 +206,25 @@ When not set for a service, it inherits `FLOCI_STORAGE_MODE`. Only override when
     (`floci-aws-rds-{volumeId}`). In `memory` mode the volume is automatically removed when the
     instance is deleted. In other modes the volume is retained unless
     `FLOCI_STORAGE_PRUNE_VOLUMES_ON_DELETE=true`.
+
+## Files of a run in memory mode
+
+Some services keep files beside their records. When such a service runs in `memory` mode, its records end with the run,
+while the same directory can hold what a run with another mode has kept. Floci then writes and deletes files only in a
+directory of its own there, `@memory/<number>`. The number is the first one that no other running Floci uses, so several
+of them can have the same directory. What a [seeded record](shared-core.md) names is read where it is and is not deleted.
+
+| Service | Directory | Files |
+| --- | --- | --- |
+| Lambda | `FLOCI_SERVICES_LAMBDA_CODE_PATH` | Code of functions and web functions, content of layers |
+| Redshift, Redshift Serverless | `FLOCI_STORAGE_PERSISTENT_PATH` | Dumps of snapshots, saved databases of namespaces |
+| Timestream for InfluxDB | `FLOCI_STORAGE_PERSISTENT_PATH` | Backups |
+
+Redshift's dumps and saved databases go when the run stops, or at the next start in `memory` mode if it was killed. The
+next run uses the directory again, but does not clean up all of Lambda's files or InfluxDB's backups in it. Where Floci
+cannot lock a numbered directory, for example on a filesystem without file locks, it logs a warning and uses one with a
+random name, which no later run uses again or cleans up. You can delete `@memory` while no Floci in `memory` mode runs. A
+version of Floci from before this directory neither reads nor deletes it.
 
 ## Recommended Profiles
 

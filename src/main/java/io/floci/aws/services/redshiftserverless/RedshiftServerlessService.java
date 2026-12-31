@@ -8,6 +8,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.common.docker.VpcResource;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -30,6 +31,7 @@ import io.floci.aws.services.redshiftserverless.model.Workgroup;
 import io.floci.aws.services.secretsmanager.ManagedSecretRotator;
 import io.floci.aws.services.secretsmanager.model.Secret;
 import io.floci.core.lifecycle.Resettable;
+import io.floci.core.storage.StorageSettings;
 import io.quarkus.runtime.ShutdownEvent;
 import io.quarkus.runtime.StartupEvent;
 import io.quarkus.runtime.annotations.RegisterForReflection;
@@ -139,6 +141,8 @@ public class RedshiftServerlessService implements Resettable, AccountPurgeable, 
     private final RedshiftServerlessRuntime runtime;
     private final EmulatorConfig config;
     private final RedshiftServerlessAdminSecrets adminSecrets;
+    /** Whether the snapshots' records are in memory. */
+    private final boolean inMemory;
     private final Map<String, String> rotationReservations = new ConcurrentHashMap<>();
     /** The accounts closed since the last reset, for which nothing is started or copied any more. */
     private final Set<String> purgedAccounts = ConcurrentHashMap.newKeySet();
@@ -157,13 +161,22 @@ public class RedshiftServerlessService implements Resettable, AccountPurgeable, 
     public RedshiftServerlessService(StorageFactory storageFactory, RegionResolver regionResolver,
                                      RedshiftServerlessEndpoints endpoints, RedshiftServerlessRuntime runtime,
                                      EmulatorConfig config) {
-        this(storageFactory, regionResolver, endpoints, runtime, config, null);
+        this(storageFactory, regionResolver, endpoints, runtime, config, null, false);
     }
 
     @Inject
     public RedshiftServerlessService(StorageFactory storageFactory, RegionResolver regionResolver,
                                      RedshiftServerlessEndpoints endpoints, RedshiftServerlessRuntime runtime,
-                                     EmulatorConfig config, RedshiftServerlessAdminSecrets adminSecrets) {
+                                     EmulatorConfig config, RedshiftServerlessAdminSecrets adminSecrets,
+                                     ServiceConfigAccess serviceConfigAccess) {
+        this(storageFactory, regionResolver, endpoints, runtime, config, adminSecrets,
+                StorageSettings.MEMORY.equals(serviceConfigAccess.storageMode("redshiftserverless")));
+    }
+
+    RedshiftServerlessService(StorageFactory storageFactory, RegionResolver regionResolver,
+                              RedshiftServerlessEndpoints endpoints, RedshiftServerlessRuntime runtime,
+                              EmulatorConfig config, RedshiftServerlessAdminSecrets adminSecrets,
+                              boolean inMemory) {
         this.namespaces = storageFactory.create("redshiftserverless", "redshiftserverless-namespaces.json",
                 new TypeReference<Map<String, Namespace>>() {});
         this.workgroups = storageFactory.create("redshiftserverless", "redshiftserverless-workgroups.json",
@@ -175,6 +188,7 @@ public class RedshiftServerlessService implements Resettable, AccountPurgeable, 
         this.runtime = runtime;
         this.config = config;
         this.adminSecrets = adminSecrets;
+        this.inMemory = inMemory;
     }
 
     /**
@@ -186,10 +200,10 @@ public class RedshiftServerlessService implements Resettable, AccountPurgeable, 
      * which would otherwise start and store a workgroup again that the purge has just removed.
      */
     synchronized void onStart(@Observes @Priority(Interceptor.Priority.APPLICATION + 600) StartupEvent event) {
-        SnapshotDumpDirectories.deleteOfMemoryRun(config, DUMPS, inMemory());
+        SnapshotDumpDirectories.deleteOfMemoryRun(config, DUMPS, inMemory);
         for (AccountAwareStorageBackend.AccountEntry<Workgroup> entry : workgroups.scanAllAccountEntries(key -> true)) {
             Workgroup workgroup = new Workgroup(entry.value());
-            if (inMemory()) {
+            if (inMemory) {
                 runtime.seeded(entry.accountId(), regionOf(entry.key()), workgroup.getWorkgroupName());
             }
             workgroup.setEndpoint(endpoints.restore(workgroup.getEndpoint()));
@@ -200,7 +214,7 @@ public class RedshiftServerlessService implements Resettable, AccountPurgeable, 
 
     /** Nobody knows the namespaces and snapshots of a memory run after its stop, so their data goes with it. */
     void onStop(@Observes ShutdownEvent event) {
-        SnapshotDumpDirectories.deleteOfMemoryRun(config, DUMPS, inMemory());
+        SnapshotDumpDirectories.deleteOfMemoryRun(config, DUMPS, inMemory);
     }
 
     /**
@@ -880,7 +894,7 @@ public class RedshiftServerlessService implements Resettable, AccountPurgeable, 
     }
 
     private Path dumpDir(String accountId, String region) {
-        return dumpDir(inMemory(), accountId, region);
+        return dumpDir(inMemory, accountId, region);
     }
 
     private Path dumpDir(boolean inMemory, String accountId, String region) {
@@ -898,10 +912,6 @@ public class RedshiftServerlessService implements Resettable, AccountPurgeable, 
 
     private Path dumpRoot(boolean inMemory) {
         return SnapshotDumpDirectories.root(config, DUMPS, inMemory);
-    }
-
-    private boolean inMemory() {
-        return MemoryRunDirectory.inMemory(config, Optional.empty());
     }
 
     private Path dumpFileOf(String snapshotName, String region) {
@@ -2078,7 +2088,7 @@ public class RedshiftServerlessService implements Resettable, AccountPurgeable, 
         namespaces.clear();
         workgroups.clear();
         snapshots.clear();
-        SnapshotDumpDirectories.deleteAllForReset(config, DUMPS, inMemory());
+        SnapshotDumpDirectories.deleteAllForReset(config, DUMPS, inMemory);
         purgedAccounts.clear();
     }
 
@@ -2097,7 +2107,7 @@ public class RedshiftServerlessService implements Resettable, AccountPurgeable, 
         purgedAccounts.add(accountId);
         List<Runnable> owned = new ArrayList<>(workgroupPurges(accountId::equals));
         owned.add(() -> runtime.stopAll(accountId));
-        owned.add(() -> SnapshotDumpDirectories.deleteOfAccount(config, DUMPS, inMemory(), accountId));
+        owned.add(() -> SnapshotDumpDirectories.deleteOfAccount(config, DUMPS, inMemory, accountId));
         AccountPurgeable.purgeEach(owned, Runnable::run);
     }
 
