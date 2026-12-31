@@ -103,6 +103,7 @@ import io.floci.aws.testing.InMemoryStorageFactory;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testing.TestTime;
 import io.floci.aws.testing.ThreadStates;
+import io.floci.aws.testutil.LogCapture;
 import io.floci.core.docker.ContainerDetector;
 import io.floci.core.docker.RetryingTarCopier;
 import io.smallrye.config.EnvConfigSource;
@@ -1142,16 +1143,19 @@ class ContainerLauncherTest {
     @ParameterizedTest
     @CsvSource({
             "true, true, true, false",
-            "false, true, true, true",
-            "true, false, true, true",
-            "true, true, false, true"
+            "true, true, false, true",
+            "true, false, true, false",
+            "false, true, false, true"
     })
-    void sdkEndpointOverrideFollowsThePreparedVpc(boolean attached, boolean routed, boolean publicApis,
-                                                 boolean override) throws Exception {
+    void sdkEndpointOverrideIsLeftOutOnlyWhereFlociAnswersTheAwsNames(boolean attached, boolean publicApis,
+                                                 boolean spoofed, boolean override) throws Exception {
+        if (spoofed) {
+            spoofAwsEndpoints();
+        }
         if (attached) {
             protectedNetwork();
         }
-        lenient().when(config.network().vpcRouting().enabled()).thenReturn(routed);
+        lenient().when(config.network().vpcRouting().enabled()).thenReturn(true);
         lenient().when(config.network().vpcRouting().publicAwsApi()).thenReturn(publicApis);
 
         launcher.launch(protectedFunction());
@@ -1160,6 +1164,21 @@ class ContainerLauncherTest {
         assertEquals(override, spec.env().stream().anyMatch(value -> value.startsWith("AWS_ENDPOINT_URL=")));
         assertTrue(spec.env().contains("AWS_REGION=us-east-1"));
         assertTrue(spec.env().stream().anyMatch(value -> value.startsWith("AWS_LAMBDA_RUNTIME_API=")));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void anEndpointThatVpcRoutingCutsOffIsWarnedOfForAFunctionInAVpcOnly(boolean attached) {
+        if (attached) {
+            protectedNetwork();
+        }
+        lenient().when(config.network().vpcRouting().enabled()).thenReturn(true);
+
+        List<String> logged = LogCapture.formattedFromThisThread(WorkloadEndpointEnvironment.class,
+                () -> assertDoesNotThrow(() -> launcher.launch(protectedFunction())));
+
+        assertEquals(attached, logged.stream().anyMatch(line -> line.startsWith("Lambda workloads in a VPC cannot")),
+                logged.toString());
     }
 
     @Test

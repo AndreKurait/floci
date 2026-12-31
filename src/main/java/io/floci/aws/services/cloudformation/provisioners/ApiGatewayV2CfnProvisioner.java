@@ -1776,6 +1776,7 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
         r.getAttributes().remove(STAGE_SNAPSHOT);
         if (!ctx.isUpdate() || replacingChild(r, apiId, ctx)
                 || stageName != null && !stageName.equals(ctx.priorPhysicalId())) {
+            CfnPropertyTypes.requireText("StageName", stageName);
             req.put("tags", tags);
             ctx.requireCreate(r, props);
             apiGatewayV2Service.createStage(region, apiId, req);
