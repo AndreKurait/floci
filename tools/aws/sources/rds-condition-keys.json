@@ -75,6 +75,11 @@
           "sentence": "Default: Inherits the value from the source DB instance",
           "from": [
             {
+              "member": "SourceDBClusterIdentifier",
+              "by": "identifier",
+              "thing": "Multi-AZ DB cluster"
+            },
+            {
               "member": "SourceDBInstanceIdentifier",
               "by": "identifier",
               "thing": "DB instance"

@@ -107,11 +107,12 @@ def documented(members: dict[str, str]) -> dict[str, dict]:
 
 
 def test_a_restore_or_a_replica_leaving_a_member_out_takes_it_from_what_it_names():
-    # The members naming what the sentence names alone, a source DB instance and not a Multi-AZ DB cluster.
+    # A replica of a Multi-AZ DB cluster takes the class of the cluster's instances, as one of a DB instance its own.
     assert f.source_default(documented(REPLICA), "DBInstanceClass") == {
         "sentence": "Default: Inherits the value from the source DB instance",
-        "from": [{"member": "SourceDBInstanceIdentifier", "by": "identifier", "thing": "DB instance"}]}
-    # A sentence naming none of them takes it from each, the paragraph after it no part of it.
+        "from": [{"member": "SourceDBClusterIdentifier", "by": "identifier", "thing": "Multi-AZ DB cluster"},
+                 {"member": "SourceDBInstanceIdentifier", "by": "identifier", "thing": "DB instance"}]}
+    # The paragraph after the sentence is no part of it.
     restore = documented(RESTORE)
     assert f.source_default(restore, "Engine") == {"sentence": "Default: The same as source", "from": [
         {"member": "DBSnapshotIdentifier", "by": "identifier", "thing": "DB snapshot"},

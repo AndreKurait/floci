@@ -1,9 +1,15 @@
 package io.floci.aws.services.rds;
 
+import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.docdb.DocDbService;
 import io.floci.aws.services.docdb.model.DocDbCluster;
 import io.floci.aws.services.docdb.model.DocDbClusterSnapshot;
 import io.floci.aws.services.docdb.model.DocDbInstance;
+import io.floci.aws.services.neptune.NeptuneService;
+import io.floci.aws.services.neptune.model.NeptuneCluster;
+import io.floci.aws.services.neptune.model.NeptuneClusterSettings;
+import io.floci.aws.services.neptune.model.NeptuneClusterSnapshot;
+import io.floci.aws.services.neptune.model.NeptuneInstance;
 import io.floci.aws.services.rds.export.RdsExportTaskService;
 import io.floci.aws.services.rds.model.DatabaseEngine;
 import io.floci.aws.services.rds.model.DbCluster;
@@ -12,13 +18,16 @@ import io.floci.aws.services.rds.model.DbInstance;
 import io.floci.aws.services.rds.model.DbSnapshot;
 import org.junit.jupiter.api.Test;
 
+import java.time.Instant;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -28,20 +37,26 @@ class RdsStoredResourceArnsTest {
         String arn = "arn:aws:rds:us-east-1:000000000000:cluster:shared";
         RdsService rds = mock(RdsService.class);
         DocDbService docdb = mock(DocDbService.class);
-        RdsStoredResourceArns lookup = new RdsStoredResourceArns(rds, docdb, mock(RdsExportTaskService.class));
+        NeptuneService neptune = mock(NeptuneService.class);
+        RdsStoredResourceArns lookup = new RdsStoredResourceArns(rds, docdb, neptune,
+                mock(RdsExportTaskService.class), mock(RegionResolver.class));
         when(rds.storedTags(arn)).thenReturn(Map.of("Owner", "rds"));
         when(docdb.storedResourceTags(arn)).thenReturn(Optional.of(Map.of()));
         assertEquals(Map.of(), lookup.storedTags(arn));
         when(docdb.storedResourceTags(arn)).thenReturn(Optional.empty());
         assertEquals(Map.of("Owner", "rds"), lookup.storedTags(arn));
+        when(neptune.storedTags(arn)).thenReturn(Optional.of(Map.of("Owner", "neptune")));
+        assertEquals(Map.of("Owner", "neptune"), lookup.storedTags(arn));
     }
 
     @Test
-    void aDocumentDbInstanceIsRecordedAsTheServiceThatOwnsItDescribesIt() {
+    void aDocumentDbOrNeptuneInstanceIsRecordedAsTheServiceThatOwnsItDescribesIt() {
         String arn = "arn:aws:rds:us-east-1:000000000000:db:shared";
         RdsService rds = mock(RdsService.class);
         DocDbService docdb = mock(DocDbService.class);
-        RdsStoredResourceArns lookup = new RdsStoredResourceArns(rds, docdb, mock(RdsExportTaskService.class));
+        NeptuneService neptune = mock(NeptuneService.class);
+        RdsStoredResourceArns lookup = new RdsStoredResourceArns(rds, docdb, neptune,
+                mock(RdsExportTaskService.class), mock(RegionResolver.class));
         DocDbInstance instance = new DocDbInstance();
         instance.setDbInstanceClass("db.r5.large");
         when(docdb.storedInstance(arn)).thenReturn(Optional.of(instance));
@@ -49,6 +64,12 @@ class RdsStoredResourceArnsTest {
         List<String> members = List.of("DBInstanceClass", "Engine", "MultiAZ", "StorageEncrypted", "Iops");
         assertEquals(Map.of("DBInstanceClass", List.of("db.r5.large"), "Engine", List.of("docdb"),
                 "MultiAZ", List.of("false"), "StorageEncrypted", List.of("true")), lookup.recordedValues(arn, members));
+        NeptuneInstance graph = new NeptuneInstance();
+        graph.setDbInstanceClass("db.r6g.large");
+        when(neptune.storedInstance(arn)).thenReturn(Optional.of(graph));
+        assertEquals(Map.of("DBInstanceClass", List.of("db.r6g.large"), "Engine", List.of("neptune"),
+                "MultiAZ", List.of("false"), "StorageEncrypted", List.of("false")), lookup.recordedValues(arn, members));
+        when(neptune.storedInstance(arn)).thenReturn(Optional.empty());
         when(docdb.storedInstance(arn)).thenReturn(Optional.empty());
         when(rds.storedInstance(arn)).thenReturn(Optional.empty());
         assertEquals(Map.of(), lookup.recordedValues(arn, members));
@@ -56,17 +77,19 @@ class RdsStoredResourceArnsTest {
     }
 
     /**
-     * A DocumentDB cluster or cluster snapshot, of the same ARN namespace, is held as DocumentDB describes it: its
-     * engine and its encryption, and no storage size, Provisioned IOPS or class, which DocumentDB's DBCluster and
-     * DBClusterSnapshot do not have, so a restore of it takes a key's unset value.
+     * A DocumentDB or Neptune cluster or cluster snapshot, of the same ARN namespace, is held as its service describes
+     * it: its engine and its encryption, and no storage size, Provisioned IOPS or class, so a restore of it takes a
+     * key's unset value.
      */
     @Test
-    void aDocumentDbClusterOrClusterSnapshotIsHeldWithNoStorageOfItsOwn() {
+    void aDocumentDbOrNeptuneClusterOrClusterSnapshotIsHeldWithNoStorageOfItsOwn() {
         String cluster = "arn:aws:rds:us-east-1:000000000000:cluster:documents";
         String snapshot = "arn:aws:rds:us-east-1:000000000000:cluster-snapshot:documents-nightly";
         RdsService rds = mock(RdsService.class);
         DocDbService docdb = mock(DocDbService.class);
-        RdsStoredResourceArns lookup = new RdsStoredResourceArns(rds, docdb, mock(RdsExportTaskService.class));
+        NeptuneService neptune = mock(NeptuneService.class);
+        RdsStoredResourceArns lookup = new RdsStoredResourceArns(rds, docdb, neptune,
+                mock(RdsExportTaskService.class), mock(RegionResolver.class));
         DocDbCluster held = new DocDbCluster();
         held.setStorageEncrypted(true);
         when(docdb.storedCluster(cluster)).thenReturn(Optional.of(held));
@@ -81,65 +104,59 @@ class RdsStoredResourceArnsTest {
         assertEquals(Map.of(), lookup.recordedValues(cluster, storage));
         assertTrue(lookup.held(cluster));
         assertTrue(lookup.held(snapshot));
+        NeptuneCluster graph = new NeptuneCluster();
+        graph.setStorageEncrypted(true);
+        when(neptune.storedCluster(cluster)).thenReturn(Optional.of(graph));
+        when(neptune.storedClusterSnapshot(snapshot)).thenReturn(Optional.of(graphSnapshot(snapshot)));
+        for (String arn : List.of(cluster, snapshot)) {
+            assertEquals(Map.of("Engine", List.of("neptune"), "StorageEncrypted", List.of("true")),
+                    lookup.recordedValues(arn, members), arn);
+            assertTrue(lookup.held(arn), arn);
+        }
+        when(neptune.storedCluster(cluster)).thenReturn(Optional.empty());
         when(docdb.storedCluster(cluster)).thenReturn(Optional.empty());
         assertFalse(lookup.held(cluster));
     }
 
-    /**
-     * A DB snapshot is recorded as what it holds of the instance it was taken from, under the instance's members: its
-     * class, engine, Provisioned IOPS and database name, what a restore leaving them out takes ("Default: The same
-     * DBInstanceClass as the original DB instance.", "Default: The same as source"). One holding no IOPS records no
-     * Iops.
-     */
-    @Test
-    void aSnapshotIsRecordedAsWhatItHoldsOfTheInstanceItWasTakenFrom() {
-        String arn = "arn:aws:rds:us-east-1:000000000000:snapshot:nightly";
-        RdsService rds = mock(RdsService.class);
-        RdsStoredResourceArns lookup = new RdsStoredResourceArns(rds, mock(DocDbService.class),
-                mock(RdsExportTaskService.class));
-        DbSnapshot snapshot = new DbSnapshot();
-        snapshot.setDbInstanceClass("db.t3.micro");
-        snapshot.setEngine(DatabaseEngine.POSTGRES);
-        snapshot.setDbName("orders");
-        when(rds.storedSnapshot(arn)).thenReturn(Optional.of(snapshot));
-        List<String> members = List.of("DBInstanceClass", "Engine", "Iops", "DBName");
-        assertEquals(Map.of("DBInstanceClass", List.of("db.t3.micro"), "Engine", List.of("postgres"),
-                "DBName", List.of("orders")), lookup.recordedValues(arn, members));
-        snapshot.setStorageType("io1");
-        snapshot.setIops(2000);
-        assertEquals(List.of("2000"), lookup.recordedValues(arn, members).get("Iops"));
-        snapshot.setIops(null);
-        assertFalse(lookup.recordedValues(arn, members).containsKey("Iops"));
-        when(rds.storedSnapshot(arn)).thenReturn(Optional.empty());
-        assertEquals(Map.of(), lookup.recordedValues(arn, members));
+    private static NeptuneClusterSnapshot graphSnapshot(String arn) {
+        NeptuneClusterSettings settings = new NeptuneClusterSettings(null, null, null, null, null, null, null, null,
+                true, null, null, null, null, null, null, null, null, null);
+        return new NeptuneClusterSnapshot("nightly", arn, "graph", "arn:aws:rds:us-east-1:000000000000:cluster:graph",
+                "1.3.2.1", false, Instant.EPOCH, Instant.EPOCH, settings, Map.of(), true, null);
     }
 
-    /**
-     * A Multi-AZ DB cluster snapshot records what an instance or a cluster restored from it takes: the class of the
-     * cluster's instances, as the instance's and the cluster's member, its engine and storage. It keeps no Provisioned
-     * IOPS, so Iops is not recorded, on any storage type.
-     */
+    /** What a cluster is restored from is asked of the service the request goes to, which is the one that has it. */
     @Test
-    void aMultiAzClusterSnapshotIsRecordedAsWhatARestoredInstanceTakesOfIt() {
-        String arn = "arn:aws:rds:us-east-1:000000000000:cluster-snapshot:multi-snap";
+    void theSourceOfARestoredClusterIsTheOneOfTheServiceThatHasIt() {
+        String named = "arn:aws:rds:us-east-1:000000000000:cluster-snapshot:Nightly";
+        String stored = "arn:aws:rds:us-east-1:000000000000:cluster-snapshot:nightly";
         RdsService rds = mock(RdsService.class);
-        RdsStoredResourceArns lookup = new RdsStoredResourceArns(rds, mock(DocDbService.class),
-                mock(RdsExportTaskService.class));
-        DbClusterSnapshot snapshot = new DbClusterSnapshot();
-        snapshot.setDbClusterInstanceClass("db.m6gd.large");
-        snapshot.setEngineIdentifier("postgres");
-        snapshot.setAllocatedStorage(100);
-        snapshot.setStorageType("gp2");
-        when(rds.storedClusterSnapshot(arn)).thenReturn(Optional.of(snapshot));
-        List<String> members = List.of("DBInstanceClass", "DBClusterInstanceClass", "Engine", "Iops",
-                "AllocatedStorage");
-        assertEquals(Map.of("DBInstanceClass", List.of("db.m6gd.large"), "DBClusterInstanceClass",
-                List.of("db.m6gd.large"), "Engine", List.of("postgres"), "AllocatedStorage", List.of("100")),
-                lookup.recordedValues(arn, members));
-        snapshot.setStorageType("io1");
-        assertFalse(lookup.recordedValues(arn, members).containsKey("Iops"));
-        when(rds.storedClusterSnapshot(arn)).thenReturn(Optional.empty());
-        assertEquals(Map.of(), lookup.recordedValues(arn, members));
+        DocDbService docdb = mock(DocDbService.class);
+        NeptuneService neptune = mock(NeptuneService.class);
+        RdsStoredResourceArns lookup = new RdsStoredResourceArns(rds, docdb, neptune,
+                mock(RdsExportTaskService.class), new RegionResolver("us-east-1", "000000000000"));
+        String restore = "rds:RestoreDBClusterFromSnapshot";
+        when(rds.sourceArns(any(), any(), any(), any(), any())).thenReturn(List.of("of RDS"));
+        assertEquals(List.of("of RDS"),
+                lookup.sourceArns(restore, "SnapshotIdentifier", "Nightly", "us-east-1", List.of(named)));
+        DocDbClusterSnapshot document = new DocDbClusterSnapshot();
+        document.setDbClusterSnapshotArn(stored + "-documents");
+        when(docdb.hasClusterSnapshot("Nightly", "us-east-1")).thenReturn(true);
+        when(docdb.getDbClusterSnapshot("Nightly")).thenReturn(document);
+        assertEquals(List.of(stored + "-documents"),
+                lookup.sourceArns(restore, "SnapshotIdentifier", "Nightly", "us-east-1", List.of(named)));
+        when(neptune.hasClusterSnapshot("Nightly")).thenReturn(true);
+        when(neptune.getDbClusterSnapshot("Nightly")).thenReturn(graphSnapshot(stored));
+        assertEquals(List.of(stored),
+                lookup.sourceArns(restore, "SnapshotIdentifier", "Nightly", "us-east-1", List.of(named)));
+
+        String cluster = "arn:aws:rds:us-east-1:000000000000:cluster:documents";
+        when(docdb.hasCluster("documents", "us-east-1")).thenReturn(true);
+        assertEquals(List.of(cluster), lookup.sourceArns("rds:RestoreDBClusterToPointInTime",
+                "SourceDBClusterIdentifier", "documents", "us-east-1", List.of(cluster.toUpperCase(Locale.ROOT))));
+        // A read replica is RDS's alone.
+        assertEquals(List.of("of RDS"), lookup.sourceArns("rds:CreateDBInstanceReadReplica",
+                "SourceDBClusterIdentifier", "documents", "us-east-1", List.of(cluster)));
     }
 
     /**
@@ -151,7 +168,7 @@ class RdsStoredResourceArnsTest {
         String arn = "arn:aws:rds:us-east-1:000000000000:db:source";
         RdsService rds = mock(RdsService.class);
         RdsStoredResourceArns lookup = new RdsStoredResourceArns(rds, mock(DocDbService.class),
-                mock(RdsExportTaskService.class));
+                mock(NeptuneService.class), mock(RdsExportTaskService.class), mock(RegionResolver.class));
         when(rds.storedInstanceArnByResourceId("db-SOURCE", "us-east-1")).thenReturn(Optional.of(arn));
         List<String> member = List.of("SourceDbiResourceId");
         assertEquals(Optional.of(arn), lookup.findByMembers("db", member, List.of("db-SOURCE"), "us-east-1"));
@@ -164,6 +181,63 @@ class RdsStoredResourceArnsTest {
     }
 
     /**
+     * A DB snapshot is recorded as what it holds of the instance it was taken from, under the instance's members: its
+     * class, engine, Provisioned IOPS and database name, what a restore leaving them out takes ("Default: The same
+     * DBInstanceClass as the original DB instance.", "Default: The same as source"). One kept before Floci kept a
+     * snapshot's IOPS, on a storage type carrying them, records Iops with no value, what it held not being known.
+     */
+    @Test
+    void aSnapshotIsRecordedAsWhatItHoldsOfTheInstanceItWasTakenFrom() {
+        String arn = "arn:aws:rds:us-east-1:000000000000:snapshot:nightly";
+        RdsService rds = mock(RdsService.class);
+        RdsStoredResourceArns lookup = new RdsStoredResourceArns(rds, mock(DocDbService.class),
+                mock(NeptuneService.class), mock(RdsExportTaskService.class), mock(RegionResolver.class));
+        DbSnapshot snapshot = new DbSnapshot();
+        snapshot.setDbInstanceClass("db.t3.micro");
+        snapshot.setEngine(DatabaseEngine.POSTGRES);
+        snapshot.setDbName("orders");
+        when(rds.storedSnapshot(arn)).thenReturn(Optional.of(snapshot));
+        List<String> members = List.of("DBInstanceClass", "Engine", "Iops", "DBName");
+        assertEquals(Map.of("DBInstanceClass", List.of("db.t3.micro"), "Engine", List.of("postgres"),
+                "DBName", List.of("orders")), lookup.recordedValues(arn, members));
+        snapshot.setStorageType("io1");
+        snapshot.setIops(2000);
+        assertEquals(List.of("2000"), lookup.recordedValues(arn, members).get("Iops"));
+        snapshot.setIops(null);
+        assertEquals(List.of(), lookup.recordedValues(arn, members).get("Iops"));
+        when(rds.storedSnapshot(arn)).thenReturn(Optional.empty());
+        assertEquals(Map.of(), lookup.recordedValues(arn, members));
+    }
+
+    /**
+     * A Multi-AZ DB cluster snapshot records what an instance or a cluster restored from it takes: the class of the
+     * cluster's instances, as the instance's and the cluster's member, its engine and storage. It keeps no Provisioned
+     * IOPS, so on a storage type carrying them Iops is recorded with no value, and on another it is not recorded.
+     */
+    @Test
+    void aMultiAzClusterSnapshotIsRecordedAsWhatARestoredInstanceTakesOfIt() {
+        String arn = "arn:aws:rds:us-east-1:000000000000:cluster-snapshot:multi-snap";
+        RdsService rds = mock(RdsService.class);
+        RdsStoredResourceArns lookup = new RdsStoredResourceArns(rds, mock(DocDbService.class),
+                mock(NeptuneService.class), mock(RdsExportTaskService.class), mock(RegionResolver.class));
+        DbClusterSnapshot snapshot = new DbClusterSnapshot();
+        snapshot.setDbClusterInstanceClass("db.m6gd.large");
+        snapshot.setEngineIdentifier("postgres");
+        snapshot.setAllocatedStorage(100);
+        snapshot.setStorageType("gp2");
+        when(rds.storedClusterSnapshot(arn)).thenReturn(Optional.of(snapshot));
+        List<String> members = List.of("DBInstanceClass", "DBClusterInstanceClass", "Engine", "Iops",
+                "AllocatedStorage");
+        assertEquals(Map.of("DBInstanceClass", List.of("db.m6gd.large"), "DBClusterInstanceClass",
+                List.of("db.m6gd.large"), "Engine", List.of("postgres"), "AllocatedStorage", List.of("100")),
+                lookup.recordedValues(arn, members));
+        snapshot.setStorageType("io1");
+        assertEquals(List.of(), lookup.recordedValues(arn, members).get("Iops"));
+        when(rds.storedClusterSnapshot(arn)).thenReturn(Optional.empty());
+        assertEquals(Map.of(), lookup.recordedValues(arn, members));
+    }
+
+    /**
      * A DB instance found by its resource ID records what RDS holds of that ID: what the automated backup retained
      * after its deletion holds of it, though a live instance of its name holds the ARN the find answered with, and the
      * live instance's description where it is live. Another type records what its ARN does.
@@ -171,19 +245,17 @@ class RdsStoredResourceArnsTest {
     @Test
     void aDbInstanceFoundByItsResourceIdRecordsWhatTheOneHoldingThatIdHolds() {
         String arn = "arn:aws:rds:us-east-1:000000000000:db:source";
-        String backup = "arn:aws:rds:us-east-1:000000000000:auto-backup:ab-retained";
         RdsService rds = mock(RdsService.class);
         RdsStoredResourceArns lookup = new RdsStoredResourceArns(rds, mock(DocDbService.class),
-                mock(RdsExportTaskService.class));
+                mock(NeptuneService.class), mock(RdsExportTaskService.class), mock(RegionResolver.class));
         DbInstance retained = new DbInstance();
         retained.setDbInstanceClass("db.t3.large");
         retained.setEngine(DatabaseEngine.POSTGRES);
         DbInstance live = new DbInstance();
         live.setDbInstanceClass("db.t3.micro");
         live.setEngine(DatabaseEngine.MYSQL);
-        when(rds.storedRecordArnByResourceId("db-RETAINED", "us-east-1")).thenReturn(Optional.of(backup));
-        when(rds.storedBackupInstance(backup)).thenReturn(Optional.of(retained));
-        when(rds.storedRecordArnByResourceId("db-LIVE", "us-east-1")).thenReturn(Optional.of(arn));
+        when(rds.storedInstanceByResourceId("db-RETAINED", "us-east-1")).thenReturn(Optional.of(retained));
+        when(rds.storedInstanceByResourceId("db-LIVE", "us-east-1")).thenReturn(Optional.of(live));
         when(rds.storedInstance(arn)).thenReturn(Optional.of(live));
         List<String> member = List.of("SourceDbiResourceId");
         List<String> recorded = List.of("DBInstanceClass", "Engine");
@@ -206,23 +278,28 @@ class RdsStoredResourceArnsTest {
 
     /**
      * A DB cluster is recorded as DescribeDBClusters reports what a point-in-time restore or a read replica of it
-     * takes: the class of its instances, its storage and its Provisioned IOPS, none of them for an Aurora cluster
-     * holding none.
+     * takes: the class of its instances, as the cluster's and the instance's member, its storage and its Provisioned
+     * IOPS, none of them for an Aurora cluster holding none. One on a storage type carrying IOPS that has none recorded
+     * records Iops with no value.
      */
     @Test
     void aClusterIsRecordedAsWhatARestoreOrAReplicaOfItTakes() {
         String arn = "arn:aws:rds:us-east-1:000000000000:cluster:multi";
         RdsService rds = mock(RdsService.class);
         RdsStoredResourceArns lookup = new RdsStoredResourceArns(rds, mock(DocDbService.class),
-                mock(RdsExportTaskService.class));
+                mock(NeptuneService.class), mock(RdsExportTaskService.class), mock(RegionResolver.class));
         DbCluster cluster = new DbCluster();
         cluster.setDbClusterInstanceClass("db.m6gd.large");
         cluster.setAllocatedStorage(200);
         cluster.setIops(3000);
         when(rds.storedCluster(arn)).thenReturn(Optional.of(cluster));
-        List<String> members = List.of("DBClusterInstanceClass", "AllocatedStorage", "Iops");
-        assertEquals(Map.of("DBClusterInstanceClass", List.of("db.m6gd.large"), "AllocatedStorage", List.of("200"),
-                "Iops", List.of("3000")), lookup.recordedValues(arn, members));
+        List<String> members = List.of("DBClusterInstanceClass", "DBInstanceClass", "AllocatedStorage", "Iops");
+        assertEquals(Map.of("DBClusterInstanceClass", List.of("db.m6gd.large"), "DBInstanceClass",
+                List.of("db.m6gd.large"), "AllocatedStorage", List.of("200"), "Iops", List.of("3000")),
+                lookup.recordedValues(arn, members));
+        cluster.setStorageType("io1");
+        cluster.setIops(null);
+        assertEquals(List.of(), lookup.recordedValues(arn, members).get("Iops"));
         when(rds.storedCluster(arn)).thenReturn(Optional.of(new DbCluster()));
         assertEquals(Map.of(), lookup.recordedValues(arn, members));
         when(rds.storedCluster(arn)).thenReturn(Optional.empty());
@@ -239,7 +316,7 @@ class RdsStoredResourceArnsTest {
         String arn = "arn:aws:rds:us-east-1:000000000000:auto-backup:ab-source";
         RdsService rds = mock(RdsService.class);
         RdsStoredResourceArns lookup = new RdsStoredResourceArns(rds, mock(DocDbService.class),
-                mock(RdsExportTaskService.class));
+                mock(NeptuneService.class), mock(RdsExportTaskService.class), mock(RegionResolver.class));
         DbInstance instance = new DbInstance();
         instance.setDbInstanceClass("db.r5.large");
         instance.setEngine(DatabaseEngine.MYSQL);

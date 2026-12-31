@@ -39,10 +39,9 @@ value is taken from the backup." (RestoreDBInstanceFromDBSnapshot's `Iops`). Eac
 with the sentence, the member of the DB instance the key holds (`recorded`, with its `unset`), and the request's members
 naming what it takes it from (`from`, `source_default`): those botocore documents as the identifier, resource ID or ARN
 "of the source DB instance from which to restore", of the "DB snapshot to restore from" or of the "DB instance that will
-act as the source", each with how it names it (`by`) and what it names (`thing`). A sentence naming what some of them
-name ("the source DB instance", and not "the Multi-AZ DB cluster") takes it from those alone, and one naming none of
-them ("source", "the backup") from each, the request naming one of them. What a record of each holds is its service's
-to answer.
+act as the source", each with how it names it (`by`) and what it names (`thing`). A request names one of them, and a
+sentence naming one kind ("the source DB instance") stands for the others too: a read replica of a Multi-AZ DB cluster
+has the class of the cluster's instances. What a record of each holds is its service's to answer.
 
 Where botocore documents no such default, what AWS's emulator builds the restored or replicated resource from says it:
 the code of each operation whose request names what it restores or replicates, read never building or running it.
@@ -269,18 +268,17 @@ def default(key: str, member: str, row: str, spec: Mapping, conditions_page: str
 def source_default(request: Mapping[str, Mapping], given: str) -> dict | None:
     """What an operation whose request members are `request` takes for `given` where it leaves it out, as a paragraph
     of botocore's documentation of it says (`SOURCE_DEFAULT_RE`): the sentence, and the members naming what it takes it
-    from (`SOURCE_MEMBER_RE`), each with how it names it and what it names, those naming what the sentence names alone
-    where some do. None where botocore documents no such default; refused where it names nothing to take it from."""
+    from (`SOURCE_MEMBER_RE`), each with how it names it and what it names. None where botocore documents no such
+    default; refused where it names nothing to take it from."""
     found = next((said for paragraph in re.findall(r"<p>(.*?)</p>", request[given].get("documentation", ""), re.S)
                   if (said := SOURCE_DEFAULT_RE.search(text(paragraph)))), None)
     if found is None:
         return None
     sources = source_members(request)
-    said = [source for source in sources if f" {source['thing']}" in found.group(0)]
     if not sources:
         raise ValueError(f"botocore documents {given} as \"{found.group(0)}\" on a request naming no member it takes "
                          f"it from: its wording changed")
-    return {"sentence": found.group(0), "from": said or sources}
+    return {"sentence": found.group(0), "from": sources}
 
 
 def source_members(request: Mapping[str, Mapping]) -> list[dict]:
