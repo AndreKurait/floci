@@ -231,13 +231,23 @@ public class KinesisCfnProvisioner extends UntaggedCfnLifecycle {
                         ProvisionContext ctx) {
         // Each setting has an action of its own, so one the update does not change stays as it is on the stream.
         Predicate<String> left = property -> ctx.leaves(RESOURCE_TYPE, props, property);
-        String desiredMode = mode(stream, desired, left);
         int retention = retention(stream, desired, left, ctx);
+        if (retention < stream.getRetentionPeriodHours()) {
+            // Last, since the undo does not bring back a record that the shorter period has dropped.
+            kinesisService.decreaseStreamRetentionPeriod(name, retention,
+                    () -> updateSettings(r, name, stream, desired, left, ctx), ctx.region());
+            return;
+        }
         if (retention > stream.getRetentionPeriodHours()) {
             kinesisService.increaseStreamRetentionPeriod(name, retention, ctx.region());
-        } else if (retention < stream.getRetentionPeriodHours()) {
-            kinesisService.decreaseStreamRetentionPeriod(name, retention, ctx.region());
         }
+        updateSettings(r, name, stream, desired, left, ctx);
+    }
+
+    /** What an update changes beside the retention period. */
+    private void updateSettings(StackResource r, String name, KinesisStream stream, Settings desired,
+                                Predicate<String> left, ProvisionContext ctx) {
+        String desiredMode = mode(stream, desired, left);
         // Before what has the stream UPDATING, in which state it takes no tags.
         MovedTags.move(r, desired.tags(), ctx, name, this::tagCalls);
         String encryptionType = desired.encryptionType();

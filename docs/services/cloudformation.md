@@ -1357,7 +1357,9 @@ When a stack update fails after it changed a log group in place, the rollback pu
 tags, and, when the update wrote or dropped them, the key, the deletion protection, the bearer token authentication, the
 `ResourcePolicyDocument`, the field index policy and the data protection policy the group held before. A policy, key or protection the update never
 touched stays as the group holds it. A group the update created again because the one it started from was gone is
-deleted by the rollback.
+deleted by the rollback. An update shortens the retention after everything else it changes in the group, so one that is
+refused there has dropped no event. When another resource fails later, the rollback puts the retention back, but not the
+events that were dropped in between.
 
 ## CloudWatch Logs log streams
 
@@ -4422,7 +4424,9 @@ changed outside the stack before, and for some types more than the template says
   update made stays as `AWSPREVIOUS`, as a secret's versions are not deleted. The stack's record of the update has no
   secret value.
 - An `AWS::Kinesis::Stream` gets its shard count, mode, retention, encryption and metrics back. Its shards are split or
-  merged again, so they are not the ones from before.
+  merged again, so they are not the ones from before. An update shortens the retention after the stream's other
+  settings, so one that is refused in them has dropped no record. What a shorter retention dropped before another
+  resource failed does not come back.
 - An `AWS::KinesisFirehose::DeliveryStream` gets its destination back. Floci holds a password or an access key of it in
   memory only, so after a restart the rollback fails and `ContinueUpdateRollback` cannot restore it.
 - An `AWS::Lambda::EventSourceMapping` and an `AWS::Lambda::Url` get all their settings back, and a URL that moved to
