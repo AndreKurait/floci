@@ -2,7 +2,7 @@ package io.floci.aws.services.bedrock;
 
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.EnforcementFixtures;
-import io.floci.aws.testing.IamEnforcementProfile;
+import io.floci.aws.testing.IamEnforcedServiceSettingsProfile;
 import io.floci.aws.testing.PartitionCleanup;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -38,7 +38,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * output as its service role, which has to trust Bedrock, and fails with the refusal of the first it is not allowed.
  */
 @QuarkusTest
-@TestProfile(IamEnforcementProfile.class)
+@TestProfile(IamEnforcedServiceSettingsProfile.class)
 class BatchInferenceRoleIamIntegrationTest {
 
     private static final String ACCOUNT = "000000000000";
@@ -115,6 +115,36 @@ class BatchInferenceRoleIamIntegrationTest {
                 statement("Allow", "bedrock:InvokeModel", "arn:aws:bedrock:*::foundation-model/" + MODEL));
         assertCompleted(run(role, r -> r.modelId(PROFILE)));
         assertCompleted(run(role, r -> r.modelId(PROFILE_ARN)));
+    }
+
+    @Test
+    void anInferenceProfilesModelsAreCheckedWithItsArnEachInItsOwnRegion() {
+        String everything = list + "," + read + "," + write;
+        String throughProfile = """
+                {"Effect":"Allow","Action":"bedrock:InvokeModel","Resource":"arn:aws:bedrock:*::foundation-model/*",
+                 "Condition":{"StringEquals":{"bedrock:InferenceProfileArn":"%s"}}}""".formatted(PROFILE_ARN);
+        String role = role(serviceTrust(BEDROCK), everything + ","
+                + statement("Allow", "bedrock:InvokeModel", PROFILE_ARN) + "," + throughProfile);
+        assertCompleted(run(role, r -> r.modelId(PROFILE)));
+
+        allow(everything, statement("Allow", "bedrock:InvokeModel", "*"), """
+                {"Effect":"Deny","Action":"bedrock:InvokeModel","Resource":"*",
+                 "Condition":{"StringEquals":{"aws:RequestedRegion":"us-west-2"}}}""");
+        assertFailed("us-west-2::foundation-model/" + MODEL, run(role, r -> r.modelId(PROFILE)));
+    }
+
+    @Test
+    void anApplicationInferenceProfileTakesTheRolesGrantOnItsModelToo() {
+        String model = "arn:aws:bedrock:us-east-1::foundation-model/" + MODEL;
+        String profile = bedrock.createInferenceProfile(r -> r.inferenceProfileName(name)
+                .modelSource(source -> source.copyFrom(model))).inferenceProfileArn();
+        cleanup.register(() -> bedrock.deleteInferenceProfile(r -> r.inferenceProfileIdentifier(profile)));
+        String everything = list + "," + read + "," + write + "," + statement("Allow", "bedrock:InvokeModel", profile);
+        String role = role(serviceTrust(BEDROCK), everything);
+        assertFailed(model, run(role, r -> r.modelId(profile)));
+
+        allow(everything, statement("Allow", "bedrock:InvokeModel", model));
+        assertCompleted(run(role, r -> r.modelId(profile)));
     }
 
     // Catches: only a profile Floci holds is asked for, while the runtime answers for the ARN of any other.
