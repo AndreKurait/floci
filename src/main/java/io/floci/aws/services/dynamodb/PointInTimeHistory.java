@@ -39,7 +39,7 @@ final class PointInTimeHistory {
     private long openBlockBytes;
     private long nextSequence;
     // The history is complete from this time on: 1 ms after the last change the size cap dropped.
-    private Instant start;
+    private Instant start = Instant.EPOCH;
     // itemsAt leaves out a change recorded after it read the entries, so that change must fall after its time.
     private Instant notBefore = Instant.MIN;
     private int activeReaders;
@@ -67,9 +67,11 @@ final class PointInTimeHistory {
             addOpen(entry);
         }
         nextSequence = lastSequence(entry) + 1;
-        Instant storedStart = entry.getHistoryStartDateTime();
-        if (storedStart != null) {
-            startFrom(storedStart);
+        if (entry.getHistoryStartDateTime() != null) {
+            start = entry.getHistoryStartDateTime();
+        } else if (oldest().getSequence() > 0) {
+            // An older version did not store why the changes before it have gone. The limit can be the reason.
+            start = oldest().getTime().plusMillis(1);
         }
     }
 
@@ -91,7 +93,7 @@ final class PointInTimeHistory {
         return nextSequence;
     }
 
-    /** The time from which the history is complete, null while the size cap has dropped nothing. */
+    /** The time from which the history is complete, long past while the limit has dropped nothing. */
     Instant start() {
         return start;
     }
@@ -101,7 +103,7 @@ final class PointInTimeHistory {
      * time of the last change dropped, 1 ms before {@link #start()}.
      */
     boolean covers(Instant time) {
-        return start == null || !time.isBefore(start.minusMillis(1));
+        return !time.isBefore(start.minusMillis(1));
     }
 
     PointInTimeChange oldest() {
@@ -152,12 +154,17 @@ final class PointInTimeHistory {
     /** Removes the oldest entries until the history fits {@code maxBytes}. The newest entry stays. */
     List<PointInTimeChange> trimTo(long maxBytes) {
         List<PointInTimeChange> removed = new ArrayList<>();
-        while (activeReaders == 0 && bytes > maxBytes && entryCount() > 1) {
+        while (activeReaders == 0 && exceeds(maxBytes)) {
             PointInTimeChange oldest = removeOldest();
             startFrom(lastTime(oldest).plusMillis(1));
             removed.add(oldest);
         }
         return removed;
+    }
+
+    /** Whether {@link #trimTo} has something to remove once nobody reads. */
+    boolean exceeds(long maxBytes) {
+        return bytes > maxBytes && entryCount() > 1;
     }
 
     /** Nothing is trimmed until {@link #endRead}. */
@@ -190,6 +197,23 @@ final class PointInTimeHistory {
         return selected;
     }
 
+    /** The open changes, oldest first, in as many blocks as they fill. The rest is left out. */
+    List<List<PointInTimeChange>> fullBlocks(int blockBytes) {
+        List<List<PointInTimeChange>> full = new ArrayList<>();
+        List<PointInTimeChange> block = new ArrayList<>();
+        long filled = 0;
+        for (PointInTimeChange change : open) {
+            block.add(change);
+            filled += blockBytes(change);
+            if (filled >= blockBytes) {
+                full.add(block);
+                block = new ArrayList<>();
+                filled = 0;
+            }
+        }
+        return full;
+    }
+
     /** Whether the selected changes are still here. They go when they expire, are trimmed or the history is dropped. */
     boolean stillHolds(List<PointInTimeChange> selected) {
         return !dropped && open.peekFirst() == selected.getFirst();
@@ -215,7 +239,7 @@ final class PointInTimeHistory {
     }
 
     private void startFrom(Instant time) {
-        if (start == null || time.isAfter(start)) {
+        if (time.isAfter(start)) {
             start = time;
         }
     }

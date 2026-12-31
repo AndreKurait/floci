@@ -3,6 +3,7 @@ package io.floci.aws.services.dynamodb;
 import io.floci.aws.services.dynamodb.model.PointInTimeChange;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
 import io.floci.core.storage.StorageBackend;
+import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
 
 import java.time.Clock;
@@ -27,11 +28,13 @@ import java.util.function.Supplier;
  */
 final class DynamoDbPointInTimeRecovery {
 
-    static final long DEFAULT_MAX_HISTORY_BYTES = 16L * 1024 * 1024;
+    private static final Logger LOG = Logger.getLogger(DynamoDbPointInTimeRecovery.class);
+
+    static final long DEFAULT_MAX_HISTORY_BYTES = 64L * 1024 * 1024;
 
     record RestoreWindow(Instant earliest, Instant latest) {}
 
-    /** The requested time needs history that the history size cap already dropped. */
+    /** The requested time needs history that the limit already dropped. */
     static final class HistoryUnavailableException extends RuntimeException {
         private final Instant time;
 
@@ -60,8 +63,8 @@ final class DynamoDbPointInTimeRecovery {
     private final ConcurrentHashMap<String, PointInTimeHistory> historyByTable = new ConcurrentHashMap<>();
 
     DynamoDbPointInTimeRecovery(StorageBackend<String, PointInTimeChange> store, String defaultAccountId,
-                                Duration latestLag, long maxHistoryBytes, boolean persistentStore, Clock clock) {
-        this(new PointInTimeStore(store, defaultAccountId, persistentStore), latestLag, maxHistoryBytes, clock);
+                                Duration latestLag, long maxHistoryBytes, Clock clock) {
+        this(new PointInTimeStore(store, defaultAccountId), latestLag, maxHistoryBytes, clock);
     }
 
     DynamoDbPointInTimeRecovery(PointInTimeStore store, Duration latestLag, long maxHistoryBytes, Clock clock) {
@@ -74,8 +77,24 @@ final class DynamoDbPointInTimeRecovery {
         this.maxHistoryBytes = maxHistoryBytes;
         this.clock = clock;
         for (PointInTimeHistory history : store.load()) {
-            trim(history);
             historyByTable.put(key(history.accountId(), history.storageKey()), history);
+        }
+    }
+
+    /**
+     * Packs what a version before {@link PointInTimeStore} packed changes has stored, each change on its own. As they
+     * are, the limit would drop most of a long history that fits it packed. Call it once {@link #rekey} has given the
+     * changes their current keys. What is over the limit even so goes with the next change, restore or export of its
+     * table.
+     */
+    void packStoredChanges() {
+        for (PointInTimeHistory history : historyByTable.values()) {
+            store.packLoaded(history);
+            if (history.exceeds(maxHistoryBytes)) {
+                LOG.warnv("The point-in-time recovery history of {0} is over its limit. The next change, restore or "
+                        + "export of the table drops its oldest changes, unless Floci is started with a larger "
+                        + "FLOCI_SERVICES_DYNAMODB_POINT_IN_TIME_HISTORY_MB before", history.storageKey());
+            }
         }
     }
 
@@ -200,19 +219,26 @@ final class DynamoDbPointInTimeRecovery {
         }
     }
 
-    /** Call it under the lock of {@code history}. */
+    /**
+     * Call it under the lock of {@code history}. AWS words an InvalidRestoreTimeException with the latest time to the
+     * nanosecond. Where the limit leaves less than the lag of that time, the latest time is the current one: the
+     * earliest moves on with each write, so a caller who has asked for the window could not restore it any more.
+     */
     private RestoreWindow window(TableDefinition table, PointInTimeHistory history) {
         Instant now = clock.instant();
+        Instant latest = now.minus(latestLag);
         Instant earliest = later(table.getPointInTimeRecoveryStartDateTime(), now.minus(recoveryPeriod(table)));
-        if (history != null && history.start() != null) {
-            earliest = later(earliest, trimmedStart(history, now));
+        Instant trimmed = history == null ? Instant.EPOCH : trimmedStart(history, now);
+        if (trimmed.isAfter(earliest)) {
+            earliest = trimmed;
+            latest = trimmed.isAfter(latest) ? now : latest;
         }
         // Never after the clock: the writes after a restore are recorded after its time, so a restore ahead of the
         // clock would move the history, and with it this window, further ahead.
         if (earliest.isAfter(now)) {
             earliest = now;
         }
-        return new RestoreWindow(earliest, later(earliest, now.minus(latestLag)));
+        return new RestoreWindow(earliest, later(earliest, latest));
     }
 
     /**
@@ -264,20 +290,21 @@ final class DynamoDbPointInTimeRecovery {
     private PointInTime itemsAt(String accountId, String storageKey, Map<String, JsonNode> liveItems,
                                 Function<PointInTimeHistory, Instant> timeOf,
                                 BiFunction<String, Supplier<JsonNode>, JsonNode> underItemLock) {
-        Map<String, JsonNode> items = new HashMap<>(liveItems);
         PointInTimeHistory history = history(accountId, storageKey);
+        // Before the live items are copied, so no write trims a change of an item that the copy has read already.
+        synchronized (history) {
+            history.beginRead();
+        }
         Instant time;
         long seen;
         List<PointInTimeChange> entries;
-        boolean reading = false;
         try {
+            Map<String, JsonNode> items = new HashMap<>(liveItems);
             synchronized (history) {
                 time = timeOf.apply(history);
                 if (!history.covers(time)) {
                     throw new HistoryUnavailableException(time, history.start());
                 }
-                history.beginRead();
-                reading = true;
                 seen = history.nextSequence();
                 history.recordNotBefore(time.truncatedTo(ChronoUnit.MILLIS).plusMillis(1));
                 entries = history.entriesFrom(0);
@@ -301,9 +328,7 @@ final class DynamoDbPointInTimeRecovery {
             }
             return new PointInTime(time, new ArrayList<>(items.values()));
         } finally {
-            if (reading) {
-                endRead(history);
-            }
+            endRead(history);
         }
     }
 
@@ -327,7 +352,7 @@ final class DynamoDbPointInTimeRecovery {
         boolean reading = false;
         try {
             synchronized (history) {
-                if (history.start() != null && from.isBefore(history.start())) {
+                if (from.isBefore(history.start())) {
                     throw new HistoryUnavailableException(from, history.start());
                 }
                 history.beginRead();

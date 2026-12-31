@@ -4,12 +4,15 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.MediaTypes;
+import io.floci.aws.core.common.RequestTransport;
 import io.floci.aws.services.cognito.CognitoUiCustomizations.Logo;
 import io.floci.aws.services.cognito.model.CognitoAuthorizationCode;
 import io.floci.aws.services.cognito.model.CognitoAuthorizationTransaction;
 import io.floci.aws.services.cognito.model.CognitoUser;
 import io.floci.aws.services.cognito.model.UserPool;
 import io.floci.aws.services.cognito.model.UserPoolClient;
+import io.quarkus.vertx.http.runtime.CurrentVertxRequest;
+import io.vertx.ext.web.RoutingContext;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
@@ -78,17 +81,20 @@ public class CognitoOAuthController {
     private final CognitoFederationService federationService;
     private final CognitoFederationStateStore stateStore;
     private final CognitoManagedLoginService managedLoginService;
+    private final CurrentVertxRequest currentVertxRequest;
 
     @Inject
     public CognitoOAuthController(CognitoService cognitoService, ObjectMapper objectMapper,
                                   CognitoFederationService federationService,
                                   CognitoFederationStateStore stateStore,
-                                  CognitoManagedLoginService managedLoginService) {
+                                  CognitoManagedLoginService managedLoginService,
+                                  CurrentVertxRequest currentVertxRequest) {
         this.cognitoService = cognitoService;
         this.objectMapper = objectMapper;
         this.federationService = federationService;
         this.stateStore = stateStore;
         this.managedLoginService = managedLoginService;
+        this.currentVertxRequest = currentVertxRequest;
     }
 
     /**
@@ -122,6 +128,7 @@ public class CognitoOAuthController {
         }
         List<String> requestedScopes = splitScopes(scope);
         try {
+            requireSupportedProvider(check.client(), providerName);
             String location = federationService.beginAuthorization(check.client().getUserPoolId(), clientId,
                     redirectUri, requestedScopes, CognitoService.grantedScopes(check.client(), requestedScopes),
                     trimToNull(nonce), providerName, relyingPartyState, trimToNull(codeChallenge));
@@ -144,6 +151,7 @@ public class CognitoOAuthController {
             return check.error();
         }
         Optional<String> code = check.client().getSupportedIdentityProviders().contains(COGNITO_PROVIDER)
+                && blockedAddress(check.client(), null) == null
                 ? issueAuthorizationCode(sessionId, check.client(), request) : Optional.empty();
         if (code.isPresent()) {
             return redirectWithCode(request, code.get());
@@ -225,6 +233,11 @@ public class CognitoOAuthController {
             return firstPage(requestContext, request, !choiceFactors.isEmpty(), Response.Status.FORBIDDEN,
                     "Your sign-in page expired. Sign in again.", username);
         }
+        String blocked = blockedAddress(check.client(), username);
+        if (blocked != null) {
+            return firstPage(requestContext, request, !choiceFactors.isEmpty(), Response.Status.BAD_REQUEST, blocked,
+                    username);
+        }
         if (formParams.containsKey("mfa")) {
             return passwordSignIn(requestContext, request, check.client(), !choiceFactors.isEmpty(), username, formParams);
         }
@@ -243,6 +256,20 @@ public class CognitoOAuthController {
         }
 
         return passwordSignIn(requestContext, request, check.client(), !choiceFactors.isEmpty(), username, formParams);
+    }
+
+    /**
+     * Why the client's threat protection settings keep the browser's address from signing {@code username} in, or
+     * from signing up, which the confirmation is a step of, null when they don't. Read before any step of the pages, so that none tells more to an address
+     * that is blocked.
+     */
+    private String blockedAddress(UserPoolClient client, String username) {
+        try {
+            cognitoService.refuseBlockedAddress(client, username);
+            return null;
+        } catch (AwsException e) {
+            return e.getMessage();
+        }
     }
 
     private Response passwordSignIn(ContainerRequestContext context, AuthorizationRequest request,
@@ -423,7 +450,7 @@ public class CognitoOAuthController {
         } else if (trimToNull(redirectUri) != null) {
             AuthorizationRequest request = new AuthorizationRequest(responseType, clientId, redirectUri, scope,
                     state, nonce, codeChallenge, codeChallengeMethod, null, lang(requestContext));
-            AuthorizationCheck check = checkManagedLoginRequest(requestContext, request);
+            AuthorizationCheck check = checkAuthorizationRequest(requestContext, request);
             if (check.error() != null) {
                 return check.error();
             }
@@ -472,6 +499,7 @@ public class CognitoOAuthController {
             return oauthError("invalid_request", "code is required");
         }
         try {
+            requireSupportedProvider(transaction.get());
             String authorizationCode = federationService.completeAuthorization(transaction.get(), providerCode);
             Map<String, String> parameters = new LinkedHashMap<>();
             parameters.put("code", authorizationCode);
@@ -508,6 +536,7 @@ public class CognitoOAuthController {
             return oauthError("invalid_request", "Invalid relayState from identity provider");
         }
         try {
+            requireSupportedProvider(transaction.get());
             String authorizationCode = federationService.completeSamlAuthorization(transaction.get(), relayState,
                     samlResponse);
             Map<String, String> parameters = new LinkedHashMap<>();
@@ -760,6 +789,36 @@ public class CognitoOAuthController {
         return Optional.of(metadata);
     }
 
+    /**
+     * Redeems the authorization code a user's sign-in gave an Application Load Balancer, with the client's own secret
+     * as the load balancer holds it: the token endpoint's answer for a client of {@code poolId}, or its error.
+     */
+    public Response redeemForLoadBalancer(String poolId, String clientId, String code, String redirectUri) {
+        UserPoolClient client;
+        try {
+            client = cognitoService.describeUserPoolClient(poolId, clientId);
+        } catch (AwsException e) {
+            return oauthError("invalid_client", "Client not found");
+        }
+        MultivaluedMap<String, String> form = new MultivaluedHashMap<>();
+        form.putSingle("code", code);
+        form.putSingle("redirect_uri", redirectUri);
+        return redeemAuthorizationCode(clientId, ClientSecrets.current(client), form, poolId);
+    }
+
+    /** New tokens for a user {@link #redeemForLoadBalancer} signed in: the token endpoint's answer, or its error. */
+    public Response refreshForLoadBalancer(String poolId, String clientId, String refreshToken) {
+        UserPoolClient client = clientOfDomain(clientId, poolId);
+        if (client == null) {
+            return oauthError("invalid_client", "Client not found");
+        }
+        MultivaluedMap<String, String> form = new MultivaluedHashMap<>();
+        form.putSingle("client_id", clientId);
+        form.putSingle("client_secret", ClientSecrets.current(client));
+        form.putSingle("refresh_token", refreshToken);
+        return refreshTokens(null, form, poolId);
+    }
+
     private Response redeemAuthorizationCode(String clientId, String clientSecret,
                                              MultivaluedMap<String, String> formParams, String domainPoolId) {
         String code = trimToNull(formParams.getFirst("code"));
@@ -801,6 +860,13 @@ public class CognitoOAuthController {
         try {
             UserPool pool = cognitoService.describeUserPool(consumedCode.userPoolId());
             CognitoUser user = cognitoService.adminGetUser(consumedCode.userPoolId(), consumedCode.userId());
+            if (!user.isEnabled()) {
+                return oauthError("invalid_grant", "User is disabled.");
+            }
+            if (cognitoService.issuedToAnotherUser(consumedCode.userPoolId(), consumedCode.userId(),
+                    consumedCode.subject(), consumedCode.authTime())) {
+                return oauthError("invalid_grant", "Authorization code was issued to another user.");
+            }
             Map<String, Object> authentication = cognitoService.generateAuthResultForHostedAuth(user, pool, client,
                     nonceClaim(consumedCode.nonce()), consumedCode.scopes(), consumedCode.authTime());
             return tokenResponse(authentication);
@@ -815,10 +881,10 @@ public class CognitoOAuthController {
      * AWS does. The client is checked before the refresh token: a Basic header names it whatever the
      * body says, and authenticates it with the header's secret. A public client has none, so a secret
      * there is wrong and an empty one names no client; its body {@code client_secret} is ignored.
-     * On a custom domain it must be a client of the domain's pool. Unlike the API's refresh, AWS does
-     * not require {@code ALLOW_REFRESH_TOKEN_AUTH} or any OAuth setting here. A refreshed access token
-     * keeps the scopes of the original grant, so no {@code scope} is read, and, as refresh token
-     * rotation is not implemented, no new refresh token is issued.
+     * On a custom domain it must be a client of the domain's pool. AWS requires neither
+     * {@code ALLOW_REFRESH_TOKEN_AUTH} nor any OAuth setting here. A refreshed access token
+     * keeps the scopes of the original grant, so no {@code scope} is read. Only a client that rotates its
+     * refresh tokens gets a new one.
      */
     private Response refreshTokens(String authorization, MultivaluedMap<String, String> formParams,
                                    String domainPoolId) {
@@ -975,11 +1041,28 @@ public class CognitoOAuthController {
     private AuthorizationCheck checkManagedLoginRequest(ContainerRequestContext requestContext,
                                                         AuthorizationRequest request) {
         AuthorizationCheck check = checkAuthorizationRequest(requestContext, request);
-        if (check.error() == null && !check.client().getSupportedIdentityProviders().contains(COGNITO_PROVIDER)) {
-            return AuthorizationCheck.rejected(
-                    oauthError("invalid_request", "COGNITO is not a supported identity provider for this client"));
+        if (check.error() == null) {
+            try {
+                requireSupportedProvider(check.client(), COGNITO_PROVIDER);
+            } catch (AwsException e) {
+                return AuthorizationCheck.rejected(oauthError("invalid_request", e.getMessage()));
+            }
         }
         return check;
+    }
+
+    /** A provider signs users in to the app clients that list it, and to no other. */
+    private static void requireSupportedProvider(UserPoolClient client, String provider) {
+        if (!client.getSupportedIdentityProviders().contains(provider)) {
+            throw new AwsException("InvalidParameterException",
+                    provider + " is not a supported identity provider for this client", 400);
+        }
+    }
+
+    /** Asked again when the provider answers: the client can have changed since the browser was sent there. */
+    private void requireSupportedProvider(CognitoAuthorizationTransaction transaction) {
+        requireSupportedProvider(cognitoService.describeUserPoolClient(transaction.clientId()),
+                transaction.providerName());
     }
 
     /** As on AWS, a client of another pool does not exist on a pool's custom domain. */
@@ -1057,9 +1140,8 @@ public class CognitoOAuthController {
     /** Only offer a form when it can collect every required attribute and confirm by email code. */
     private record Registration(boolean nameRequired) {
         static Registration forPool(UserPool pool) {
-            Map<String, Object> config = pool.getAdminCreateUserConfig();
             Map<String, Object> template = pool.getVerificationMessageTemplate();
-            if ((config != null && Boolean.TRUE.equals(config.get("AllowAdminCreateUserOnly")))
+            if (CognitoService.onlyAdministratorsCreateUsers(pool)
                     || !List.of("email").equals(pool.getUsernameAttributes())
                     || pool.getAutoVerifiedAttributes() == null || !pool.getAutoVerifiedAttributes().contains("email")
                     || (template != null && "CONFIRM_WITH_LINK".equals(template.get("DefaultEmailOption")))) {
@@ -1122,6 +1204,11 @@ public class CognitoOAuthController {
         Registration policy = Registration.forPool(pool);
         if (policy == null) {
             return oauthError("invalid_request", "Registration unavailable");
+        }
+        String blocked = submit ? blockedAddress(client, "confirm".equals(page) ? username : null) : null;
+        if (blocked != null) {
+            return firstPage(context, request, !managedLoginService.choiceBasedFactors(client).isEmpty(),
+                    Response.Status.BAD_REQUEST, blocked, null);
         }
         return "signup".equals(page)
                 ? signUpPage(context, request, policy, username, form)
@@ -1194,7 +1281,7 @@ public class CognitoOAuthController {
                 } catch (AwsException e) {
                     error = switch (e.getErrorCode()) {
                         case "InvalidPasswordException", "PasswordHistoryPolicyViolationException" ->
-                                "Password rejected. Request a new code and choose a different password.";
+                                "Password rejected. Choose a different password.";
                         case "LimitExceededException" -> "Too many attempts. Try again later.";
                         default -> "Could not reset the password. Check the code or request a new one.";
                     };
@@ -1224,8 +1311,6 @@ public class CognitoOAuthController {
                 Map<String, String> attributes = name == null ? Map.of("email", email)
                         : Map.of("email", email, "name", name);
                 try {
-                    cognitoService.refuseBlockedAddress(
-                            cognitoService.describeUserPoolClient(request.clientId()), null);
                     CognitoUser user = cognitoService.signUp(request.clientId(), email, password,
                             attributes, Map.of(), Map.of());
                     if ("CONFIRMED".equals(user.getUserStatus())) {
@@ -1273,6 +1358,7 @@ public class CognitoOAuthController {
                 } catch (AwsException e) {
                     error = switch (e.getErrorCode()) {
                         case "CodeMismatchException", "ExpiredCodeException" -> "Invalid or expired code.";
+                        case "LimitExceededException" -> "Too many attempts. Try again later.";
                         default -> "Could not complete confirmation. Try signing in.";
                     };
                 }
@@ -1520,7 +1606,16 @@ public class CognitoOAuthController {
         return cookie.toString();
     }
 
-    private static boolean isHttps(ContainerRequestContext requestContext) {
+    /**
+     * Whether the cookie is for a connection that is TLS, which is what {@code Secure} asks of the browser. An HTTP/2
+     * request names a scheme of its own that says nothing of its connection, so the request's URI is only the answer
+     * where there is no connection to ask.
+     */
+    private boolean isHttps(ContainerRequestContext requestContext) {
+        RoutingContext current = currentVertxRequest.getCurrent();
+        if (current != null) {
+            return RequestTransport.isSecure(current.request());
+        }
         return "https".equalsIgnoreCase(requestContext.getUriInfo().getRequestUri().getScheme());
     }
 

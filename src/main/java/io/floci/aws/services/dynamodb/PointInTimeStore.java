@@ -10,6 +10,7 @@ import org.jboss.logging.Logger;
 import tools.jackson.databind.ObjectMapper;
 
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -18,6 +19,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 import java.util.zip.Deflater;
 
 /**
@@ -32,6 +35,9 @@ final class PointInTimeStore {
 
     private static final Logger LOG = Logger.getLogger(PointInTimeStore.class);
 
+    /** A backend with a journal waits for the disk once for each step. */
+    private static final int BLOCKS_PER_STEP = 100;
+
     /**
      * What a restore to a time needs to know.
      *
@@ -42,29 +48,21 @@ final class PointInTimeStore {
 
     private final StorageBackend<String, PointInTimeChange> backend;
     private final String defaultAccountId;
-    /**
-     * Whether the backend is in the persistent storage mode, the only mode where a trim of more than one change goes as
-     * one batch: there each put or delete rewrites the history file. In the memory and hybrid modes a batch copies the
-     * whole history store and in the wal mode it syncs the disk, so there a put and a delete per change cost less.
-     * A new block goes as a batch in every mode, but that is one batch for many writes.
-     */
-    private final boolean persistent;
     private final PackedJson<PointInTimeChange> json;
     private final PackedJson<String> itemKeysJson;
     private final int blockBytes;
     private boolean packingSuspended;
 
-    PointInTimeStore(StorageBackend<String, PointInTimeChange> backend, String defaultAccountId, boolean persistent) {
+    PointInTimeStore(StorageBackend<String, PointInTimeChange> backend, String defaultAccountId) {
         // The fastest level packs in half the time of the default one and keeps about 12% fewer changes.
-        this(backend, defaultAccountId, persistent, BlockCompression.gzip(Deflater.BEST_SPEED), PackedJson.BLOCK_BYTES);
+        this(backend, defaultAccountId, BlockCompression.gzip(Deflater.BEST_SPEED), PackedJson.BLOCK_BYTES);
     }
 
     /** @param blockBytes the item data that fills a block */
-    PointInTimeStore(StorageBackend<String, PointInTimeChange> backend, String defaultAccountId, boolean persistent,
+    PointInTimeStore(StorageBackend<String, PointInTimeChange> backend, String defaultAccountId,
                      BlockCompression compression, int blockBytes) {
         this.backend = backend;
         this.defaultAccountId = defaultAccountId;
-        this.persistent = persistent;
         ObjectMapper mapper = JacksonConfig.jsonMapper();
         this.json = new PackedJson<>(mapper, PointInTimeChange.class, compression);
         this.itemKeysJson = new PackedJson<>(mapper, String.class, compression);
@@ -94,20 +92,13 @@ final class PointInTimeStore {
 
     /**
      * Saves the newest entry with the start of the history before the removed entries are deleted, so a reload never
-     * advertises missing history. Call it under the lock of the history. In the {@link #persistent} storage mode a trim of more than one change, such as the
-     * startup trim of a history over the cap, goes as one batch, so the file is written once however many it drops.
+     * advertises missing history. Call it under the lock of the history.
      */
     void saveNewest(PointInTimeHistory history, List<PointInTimeChange> removed) {
         PointInTimeChange newest = history.newest();
-        if (history.start() != null) {
-            newest.setHistoryStartDateTime(history.start());
-        }
-        if (persistent && removed.size() > 1) {
-            replace(history, removed, newest);
-        } else {
-            put(history, newest);
-            delete(history, removed);
-        }
+        newest.setHistoryStartDateTime(history.start());
+        AccountAwareStorageBackend.putInAccount(backend, history.accountId(), key(history, newest), newest);
+        delete(history, removed);
     }
 
     /** Call it under the lock of the history. */
@@ -151,6 +142,35 @@ final class PointInTimeStore {
         }
     }
 
+    /** Packs all open changes but the last few that fill no block. Call it before the history is used. */
+    void packLoaded(PointInTimeHistory history) {
+        try {
+            synchronized (history) {
+                List<List<PointInTimeChange>> full = history.fullBlocks(blockBytes);
+                for (int from = 0; from < full.size(); from += BLOCKS_PER_STEP) {
+                    storeBlocks(history, full.subList(from, Math.min(from + BLOCKS_PER_STEP, full.size())));
+                }
+            }
+        } catch (RuntimeException e) {
+            LOG.warnv(e, "Could not pack the stored point-in-time changes of {0}", history.storageKey());
+        }
+    }
+
+    private void storeBlocks(PointInTimeHistory history, List<List<PointInTimeChange>> full) {
+        List<PointInTimeChange> blocks = new ArrayList<>();
+        List<PointInTimeChange> removed = new ArrayList<>();
+        for (List<PointInTimeChange> changes : full) {
+            PointInTimeChange block = pack(changes);
+            block.setHistoryStartDateTime(history.start());
+            blocks.add(block);
+            removed.addAll(changes.subList(1, changes.size()));
+        }
+        replace(history, removed, blocks);
+        for (int i = 0; i < blocks.size(); i++) {
+            history.replaceByBlock(full.get(i), blocks.get(i));
+        }
+    }
+
     /**
      * Call it before the backend is wiped: no block is stored from now on. A block that is being packed would
      * otherwise bring back changes from before the wipe.
@@ -168,7 +188,7 @@ final class PointInTimeStore {
                                          PointInTimeChange block) {
         if (!packingSuspended) {
             block.setHistoryStartDateTime(history.start());
-            replace(history, changes.subList(1, changes.size()), block);
+            replace(history, changes.subList(1, changes.size()), List.of(block));
             history.replaceByBlock(changes, block);
         }
     }
@@ -230,13 +250,11 @@ final class PointInTimeStore {
         return entry.getBlock() == null ? List.of(entry) : json.unpack(entry.getBlock().packed());
     }
 
-    private void put(PointInTimeHistory history, PointInTimeChange change) {
-        AccountAwareStorageBackend.putInAccount(backend, history.accountId(), key(history, change), change);
-    }
-
     /** In one step, so a crash leaves the backend as it was before or after. */
-    private void replace(PointInTimeHistory history, List<PointInTimeChange> removed, PointInTimeChange stored) {
-        StorageBatch<String, PointInTimeChange> batch = StorageBatch.of(Map.of(key(history, stored), stored),
+    private void replace(PointInTimeHistory history, List<PointInTimeChange> removed,
+                         List<PointInTimeChange> blocks) {
+        StorageBatch<String, PointInTimeChange> batch = StorageBatch.of(
+                blocks.stream().collect(Collectors.toMap(block -> key(history, block), Function.identity())),
                 removed.stream().map(change -> key(history, change)).toList());
         if (backend instanceof AccountAwareStorageBackend<PointInTimeChange> aware) {
             aware.applyIn(history.accountId(), batch);
