@@ -2306,7 +2306,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     public static void requireOneSnapshot(String snapshotId, String clusterSnapshotId) {
         if (!isBlank(snapshotId) && !isBlank(clusterSnapshotId)) {
             throw new AwsException("InvalidParameterCombination",
-                    "DBSnapshotIdentifier and DBClusterSnapshotIdentifier can't be specified together.", 400);
+                    "DBSnapshotIdentifier can't be specified when DBClusterSnapshotIdentifier is specified", 400);
         }
     }
 
