@@ -278,6 +278,7 @@ final class Ec2Ipv6VpcRouter {
                 .withNetworkSysctl("net.ipv6.conf.all.disable_ipv6", "0")
                 .withNetworkSysctl("net.ipv6.conf.default.disable_ipv6", "0")
                 .withNetworkSysctl("net.ipv6.conf.all.forwarding", "1")
+                .withNetworkSysctl("net.ipv6.conf.default.ndisc_notify", "1")
                 .withNetworkSysctl("net.ipv4.ip_forward", "0")
                 .withIdleProcess()
                 .withLabels(Map.of(LABEL, "true",
@@ -339,7 +340,9 @@ final class Ec2Ipv6VpcRouter {
     /**
      * On the interface with {@code macAddress}: drop its IPv4 (no IPv4 between VPCs), hold the VPC router's link-local
      * {@code fe80:ec2::1} and route the VPC's IPv6 block on it. The MAC survives the IPv4 flush, so a retry
-     * or a second IPv6 block can configure the same interface.
+     * or a second IPv6 block can configure the same interface. Setting the MAC that the interface has makes the kernel
+     * announce the gateway, as {@code ndisc_notify} is on: a guest that knows the MAC of a router before this one would
+     * send there until it asks again, which it does only after half a minute or more.
      */
     static String[] joinCommand(String macAddress, String vpcIpv6Block) {
         return joinCommand(macAddress, vpcIpv6Block, null);
@@ -357,7 +360,8 @@ final class Ec2Ipv6VpcRouter {
                         + " || { echo \"IPv6 is not enabled on attached interface $dev\" >&2; exit 4; }",
                 "ip -4 addr flush dev \"$dev\"",
                 "ip -6 addr replace fe80:ec2::1/64 dev \"$dev\" nodad",
-                "ip -6 route replace \"$2\"" + (via == null ? "" : " via \"$3\"") + " dev \"$dev\"");
+                "ip -6 route replace \"$2\"" + (via == null ? "" : " via \"$3\"") + " dev \"$dev\"",
+                "ip link set dev \"$dev\" address \"$1\"");
         return via == null ? new String[] {"sh", "-c", script, "ipv6-router", macAddress, destination}
                 : new String[] {"sh", "-c", script, "ipv6-router", macAddress, destination, via};
     }
