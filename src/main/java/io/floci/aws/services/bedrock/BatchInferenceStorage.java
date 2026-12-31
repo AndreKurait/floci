@@ -1,10 +1,12 @@
 package io.floci.aws.services.bedrock;
 
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.bedrock.model.ModelInvocationJob;
+import io.floci.aws.services.iam.ServiceRoleRequestAuthorizer.ServiceRole;
 import io.floci.aws.services.s3.S3Service;
-import io.floci.aws.services.s3.model.PutObjectOptions;
+import io.floci.aws.services.s3.ServiceRoleS3Access;
 import io.floci.aws.services.s3.model.S3Object;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -13,12 +15,11 @@ import tools.jackson.databind.JsonNode;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 
 /**
- * Where a batch inference job reads its input and writes its output in Amazon S3. Whether the job's service role may
- * make these requests is not checked. A bucket has to belong to the account its {@code s3BucketOwner} names, where the
- * job names one.
+ * Where a batch inference job reads its input and writes its output in Amazon S3, as its service role
+ * ({@link ServiceRoleS3Access}). A bucket has to belong to the account its {@code s3BucketOwner} names, where the job
+ * names one.
  *
  * <p>Runs in the request scope of the job's account and Region.
  */
@@ -29,10 +30,12 @@ class BatchInferenceStorage {
     private static final String SCHEME = "s3://";
 
     private final S3Service s3Service;
+    private final ServiceRoleS3Access access;
 
     @Inject
-    BatchInferenceStorage(S3Service s3Service) {
+    BatchInferenceStorage(S3Service s3Service, ServiceRoleS3Access access) {
         this.s3Service = s3Service;
+        this.access = access;
     }
 
     /** An input file: its key below the job's input location, and its bytes. */
@@ -66,14 +69,14 @@ class BatchInferenceStorage {
         requireBucket(config, "input");
         if (input.key().endsWith(INPUT_SUFFIX)) {
             String name = input.key().substring(input.key().lastIndexOf('/') + 1);
-            return List.of(new InputFile(name, get(input.bucket(), input.key())));
+            return List.of(new InputFile(name, get(job, input.bucket(), input.key())));
         }
         String folder = input.folder();
         List<InputFile> files = new ArrayList<>();
-        for (S3Object object : s3Service.listObjects(input.bucket(), folder, null, Integer.MAX_VALUE)) {
+        for (S3Object object : list(job, input.bucket(), folder)) {
             if (object.getKey().endsWith(INPUT_SUFFIX)) {
                 files.add(new InputFile(object.getKey().substring(folder.length()),
-                        get(input.bucket(), object.getKey())));
+                        get(job, input.bucket(), object.getKey())));
             }
         }
         if (files.isEmpty()) {
@@ -88,20 +91,24 @@ class BatchInferenceStorage {
         requireBucket(output(job), "output");
         String bucket = Location.of(output(job)).bucket();
         String key = outputKey(job, name);
-        PutObjectOptions options = new PutObjectOptions();
-        String kmsKeyId = kmsKeyId(job);
-        if (kmsKeyId != null) {
-            options.withServerSideEncryption("aws:kms").withSseKmsKeyId(kmsKeyId);
-        }
         try {
-            s3Service.putObject(bucket, key, content, contentType, Map.of(), options);
+            access.write(role(job), region(job), bucket, key, content, contentType, kmsKeyId(job));
         } catch (AwsException e) {
             throw new BatchInferenceFailure("Could not write " + SCHEME + bucket + "/" + key + ": " + e.getMessage());
         }
     }
 
-    private byte[] get(String bucket, String key) {
-        try (S3Service.ObjectRead read = s3Service.openObject(bucket, key, null)) {
+    private List<S3Object> list(ModelInvocationJob job, String bucket, String folder) {
+        try {
+            return access.list(role(job), region(job), bucket, folder);
+        } catch (AwsException e) {
+            throw new BatchInferenceFailure("Could not list " + SCHEME + bucket + "/" + folder + ": "
+                    + e.getMessage());
+        }
+    }
+
+    private byte[] get(ModelInvocationJob job, String bucket, String key) {
+        try (S3Service.ObjectRead read = access.open(role(job), region(job), bucket, key)) {
             S3Object object = read.object();
             s3Service.requireArchivedObjectReadable(object);
             if (object.getSseCustomerAlgorithm() != null) {
@@ -127,6 +134,14 @@ class BatchInferenceStorage {
             throw new BatchInferenceFailure("The " + use + " bucket " + bucket + " does not belong to the account "
                     + expected + ".");
         }
+    }
+
+    private static ServiceRole role(ModelInvocationJob job) {
+        return BatchInferenceService.role(job);
+    }
+
+    private static String region(ModelInvocationJob job) {
+        return AwsArnUtils.parse(job.getJobArn()).region();
     }
 
     private static JsonNode output(ModelInvocationJob job) {

@@ -68,7 +68,9 @@ class StoreFileNamesTest {
         unseen.removeAll(stores.files().keySet());
         // VocabularyKindTest looks at the names that Transcribe puts together.
         assertEquals(Set.of("transcribe"), unseen, "no store file found in the sources");
-        assertEquals(Set.of("VocabularyService", "RegionScopedStorage", "StorageFactory"), stores.unread(),
+        // AppConfigStorage is handed its names by AppConfigService, side by side.
+        assertEquals(Set.of("AppConfigStorage", "VocabularyService", "RegionScopedStorage", "StorageFactory"),
+                stores.unread(),
                 "the names of a further class here need a case of their own, as Transcribe's have");
     }
 

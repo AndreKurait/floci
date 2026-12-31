@@ -7,13 +7,13 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.services.account.model.AcceptedPrimaryEmail;
 import io.floci.aws.services.account.model.AccountInformation;
+import io.floci.aws.services.account.model.AccountRegion;
 import io.floci.aws.services.account.model.AlternateContact;
 import io.floci.aws.services.account.model.GovCloudAccount;
 import io.floci.aws.services.account.model.MpaConfiguration;
 import io.floci.aws.services.account.model.MpaConfigurationRequest;
 import io.floci.aws.services.account.model.PrimaryContact;
 import io.floci.aws.services.account.model.PrimaryEmailUpdate;
-import io.floci.aws.services.account.model.RegionStatus;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
 import jakarta.ws.rs.POST;
@@ -25,7 +25,6 @@ import jakarta.ws.rs.core.Response;
 import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.time.temporal.ChronoUnit;
@@ -37,14 +36,17 @@ public class AccountController {
     private static final String APPROVED = "APPROVED";
 
     private final AccountService accountService;
+    private final AccountRegionService regionService;
     private final MpaConfigurationService mpaConfigurations;
     private final ObjectMapper objectMapper;
     private final RequestContext requestContext;
 
     @Inject
-    public AccountController(AccountService accountService, MpaConfigurationService mpaConfigurations,
-                             ObjectMapper objectMapper, RequestContext requestContext) {
+    public AccountController(AccountService accountService, AccountRegionService regionService,
+                             MpaConfigurationService mpaConfigurations, ObjectMapper objectMapper,
+                             RequestContext requestContext) {
         this.accountService = accountService;
+        this.regionService = regionService;
         this.mpaConfigurations = mpaConfigurations;
         this.objectMapper = objectMapper;
         this.requestContext = requestContext;
@@ -133,11 +135,9 @@ public class AccountController {
     @POST
     @Path("/listRegions")
     public Response listRegions(String body) {
-        PaginatedResult<RegionStatus> page = accountService.listRegions(
-                requestContext.getAccountId(), readTree(body), requestContext.getRegion());
+        PaginatedResult<AccountRegion> page = regionService.listRegions(requestContext.getAccountId(), readTree(body));
         ObjectNode response = objectMapper.createObjectNode();
-        ArrayNode regions = response.putArray("Regions");
-        page.items().forEach(status -> regions.add(regionNode(status)));
+        response.set("Regions", objectMapper.valueToTree(page.items()));
         if (page.nextToken() != null) {
             response.put("NextToken", page.nextToken());
         }
@@ -147,21 +147,20 @@ public class AccountController {
     @POST
     @Path("/getRegionOptStatus")
     public Response getRegionOptStatus(String body) {
-        return Response.ok(regionNode(accountService.getRegionOptStatus(
-                requestContext.getAccountId(), readTree(body), requestContext.getRegion()))).build();
+        return Response.ok(regionService.getRegionOptStatus(requestContext.getAccountId(), readTree(body))).build();
     }
 
     @POST
     @Path("/enableRegion")
     public Response enableRegion(String body) {
-        accountService.enableRegion(requestContext.getAccountId(), readTree(body), requestContext.getRegion());
+        regionService.enableRegion(requestContext.getAccountId(), readTree(body));
         return Response.ok().build();
     }
 
     @POST
     @Path("/disableRegion")
     public Response disableRegion(String body) {
-        accountService.disableRegion(requestContext.getAccountId(), readTree(body), requestContext.getRegion());
+        regionService.disableRegion(requestContext.getAccountId(), readTree(body));
         return Response.ok().build();
     }
 
@@ -249,11 +248,6 @@ public class AccountController {
                 requestContext.getAccountId(), readTree(body));
         return Response.ok(objectMapper.createObjectNode().put("GovCloudAccountId", linked.accountId())
                 .put("AccountState", linked.state())).build();
-    }
-
-    private ObjectNode regionNode(RegionStatus status) {
-        return objectMapper.createObjectNode().put("RegionName", status.regionName())
-                .put("RegionOptStatus", status.regionOptStatus());
     }
 
     private JsonNode readTree(String body) {

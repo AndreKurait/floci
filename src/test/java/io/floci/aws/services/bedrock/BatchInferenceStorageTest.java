@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.bedrock.model.ModelInvocationJob;
 import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.services.s3.ServiceRoleS3Access;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
@@ -18,7 +19,8 @@ class BatchInferenceStorageTest {
     private static final String OTHER_ACCOUNT = "555566667777";
 
     private final S3Service s3 = mock(S3Service.class);
-    private final BatchInferenceStorage storage = new BatchInferenceStorage(s3);
+    private final BatchInferenceStorage storage = new BatchInferenceStorage(s3,
+            mock(ServiceRoleS3Access.class));
 
     @Test
     void anotherAccountsBucketIsUsedUnlessTheJobNamesAThird() {

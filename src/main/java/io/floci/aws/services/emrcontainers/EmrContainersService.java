@@ -1,6 +1,7 @@
 package io.floci.aws.services.emrcontainers;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
@@ -13,6 +14,8 @@ import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.SparkConnectTargets;
 import io.floci.aws.core.common.StoredResourceArns;
+import io.floci.aws.core.common.SystemTags;
+import io.floci.aws.core.common.docker.ContainerVpcSource;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.eks.EksService;
@@ -33,6 +36,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.MissingNode;
 import tools.jackson.databind.node.ObjectNode;
 import tools.jackson.databind.node.StringNode;
 
@@ -55,6 +59,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.PriorityQueue;
 import java.util.Set;
@@ -67,6 +72,7 @@ import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 /**
  * EMR on EKS ({@code emr-containers}): virtual clusters, job runs, job templates, managed endpoints
@@ -82,15 +88,15 @@ import java.util.regex.Pattern;
  * starts with {@code _} are Floci's own and never leave the service.
  */
 @ApplicationScoped
-public class EmrContainersService implements Resettable, StoredResourceArns {
+public class EmrContainersService implements Resettable, AccountPurgeable, StoredResourceArns, ContainerVpcSource {
 
     static final String SERVICE = "emr-containers";
     private static final Logger LOG = Logger.getLogger(EmrContainersService.class);
-    static final String VIRTUAL_CLUSTERS = "/virtualclusters/";
-    static final String JOB_RUNS = "/jobruns/";
-    static final String ENDPOINTS = "/endpoints/";
-    static final String JOB_TEMPLATES = "/jobtemplates/";
-    static final String SECURITY_CONFIGURATIONS = "/securityconfigurations/";
+    static final String VIRTUAL_CLUSTERS = EmrContainersResourceType.VIRTUAL_CLUSTER.prefix();
+    static final String JOB_RUNS = EmrContainersResourceType.JOB_RUN.prefix();
+    static final String ENDPOINTS = EmrContainersResourceType.ENDPOINT.prefix();
+    static final String JOB_TEMPLATES = EmrContainersResourceType.JOB_TEMPLATE.prefix();
+    static final String SECURITY_CONFIGURATIONS = EmrContainersResourceType.SECURITY_CONFIGURATION.prefix();
 
     static final int VIRTUAL_CLUSTER_ID_LENGTH = 25;
     static final int JOB_RUN_ID_LENGTH = 19;
@@ -165,9 +171,10 @@ public class EmrContainersService implements Resettable, StoredResourceArns {
     private static final String ID_ALPHABET = "0123456789abcdefghijklmnopqrstuvwxyz";
     private static final Pattern TEMPLATE_PARAMETER = Pattern.compile("\\$\\{([.\\-_#A-Za-z0-9]+)}");
     private static final Pattern NUMBER = Pattern.compile("-?\\d+(\\.\\d+)?");
-    private static final Pattern VIRTUAL_CLUSTER_ARN = Pattern.compile("/virtualclusters/([0-9a-z]+)");
+    private static final Pattern VIRTUAL_CLUSTER_ARN = Pattern.compile(EmrContainersResourceType.VIRTUAL_CLUSTER.prefix() + "([0-9a-z]+)");
     private static final Pattern NESTED_ARN =
-            Pattern.compile("/virtualclusters/([0-9a-z]+)/(jobruns|endpoints)/([0-9a-z]+)");
+            Pattern.compile(EmrContainersResourceType.VIRTUAL_CLUSTER.prefix() + "([0-9a-z]+)/(" + EmrContainersResourceType.JOB_RUN.segment()
+                    + "|" + EmrContainersResourceType.ENDPOINT.segment() + ")/([0-9a-z]+)");
 
     private final AccountAwareStorageBackend<ObjectNode> virtualClusters;
     private final AccountAwareStorageBackend<ObjectNode> jobRuns;
@@ -178,6 +185,7 @@ public class EmrContainersService implements Resettable, StoredResourceArns {
     private final RegionResolver regionResolver;
     private final EksService eksService;
     private final IamService iamService;
+    private final EmrContainersExecutionRoles executionRoles;
     private final RequestContext requestContext;
     private final Clock clock;
     private final int jobRunDurationSeconds;
@@ -197,17 +205,20 @@ public class EmrContainersService implements Resettable, StoredResourceArns {
     private final Set<String> executing = new HashSet<>();
     // Raised by each reset, so a run's thread from before it writes nothing back after the wipe.
     private long generation;
+    // The accounts purged since the last reset, whose runs' threads write nothing back either.
+    private final Set<String> purgedAccounts = new HashSet<>();
 
     @Inject
     public EmrContainersService(StorageFactory storageFactory, ObjectMapper mapper, RegionResolver regionResolver,
-                                EksService eksService, IamService iamService, RequestContext requestContext,
+                                EksService eksService, IamService iamService,
+                                EmrContainersExecutionRoles executionRoles, RequestContext requestContext,
                                 Clock clock, EmulatorConfig config, EmrServerlessSparkRunner sparkRunner) {
         this(storage(storageFactory, "emr-containers-virtual-clusters.json"),
                 storage(storageFactory, "emr-containers-job-runs.json"),
                 storage(storageFactory, "emr-containers-endpoints.json"),
                 storage(storageFactory, "emr-containers-job-templates.json"),
                 storage(storageFactory, "emr-containers-security-configurations.json"),
-                mapper, regionResolver, eksService, iamService, requestContext, clock,
+                mapper, regionResolver, eksService, iamService, executionRoles, requestContext, clock,
                 config.services().emrcontainers().jobRunDurationSeconds(),
                 RUNNER_DOCKER.equalsIgnoreCase(config.services().emrcontainers().runnerMode()) ? sparkRunner : null,
                 Executors.newCachedThreadPool(Thread.ofPlatform().daemon().name("emr-containers-run-", 0).factory()),
@@ -233,9 +244,10 @@ public class EmrContainersService implements Resettable, StoredResourceArns {
                          ObjectMapper mapper, RegionResolver regionResolver, EksService eksService,
                          IamService iamService, RequestContext requestContext, Clock clock,
                          int jobRunDurationSeconds) {
+        // The immediate runner mode, in which nothing gets a role's session.
         this(virtualClusters, jobRuns, endpoints, jobTemplates, securityConfigurations, mapper, regionResolver,
-                eksService, iamService, requestContext, clock, jobRunDurationSeconds, null, Runnable::run, null, null,
-                null, null);
+                eksService, iamService, null, requestContext, clock, jobRunDurationSeconds, null, Runnable::run, null,
+                null, null, null);
     }
 
     EmrContainersService(AccountAwareStorageBackend<ObjectNode> virtualClusters,
@@ -244,7 +256,8 @@ public class EmrContainersService implements Resettable, StoredResourceArns {
                          AccountAwareStorageBackend<ObjectNode> jobTemplates,
                          AccountAwareStorageBackend<ObjectNode> securityConfigurations,
                          ObjectMapper mapper, RegionResolver regionResolver, EksService eksService,
-                         IamService iamService, RequestContext requestContext, Clock clock,
+                         IamService iamService, EmrContainersExecutionRoles executionRoles,
+                         RequestContext requestContext, Clock clock,
                          int jobRunDurationSeconds, SparkJobRunner sparkRunner, Executor runExecutor,
                          String imageTemplate, String dockerNetwork, Delays delays, EndpointGateways gateways) {
         this.virtualClusters = virtualClusters;
@@ -256,6 +269,10 @@ public class EmrContainersService implements Resettable, StoredResourceArns {
         this.regionResolver = regionResolver;
         this.eksService = eksService;
         this.iamService = iamService;
+        if (sparkRunner != null) {
+            Objects.requireNonNull(executionRoles, "executionRoles");
+        }
+        this.executionRoles = executionRoles;
         this.requestContext = requestContext;
         this.clock = clock;
         this.jobRunDurationSeconds = jobRunDurationSeconds;
@@ -500,7 +517,7 @@ public class EmrContainersService implements Resettable, StoredResourceArns {
         run.put(SPARK_APPLICATION_ID, sparkApplicationId());
         ObjectNode tags = tags(template.get("jobTags"));
         tags.setAll(tags(request.get("tags")));
-        if (tags.size() > MAX_TAGS) {
+        if (SystemTags.counted(tags) > MAX_TAGS) {
             throw tooManyTags();
         }
         run.set("tags", tags);
@@ -680,8 +697,8 @@ public class EmrContainersService implements Resettable, StoredResourceArns {
         endpoints.put(arn, endpoint);
         if (gateways != null) {
             gateways.servers().launch(EmrContainersGateways.job(endpoint, gateways.imageTemplate(), dockerNetwork,
-                    gateways.kernels().secretFor(id, regionResolver.getAccountId(), regionResolver.getRegion())),
-                    gatewayOwner);
+                    gateways.kernels().secretFor(id, regionResolver.getAccountId(), regionResolver.getRegion()))
+                    .withRoleCheck(roleCheck(endpoint)), gatewayOwner);
         }
         return pick(endpoint, "id", "name", "arn", "virtualClusterId");
     }
@@ -827,7 +844,7 @@ public class EmrContainersService implements Resettable, StoredResourceArns {
                 // Refused where the gateway's end has taken its secret and kernels since its secret was checked.
                 return gateways.kernels().launch(endpointId, kernelId, EmrContainersGateways.kernelJob(endpoint,
                         gateways.kernels().runId(endpointId, kernelId), kernel, kernelId, responseAddress, publicKey,
-                        environment, gateways.imageTemplate(), dockerNetwork)) ? null
+                        environment, gateways.imageTemplate(), dockerNetwork).withRoleCheck(roleCheck(endpoint))) ? null
                         : new KernelContainerRefusal(409, "Endpoint " + endpointId + "'s gateway has stopped.");
             }
         });
@@ -1062,7 +1079,7 @@ public class EmrContainersService implements Resettable, StoredResourceArns {
         ObjectNode updated = target.resource().deepCopy();
         ObjectNode merged = tags(updated.get("tags"));
         merged.setAll(tags(request.get("tags")));
-        if (merged.size() > MAX_TAGS) {
+        if (SystemTags.counted(merged) > MAX_TAGS) {
             throw tooManyTags();
         }
         updated.set("tags", merged);
@@ -1121,7 +1138,7 @@ public class EmrContainersService implements Resettable, StoredResourceArns {
     private AccountAwareStorageBackend<ObjectNode> storeOf(String resource) {
         Matcher nested = NESTED_ARN.matcher(resource);
         if (nested.matches()) {
-            return "jobruns".equals(nested.group(2)) ? jobRuns : endpoints;
+            return EmrContainersResourceType.JOB_RUN.prefix().equals("/" + nested.group(2) + "/") ? jobRuns : endpoints;
         }
         if (VIRTUAL_CLUSTER_ARN.matcher(resource).matches()) {
             return virtualClusters;
@@ -1139,6 +1156,7 @@ public class EmrContainersService implements Resettable, StoredResourceArns {
     @Override
     public synchronized void beforeReset() {
         generation++;
+        purgedAccounts.clear();
         executing.clear();
         if (gateways != null) {
             gateways.servers().reset();
@@ -1159,6 +1177,30 @@ public class EmrContainersService implements Resettable, StoredResourceArns {
         endpoints.clear();
         jobTemplates.clear();
         securityConfigurations.clear();
+    }
+
+    /**
+     * The runs' threads write nothing more and start no other attempt or queued run, and their drivers go, as do the
+     * endpoints' gateways and the containers of their kernels.
+     */
+    @Override
+    public void purgeAccount(String accountId) {
+        synchronized (this) {
+            purgedAccounts.add(accountId);
+            executing.removeIf(arn -> accountId.equals(AwsArnUtils.accountOrDefault(arn, null)));
+        }
+        if (gateways != null) {
+            gateways.kernels().purgeAccount(accountId);
+            gateways.servers().purgeAccount(accountId);
+        }
+        if (sparkRunner != null) {
+            sparkRunner.purgeAccount(accountId);
+        }
+    }
+
+    // Whether a reset or the purge of the run's account has come since the run was launched.
+    private boolean stale(String arn, long launchedIn) {
+        return launchedIn != generation || purgedAccounts.contains(AwsArnUtils.parse(arn).accountId());
     }
 
     // ── Paging and filtering ─────────────────────────────────────────────────────
@@ -1216,6 +1258,36 @@ public class EmrContainersService implements Resettable, StoredResourceArns {
 
     // ── Lookups ──────────────────────────────────────────────────────────────────
 
+    /**
+     * The VPC of the EKS cluster behind the virtual cluster of a job run or managed endpoint, whose kernels' runs have
+     * ids that start with the endpoint's.
+     */
+    @Override
+    public Optional<Told> vpcOfContainer(String containerId, Map<String, String> labels) {
+        return ContainerVpcSource.labelled(labels, SERVICE).map(named -> Stream.of(jobRuns, endpoints)
+                .flatMap(store -> AccountAwareStorageBackend.readAllInAccount(store, named.accountId(), key -> true)
+                        .stream())
+                .filter(work -> named.resourceId().equals(work.path("id").stringValue(null))
+                        || named.resourceId().startsWith(work.path("id").stringValue(null) + "-"))
+                .map(work -> work.path("arn").stringValue("")).findFirst()
+                .flatMap(arn -> AccountAwareStorageBackend.readInAccount(virtualClusters, named.accountId(),
+                        arn.replaceFirst(JOB_RUNS + ".*|" + ENDPOINTS + ".*", "")))
+                .map(cluster -> eksService.vpcOfCluster(named.accountId(), named.region(),
+                        cluster.path("containerProvider").path("id").stringValue(""))).orElse(Told.UNKNOWN));
+    }
+
+    // Asked as what is on the virtual cluster starts, a job run, an endpoint or its kernel, whether its pods there get
+    // its execution role.
+    private SparkJobRunner.RoleCheck roleCheck(ObjectNode work) {
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(work.get("arn").stringValue(null));
+        JsonNode provider = virtualCluster(work.get("virtualClusterId").stringValue(null))
+                .map(cluster -> cluster.path("containerProvider")).orElse(MissingNode.getInstance());
+        String eksCluster = provider.path("id").stringValue(null);
+        String namespace = provider.path("info").path("eksInfo").path("namespace").stringValue(null);
+        String role = work.get("executionRoleArn").stringValue(null);
+        return () -> executionRoles.refusal(role, arn.accountId(), arn.region(), eksCluster, namespace);
+    }
+
     private Optional<ObjectNode> virtualCluster(String id) {
         return virtualClusters.get(arn(VIRTUAL_CLUSTERS + id));
     }
@@ -1259,7 +1331,7 @@ public class EmrContainersService implements Resettable, StoredResourceArns {
             return new Taggable(virtualClusters, cluster, !TERMINATED.equals(cluster.path("state").stringValue(null)));
         }
         Matcher nested = NESTED_ARN.matcher(resource);
-        if (nested.matches() && "jobruns".equals(nested.group(2))) {
+        if (nested.matches() && EmrContainersResourceType.JOB_RUN.prefix().equals("/" + nested.group(2) + "/")) {
             settledRuns(nested.group(1));
             ObjectNode run = jobRuns.get(resourceArn).orElseThrow(() -> resourceMissing(resourceArn));
             return new Taggable(jobRuns, run, !FINISHED_JOB_RUN_STATES.contains(run.path("state").stringValue(null)));
@@ -1517,7 +1589,7 @@ public class EmrContainersService implements Resettable, StoredResourceArns {
                     jobRuns.put(arn, withId);
                 }
                 SparkJobRunner.Job job = EmrContainersSparkJobs.job(run, imageTemplate, dockerNetwork,
-                        applicationId, driverPod(run));
+                        applicationId, driverPod(run)).withRoleCheck(roleCheck(run));
                 runExecutor.execute(() -> execute(arn, job, launchedIn));
             } catch (RuntimeException e) {
                 LOG.warnv(e, "EMR on EKS job run {0} could not be handed to a thread", run.get("id").stringValue(null));
@@ -1592,7 +1664,7 @@ public class EmrContainersService implements Resettable, StoredResourceArns {
 
     // A run's backoff has passed: its next attempt starts, its driver in a container again, unless it was cancelled.
     private synchronized void nextAttempt(String arn, long launchedIn) {
-        if (launchedIn != generation) {
+        if (stale(arn, launchedIn)) {
             return;
         }
         jobRuns.get(arn).filter(run -> SUBMITTED.equals(run.path("state").stringValue(null)) && run.has(RETRY_AT))
@@ -1618,7 +1690,7 @@ public class EmrContainersService implements Resettable, StoredResourceArns {
 
     // A run's driver runs: "In Spark applications, this means that the Spark driver process is in the running state."
     private synchronized void driverStarted(String arn, long launchedIn) {
-        if (launchedIn != generation) {
+        if (stale(arn, launchedIn)) {
             return;
         }
         jobRuns.get(arn).filter(run -> SUBMITTED.equals(run.path("state").stringValue(null))).ifPresent(run -> {
@@ -1630,7 +1702,7 @@ public class EmrContainersService implements Resettable, StoredResourceArns {
 
     // Whether a run's driver may still start, or go on: a cancelled run is past it, and so is one a reset removed.
     private synchronized boolean stillGoing(String arn, long launchedIn) {
-        return launchedIn == generation && jobRuns.get(arn)
+        return !stale(arn, launchedIn) && jobRuns.get(arn)
                 .map(run -> SUBMITTED.equals(run.path("state").stringValue(null))
                         || RUNNING.equals(run.path("state").stringValue(null)))
                 .orElse(false);
@@ -1642,7 +1714,7 @@ public class EmrContainersService implements Resettable, StoredResourceArns {
      * stopped by Floci's shutdown. The running slot it frees goes to the queue's first run.
      */
     private synchronized void ended(String arn, SparkJobRunner.Outcome outcome, long launchedIn) {
-        if (launchedIn != generation) {
+        if (stale(arn, launchedIn)) {
             return;
         }
         executing.remove(arn);

@@ -8,6 +8,7 @@ import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.services.floci.duck.DuckLocations;
 import io.floci.aws.services.floci.duck.FlociDuckClient;
 import io.floci.aws.services.glue.GlueTableResolver;
 import io.floci.aws.services.glue.model.Column;
@@ -674,7 +675,7 @@ public class ExternalTableMaterializer {
 
     private RedshiftRoleAccess.RoleSession openRoleSession(ExternalSchemaBinding binding, SpectrumSession session) {
         try {
-            return RedshiftRoleAccess.resolveRoleSession(binding.iamRoleArn(), iamService, session.roleCaller(),
+            return RedshiftRoleAccess.resolveBackendRoleSession(binding.iamRoleArn(), iamService, session.roleCaller(),
                     RedshiftRoleAccess.STREAMING_ROLE_SESSION_TTL);
         } catch (S3CopySimulator.S3TransferException exception) {
             throw new SpectrumSqlException(exception.sqlState(), exception.getMessage());
@@ -799,8 +800,18 @@ public class ExternalTableMaterializer {
             return null;
         }
         S3Location metadataObjectLocation = icebergFileLocation(metadata, location);
-        S3Object metadataObject = RequestScopes.callAs(accountId,
-                () -> s3Service.getObject(metadataObjectLocation.bucket(), metadataObjectLocation.key()));
+        S3Object metadataObject;
+        try {
+            metadataObject = RedshiftRoleAccess.asSession(roleSession, accountId,
+                    () -> s3Service.getObject(metadataObjectLocation.bucket(), metadataObjectLocation.key()));
+        } catch (AwsException exception) {
+            if (isAccessDenied(exception)) {
+                throw new SpectrumSqlException(SQLSTATE_INSUFFICIENT_PRIVILEGE,
+                        "Access denied for the metadata of Iceberg table \"" + table.getName() + "\": "
+                                + exception.getMessage());
+            }
+            throw exception;
+        }
         if (metadataObject == null || metadataObject.getData() == null) {
             throw new SpectrumSqlException("XX000", "Unable to read Iceberg table metadata");
         }
@@ -881,16 +892,16 @@ public class ExternalTableMaterializer {
     }
 
     private static String sqlPathLiteral(String path) {
-        String globLiteral = path.replace("[", "[[]").replace("*", "[*]").replace("?", "[?]");
-        return "'" + globLiteral.replace("'", "''") + "'";
+        return DuckLocations.exactLiteral(path, "An Iceberg metadata path");
     }
 
     private String cacheKey(SpectrumSession session, ExternalSchemaBinding binding, String tableName) {
         return tableKey(session.clusterKey(), session.databaseName(), binding.schemaName(), tableName);
     }
 
+    /** The table's partitions. One without partition keys has none to read, so its role needs no leave to read them. */
     private List<Partition> partitions(SpectrumSession session, ExternalSchemaBinding binding, Table table) {
-        if (GlueTableResolver.isIcebergTable(table)) {
+        if (!hasPartitionKeys(table)) {
             return List.of();
         }
         List<Partition> partitions = glueCatalog.getPartitions(binding, session.roleCaller(), table.getName());
@@ -1449,7 +1460,7 @@ public class ExternalTableMaterializer {
                 String value = partitionValue(key, values, index);
                 String expression = value == null
                         ? "CAST(NULL AS VARCHAR)"
-                        : "CAST('" + value.replace("'", "''") + "' AS VARCHAR)";
+                        : "CAST(" + FlociDuckClient.literal(value) + " AS VARCHAR)";
                 parts.add("COALESCE(" + expression + ", '\\N') AS " + quote(key.getName()));
             }
             projection = String.join(", ", parts);

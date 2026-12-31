@@ -1,5 +1,6 @@
 package io.floci.aws.services.route53resolver;
 
+import io.floci.aws.core.common.ArnResourcePrefix;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Digests;
@@ -13,6 +14,7 @@ import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.NetworkInterface;
 import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.ec2.model.Vpc;
+import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -31,13 +33,13 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.function.BiConsumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
-import java.util.regex.Pattern;
 
 /**
  * Route 53 Resolver: DNS Firewall (managed + custom domain lists), resolver
@@ -73,22 +75,12 @@ public class Route53ResolverService {
      * route53resolver/2018-04-01 model). The plural {@code InvalidParametersException} this
      * service used to raise belongs to Service Catalog and exists nowhere in this model.
      */
-    private static final String INVALID_PARAMETER = "InvalidParameterException";
+    static final String INVALID_PARAMETER = "InvalidParameterException";
     /** The DNS Firewall family's parameter-rejection error. See {@link #INVALID_PARAMETER}. */
-    private static final String VALIDATION = "ValidationException";
-
-    private static final int MAX_DOMAINS_PER_UPDATE = 1000;
+    static final String VALIDATION = "ValidationException";
 
     /** The modelled {@code ResourceType} member the DNS Firewall errors carry for a domain list. */
-    private static final Map<String, Object> DOMAIN_LIST_TYPE = Map.of("ResourceType", "FirewallDomainList");
-
-    /**
-     * A domain specification: an optional leading asterisk (which may be followed by a dot), then dot-separated labels
-     * of letters, digits and hyphens, optionally rooted with a trailing dot; or a bare asterisk, which
-     * matches every domain.
-     */
-    private static final Pattern FIREWALL_DOMAIN = Pattern.compile(
-            "\\*|(\\*\\.?)?[A-Za-z0-9-]{1,63}(\\.[A-Za-z0-9-]{1,63})*\\.?");
+    static final Map<String, Object> DOMAIN_LIST_TYPE = Map.of("ResourceType", "FirewallDomainList");
 
     /** The ListResolverRules filter names, lower-cased without underscores, and the rule field each one reads. */
     private static final Map<String, String> RULE_FILTER_FIELDS = Map.of(
@@ -135,6 +127,10 @@ public class Route53ResolverService {
 
     /** botocore {@code ResolverEndpointType}. */
     private static final List<String> ENDPOINT_TYPES = List.of("IPV6", "IPV4", "DUALSTACK");
+    /** The settings of an endpoint that UpdateResolverEndpoint changes, besides its addresses. */
+    private static final String[] ENDPOINT_SETTINGS = {"Name", "ResolverEndpointType", "Protocols",
+            "RniEnhancedMetricsEnabled", "TargetNameServerMetricsEnabled", "Dns64Enabled",
+            "Ipv6InternetAccessEnabled"};
 
     public record FirewallDomainList(String id, String arn, String name, String managedOwnerName) {
     }
@@ -160,6 +156,10 @@ public class Route53ResolverService {
      * shapes carries {@code Tags}, and the handlers return stored nodes verbatim.
      */
     private final StorageBackend<String, ObjectNode> tagStore;
+    /** The resources of {@link DnsFirewallService} and {@link ResolverQueryLogService} that take tags. */
+    private final StorageBackend<String, ObjectNode> firewallRuleGroupStore;
+    private final StorageBackend<String, ObjectNode> firewallAssociationStore;
+    private final StorageBackend<String, ObjectNode> queryLogConfigStore;
     private final ObjectMapper objectMapper;
     /** Null only in hermetic tests built without one; subnets are then treated as unknown. */
     private final Ec2Service ec2Service;
@@ -181,6 +181,12 @@ public class Route53ResolverService {
                 new TypeReference<Map<String, ObjectNode>>() {});
         this.tagStore = storageFactory.create("route53resolver", "route53resolver-tags.json",
                 new TypeReference<Map<String, ObjectNode>>() {});
+        this.firewallRuleGroupStore = storageFactory.create("route53resolver",
+                "route53resolver-firewall-rule-groups.json", new TypeReference<Map<String, ObjectNode>>() {});
+        this.firewallAssociationStore = storageFactory.create("route53resolver",
+                "route53resolver-firewall-associations.json", new TypeReference<Map<String, ObjectNode>>() {});
+        this.queryLogConfigStore = storageFactory.create("route53resolver",
+                "route53resolver-query-log-configs.json", new TypeReference<Map<String, ObjectNode>>() {});
         this.objectMapper = objectMapper;
         this.ec2Service = ec2Service;
     }
@@ -216,8 +222,35 @@ public class Route53ResolverService {
         this.dnssecConfigStore = dnssecConfigStore;
         this.endpointIpRequestStore = endpointIpRequestStore;
         this.tagStore = tagStore;
+        this.firewallRuleGroupStore = new InMemoryStorage<>();
+        this.firewallAssociationStore = new InMemoryStorage<>();
+        this.queryLogConfigStore = new InMemoryStorage<>();
         this.objectMapper = objectMapper;
         this.ec2Service = ec2Service;
+    }
+
+    StorageBackend<String, ObjectNode> firewallDomainLists() {
+        return domainListStore;
+    }
+
+    StorageBackend<String, ObjectNode> firewallRuleGroups() {
+        return firewallRuleGroupStore;
+    }
+
+    StorageBackend<String, ObjectNode> firewallAssociations() {
+        return firewallAssociationStore;
+    }
+
+    StorageBackend<String, ObjectNode> queryLogConfigs() {
+        return queryLogConfigStore;
+    }
+
+    void deleteTags(ObjectNode resource) {
+        tagStore.delete(text(resource, "Arn"));
+    }
+
+    ObjectMapper mapper() {
+        return objectMapper;
     }
 
     public List<FirewallDomainList> listFirewallDomainLists(String region) {
@@ -242,148 +275,44 @@ public class Route53ResolverService {
         JsonNode tags = validatedTags(request.get("Tags"), VALIDATION);
         Optional<ObjectNode> replay = replayOf(domainListStore, request, region);
         if (replay.isPresent()) {
-            return publicView(replay.get());
+            return replay.get();
         }
         String id = id("rslvr-fdl");
         ObjectNode list = objectMapper.createObjectNode();
         list.put("Id", id);
-        list.put("Arn", AwsArnUtils.Arn.of("route53resolver", region, accountId, "firewall-domain-list/" + id).toString());
+        list.put("Arn", AwsArnUtils.Arn.of("route53resolver", region, accountId, Route53ResolverResourceType.FIREWALL_DOMAIN_LIST.prefix() + id).toString());
         list.put("Name", name);
         list.put("DomainCount", 0);
         list.put("Status", "COMPLETE");
+        list.put("StatusMessage", "Created Firewall Domain List");
         list.put("CreatorRequestId", text(request, "CreatorRequestId"));
         list.put("ManagedOwnerName", (String) null);
         list.put("CreationTime", Instant.now().toString());
         list.put("ModificationTime", Instant.now().toString());
         domainListStore.put(id, list);
         putTags(list, tags);
-        return publicView(list);
+        return list.deepCopy();
     }
 
     public synchronized ObjectNode deleteFirewallDomainList(String id, String region) {
         ObjectNode list = customDomainList(id, region);
         domainListStore.delete(id);
         tagStore.delete(text(list, "Arn"));
-        ObjectNode result = publicView(list);
+        ObjectNode result = list.deepCopy();
         result.put("Status", "DELETING");
         return result;
     }
 
     public List<ObjectNode> listCustomFirewallDomainLists(String region) {
-        return recordsIn(domainListStore, region).stream().map(Route53ResolverService::publicView).toList();
+        return recordsIn(domainListStore, region);
     }
 
     public Optional<ObjectNode> getCustomFirewallDomainList(String id, String region) {
-        return domainListStore.get(id).filter(list -> inRegion(list, region)).map(Route53ResolverService::publicView);
-    }
-
-    /** The stored {@code Domains} are read through {@link #listFirewallDomains}, so a list's own views omit them. */
-    private static ObjectNode publicView(ObjectNode list) {
-        ObjectNode view = list.deepCopy();
-        view.remove("Domains");
-        return view;
-    }
-
-    /** A domain as AWS lists it: one trailing root dot, except the bare asterisk, which has no root to hang one on. */
-    private static String storedForm(String domain) {
-        String key = domainKey(domain);
-        return "*".equals(key) ? key : key + ".";
-    }
-
-    private static String domainKey(String domain) {
-        String lower = domain.toLowerCase(Locale.ROOT);
-        return lower.endsWith(".") ? lower.substring(0, lower.length() - 1) : lower;
-    }
-
-    /**
-     * Adds, removes or replaces the domains of a custom list. A domain is stored lowercased with exactly one trailing
-     * root dot, as AWS lists it, and two spellings of one name ({@code Example.COM.} and {@code example.com}) are one
-     * domain. The change lands at once where AWS applies it asynchronously, so the response reports {@code UPDATING}
-     * and a read already sees {@code COMPLETE}; there is therefore no window in which a second update can conflict.
-     * The per-request limit is checked first, then each domain's form, then the operation.
-     *
-     * @see <a href="https://docs.aws.amazon.com/Route53/latest/APIReference/API_UpdateFirewallDomains.html">UpdateFirewallDomains</a>
-     */
-    public synchronized ObjectNode updateFirewallDomains(JsonNode request, String region) {
-        String id = requireText(request, "FirewallDomainListId", VALIDATION);
-        String operation = requireText(request, "Operation", VALIDATION);
-        JsonNode domains = request.get("Domains");
-        if (domains == null || !domains.isArray()) {
-            throw new AwsException(VALIDATION, "Domains is required", 400);
-        }
-        if (domains.size() > MAX_DOMAINS_PER_UPDATE) {
-            throw new AwsException("LimitExceededException",
-                    "Domains carries at most " + MAX_DOMAINS_PER_UPDATE + " domains per request", 400, DOMAIN_LIST_TYPE);
-        }
-        Map<String, String> requested = new LinkedHashMap<>();
-        for (JsonNode node : domains) {
-            String domain = node.isString() ? JsonNodes.asText(node) : null;
-            if (domain == null || domain.isEmpty() || domain.length() > 255 || !FIREWALL_DOMAIN.matcher(domain).matches()) {
-                throw new AwsException(VALIDATION, "Domains carries \"" + domain
-                        + "\", which is not a domain specification", 400);
-            }
-            requested.putIfAbsent(domainKey(domain), storedForm(domain));
-        }
-        if (!List.of("ADD", "REMOVE", "REPLACE").contains(operation)) {
-            throw new AwsException(VALIDATION, "Operation must be one of ADD, REMOVE, REPLACE", 400);
-        }
-        ObjectNode list = customDomainList(id, region).deepCopy();
-        Map<String, String> stored = new LinkedHashMap<>();
-        for (JsonNode domain : list.path("Domains")) {
-            stored.put(domainKey(JsonNodes.asText(domain)), JsonNodes.asText(domain));
-        }
-        switch (operation) {
-            case "ADD" -> requested.forEach(stored::putIfAbsent);
-            case "REMOVE" -> stored.keySet().removeAll(requested.keySet());
-            default -> {
-                stored.clear();
-                stored.putAll(requested);
-            }
-        }
-        ArrayNode updated = list.putArray("Domains");
-        stored.values().forEach(updated::add);
-        list.put("DomainCount", stored.size());
-        list.put("ModificationTime", Instant.now().toString());
-        domainListStore.put(id, list);
-        ObjectNode result = objectMapper.createObjectNode();
-        result.put("Id", id);
-        result.put("Name", text(list, "Name"));
-        result.put("Status", "UPDATING");
-        return result;
-    }
-
-    /**
-     * One page of a custom list's domains. {@link Pagination} orders a listing by its cursor, so the domains come back
-     * alphabetically, not in the order they were added. The domains of an AWS-managed list are not the caller's to
-     * read, which is {@code AccessDeniedException}; a token the listing did not mint is {@code ValidationException},
-     * the only token error this operation models.
-     */
-    public synchronized ObjectNode listFirewallDomains(JsonNode request, String region) {
-        String id = requireText(request, "FirewallDomainListId", VALIDATION);
-        int pageSize = Pagination.checkPageSize(Pagination.parseMaxResults(request, "MaxResults", VALIDATION),
-                100, 5000, VALIDATION);
-        if (listFirewallDomainLists(region).stream().anyMatch(managed -> managed.id().equals(id))) {
-            throw new AwsException("AccessDeniedException", "You don't have a permission to list the domains inside a "
-                    + "Route 53 Resolver DNS Firewall managed list.", 400);
-        }
-        String nextToken = text(request, "NextToken");
-        if (nextToken != null && nextToken.isEmpty()) {
-            throw foreignDomainToken();
-        }
-        ObjectNode list = customDomainList(id, region);
-        List<String> domains = new ArrayList<>();
-        list.path("Domains").forEach(domain -> domains.add(JsonNodes.asText(domain)));
-        return page(domains, domain -> domain, pageSize,
-                nextToken, "firewall-domains/" + id, "Domains", ArrayNode::add, token -> foreignDomainToken());
-    }
-
-    private static AwsException foreignDomainToken() {
-        return new AwsException(VALIDATION, "The NextToken you provided was not issued by this service "
-                + "for this firewall domain list", 400);
+        return domainListStore.get(id).filter(list -> inRegion(list, region)).map(ObjectNode::deepCopy);
     }
 
     /** The stored custom list; AWS words its absence with the RSLVR-02025 text the default {@code require} lacks. */
-    private ObjectNode customDomainList(String id, String region) {
+    ObjectNode customDomainList(String id, String region) {
         return require(domainListStore, id, region, () -> new AwsException("ResourceNotFoundException",
                 "[RSLVR-02025] Can\u2019t find the resource with ID \"" + id + "\".", 400, DOMAIN_LIST_TYPE));
     }
@@ -422,25 +351,12 @@ public class Route53ResolverService {
     // ---------- Resolver endpoints ----------
 
     public synchronized ObjectNode createResolverEndpoint(JsonNode request, String region, String accountId) {
-        requireText(request, "Name", INVALID_PARAMETER);
         String direction = requireText(request, "Direction", INVALID_PARAMETER);
+        requireEndpointType(request);
         String idPrefix = endpointIdPrefix(direction);
         JsonNode ipAddresses = ipAddressesOf(request);
         JsonNode tags = validatedTags(request.get("Tags"), INVALID_PARAMETER);
-        if (!ipAddresses.isArray() || ipAddresses.isEmpty()) {
-            throw new AwsException(INVALID_PARAMETER, "IpAddresses is required", 400);
-        }
-        // IpAddresses is modeled list min 2 / max 20: a resolver endpoint needs at
-        // least two addresses for redundancy.
-        int ipAddressCount = ipAddresses.size();
-        if (ipAddressCount < 2) {
-            throw new AwsException(INVALID_PARAMETER,
-                    "IpAddresses must contain at least two IP addresses.", 400);
-        }
-        if (ipAddressCount > 20) {
-            throw new AwsException(INVALID_PARAMETER,
-                    "IpAddresses must contain at most twenty IP addresses.", 400);
-        }
+        requireIpAddressCount(ipAddresses);
         Optional<ObjectNode> replay = replayOf(endpointStore, request, region);
         if (replay.isPresent()) {
             ObjectNode existing = replay.get();
@@ -451,8 +367,11 @@ public class Route53ResolverService {
         String id = id(idPrefix);
         ObjectNode endpoint = objectMapper.createObjectNode();
         endpoint.put("Id", id);
-        endpoint.put("Arn", AwsArnUtils.Arn.of("route53resolver", region, accountId, "resolver-endpoint/" + id).toString());
+        endpoint.put("Arn", AwsArnUtils.Arn.of("route53resolver", region, accountId,
+                Route53ResolverResourceType.RESOLVER_ENDPOINT.prefix() + id).toString());
         endpoint.put("Name", text(request, "Name"));
+        copyIfPresent(request, endpoint, ENDPOINT_SETTINGS);
+        copyIfPresent(request, endpoint, "OutpostArn", "PreferredInstanceType");
         endpoint.put("Direction", direction);
         endpoint.set("SecurityGroupIds", request.path("SecurityGroupIds").deepCopy());
         endpoint.put("IpAddressCount", ipAddresses.size());
@@ -485,6 +404,23 @@ public class Route53ResolverService {
         endpointIpRequestStore.put(id, record);
         putTags(endpoint, tags);
         return endpoint.deepCopy();
+    }
+
+    private static void requireIpAddressCount(JsonNode ipAddresses) {
+        if (!ipAddresses.isArray() || ipAddresses.isEmpty()) {
+            throw new AwsException(INVALID_PARAMETER, "IpAddresses is required", 400);
+        }
+        // IpAddresses is modeled list min 2 / max 20: a resolver endpoint needs at
+        // least two addresses for redundancy.
+        int ipAddressCount = ipAddresses.size();
+        if (ipAddressCount < 2) {
+            throw new AwsException(INVALID_PARAMETER,
+                    "IpAddresses must contain at least two IP addresses.", 400);
+        }
+        if (ipAddressCount > 20) {
+            throw new AwsException(INVALID_PARAMETER,
+                    "IpAddresses must contain at most twenty IP addresses.", 400);
+        }
     }
 
     private Map<String, Subnet> subnetsOf(JsonNode requests, String region) {
@@ -672,14 +608,90 @@ public class Route53ResolverService {
 
     public ObjectNode updateResolverEndpoint(String id, JsonNode request, String region) {
         ObjectNode endpoint = require(endpointStore, id, "resolver endpoint", region);
+        requireEndpointType(request);
+        copyIfPresent(request, endpoint, ENDPOINT_SETTINGS);
+        endpoint.put("ModificationTime", Instant.now().toString());
+        endpointStore.put(id, endpoint);
+        return endpoint.deepCopy();
+    }
+
+    private void requireEndpointType(JsonNode request) {
         String endpointType = text(request, "ResolverEndpointType");
         if (endpointType != null) {
             requireEnum(endpointType, "ResolverEndpointType", ENDPOINT_TYPES, INVALID_PARAMETER);
         }
-        copyIfPresent(request, endpoint, "Name", "ResolverEndpointType");
+    }
+
+    /** The addresses the endpoint was asked for, as {@link #setResolverEndpointIpAddresses} takes them. */
+    public JsonNode requestedIpAddresses(String id, String region) {
+        require(endpointStore, id, "resolver endpoint", region);
+        return endpointIpRequestStore.get(id).map(record -> record.path("IpAddressRequests").deepCopy())
+                .orElseGet(objectMapper::createArrayNode);
+    }
+
+    /**
+     * Gives the endpoint the addresses {@code ipAddresses} asks for. An address it was already asked for keeps its
+     * network interface; the interfaces of the others go once those of the new addresses are there.
+     */
+    public synchronized void setResolverEndpointIpAddresses(String id, JsonNode ipAddresses, String region) {
+        ObjectNode endpoint = require(endpointStore, id, "resolver endpoint", region);
+        requireIpAddressCount(ipAddresses);
+        ObjectNode record = endpointIpRequestStore.get(id).map(ObjectNode::deepCopy)
+                .orElseGet(objectMapper::createObjectNode);
+        ArrayNode requests = normalizedIpRequests(ipAddresses);
+        List<JsonNode> held = new ArrayList<>();
+        record.path("IpAddressRequests").forEach(held::add);
+        List<JsonNode> heldInterfaces = new ArrayList<>();
+        for (int i = 0; i < held.size(); i++) {
+            heldInterfaces.add(record.path("NetworkInterfaces").path(i));
+        }
+        ArrayNode interfaces = objectMapper.createArrayNode();
+        ArrayNode added = objectMapper.createArrayNode();
+        List<Integer> addedAt = new ArrayList<>();
+        for (JsonNode request : requests) {
+            int kept = held.stream().map(Route53ResolverService::canonicalKey).toList().indexOf(canonicalKey(request));
+            if (kept < 0) {
+                addedAt.add(interfaces.size());
+                added.add(request);
+                interfaces.addNull();
+            } else {
+                held.remove(kept);
+                JsonNode heldInterface = heldInterfaces.remove(kept);
+                if (heldInterface.isObject()) {
+                    interfaces.add(heldInterface);
+                } else {
+                    interfaces.addNull();
+                }
+            }
+        }
+        ArrayNode made = createEndpointInterfaces(id, added, subnetsOf(added, region), securityGroupIdsOf(endpoint),
+                region);
+        for (int i = 0; i < made.size(); i++) {
+            interfaces.set(addedAt.get(i), made.get(i));
+        }
+        record.set("IpAddressRequests", requests);
+        record.put("Region", region);
+        record.set("NetworkInterfaces", interfaces);
+        endpointIpRequestStore.put(id, record);
+        endpoint.put("IpAddressCount", requests.size());
         endpoint.put("ModificationTime", Instant.now().toString());
         endpointStore.put(id, endpoint);
-        return endpoint.deepCopy();
+        deleteEndpointInterfaces(region, heldInterfaces.stream().map(eni -> text(eni, "NetworkInterfaceId"))
+                .filter(Objects::nonNull).toList());
+    }
+
+    /** Puts back {@code earlier}, an endpoint or a rule as it was before an update; its addresses stay. */
+    public synchronized void restoreSettings(ObjectNode earlier, String region) {
+        String id = text(earlier, "Id");
+        if (endpointStore.get(id).isPresent()) {
+            ObjectNode restored = earlier.deepCopy();
+            ObjectNode endpoint = require(endpointStore, id, "resolver endpoint", region);
+            restored.set("IpAddressCount", endpoint.get("IpAddressCount"));
+            endpointStore.put(id, restored);
+        } else {
+            require(ruleStore, id, "resolver rule", region);
+            ruleStore.put(id, earlier.deepCopy());
+        }
     }
 
     // ---------- Resolver rules ----------
@@ -705,12 +717,14 @@ public class Route53ResolverService {
         String id = id("rslvr-rr");
         ObjectNode rule = objectMapper.createObjectNode();
         rule.put("Id", id);
-        rule.put("Arn", AwsArnUtils.Arn.of("route53resolver", region, accountId, "resolver-rule/" + id).toString());
+        rule.put("Arn", AwsArnUtils.Arn.of("route53resolver", region, accountId,
+                Route53ResolverResourceType.RESOLVER_RULE.prefix() + id).toString());
         rule.put("DomainName", domainName);
         rule.put("Status", "COMPLETE");
         rule.put("RuleType", text(request, "RuleType"));
         rule.put("Name", text(request, "Name"));
         rule.set("TargetIps", request.path("TargetIps").deepCopy());
+        copyIfPresent(request, rule, "DelegationRecord");
         rule.put("ResolverEndpointId", text(request, "ResolverEndpointId"));
         rule.put("OwnerId", accountId);
         rule.put("ShareStatus", "NOT_SHARED");
@@ -762,7 +776,7 @@ public class Route53ResolverService {
 
     public ObjectNode updateResolverRule(String id, JsonNode config, String region) {
         ObjectNode rule = require(ruleStore, id, "resolver rule", region);
-        copyIfPresent(config, rule, "Name", "TargetIps", "ResolverEndpointId");
+        copyIfPresent(config, rule, "Name", "TargetIps", "ResolverEndpointId", "DelegationRecord");
         rule.put("ModificationTime", Instant.now().toString());
         ruleStore.put(id, rule);
         return rule.deepCopy();
@@ -774,6 +788,10 @@ public class Route53ResolverService {
         String ruleId = requireText(request, "ResolverRuleId", INVALID_PARAMETER);
         String vpcId = requireText(request, "VPCId", INVALID_PARAMETER);
         require(ruleStore, ruleId, "resolver rule", region);
+        if (findRuleAssociation(ruleId, vpcId, region).isPresent()) {
+            throw new AwsException("ResourceExistsException",
+                    "Resolver rule " + ruleId + " is already associated with VPC " + vpcId + ".", 400);
+        }
         String id = id("rslvr-rrassoc");
         ObjectNode association = objectMapper.createObjectNode();
         association.put("Id", id);
@@ -788,10 +806,7 @@ public class Route53ResolverService {
     public ObjectNode disassociateResolverRule(JsonNode request, String region) {
         String ruleId = requireText(request, "ResolverRuleId", INVALID_PARAMETER);
         String vpcId = requireText(request, "VPCId", INVALID_PARAMETER);
-        ObjectNode association = ruleAssociationStore.scan(key -> true).stream()
-                .filter(a -> ruleId.equals(text(a, "ResolverRuleId")) && vpcId.equals(text(a, "VPCId")))
-                .filter(a -> inRegion(a, region))
-                .findFirst()
+        ObjectNode association = findRuleAssociation(ruleId, vpcId, region)
                 .orElseThrow(() -> new AwsException("ResourceNotFoundException",
                         "No association between resolver rule " + ruleId + " and VPC " + vpcId, 400));
         ruleAssociationStore.delete(text(association, "Id"));
@@ -800,8 +815,22 @@ public class Route53ResolverService {
         return result;
     }
 
+    private Optional<ObjectNode> findRuleAssociation(String ruleId, String vpcId, String region) {
+        return ruleAssociationStore.scan(key -> true).stream()
+                .filter(a -> ruleId.equals(text(a, "ResolverRuleId")) && vpcId.equals(text(a, "VPCId")))
+                .filter(a -> inRegion(a, region))
+                .findFirst();
+    }
+
     public ObjectNode getResolverRuleAssociation(String id, String region) {
         return require(ruleAssociationStore, id, "resolver rule association", region).deepCopy();
+    }
+
+    /** The ARN of the rule the association {@code id} in {@code region} associates; empty when there is none. */
+    Optional<String> findAssociatedRuleArn(String id, String region) {
+        return ruleAssociationStore.get(id).filter(association -> inRegion(association, region))
+                .flatMap(association -> ruleStore.get(text(association, "ResolverRuleId")))
+                .map(rule -> text(rule, "Arn"));
     }
 
     /**
@@ -838,6 +867,12 @@ public class Route53ResolverService {
         config.put("ValidationStatus", validationStatus);
         dnssecConfigStore.put(key, config);
         return config.deepCopy();
+    }
+
+    /** The DNSSEC validation configuration {@code id} of the Region, whichever VPC it is for. */
+    public Optional<ObjectNode> findResolverDnssecConfig(String id, String region) {
+        return dnssecConfigStore.scan(key -> key.startsWith(region + "::")).stream()
+                .filter(config -> id.equals(text(config, "Id"))).findFirst().map(ObjectNode::deepCopy);
     }
 
     public synchronized ObjectNode getResolverDnssecConfig(String resourceId, String region) {
@@ -879,7 +914,7 @@ public class Route53ResolverService {
                 "Unable to access VPC: " + resourceId, 400));
     }
 
-    private Vpc requireFirewallVpc(String resourceId, String region) {
+    Vpc requireFirewallVpc(String resourceId, String region) {
         return findVisibleVpc(resourceId, region, () -> new AwsException("ResourceNotFoundException",
                 "Firewall configuration not found for VPC: " + resourceId, 400));
     }
@@ -890,7 +925,7 @@ public class Route53ResolverService {
      * The {@code null} this returns when no EC2 service is wired is the fallback the VPC-scoped
      * reads use for the owner id, not a missing VPC.
      */
-    private Vpc findVisibleVpc(String resourceId, String region, Supplier<AwsException> notVisible) {
+    Vpc findVisibleVpc(String resourceId, String region, Supplier<AwsException> notVisible) {
         if (ec2Service == null) {
             return null;
         }
@@ -1039,9 +1074,9 @@ public class Route53ResolverService {
      * firewall domain lists are not stored and so are not taggable here.
      */
     /**
-     * The tags of the caller's endpoint, rule or firewall domain list the ARN names, by key, as {@link #tagResource}
-     * set them; empty for a resource of another account, Region or ARN, or one this service holds none of. Read under
-     * the monitor tag changes hold, so the set read is one whole set.
+     * The tags of the endpoint, rule or firewall domain list the ARN names in {@code accountId}, by key, as
+     * {@link #tagResource} set them; empty for a resource of another account, Region or ARN, or one this service holds
+     * none of. Read under the monitor tag changes hold, so the set read is one whole set.
      */
     public synchronized Map<String, String> storedTags(String arn, String accountId) {
         if (!AwsArnUtils.isArnFor(arn, "route53resolver")) {
@@ -1054,7 +1089,7 @@ public class Route53ResolverService {
             // A resource the service does not hold has no stored tags for IAM to read.
             return Map.of();
         }
-        ObjectNode stored = tagStore.get(arn).orElse(null);
+        ObjectNode stored = AccountAwareStorageBackend.readInAccount(tagStore, accountId, arn).orElse(null);
         if (stored == null) {
             return Map.of();
         }
@@ -1072,11 +1107,15 @@ public class Route53ResolverService {
                 .map(AwsArnUtils.Arn::resource)
                 .orElse("");
         int slash = resource.indexOf('/');
-        StorageBackend<String, ObjectNode> store = slash < 0 ? null : switch (resource.substring(0, slash)) {
-            case "resolver-endpoint" -> endpointStore;
-            case "resolver-rule" -> ruleStore;
-            case "firewall-domain-list" -> domainListStore;
-            default -> null;
+        StorageBackend<String, ObjectNode> store = slash < 0 ? null : switch (ArnResourcePrefix.forStem(
+                Route53ResolverResourceType.values(), resource.substring(0, slash))) {
+            case RESOLVER_ENDPOINT -> endpointStore;
+            case RESOLVER_RULE -> ruleStore;
+            case FIREWALL_DOMAIN_LIST -> domainListStore;
+            case FIREWALL_RULE_GROUP -> firewallRuleGroupStore;
+            case FIREWALL_RULE_GROUP_ASSOCIATION -> firewallAssociationStore;
+            case RESOLVER_QUERY_LOG_CONFIG -> queryLogConfigStore;
+            case null, default -> null;
         };
         return Optional.ofNullable(store)
                 .flatMap(s -> ownedBy(s, accountId, resource.substring(slash + 1),
@@ -1109,7 +1148,7 @@ public class Route53ResolverService {
      * <p>{@code InvalidTagException} is modeled only on {@code TagResource}; the create
      * operations reject with their own parameter error (see {@link #INVALID_PARAMETER}).</p>
      */
-    private JsonNode validatedTags(JsonNode tags, String errorCode) {
+    JsonNode validatedTags(JsonNode tags, String errorCode) {
         if (tags == null || tags.isNull()) {
             return null;
         }
@@ -1142,7 +1181,7 @@ public class Route53ResolverService {
         }
     }
 
-    private void putTags(ObjectNode resource, JsonNode tags) {
+    void putTags(ObjectNode resource, JsonNode tags) {
         if (tags == null || tags.isEmpty()) {
             return;
         }
@@ -1187,8 +1226,7 @@ public class Route53ResolverService {
      * shapes have no field for. Same intent as {@code FisService.idempotencyKey} and
      * {@code BedrockAgentCoreControlService.tokenKey}, which fold the region into the key.</p>
      */
-    private Optional<ObjectNode> replayOf(StorageBackend<String, ObjectNode> store, JsonNode request,
-                                                    String region) {
+    Optional<ObjectNode> replayOf(StorageBackend<String, ObjectNode> store, JsonNode request, String region) {
         String creatorRequestId = text(request, "CreatorRequestId");
         if (creatorRequestId == null || creatorRequestId.isBlank()) {
             return Optional.empty();
@@ -1217,7 +1255,7 @@ public class Route53ResolverService {
      * {@code issues/route53resolver-firewall-domain-list-retry-conflict.md} and pinned by a
      * test so it cannot drift silently.</p>
      */
-    private void requireReplayMatches(ObjectNode existing, JsonNode request, String... fields) {
+    void requireReplayMatches(ObjectNode existing, JsonNode request, String... fields) {
         for (String field : fields) {
             JsonNode requested = request.get(field);
             if (requested == null || requested.isNull()) {
@@ -1324,7 +1362,7 @@ public class Route53ResolverService {
     }
 
     /** The record {@code id} names in {@code region}; one of another Region is not found, as Resolver is Regional. */
-    private ObjectNode require(StorageBackend<String, ObjectNode> store, String id, String type, String region) {
+    ObjectNode require(StorageBackend<String, ObjectNode> store, String id, String type, String region) {
         return require(store, id, region,
                 () -> new AwsException("ResourceNotFoundException", "Unknown " + type + ": " + id, 400));
     }
@@ -1335,7 +1373,7 @@ public class Route53ResolverService {
     }
 
     /** {@code store}'s records of {@code region}, copied. */
-    private List<ObjectNode> recordsIn(StorageBackend<String, ObjectNode> store, String region) {
+    List<ObjectNode> recordsIn(StorageBackend<String, ObjectNode> store, String region) {
         return store.scan(key -> true).stream().filter(record -> inRegion(record, region))
                 .map(ObjectNode::deepCopy).toList();
     }
@@ -1347,8 +1385,8 @@ public class Route53ResolverService {
      * too, and a name {@code fields} does not list filters nothing. A field {@code domainField} accepts compares as a
      * domain name.
      */
-    private List<ObjectNode> filtered(List<ObjectNode> records, JsonNode filters, Map<String, String> fields,
-                                      Predicate<String> domainField) {
+    List<ObjectNode> filtered(List<ObjectNode> records, JsonNode filters, Map<String, String> fields,
+                              Predicate<String> domainField) {
         if (filters == null || filters.isNull()) {
             return records;
         }
@@ -1412,13 +1450,18 @@ public class Route53ResolverService {
      * type-checked rather than parsed from a string: {@code 1.5}, {@code true} and {@code "1"} are not the modeled
      * integer.
      */
-    private static int pageSize(JsonNode maxResults) {
+    static int pageSize(JsonNode maxResults) {
+        return pageSize(maxResults, 1, 100, 100, INVALID_PARAMETER);
+    }
+
+    static int pageSize(JsonNode maxResults, int smallest, int largest, int absent, String errorCode) {
         if (maxResults == null || maxResults.isNull()) {
-            return 100;
+            return absent;
         }
         if (!maxResults.isIntegralNumber() || !JsonNodes.canConvertToInt(maxResults)
-                || JsonNodes.intValue(maxResults) < 1 || JsonNodes.intValue(maxResults) > 100) {
-            throw new AwsException(INVALID_PARAMETER, "MaxResults must be an integer between 1 and 100", 400);
+                || JsonNodes.intValue(maxResults) < smallest || JsonNodes.intValue(maxResults) > largest) {
+            throw new AwsException(errorCode,
+                    "MaxResults must be an integer between " + smallest + " and " + largest, 400);
         }
         return JsonNodes.intValue(maxResults);
     }
@@ -1428,17 +1471,17 @@ public class Route53ResolverService {
      * with a {@code NextToken} only when another page remains. A token the listing did not mint is the modeled
      * {@code InvalidNextTokenException}, and AWS says which token it could not read and why: an invalid version.
      */
-    private <T> ObjectNode page(List<T> items, Function<T, String> cursor, int pageSize, String nextToken,
-                                String namespace, String member, BiConsumer<ArrayNode, T> write) {
-        return page(items, cursor, pageSize, nextToken, namespace, member, write,
-                token -> new AwsException("InvalidNextTokenException", "[RSLVR-00302] Invalid next token: \""
-                        + token + "\", invalid version.", 400));
+    <T> ObjectNode page(List<T> items, Function<T, String> cursor, int pageSize, String nextToken,
+                        String namespace, String member, BiConsumer<ArrayNode, T> write) {
+        return page(items, cursor, pageSize, nextToken, namespace, member, write, "InvalidNextTokenException");
     }
 
-    private <T> ObjectNode page(List<T> items, Function<T, String> cursor, int pageSize, String nextToken,
-                                String namespace, String member, BiConsumer<ArrayNode, T> write,
-                                Function<String, AwsException> invalidToken) {
-        PaginatedResult<T> paged = Pagination.paginate(items, cursor, pageSize, nextToken, namespace, invalidToken);
+    /** As above, a token the listing did not mint being refused with {@code errorCode}. */
+    <T> ObjectNode page(List<T> items, Function<T, String> cursor, int pageSize, String nextToken, String namespace,
+                        String member, BiConsumer<ArrayNode, T> write, String errorCode) {
+        PaginatedResult<T> paged = Pagination.paginate(items, cursor, pageSize, nextToken, namespace,
+                token -> new AwsException(errorCode, "[RSLVR-00302] Invalid next token: \""
+                        + token + "\", invalid version.", 400));
         ObjectNode result = objectMapper.createObjectNode();
         ArrayNode page = result.putArray(member);
         for (T item : paged.items()) {
@@ -1465,7 +1508,7 @@ public class Route53ResolverService {
         return arnNamesRegion(record, region);
     }
 
-    private boolean arnNamesRegion(ObjectNode record, String region) {
+    boolean arnNamesRegion(ObjectNode record, String region) {
         return AwsArnUtils.regionIfArn(text(record, "Arn")).filter(region::equals).isPresent();
     }
 
@@ -1478,14 +1521,14 @@ public class Route53ResolverService {
      * in this service do not share one — see {@link #INVALID_PARAMETER} and
      * {@link #VALIDATION}.</p>
      */
-    private static void requireEnum(String value, String field, List<String> allowed, String errorCode) {
+    static void requireEnum(String value, String field, List<String> allowed, String errorCode) {
         if (!allowed.contains(value)) {
             throw new AwsException(errorCode,
                     field + " must be one of " + String.join(", ", allowed) + ": " + value, 400);
         }
     }
 
-    private String requireText(JsonNode node, String field, String errorCode) {
+    String requireText(JsonNode node, String field, String errorCode) {
         String value = text(node, field);
         if (value == null || value.isBlank()) {
             throw new AwsException(errorCode, field + " is required", 400);
@@ -1493,31 +1536,31 @@ public class Route53ResolverService {
         return value;
     }
 
-    private String text(JsonNode node, String field) {
+    String text(JsonNode node, String field) {
         JsonNode value = node == null ? null : node.get(field);
         return value == null || value.isNull() ? null : JsonNodes.asText(value);
     }
 
-    private void copyIfPresent(JsonNode source, ObjectNode target, String... fields) {
+    void copyIfPresent(JsonNode source, ObjectNode target, String... fields) {
         for (String field : fields) {
-            if (source.has(field)) {
+            if (source.hasNonNull(field)) {
                 target.set(field, source.get(field).deepCopy());
             }
         }
     }
 
-    private String id(String prefix) {
+    String id(String prefix) {
         return prefix + "-" + UUID.randomUUID().toString().replace("-", "").substring(0, 13);
     }
 
     private static FirewallDomainList managedList(String region, String name) {
         String id = "rslvr-fdl-" + deterministicHex(region + "|" + name, 17);
         // Managed lists are AWS-owned: their ARNs carry no account id.
-        String arn = AwsArnUtils.Arn.of("route53resolver", region, "", "firewall-domain-list/" + id).toString();
+        String arn = AwsArnUtils.Arn.of("route53resolver", region, "", Route53ResolverResourceType.FIREWALL_DOMAIN_LIST.prefix() + id).toString();
         return new FirewallDomainList(id, arn, name, MANAGED_OWNER_NAME);
     }
 
-    private static String deterministicHex(String seed, int length) {
+    static String deterministicHex(String seed, int length) {
         return Digests.sha256Hex(seed).substring(0, length);
     }
 }

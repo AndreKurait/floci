@@ -8,6 +8,7 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.services.redshiftdata.RedshiftDataSessions.Scope;
 import io.floci.aws.services.redshiftdata.RedshiftDataSessions.SessionInfo;
+import io.floci.aws.services.redshiftserverless.RedshiftServerlessResourceType;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
@@ -22,7 +23,8 @@ final class RedshiftDataSessionListing {
     private static final Pattern CLUSTER = Pattern.compile("[a-z][a-z0-9]*(-[a-z0-9]+)*");
     private static final Pattern WORKGROUP = Pattern.compile("[a-z0-9-]{3,63}");
     private static final Pattern WORKGROUP_RESOURCE = Pattern.compile(
-            "workgroup/(?:[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}|[a-z0-9-]{1,63}/[a-z0-9-]{1,63})");
+            RedshiftServerlessResourceType.WORKGROUP.prefix()
+                    + "(?:[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}|[a-z0-9-]{1,63}/[a-z0-9-]{1,63})");
     private static final Set<String> STATUSES = Set.of("AVAILABLE", "BUSY", "CLOSED");
 
     private final ObjectMapper mapper;
@@ -53,11 +55,7 @@ final class RedshiftDataSessionListing {
         if (status != null && !STATUSES.contains(status)) {
             throw validation("Status must be AVAILABLE, BUSY or CLOSED.");
         }
-        JsonNode roleValue = request.get("RoleLevel");
-        if (roleValue != null && !roleValue.isBoolean()) {
-            throw validation("RoleLevel must be a boolean.");
-        }
-        boolean roleLevel = roleValue == null || roleValue.booleanValue(false);
+        boolean roleLevel = roleLevel(request);
         Integer maximum = Pagination.parseMaxResults(request, "MaxResults", "ValidationException");
         if (maximum != null && (maximum < 0 || maximum > 100)) {
             throw validation("MaxResults must be between 0 and 100.");
@@ -110,6 +108,18 @@ final class RedshiftDataSessionListing {
             response.put("NextToken", page.nextToken());
         }
         return response;
+    }
+
+    /** Whether a listing is of all that the caller's role owns, as it is by default, and not of its session's alone. */
+    static boolean roleLevel(JsonNode request) {
+        JsonNode roleValue = request.get("RoleLevel");
+        if (roleValue == null || roleValue.isNull()) {
+            return true;
+        }
+        if (!roleValue.isBoolean()) {
+            throw validation("RoleLevel must be a boolean.");
+        }
+        return roleValue.booleanValue();
     }
 
     private static boolean visible(Scope actual, Scope requested, boolean roleLevel) {

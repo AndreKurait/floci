@@ -7,6 +7,7 @@ import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.bedrock.BatchInferenceStorage.InputFile;
 import io.floci.aws.services.bedrock.model.ModelInvocationJob;
 import io.floci.aws.services.bedrockruntime.BatchModelInvoker;
+import io.floci.aws.services.iam.ServiceRoleRequestAuthorizer.ServiceRole;
 import io.floci.aws.testing.ThreadStates;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -23,6 +24,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -37,7 +39,6 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /** The worker of a batch inference job against what can happen to the job meanwhile, each at a chosen moment. */
@@ -61,6 +62,7 @@ class BatchInferenceServiceTest {
     void setUp() {
         service = service();
         when(storage.read(any())).thenReturn(List.of(input("in.jsonl", "a", "b", "c")));
+        when(models.refusal(any(), anyString(), anyString())).thenReturn(Optional.empty());
         when(models.invokeModel(anyString(), any(), anyString())).thenAnswer(call -> answer());
         doAnswer(this::write).when(storage).write(any(), anyString(), any(), anyString());
     }
@@ -210,6 +212,23 @@ class BatchInferenceServiceTest {
     }
 
     @Test
+    void aRoleThatMayNotUseTheModelFailsTheJobBeforeItsInputIsRead() {
+        when(models.refusal(any(), anyString(), anyString())).thenAnswer(call -> {
+            ServiceRole role = call.getArgument(0);
+            return Optional.of(role.arn() + " as " + role.servicePrincipal() + " of " + role.accountId());
+        });
+        String arn = start();
+        runWorker();
+
+        assertEquals("Failed", status(arn));
+        assertEquals("Could not use the model anthropic.claude-3-haiku-20240307-v1:0: "
+                + "arn:aws:iam::000000000000:role/batch as bedrock.amazonaws.com of 000000000000",
+                service.get(arn, REGION).getMessage());
+        verify(storage, never()).read(any());
+        verify(models, never()).invokeModel(anyString(), any(), anyString());
+    }
+
+    @Test
     void anUnexpectedErrorEndsTheJobFailed() {
         when(storage.read(any())).thenThrow(new IllegalStateException("x".repeat(5000)));
         String arn = start();
@@ -231,7 +250,7 @@ class BatchInferenceServiceTest {
             assertEquals("Failed", status(arn), line);
             assertTrue(service.get(arn, REGION).getMessage().startsWith("Line 3 of in.jsonl"), line);
         }
-        verifyNoInteractions(models);
+        verify(models, never()).invokeModel(anyString(), any(), anyString());
     }
 
     @Test

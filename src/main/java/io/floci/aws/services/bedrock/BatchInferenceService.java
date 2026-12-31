@@ -1,16 +1,19 @@
 package io.floci.aws.services.bedrock;
 
 import io.floci.aws.core.common.AccountPurgeable;
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.concurrent.WorkerResetFence;
 import io.floci.aws.services.bedrock.BatchInferenceStorage.InputFile;
 import io.floci.aws.services.bedrock.model.ModelInvocationJob;
 import io.floci.aws.services.bedrockruntime.BatchModelInvoker;
+import io.floci.aws.services.iam.ServiceRoleRequestAuthorizer.ServiceRole;
 import io.floci.core.lifecycle.Resettable;
 import jakarta.annotation.PostConstruct;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -44,7 +47,8 @@ import java.util.function.Consumer;
 /**
  * Batch inference: CreateModelInvocationJob stores a job and hands it to a worker, which reads the JSONL records at
  * its input location, invokes the model for each through the configured Bedrock Runtime backend, and writes an output
- * file for each input file and a manifest ({@link BatchInferenceStorage}).
+ * file for each input file and a manifest ({@link BatchInferenceStorage}). It does so as the job's service role, which
+ * with IAM enforcement on has to trust Bedrock and to be allowed each of these requests; a refusal fails the job.
  *
  * <p>A job's worker and StopModelInvocationJob change its status under one lock, never held while a model is invoked
  * or S3 is written. The worker writes no output until it has claimed, under that lock, that the job was not stopped;
@@ -316,10 +320,19 @@ public class BatchInferenceService implements Resettable, AccountPurgeable {
 
     // The worker
 
+    /** The role the job's worker acts as, assumed for the job. */
+    static ServiceRole role(ModelInvocationJob job) {
+        return new ServiceRole(job.getRoleArn(), AwsArnUtils.parse(job.getJobArn()).accountId(),
+                ServicePrincipals.of("bedrock"), job.getJobArn());
+    }
+
     private void work(Run run) {
         Totals totals = new Totals();
         try {
             advance(run, job -> setStatus(job, VALIDATING));
+            models.refusal(role(run.job), run.job.getModelId(), run.region).ifPresent(refusal -> {
+                throw new BatchInferenceFailure("Could not use the model " + run.job.getModelId() + ": " + refusal);
+            });
             storage.validate(run.job);
             List<Batch> batches = parse(storage.read(run.job));
             totals.records = batches.stream().mapToLong(batch -> batch.records().size()).sum();
@@ -395,7 +408,8 @@ public class BatchInferenceService implements Resettable, AccountPurgeable {
         ObjectNode input = record.modelInput().deepCopy();
         try {
             BatchModelInvoker.Answer answer = CONVERSE.equals(run.job.getModelInvocationType())
-                    ? models.converse(modelId, input, run.region) : models.invokeModel(modelId, input, run.region);
+                    ? models.converse(role(run.job), modelId, input, run.region)
+                    : models.invokeModel(modelId, input, run.region);
             line.set("modelOutput", answer.output());
             totals.succeeded++;
             totals.inputTokens += answer.inputTokens();

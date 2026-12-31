@@ -72,6 +72,7 @@ public class RumController {
         try {
             JsonNode request = objectMapper.readTree(body);
             if (request instanceof ObjectNode object) {
+                JsonNodes.dropNulls(object, "Tags");
                 return object;
             }
             throw new AwsException("ValidationException", "Request body must be a JSON object.", 400);

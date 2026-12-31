@@ -9,7 +9,9 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.sagemaker.SageMakerKeyAccess.KeyUse;
 import io.floci.aws.services.sagemaker.model.SageMakerDomainEntities.DomainResource;
 import io.floci.aws.services.sagemaker.model.SageMakerDomainEntities.UserProfileResource;
 import io.floci.core.storage.StorageBackend;
@@ -67,7 +69,8 @@ public class SageMakerDomainService {
         this.clock = clock;
     }
 
-    public synchronized ObjectNode createDomain(JsonNode request, String region) {
+    /** Makes a domain whose volumes {@code keyUse} admits the request's key for. */
+    public synchronized ObjectNode createDomain(JsonNode request, String region, KeyUse keyUse) {
         String name = SageMakerService.required(request, "DomainName");
         validateResourceName(name, "DomainName");
         String authMode = SageMakerService.required(request, "AuthMode");
@@ -94,6 +97,11 @@ public class SageMakerDomainService {
             domain.domainId = "d-" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
         } while (domain(account, region, domain.domainId).isPresent());
         domain.domainArn = arn(region, account, "domain/" + domain.domainId);
+        domain.homeEfsFileSystemKmsKeyId = SageMakerService.text(request, "HomeEfsFileSystemKmsKeyId");
+        domain.kmsKeyId = SageMakerService.text(request, "KmsKeyId");
+        // "This parameter has been deprecated. Use KmsKeyId", so where it is given alone it is the key.
+        keyUse.requireNamed(domain.domainArn, domain.kmsKeyId == null || domain.kmsKeyId.isBlank()
+                ? domain.homeEfsFileSystemKmsKeyId : domain.kmsKeyId);
         domain.domainName = name;
         domain.authMode = authMode;
         domain.status = "InService";
@@ -104,8 +112,6 @@ public class SageMakerDomainService {
         domain.vpcId = SageMakerService.text(request, "VpcId");
         domain.subnetIds = strings(request.path("SubnetIds"));
         domain.appNetworkAccessType = accessType == null ? "PublicInternetOnly" : accessType;
-        domain.homeEfsFileSystemKmsKeyId = SageMakerService.text(request, "HomeEfsFileSystemKmsKeyId");
-        domain.kmsKeyId = SageMakerService.text(request, "KmsKeyId");
         domain.appSecurityGroupManagement = SageMakerService.text(request, "AppSecurityGroupManagement");
         domain.homeEfsFileSystemCreation = defaultValue(request, "HomeEfsFileSystemCreation", "Enabled");
         domain.tagPropagation = defaultValue(request, "TagPropagation", "DISABLED");
@@ -344,6 +350,34 @@ public class SageMakerDomainService {
                 }, "UserProfiles");
     }
 
+    /** The domain the request names as it is stored, for {@link #restoreDomain}. */
+    public synchronized JsonNode storedDomain(JsonNode request, String region) {
+        return mapper.valueToTree(requireDomain(regionResolver.getAccountId(), region,
+                SageMakerService.required(request, "DomainId")));
+    }
+
+    /** Puts back what {@link #storedDomain} gave, but for the tags: an update keeps the settings it does not name. */
+    public synchronized void restoreDomain(JsonNode stored, String region) {
+        String account = regionResolver.getAccountId();
+        DomainResource domain = mapper.convertValue(stored, DomainResource.class);
+        domain.tags = requireDomain(account, region, domain.domainId).tags;
+        putInAccount(domains, account, domainKey(region, domain.domainId), domain);
+    }
+
+    /** The user profile the request names as it is stored, for {@link #restoreProfile}. */
+    public synchronized JsonNode storedProfile(JsonNode request, String region) {
+        return mapper.valueToTree(requireProfile(regionResolver.getAccountId(), region,
+                SageMakerService.required(request, "DomainId"), SageMakerService.required(request, "UserProfileName")));
+    }
+
+    /** Puts back what {@link #storedProfile} gave, but for the tags. */
+    public synchronized void restoreProfile(JsonNode stored, String region) {
+        String account = regionResolver.getAccountId();
+        UserProfileResource profile = mapper.convertValue(stored, UserProfileResource.class);
+        profile.tags = requireProfile(account, region, profile.domainId, profile.userProfileName).tags;
+        putInAccount(profiles, account, profileKey(region, profile.domainId, profile.userProfileName), profile);
+    }
+
     public boolean supportsArn(String arn) {
         boolean domain = AwsArnUtils.isArnFor(arn, "sagemaker", "domain");
         boolean userProfile = AwsArnUtils.isArnFor(arn, "sagemaker", "user-profile");
@@ -366,15 +400,16 @@ public class SageMakerDomainService {
         return parsed.partition().equals(AwsRegions.partitionFor(parsed.region()));
     }
 
+    /**
+     * The ARN a user profile is stored under, which a request may name in any case, in the account and Region the ARN
+     * names. Those are read from the ARN and not from the request this thread serves: a call one service makes for
+     * another, such as an integration's, is checked before it runs in its target's account and Region.
+     */
     public synchronized Optional<String> resolveStoredArn(String arn) {
         if (!supportsArn(arn) || !AwsArnUtils.isArnFor(arn, "sagemaker", "user-profile")) {
             return Optional.empty();
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
-        if (!parsed.accountId().equals(regionResolver.getAccountId())
-                || !parsed.region().equals(regionResolver.getRegion())) {
-            return Optional.empty();
-        }
         String path = parsed.resourceAfterType();
         int separator = path.indexOf('/');
         if (separator < 1 || separator == path.length() - 1 || separator != path.lastIndexOf('/')) {
@@ -384,15 +419,12 @@ public class SageMakerDomainService {
                 path.substring(separator + 1)).map(profile -> profile.userProfileArn);
     }
 
+    /** The tags of the domain or user profile stored under the ARN, in the account and Region the ARN names. */
     public synchronized Map<String, String> storedTags(String arn) {
         if (!supportsArn(arn)) {
             return Map.of();
         }
-        TagTarget target = tagTarget(arn);
-        if (!regionResolver.getAccountId().equals(target.account())) {
-            return Map.of();
-        }
-        return target.tags().<Map<String, String>>map(LinkedHashMap::new).orElse(Map.of());
+        return tagTarget(arn).tags().<Map<String, String>>map(LinkedHashMap::new).orElse(Map.of());
     }
 
     public synchronized ObjectNode addTags(JsonNode request, String region) {
@@ -401,7 +433,7 @@ public class SageMakerDomainService {
         Map<String, String> tags = target.tags().orElseThrow(() ->
                 new AwsException("ResourceNotFound", "SageMaker resource not found", 400));
         Map<String, String> additions = SageMakerService.tagsFromList(request.path("Tags"));
-        if (additions.keySet().stream().filter(key -> !tags.containsKey(key)).count() + tags.size() > 50) {
+        if (additions.keySet().stream().filter(key -> !tags.containsKey(key)).count() + SystemTags.counted(tags) > 50) {
             throw SageMakerService.validation("Resource cannot have more than 50 tags");
         }
         tags.putAll(additions);
@@ -666,7 +698,7 @@ public class SageMakerDomainService {
             if (required) {
                 throw SageMakerService.validation("Tags is required");
             }
-        } else if (!tags.isArray() || tags.size() > 50) {
+        } else if (!tags.isArray() || SystemTags.counted(tags) > 50) {
             throw SageMakerService.validation("Tags must contain at most 50 items");
         }
     }

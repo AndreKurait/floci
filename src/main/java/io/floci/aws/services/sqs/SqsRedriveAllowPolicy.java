@@ -1,13 +1,14 @@
 package io.floci.aws.services.sqs;
 
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.services.sqs.SqsService.InvalidAttributeValueException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.sqs.SqsService.InvalidParameterValueException;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 
 /**
  * The {@code RedriveAllowPolicy} of a dead-letter queue: which source queues may name it in their
@@ -22,6 +23,7 @@ record SqsRedriveAllowPolicy(String permission, List<String> sourceQueueArns) {
     /** What a queue without a policy is held to. */
     static final String DEFAULT = "{\"redrivePermission\":\"allowAll\"}";
 
+    private static final Set<String> PERMISSIONS = Set.of("allowAll", "denyAll", "byQueue");
     private static final int MAX_SOURCE_QUEUES = 10;
 
     /** Reads a policy, refusing one AWS refuses. */
@@ -33,7 +35,7 @@ record SqsRedriveAllowPolicy(String permission, List<String> sourceQueueArns) {
             throw unsupportedFormat();
         }
         String permission = document.path("redrivePermission").asString("");
-        if (!List.of("allowAll", "denyAll", "byQueue").contains(permission)) {
+        if (!PERMISSIONS.contains(permission)) {
             throw unsupportedFormat();
         }
         List<String> sources = sourceQueueArns(document.path("sourceQueueArns"));
@@ -53,19 +55,46 @@ record SqsRedriveAllowPolicy(String permission, List<String> sourceQueueArns) {
     }
 
     /**
-     * Whether a queue holding {@code stored} takes messages from {@code sourceArn}, a queue of its account. A queue
-     * without a policy takes them from every one, and so does one that an earlier version saved with a policy AWS
-     * refuses.
+     * Whether a queue holding {@code stored} lets {@code sourceArn}, a queue of its account, name it. A queue without
+     * a policy lets every one. One an earlier version saved with a policy that cannot be read lets none in until its
+     * policy is set again.
      */
-    static boolean allows(String stored, String sourceArn) {
+    static boolean admits(String stored, String sourceArn) {
         if (stored == null || stored.isEmpty()) {
             return true;
         }
+        SqsRedriveAllowPolicy policy = read(stored);
+        return policy != null && policy.allows(sourceArn);
+    }
+
+    /**
+     * Whether a queue holding {@code stored} takes the messages of {@code sourceArn}, a queue that names it already.
+     * It is asked at each move, so a source it lets in no more keeps its messages. A policy that cannot be read keeps
+     * out none of them.
+     */
+    static boolean takesFrom(String stored, String sourceArn) {
+        SqsRedriveAllowPolicy policy = stored == null || stored.isEmpty() ? null : read(stored);
+        return policy == null || policy.allows(sourceArn);
+    }
+
+    /**
+     * What a queue holds, or null when that names none of the three permissions. An earlier version saved one ARN also
+     * where AWS asks for a list.
+     */
+    private static SqsRedriveAllowPolicy read(String stored) {
+        JsonNode document;
         try {
-            return parse(stored).allows(sourceArn);
-        } catch (AwsException ignored) {
-            return true;
+            document = SqsService.STRICT_JSON_MAPPER.readTree(stored);
+        } catch (JacksonException ignored) {
+            return null;
         }
+        String permission = document.path("redrivePermission").asString("");
+        if (!PERMISSIONS.contains(permission)) {
+            return null;
+        }
+        JsonNode arns = document.path("sourceQueueArns");
+        return new SqsRedriveAllowPolicy(permission, arns.isArray()
+                ? arns.valueStream().map(JsonNodes::asText).toList() : List.of(JsonNodes.asText(arns, "")));
     }
 
     private boolean allows(String sourceArn) {
@@ -95,8 +124,8 @@ record SqsRedriveAllowPolicy(String permission, List<String> sourceQueueArns) {
 
     /** AWS writes this message with a typographic apostrophe in "it's". */
     private static AwsException unsupportedFormat() {
-        return new InvalidAttributeValueException(ATTRIBUTE,
-                "Amazon SQS can't create the redrive allow policy, as it\u2019s in an unsupported format.");
+        return new AwsException("InvalidAttributeValue", "Invalid value for the parameter " + ATTRIBUTE + ". Reason: "
+                + "Amazon SQS can't create the redrive allow policy, as it\u2019s in an unsupported format.", 400);
     }
 
     private static AwsException refused(String value, String reason) {

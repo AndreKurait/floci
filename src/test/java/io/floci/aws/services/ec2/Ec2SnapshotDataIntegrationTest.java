@@ -277,7 +277,8 @@ class Ec2SnapshotDataIntegrationTest {
             // A DeleteSnapshot that arrives while the volume is being made waits until the data is pinned.
             doAnswer(invocation -> {
                 deleter.start();
-                ThreadStates.awaitBlockedIn(deleter, Ec2Service.class, "deleteSnapshot", Duration.ofSeconds(10));
+                ThreadStates.awaitBlockedIn(deleter, Ec2Service.class, "deleteSnapshotAdmitted",
+                        Duration.ofSeconds(10));
                 return true;
             }).when(blockDevices).pinForRestore(eq(snapshotId), anyString());
 
@@ -672,6 +673,7 @@ class Ec2SnapshotDataIntegrationTest {
             String snapshotId = completedSnapshot(ec2, 1);
             when(blockDevices.isAvailable()).thenReturn(false);
             when(blockDevices.deleteVolume(anyString())).thenReturn(false);
+            when(blockDevices.deleteSnapshotData(anyString())).thenReturn(false);
 
             ec2.deleteVolume(r -> r.volumeId(volumeId));
             ec2.deleteSnapshot(r -> r.snapshotId(snapshotId));
@@ -829,6 +831,7 @@ class Ec2SnapshotDataIntegrationTest {
             InOrder order = inOrder(blockDevices);
             order.verify(blockDevices).snapshotVolume(anyString(), any(), eq(sourceId), eq(1));
             order.verify(blockDevices).copySnapshotData(sourceId, copyId[0], 1);
+            order.verify(blockDevices).snapshotCopyEnded(copyId[0]);
         }
     }
 
@@ -840,7 +843,8 @@ class Ec2SnapshotDataIntegrationTest {
             Thread deleter = deleter(lastAccount(), sourceId);
             doAnswer(invocation -> {
                 deleter.start();
-                ThreadStates.awaitBlockedIn(deleter, Ec2Service.class, "deleteSnapshot", Duration.ofSeconds(10));
+                ThreadStates.awaitBlockedIn(deleter, Ec2Service.class, "deleteSnapshotAdmitted",
+                        Duration.ofSeconds(10));
                 return true;
             }).when(blockDevices).linkSnapshotData(eq(sourceId), anyString());
 
@@ -942,11 +946,12 @@ class Ec2SnapshotDataIntegrationTest {
         try (Ec2Client ec2 = client()) {
             String snapshotId = completedSnapshot(ec2, 1);
             when(blockDevices.pinForRestore(eq(snapshotId), anyString())).thenReturn(false);
+            // Before the volume exists: its copy calls the mock on another thread, and that call could take the stub.
+            when(blockDevices.deleteVolume(anyString())).thenReturn(false);
             CountDownLatch restoring = holdRestores();
             String volumeId;
             try {
                 volumeId = ec2.createVolume(r -> r.availabilityZone(REGION + "a").snapshotId(snapshotId)).volumeId();
-                when(blockDevices.deleteVolume(volumeId)).thenReturn(false);
                 Ec2Exception refused = assertThrows(Ec2Exception.class,
                         () -> ec2.deleteVolume(r -> r.volumeId(volumeId)));
                 assertEquals(500, refused.statusCode());

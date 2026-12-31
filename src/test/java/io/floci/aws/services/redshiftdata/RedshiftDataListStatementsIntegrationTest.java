@@ -23,12 +23,12 @@ class RedshiftDataListStatementsIntegrationTest extends RedshiftDataUnreachableC
                 "{\"ClusterIdentifier\":\"audit\",\"Database\":\"dev\",\"DbUser\":\"admin\",\"Sql\":\"select 1\",\"WaitTimeSeconds\":10}")
                 .statusCode(200).extract().path("Id");
 
-        call("ListStatements", "{\"ClusterIdentifier\":\"audit\"}").statusCode(200).body("Statements.Id", hasItem(id));
-        call("ListStatements", "{\"ClusterIdentifier\":\"non-existent-cluster\"}").statusCode(200).body("Statements", empty());
-        call("ListStatements", "{\"WorkgroupName\":\"non-existent-workgroup\"}").statusCode(200).body("Statements", empty());
-        call("ListStatements", "{\"ClusterIdentifier\":\"audit\",\"Database\":\"dev\"}").statusCode(200)
+        call("ListStatements", "{\"Status\":\"ALL\",\"ClusterIdentifier\":\"audit\"}").statusCode(200).body("Statements.Id", hasItem(id));
+        call("ListStatements", "{\"Status\":\"ALL\",\"ClusterIdentifier\":\"non-existent-cluster\"}").statusCode(200).body("Statements", empty());
+        call("ListStatements", "{\"Status\":\"ALL\",\"WorkgroupName\":\"non-existent-workgroup\"}").statusCode(200).body("Statements", empty());
+        call("ListStatements", "{\"Status\":\"ALL\",\"ClusterIdentifier\":\"audit\",\"Database\":\"dev\"}").statusCode(200)
                 .body("Statements.Id", hasItem(id));
-        call("ListStatements", "{\"ClusterIdentifier\":\"audit\",\"Database\":\"sales\"}").statusCode(200)
+        call("ListStatements", "{\"Status\":\"ALL\",\"ClusterIdentifier\":\"audit\",\"Database\":\"sales\"}").statusCode(200)
                 .body("Statements", empty());
         call("ListStatements", "{\"ClusterIdentifier\":\"audit\",\"WorkgroupName\":\"wg\"}").statusCode(400)
                 .body("__type", equalTo("ValidationException"));

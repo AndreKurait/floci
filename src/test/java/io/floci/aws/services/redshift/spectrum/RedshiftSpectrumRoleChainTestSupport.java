@@ -183,10 +183,20 @@ abstract class RedshiftSpectrumRoleChainTestSupport {
 
         ExternalSchemaBinding binding = new ExternalSchemaBinding(CLUSTER_ACCOUNT, CLUSTER_ACCOUNT + ":" + suffix,
                 "dev", "lake", database, iamRole, chain.firstArn());
+        allowCatalogRead(chain.firstArn());
         Setup setup = new Setup(chain, bucket, binding, new CapturingBackend(held != Held.PENDING),
                 new ExternalTableMaterializer(duckOverHttp(), catalog, s3, iam, config, lakeFormation));
         setup.allowLastRole();
         return setup;
+    }
+
+    /** Lets {@code roleArn}, the schema's catalog role, read the external table and its partitions in Glue. */
+    private void allowCatalogRead(String roleArn) {
+        EnforcementFixtures.query(endpoint.getPort(), EnforcementFixtures.auth(CLUSTER_ACCOUNT, "iam"),
+                "PutRolePolicy", "RoleName", AwsArnUtils.parse(roleArn).resource().substring("role/".length()),
+                "PolicyName", "catalog", "PolicyDocument", EnforcementFixtures.policyOf(EnforcementFixtures.statement(
+                        "Allow", List.of("glue:GetTable", "glue:GetPartitions"), "*")))
+                .statusCode(200);
     }
 
     private FlociDuckClient duckOverHttp() {

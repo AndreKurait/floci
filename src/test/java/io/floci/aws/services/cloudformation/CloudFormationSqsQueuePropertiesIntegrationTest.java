@@ -6,19 +6,26 @@ import io.floci.aws.services.sqs.model.Queue;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnRequests;
 import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.CfnTestStack;
 import io.floci.aws.testing.SqsQueueAssertions;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.cloudformation.model.Stack;
 import software.amazon.awssdk.services.sqs.SqsClient;
 import software.amazon.awssdk.services.sqs.model.Message;
 
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 import static io.floci.aws.testing.SqsRedrivePolicies.redriveNotAllowed;
 import static io.floci.aws.testing.SqsRedrivePolicies.storedRedrivePolicy;
@@ -37,9 +44,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @QuarkusTest
 class CloudFormationSqsQueuePropertiesIntegrationTest {
 
-    @Inject
-    SqsService queues;
-
     private static final String CFN_AUTH =
             "AWS4-HMAC-SHA256 Credential=test/20260205/us-east-1/cloudformation/aws4_request";
     private static final String STACK = "cfn-sqs-queue-properties";
@@ -53,9 +57,17 @@ class CloudFormationSqsQueuePropertiesIntegrationTest {
     private static final String POLICY_ID_STACK = "cfn-sqs-queue-policy-id";
     private static final String POLICY_REF_STACK = "cfn-sqs-queue-policy-unresolved-ref";
     private static final String POLICY_ROLLBACK_STACK = "cfn-sqs-queue-policy-rollback";
+    private static final String INLINE_POLICY_ROLLBACK_STACK = "cfn-sqs-queue-inline-policy-rollback";
+    private static final String TAG_ROLLBACK_STACK = "cfn-sqs-queue-tag-rollback";
     private static final String POLICY_PARTIAL_STACK = "cfn-sqs-queue-policy-partial";
     private static final String ALLOW_STACK = "cfn-sqs-queue-redrive-allow";
     private static final String ALLOW_ROLLBACK_STACK = "cfn-sqs-queue-redrive-allow-rollback";
+
+    @RegisterExtension
+    final CfnTestStack stack = new CfnTestStack("cfn-sqs-queue-goes-back");
+
+    @Inject
+    SqsService queues;
 
     @Test
     void declaredPropertiesReachTheQueueAndDroppedOnesReturnToTheirDefaults() {
@@ -578,6 +590,104 @@ class CloudFormationSqsQueuePropertiesIntegrationTest {
 
         assertEquals("{\"Version\":\"2008-10-17\"}", queueAttributes(queueUrl).get("Policy"));
         cloudFormation(POLICY_ROLLBACK_STACK, "DeleteStack", null);
+    }
+
+    /** A policy stored with more statements than SQS takes today is the queue's again after a failed update. */
+    @Test
+    void aFailedUpdateGivesAQueueBackAnInlinePolicyThatIsNoLongerTaken() {
+        String template = """
+                {
+                  "Resources": {
+                    "Queue": {"Type": "AWS::SQS::Queue"},
+                    "Policy": {
+                      "Type": "AWS::SQS::QueueInlinePolicy",
+                      "Properties": {"Queue": {"Ref": "Queue"}, "PolicyDocument": {"Version": "%s"}}
+                    }%s
+                  },
+                  "Outputs": {"QueueUrl": {"Value": {"Ref": "Queue"}}}
+                }
+                """;
+        String later = """
+                ,
+                    "Later": {
+                      "Type": "AWS::SQS::Queue",
+                      "DependsOn": "Policy",
+                      "Properties": {"FifoQueue": false}
+                    }""";
+        cloudFormation(INLINE_POLICY_ROLLBACK_STACK, "CreateStack", template.formatted("2008-10-17", ""));
+        String queueUrl = XmlParser.extractPairs(describeStacks(INLINE_POLICY_ROLLBACK_STACK, "CREATE_COMPLETE"),
+                "Outputs", "OutputKey", "OutputValue").get("QueueUrl");
+        String statement = "{\"Effect\":\"Deny\",\"Principal\":\"*\",\"Action\":\"sqs:SendMessage\",\"Resource\":\"*\"}";
+        String stored = "{\"Version\":\"2012-10-17\",\"Statement\":["
+                + String.join(",", Collections.nCopies(21, statement)) + "]}";
+        queues.restoreQueueAttributes(queueUrl, Map.of("Policy", stored), "us-east-1");
+
+        cloudFormation(INLINE_POLICY_ROLLBACK_STACK, "UpdateStack", template.formatted("2012-10-17", later));
+        describeStacks(INLINE_POLICY_ROLLBACK_STACK, "UPDATE_ROLLBACK_COMPLETE");
+
+        assertEquals(stored, queueAttributes(queueUrl).get("Policy"));
+        cloudFormation(INLINE_POLICY_ROLLBACK_STACK, "DeleteStack", null);
+    }
+
+    /** A queue stored with 60 tags has all of them again when its stack could not exchange one. */
+    @Test
+    void aFailedUpdateGivesAQueueBackMoreTagsThanItMayGet() {
+        String template = """
+                {
+                  "Resources": {
+                    "Queue": {"Type": "AWS::SQS::Queue", "Properties": {"Tags": [{"Key": "%s", "Value": "v"}]}}
+                  },
+                  "Outputs": {"QueueUrl": {"Value": {"Ref": "Queue"}}}
+                }
+                """;
+        cloudFormation(TAG_ROLLBACK_STACK, "CreateStack", template.formatted("first"));
+        String queueUrl = XmlParser.extractPairs(describeStacks(TAG_ROLLBACK_STACK, "CREATE_COMPLETE"),
+                "Outputs", "OutputKey", "OutputValue").get("QueueUrl");
+        queues.restoreQueueTags(queueUrl, IntStream.range(0, 59).boxed()
+                .collect(Collectors.toMap(index -> "stored-" + index, index -> "v".repeat(300))), "us-east-1");
+        Map<String, String> stored = queues.listQueueTags(queueUrl, "us-east-1");
+
+        cloudFormation(TAG_ROLLBACK_STACK, "UpdateStack", template.formatted("second"));
+        describeStacks(TAG_ROLLBACK_STACK, "UPDATE_ROLLBACK_COMPLETE");
+
+        assertEquals(stored, queues.listQueueTags(queueUrl, "us-east-1"));
+        assertEquals("v", stored.get("first"));
+        cloudFormation(TAG_ROLLBACK_STACK, "DeleteStack", null);
+    }
+
+    /**
+     * RollbackStack gives a queue back a limit per message group without the deduplication scope that SQS asks for it
+     * today, one whose failed update made a standard queue in its place as well.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"\"FifoQueue\": true, \"FifoThroughputLimit\": \"perQueue\"", "\"DelaySeconds\": 1"})
+    void rollbackStackGivesAQueueBackAThroughputPairThatIsNoLongerTaken(String failed) {
+        String template = """
+                {
+                  "Resources": {
+                    "Queue": {"Type": "AWS::SQS::Queue", "Properties": {%s}}%s
+                  },
+                  "Outputs": {"QueueUrl": {"Value": {"Ref": "Queue"}}}
+                }
+                """;
+        String later = """
+                ,
+                    "Later": {
+                      "Type": "AWS::SQS::Queue",
+                      "DependsOn": "Queue",
+                      "Properties": {"FifoQueue": false}
+                    }""";
+        String stable = "\"FifoQueue\": true, \"FifoThroughputLimit\": \"perMessageGroupId\"";
+        stack.create(template.formatted(stable + ", \"DeduplicationScope\": \"messageGroup\"", ""));
+        stack.update(template.formatted(stable, ""), "UPDATE_COMPLETE");
+        queues.restoreQueueAttributes(stack.output("QueueUrl"), Map.of("DeduplicationScope", "queue"), "us-east-1");
+        stack.updateWithoutRollback(template.formatted(failed, later), "UPDATE_FAILED");
+
+        stack.rollBack();
+
+        Map<String, String> attributes = queueAttributes(stack.output("QueueUrl"));
+        assertEquals("perMessageGroupId", attributes.get("FifoThroughputLimit"));
+        assertEquals("queue", attributes.get("DeduplicationScope"));
     }
 
     @Test

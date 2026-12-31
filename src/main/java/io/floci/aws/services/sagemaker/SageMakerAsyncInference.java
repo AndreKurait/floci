@@ -4,12 +4,14 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RequestScopes;
-import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.services.iam.ServiceRoleRequestAuthorizer;
+import io.floci.aws.services.iam.ServiceRoleRequestAuthorizer.ServiceRole;
 import io.floci.aws.services.s3.S3Service.ObjectRead;
-import io.floci.aws.services.s3.model.PutObjectOptions;
+import io.floci.aws.services.s3.ServiceRoleS3Access;
 import io.floci.aws.services.sagemaker.SageMakerRuntimeInvoker.Invocation;
 import io.floci.aws.services.sagemaker.SageMakerRuntimeInvoker.Reply;
 import io.floci.aws.services.sagemaker.model.SageMakerEntities.EndpointResource;
+import io.floci.aws.services.sns.SnsKeyAuthorizer;
 import io.floci.aws.services.sns.SnsService;
 import io.floci.core.lifecycle.Resettable;
 import jakarta.annotation.PreDestroy;
@@ -39,7 +41,8 @@ import java.util.concurrent.Executors;
 
 /**
  * SageMaker's asynchronous inference: a request waits in its endpoint's queue, the container's answer goes to S3, and
- * the endpoint configuration's topics are told the outcome. The queue is in memory, so a restart loses what waits.
+ * the endpoint configuration's topics are told the outcome. S3 and the topics are used as the execution role of the
+ * endpoint's model, and a refusal fails the inference. The queue is in memory, so a restart loses what waits.
  */
 @ApplicationScoped
 public class SageMakerAsyncInference implements Resettable {
@@ -58,7 +61,9 @@ public class SageMakerAsyncInference implements Resettable {
 
     private final SageMakerService service;
     private final SageMakerRuntimeInvoker invoker;
-    private final S3Service s3Service;
+    private final ServiceRoleS3Access s3Access;
+    private final ServiceRoleRequestAuthorizer roleRequests;
+    private final SnsKeyAuthorizer topicKeys;
     private final SnsService snsService;
     private final ObjectMapper mapper;
     private final Clock clock;
@@ -76,7 +81,9 @@ public class SageMakerAsyncInference implements Resettable {
     /** An endpoint, told by its creation time from another that took its name later. */
     private record QueueKey(String accountId, String region, String endpointName, long endpointCreated) { }
 
-    private record Queued(QueueKey endpoint, Request request, Accepted accepted, JsonNode config, Instant received) {
+    /** {@code role} is the execution role of the model the endpoint served when it took the request. */
+    private record Queued(QueueKey endpoint, Request request, Accepted accepted, JsonNode config, ServiceRole role,
+                          Instant received) {
 
         String accountId() {
             return endpoint.accountId();
@@ -155,11 +162,14 @@ public class SageMakerAsyncInference implements Resettable {
     }
 
     @Inject
-    SageMakerAsyncInference(SageMakerService service, SageMakerRuntimeInvoker invoker, S3Service s3Service,
-                            SnsService snsService, ObjectMapper mapper, Clock clock) {
+    SageMakerAsyncInference(SageMakerService service, SageMakerRuntimeInvoker invoker,
+                            ServiceRoleS3Access s3Access, ServiceRoleRequestAuthorizer roleRequests,
+                            SnsKeyAuthorizer topicKeys, SnsService snsService, ObjectMapper mapper, Clock clock) {
         this.service = service;
         this.invoker = invoker;
-        this.s3Service = s3Service;
+        this.s3Access = s3Access;
+        this.roleRequests = roleRequests;
+        this.topicKeys = topicKeys;
         this.snsService = snsService;
         this.mapper = mapper;
         this.clock = clock;
@@ -189,7 +199,8 @@ public class SageMakerAsyncInference implements Resettable {
                         request.filename() != null ? request.filename() : id + ".out"),
                 location(output, "S3FailurePath", "", id + "-error.out"));
         Queued queued = new Queued(new QueueKey(accountId, region, endpointName, endpoint.creationTime), request,
-                accepted, config, clock.instant());
+                accepted, config, SageMakerEndpointManager.executionRole(endpoint, endpoint.hostedRoleArn),
+                clock.instant());
         submit(queued);
         return accepted;
     }
@@ -200,9 +211,20 @@ public class SageMakerAsyncInference implements Resettable {
                 .ifPresent(config -> {
                     ObjectNode event = event("TestNotification");
                     JsonNode topics = notification(config);
-                    publish(endpoint.accountId, region, SageMakerService.text(topics, "SuccessTopic"), event);
-                    publish(endpoint.accountId, region, SageMakerService.text(topics, "ErrorTopic"), event);
+                    ServiceRole role = SageMakerEndpointManager.executionRole(endpoint, startingRoleArn(endpoint));
+                    publish(role, region, SageMakerService.text(topics, "SuccessTopic"), event);
+                    publish(role, region, SageMakerService.text(topics, "ErrorTopic"), event);
                 }));
+    }
+
+    /** The execution role of the model a starting endpoint is to serve; null when that model is gone already. */
+    private String startingRoleArn(EndpointResource endpoint) {
+        try {
+            return service.modelForEndpoint(endpoint).executionRoleArn;
+        } catch (AwsException e) {
+            LOG.debugv("SageMaker endpoint {0} has no model: {1}", endpoint.endpointName, e.getMessage());
+            return null;
+        }
     }
 
     private void process(Queued queued, EndpointQueue queue) {
@@ -313,8 +335,7 @@ public class SageMakerAsyncInference implements Resettable {
 
     private byte[] download(Queued queued) throws InvocationFailure {
         S3Uri input = S3Uri.parse(queued.request().inputLocation());
-        try (ObjectRead object = RequestScopes.callAsService(queued.accountId(), queued.region(),
-                () -> s3Service.openObject(input.bucket(), input.key(), null))) {
+        try (ObjectRead object = s3Access.open(queued.role(), queued.region(), input.bucket(), input.key())) {
             byte[] data = object.object().getSize() > MAX_INPUT_BYTES ? null
                     : object.body().readNBytes(MAX_INPUT_BYTES + 1);
             if (data == null || data.length > MAX_INPUT_BYTES) {
@@ -360,12 +381,8 @@ public class SageMakerAsyncInference implements Resettable {
         }
         S3Uri target = S3Uri.parse(location);
         String key = SageMakerService.text(queued.config().path("OutputConfig"), "KmsKeyId");
-        PutObjectOptions options = new PutObjectOptions();
-        if (key != null && !key.isEmpty()) {
-            options.withServerSideEncryption("aws:kms").withSseKmsKeyId(key);
-        }
-        RequestScopes.callAsService(queued.accountId(), queued.region(), () -> s3Service.putObject(target.bucket(),
-                target.key(), body, contentType, Map.of(), options));
+        s3Access.write(queued.role(), queued.region(), target.bucket(), target.key(), body, contentType,
+                key == null || key.isEmpty() ? null : key);
     }
 
     private void notifyTopic(Queued queued, Reply reply, String failureReason) {
@@ -394,17 +411,32 @@ public class SageMakerAsyncInference implements Resettable {
             event.putObject("responseBody").put("content", Base64.getEncoder().encodeToString(reply.body()))
                     .put("encoding", "BASE64");
         }
-        publish(queued.accountId(), queued.region(),
+        publish(queued.role(), queued.region(),
                 SageMakerService.text(topics, completed ? "SuccessTopic" : "ErrorTopic"), event);
     }
 
-    private void publish(String accountId, String region, String topicArn, ObjectNode event) {
+    /**
+     * Publishes {@code event} if {@code role} may publish to the topic and use the key it is encrypted with. A topic
+     * that cannot be told is logged and changes nothing else.
+     */
+    private void publish(ServiceRole role, String region, String topicArn, ObjectNode event) {
         if (topicArn == null || topicArn.isEmpty()) {
             return;
         }
+        String message = event.toString();
+        String topicRegion = AwsArnUtils.regionOrDefault(topicArn, region);
         try {
-            RequestScopes.callAsService(accountId, region, () -> snsService.publish(topicArn, null, event.toString(),
-                    null, AwsArnUtils.regionOrDefault(topicArn, region)));
+            Optional<String> refusal = roleRequests.refusal(role, "sns:Publish",
+                    mapper.createObjectNode().put("TopicArn", topicArn).put("Message", message),
+                    AwsArnUtils.accountOrDefault(topicArn, role.accountId()), topicRegion)
+                    .or(() -> topicKeys.roleProducerRefusal(role.arn(), topicArn));
+            if (refusal.isPresent()) {
+                LOG.warnv("Did not notify {0} of a SageMaker {1}: {2}", topicArn,
+                        SageMakerService.text(event, "eventName"), refusal.get());
+                return;
+            }
+            RequestScopes.callAsService(role.accountId(), region, () -> snsService.publish(topicArn, null, message,
+                    null, topicRegion));
         } catch (RuntimeException e) {
             LOG.warnv("Could not notify {0} of a SageMaker {1}: {2}", topicArn,
                     SageMakerService.text(event, "eventName"), e.getMessage());

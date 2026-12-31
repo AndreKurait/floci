@@ -31,13 +31,13 @@ class RedshiftDataRegionScopingIntegrationTest extends RedshiftDataUnreachableCl
         String byId = "{\"Id\":\"" + id + "\"}";
         call(HOME, "DescribeStatement", byId).statusCode(200).body("Status", equalTo("FAILED"));
 
-        call(OTHER, "ListStatements", "{}").statusCode(200).body("Statements.Id", not(hasItem(id)));
+        call(OTHER, "ListStatements", "{\"Status\":\"ALL\"}").statusCode(200).body("Statements.Id", not(hasItem(id)));
         notFound(call(OTHER, "DescribeStatement", byId));
         notFound(call(OTHER, "GetStatementResult", byId));
         notFound(call(OTHER, "GetStatementResultV2", byId));
         notFound(call(OTHER, "CancelStatement", byId));
 
-        call(HOME, "ListStatements", "{}").statusCode(200).body("Statements.Id", hasItem(id));
+        call(HOME, "ListStatements", "{\"Status\":\"ALL\"}").statusCode(200).body("Statements.Id", hasItem(id));
         call(HOME, "DescribeStatement", byId).statusCode(200).body("Id", equalTo(id));
         call(HOME, "GetStatementResult", byId).statusCode(400).body("__type", equalTo("ValidationException"));
         call(HOME, "CancelStatement", byId).statusCode(400).body("__type", equalTo("ValidationException"));

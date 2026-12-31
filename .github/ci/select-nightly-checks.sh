@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Picks the nightly checks one run of nightly-checks.yml runs and writes them as the checks job's matrix: one entry
 # per job, {"name", "group", "timeout", "classes"}, with classes in surefire includesFile form. A group with no check
-# to run has no job, and docker-e2e has several when it runs more than SPLIT_OVER checks.
+# to run has no job, and docker-e2e has several when it runs more than SPLIT_OVER checks (see "The docker-e2e split").
 #
 # Groups:
 #   docker-runner  the EMR Docker runner checks, named in RUNNER below
@@ -18,9 +18,9 @@
 #   - the DNS docker-e2e checks when it changes core/common/dns;
 #   - for each src/test/java class it changes (including a nightly base class), the docker-e2e checks that name
 #     that class;
-#   - for a change to core/common/docker, an image setting, nightly-checks.yml, this script or nightly_change_scope.py,
-#     what the latter says it reaches: some services, a service's checks of every group, one group, every docker-e2e
-#     check or every check. Its header lists those rules.
+#   - for a change to core/common/docker, an image setting, nightly-checks.yml, run-nightly-checks.sh, this script or
+#     nightly_change_scope.py, what the latter says it reaches: some services, a service's checks of every group, one
+#     group, every docker-e2e check or every check. Its header lists those rules.
 #
 # Writes matrix=<json> to $GITHUB_OUTPUT, or prints it when that is unset. Needs jq, and git and python3 for $BASE. To
 # see what a branch selects: BASE=$(git merge-base origin/main HEAD) .github/ci/select-nightly-checks.sh
@@ -29,9 +29,11 @@ set -euo pipefail
 RUNNER='/(EmrDockerRunner|EmrClusterShrink|EmrContainersSpark|EmrContainersGateway|EmrTrino)NightlyIntegrationTest$'
 APPS='/(EmrZeppelin|EmrOozie|EmrHue|EmrJupyterHub)NightlyIntegrationTest$'
 DOCKER_E2E='DockerNightlyIntegrationTest$'
-# A docker-e2e job runs its checks one after another, so more than this many are split over SPLIT jobs.
-SPLIT_OVER=60
-SPLIT=3
+# A docker-e2e job runs its checks one after another, so they are split: one job per SPLIT_OVER checks, at most SPLIT
+# jobs. Each job pays about seven minutes for setup and compilation, so a small selection stays in one job; the cap
+# keeps a run well inside the repository's limit of concurrent jobs.
+SPLIT_OVER=40
+SPLIT=4
 MAIN=src/main/java/io/floci/aws
 TESTS=io/floci/aws
 # <service>:<regex over a docker-e2e check's class path>, for checks that exercise a service without importing it.
@@ -52,6 +54,14 @@ CONSUMERS=(
     's3:/services/(redshift/RedshiftS3AutoCopy|emrserverless/EmrServerlessHive)DockerNightlyIntegrationTest$'
     # These CUR checks assert S3's per-account storage through its REST API.
     's3:/services/cur/Cur(DailyEmissionAccountIsolation|NonDefaultAccountEmission)DockerNightlyIntegrationTest$'
+    # A function reaches the AppConfig agent through the Lambda launcher's relay, and this check drives it only
+    # through the Lambda API.
+    'lambda:/services/appconfig/AppConfigAgentDockerNightlyIntegrationTest$'
+    # Which VPCs reach an internal load balancer and a cache, made through their APIs.
+    'elbv2:/services/ec2/VpcListenersDockerNightlyIntegrationTest$'
+    'elasticache:/services/ec2/VpcListenersDockerNightlyIntegrationTest$'
+    # A stack's EKS cluster and node group are made by CloudFormation, which this check drives through its API.
+    'cloudformation:/services/eks/EksStackDockerNightlyIntegrationTest$'
     # A pod assumes its service account's role with IAM enforced, all through the STS and IAM APIs.
     'iam:/services/eks/EksIrsaDockerNightlyIntegrationTest$'
 )
@@ -130,10 +140,50 @@ else
     cp "$work/all.txt" "$work/selected.txt"
 fi
 
-# Timeouts in minutes: each job's checks run one after another, plus about twenty minutes for compilation, the image
-# and the prefetch (see nightly-checks.yml). docker-e2e's 100 is for the largest selection that runs in one job.
+# The docker-e2e split. A check's Quarkus test profile is the class its own @TestProfile names, or "-" for the default
+# profile. Quarkus boots the application again whenever the profile changes, and quarkus-junit's class orderer runs the
+# classes of one profile back to back. The checks are sorted by profile, then name, and cut into consecutive slices, one
+# per job, so a profile shares a job unless it straddles a cut, and every check lands in exactly one job, the same one
+# for the same selection. A slice holds equal weight, not an equal count, because the checks differ in cost: of the
+# 170 classes timed in three runs on 2026-12-22 (each one's slowest time), those on the default profile averaged
+# 14 seconds, those on a profile several checks share 23 and those on a profile of their own 48, so the weights are
+# 1, 2 and 3.
+test_profile() {
+    local profile
+    profile="$(sed -nE 's/^[[:space:]]*@TestProfile\(([A-Za-z0-9_.]+)\.class\).*/\1/p' "src/test/java/$1.java" | head -n 1)"
+    echo "${profile:--}"
+}
+
+# split_checks <list> <jobs>: writes the list's checks to job-1.txt, job-2.txt, ...
+split_checks() {
+    for ((job = 1; job <= $2; job++)); do
+        : > "$work/job-$job.txt"
+    done
+    while read -r class; do
+        printf '%s\t%s\n' "$(test_profile "$class")" "$class"
+    done < "$1" | LC_ALL=C sort | awk -F '\t' -v jobs="$2" -v dir="$work" '
+        { profile[NR] = $1; name[NR] = $2; size[$1]++ }
+        END {
+            for (i = 1; i <= NR; i++) {
+                weight[i] = (profile[i] == "-") ? 1 : (size[profile[i]] > 1 ? 2 : 3)
+                total += weight[i]
+            }
+            for (i = 1; i <= NR; i++) {
+                print name[i] >> (dir "/job-" (int((before + weight[i] / 2) * jobs / total) + 1) ".txt")
+                before += weight[i]
+            }
+        }'
+}
+
+# Timeouts in minutes: each job's checks run one after another, plus compilation, the image and the prefetch (see
+# nightly-checks.yml). standard, docker-runner and emr-apps hold their checks' own bounds. The docker-e2e jobs are
+# timed from three runs on 2026-12-22. All 170 classes (792 tests) took 57 to 64 minutes in one job, after seven minutes
+# of setup and compilation and six to nine of Quarkus augmentation before the first class. The run that hit the
+# 105-minute limit ran 133 of them in 37 minutes, as fast as the two complete runs (37 and 41 minutes for the same 133),
+# and then waited 55 minutes for a hung Neo4j driver close: a hang, not slow checks. Cut into the jobs above, the
+# slowest is estimated at 29 minutes, so 60 is twice that, and a hung check costs one job, not the run.
 matrix='[]'
-for entry in standard:359 docker-runner:359 emr-apps:221 docker-e2e:100; do
+for entry in standard:359 docker-runner:359 emr-apps:221 docker-e2e:60; do
     group="${entry%%:*}"
     timeout="${entry##*:}"
     in_group "$group" < "$work/selected.txt" > "$work/$group.txt"
@@ -142,14 +192,14 @@ for entry in standard:359 docker-runner:359 emr-apps:221 docker-e2e:100; do
     sed 's/^/  /' "$work/$group.txt" >&2
     jobs=1
     if [ "$group" = docker-e2e ] && [ "$count" -gt "$SPLIT_OVER" ]; then
-        jobs=$SPLIT
+        jobs=$(( (count + SPLIT_OVER - 1) / SPLIT_OVER ))
+        [ "$jobs" -le "$SPLIT" ] || jobs=$SPLIT
     fi
-    # Dealt out in turn, which spreads a service's checks, neighbours in the sorted list, over the jobs.
+    split_checks "$work/$group.txt" "$jobs"
     for ((job = 1; count > 0 && job <= jobs; job++)); do
-        awk -v job="$job" -v jobs="$jobs" 'NR % jobs == job % jobs' "$work/$group.txt" > "$work/job.txt"
         name="$group"
         [ "$jobs" -eq 1 ] || name="$group-$job"
-        matrix="$(jq -c --arg n "$name" --arg g "$group" --argjson t "$timeout" --rawfile c "$work/job.txt" \
+        matrix="$(jq -c --arg n "$name" --arg g "$group" --argjson t "$timeout" --rawfile c "$work/job-$job.txt" \
             '. + [{name: $n, group: $g, timeout: $t, classes: ($c | split("\n") | map(select(length > 0)) | join(" "))}]' \
             <<< "$matrix")"
     done

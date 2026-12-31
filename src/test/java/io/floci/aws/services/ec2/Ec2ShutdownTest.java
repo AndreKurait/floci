@@ -1,8 +1,6 @@
 package io.floci.aws.services.ec2;
 
 import io.floci.aws.config.EmulatorConfig;
-import io.floci.aws.core.common.ResolvedServiceCatalog;
-import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ec2.model.Instance;
@@ -15,7 +13,7 @@ import io.floci.aws.testing.StorageFactories;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.InOrder;
 
 import java.nio.file.Path;
@@ -25,6 +23,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 import static io.floci.aws.testing.Ec2LifecycleFixtures.ACCOUNT;
 import static io.floci.aws.testing.Ec2LifecycleFixtures.REGION;
@@ -35,10 +35,12 @@ import static io.floci.aws.testing.Ec2LifecycleFixtures.seed;
 import static io.floci.aws.testing.Ec2LifecycleFixtures.seedVolumes;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.mockito.ArgumentMatchers.anyCollection;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -87,6 +89,31 @@ class Ec2ShutdownTest {
     }
 
     /**
+     * Each instance may take its whole stop timeout, so they stop together; one whose stop fails is logged and doesn't
+     * keep the others running.
+     */
+    @Test
+    void instancesStopTogetherAndOneFailureStopsNoOther() throws Exception {
+        Ec2ContainerManager containers = mock(Ec2ContainerManager.class);
+        Ec2Service service = service(false, containers);
+        CountDownLatch together = new CountDownLatch(2);
+        doAnswer(invocation -> {
+            together.countDown();
+            assertTrue(together.await(5, TimeUnit.SECONDS), "The instances stopped one after another");
+            if ("i-node".equals(invocation.<Instance>getArgument(0).getInstanceId())) {
+                throw new IllegalStateException("Docker is busy");
+            }
+            return null;
+        }).when(containers).stopForShutdown(any());
+
+        service.beginShutdown();
+        assertDoesNotThrow(service::stopManagedContainers);
+
+        assertEquals("running", persistedState(dir, "i-node"));
+        assertEquals("stopped", persistedState(dir, "i-plain"));
+    }
+
+    /**
      * A reset or nuke, which runs the same teardown without {@code beginShutdown} and deletes the records, stops an EKS
      * node too, so none is left running that EC2 no longer knows.
      */
@@ -114,8 +141,6 @@ class Ec2ShutdownTest {
         service.stopManagedContainers();
 
         verify(volumeManager).attachedAtShutdown(Map.of("vol-node", "c-node", "vol-plain", "c-plain"));
-        verify(volumeManager).stored(argThat(ids -> Set.of("vol-node", "vol-plain", "vol-root").equals(Set.copyOf(ids))),
-                eq(List.of()));
     }
 
     /**
@@ -208,11 +233,57 @@ class Ec2ShutdownTest {
         verify(volumeManager, never()).attachedAtShutdown(anyMap());
     }
 
+    /**
+     * Records in memory end with the process, so the volume manager hears that no later one can find these volumes and
+     * snapshots, of any account. Records on disk do not end.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"memory", "persistent"})
+    void shutdownReportsTheVolumesAndSnapshotsWhoseRecordsEndWithIt(String mode) throws Exception {
+        Ec2VolumeBlockDeviceManager volumeManager = mock(Ec2VolumeBlockDeviceManager.class);
+        EmulatorConfig seeds = config(dir, false, true);
+        seedVolumes(seeds, ACCOUNT, availableVolume("vol-0123456789abcdef0"));
+        seedVolumes(seeds, OTHER_ACCOUNT, availableVolume("vol-0123456789abcdef1"));
+        seed(seeds, OTHER_ACCOUNT, instanceWithLocalDisk());
+        Ec2Service service = service(true, mock(Ec2ContainerManager.class), volumeManager, mode);
+        String snapshotId = service.createSnapshot(REGION, "vol-0123456789abcdef0", null, List.of(), false)
+                .getSnapshotId();
+
+        service.beginShutdown();
+        service.stopManagedContainers();
+
+        Set<String> volumeIds = Set.of("vol-node", "vol-plain", "vol-root",
+                "vol-0123456789abcdef0", "vol-0123456789abcdef1", "vol-0123456789abcdef2");
+        verify(volumeManager).stored(argThat(ids -> volumeIds.equals(Set.copyOf(ids))), eq(List.of(snapshotId)));
+        verify(volumeManager, "memory".equals(mode) ? times(1) : never()).forgottenAtShutdown();
+    }
+
+    /** The records go with a reset, so nothing would find the disk afterwards. */
+    @Test
+    void aResetDeletesTheLocalDiskOfAnInstance() throws Exception {
+        seed(config(dir, false, true), OTHER_ACCOUNT, instanceWithLocalDisk());
+        Ec2VolumeBlockDeviceManager volumeManager = mock(Ec2VolumeBlockDeviceManager.class);
+        Ec2ContainerManager containers = mock(Ec2ContainerManager.class);
+        Ec2Service service = service(true, containers, volumeManager);
+
+        service.beforeReset();
+
+        InOrder order = inOrder(containers, volumeManager);
+        order.verify(containers).terminateForShutdown(argThat(disk -> "i-0123456789abcdef2".equals(disk.getInstanceId())));
+        order.verify(volumeManager).deleteLocalDisk(argThat(disk -> "i-0123456789abcdef2".equals(disk.getInstanceId())));
+        verify(volumeManager, times(1)).deleteLocalDisk(any());
+    }
+
+    private static Instance instanceWithLocalDisk() {
+        Instance instance = instance("i-0123456789abcdef2", InstanceState.running(), "c-disk");
+        instance.setLocalDiskGib(442);
+        return instance;
+    }
+
     /** The records are gone when the volume manager deletes the files, so it hears of them before, late ones too. */
     @Test
     void aResetReportsTheVolumesAndSnapshotsOfItsRecords() throws Exception {
-        seedVolumes(config(dir, false, true), OTHER_ACCOUNT,
-                attachedVolume("vol-other-account", "i-gone", "/dev/xvdf"));
+        seedVolumes(config(dir, false, true), OTHER_ACCOUNT, availableVolume("vol-0123456789abcdef1"));
         Ec2VolumeBlockDeviceManager volumeManager = mock(Ec2VolumeBlockDeviceManager.class);
         Ec2Service service = service(true, mock(Ec2ContainerManager.class), volumeManager);
 
@@ -220,7 +291,7 @@ class Ec2ShutdownTest {
         Volume late = service.createVolume(REGION, REGION + "a", "gp3", 1, false, 0, null, null, List.of());
         service.beforeReset();
 
-        Set<String> atTheTeardown = Set.of("vol-node", "vol-plain", "vol-root", "vol-other-account");
+        Set<String> atTheTeardown = Set.of("vol-node", "vol-plain", "vol-root", "vol-0123456789abcdef1");
         Set<String> atTheReset = new HashSet<>(atTheTeardown);
         atTheReset.add(late.getVolumeId());
         InOrder order = inOrder(volumeManager);
@@ -228,43 +299,27 @@ class Ec2ShutdownTest {
         order.verify(volumeManager).stored(argThat(ids -> atTheReset.equals(Set.copyOf(ids))), eq(List.of()));
     }
 
-    /** Records in memory end with the process, and the volume manager hears it. Records on disk do not. */
+    /** What EC2 has in memory before it serves a request came from seed files, and only that is reported. */
     @ParameterizedTest
-    @CsvSource({"memory,, 1", "persistent,, 0", "memory, persistent, 0", "persistent, memory, 1"})
-    void aShutdownReportsWhetherTheRecordsEndWithIt(String mode, String ownMode, int reports) throws Exception {
+    @ValueSource(strings = {"memory", "persistent"})
+    void aStartReportsWhatSeedFilesName(String mode) throws Exception {
+        seed(config(dir, false, true), OTHER_ACCOUNT, instanceWithLocalDisk());
+        Ec2ContainerManager containers = mock(Ec2ContainerManager.class);
         Ec2VolumeBlockDeviceManager volumeManager = mock(Ec2VolumeBlockDeviceManager.class);
-        EmulatorConfig config = config(dir, false, true);
-        when(config.storage().mode()).thenReturn(mode);
-        when(config.storage().services().ec2().mode()).thenReturn(Optional.ofNullable(ownMode));
-        Ec2Service service = service(config, true, mock(Ec2ContainerManager.class), volumeManager);
-
-        service.beginShutdown();
-        service.stopManagedContainers();
-
-        verify(volumeManager).stored(argThat(ids -> Set.of("vol-node", "vol-plain", "vol-root").equals(Set.copyOf(ids))),
-                eq(List.of()));
-        verify(volumeManager, times(reports)).forgottenAtShutdown();
-    }
-
-    /** What EC2 has in memory before it serves a request came from seed files, and the volume manager hears of that alone. */
-    @ParameterizedTest
-    @CsvSource({"memory, 1", "persistent, 0"})
-    void aStartReportsTheVolumesOfSeedFiles(String mode, int reports) throws Exception {
-        Ec2VolumeBlockDeviceManager volumeManager = mock(Ec2VolumeBlockDeviceManager.class);
-        EmulatorConfig config = config(dir, false, true);
-        when(config.storage().mode()).thenReturn(mode);
-        seedVolumes(config, OTHER_ACCOUNT, attachedVolume("vol-other-account", "i-gone", "/dev/xvdf"));
-        Ec2Service service = service(config, true, mock(Ec2ContainerManager.class), volumeManager);
+        Ec2Service service = service(true, containers, volumeManager, mode);
 
         service.restoreMetadataRegistrations();
         service.createVolume(REGION, REGION + "a", "gp3", 1, false, 0, null, null, List.of());
 
-        verify(volumeManager, times(reports)).seeded(argThat(ids ->
-                Set.of("vol-node", "vol-plain", "vol-root", "vol-other-account").equals(Set.copyOf(ids))), eq(List.of()));
-        verify(volumeManager, times(reports)).seeded(anyCollection(), anyCollection());
+        int reports = "memory".equals(mode) ? 1 : 0;
+        verify(containers, times(reports)).seeded(
+                Map.of("i-node", "c-node", "i-plain", "c-plain", "i-0123456789abcdef2", "c-disk"), Set.of());
+        verify(volumeManager, times(reports)).seeded(argThat(ids -> Set.of("vol-node", "vol-plain", "vol-root",
+                "vol-0123456789abcdef2").equals(Set.copyOf(ids))), eq(List.of()));
+        verify(volumeManager, times(reports)).seeded(any(), any());
     }
 
-    /** A reset or nuke releases every loop device, so EC2 reports nothing for it to keep. */
+    /** A reset or nuke releases the loop device of every volume in the records, so EC2 reports none for it to keep. */
     @Test
     void aResetReportsNoVolumesToKeep() throws Exception {
         Ec2VolumeBlockDeviceManager volumeManager = mock(Ec2VolumeBlockDeviceManager.class);
@@ -286,14 +341,15 @@ class Ec2ShutdownTest {
      */
     private Ec2Service service(boolean eksKeepsRunning, Ec2ContainerManager containers,
                                Ec2VolumeBlockDeviceManager volumeManager) {
-        return service(config(dir, false, true), eksKeepsRunning, containers, volumeManager);
+        return service(eksKeepsRunning, containers, volumeManager, "persistent");
     }
 
-    /** As above, with {@code config}. */
-    private static Ec2Service service(EmulatorConfig config, boolean eksKeepsRunning, Ec2ContainerManager containers,
-                                      Ec2VolumeBlockDeviceManager volumeManager) {
+    /** As above, in a Floci whose storage mode is {@code mode}. */
+    private Ec2Service service(boolean eksKeepsRunning, Ec2ContainerManager containers,
+                               Ec2VolumeBlockDeviceManager volumeManager, String mode) {
+        EmulatorConfig config = config(dir, false, true);
+        when(config.storage().mode()).thenReturn(mode);
         when(config.services().eks().keepRunningOnShutdown()).thenReturn(eksKeepsRunning);
-        when(config.services().ec2().volumeBlockDevices()).thenReturn(volumeManager != null);
         Instance node = instance("i-node", InstanceState.running(), "c-node");
         node.setOperator(new InstanceOperator(true, ServicePrincipals.of("eks"), true));
         node.setRootVolumeId("vol-root");
@@ -307,8 +363,16 @@ class Ec2ShutdownTest {
                     mock(Ec2ImageCatalog.class), new Ec2InstanceTypeCatalog(), storage);
         }
         return new Ec2Service(config, containers, mock(Ec2PortForwardManager.class), mock(AmiImageResolver.class),
-                mock(Ec2ImageCatalog.class), new Ec2InstanceTypeCatalog(), storage, null, null, volumeManager, null,
-                new ServiceConfigAccess(new ResolvedServiceCatalog(config), config));
+                mock(Ec2ImageCatalog.class), new Ec2InstanceTypeCatalog(), storage, null, null, volumeManager);
+    }
+
+    private static Volume availableVolume(String volumeId) {
+        Volume volume = new Volume();
+        volume.setVolumeId(volumeId);
+        volume.setRegion(REGION);
+        volume.setState("available");
+        volume.setSize(1);
+        return volume;
     }
 
     private static Volume attachedVolume(String volumeId, String instanceId, String device) {

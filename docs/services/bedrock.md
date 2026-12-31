@@ -107,14 +107,20 @@ started, whatever else the request holds.
 
 A bucket named with `s3BucketOwner` has to belong to that account, or the job fails.
 
+With [IAM enforcement](iam.md) on, a job runs as the role its `roleArn` names, which has to be
+of the job's account and to trust `bedrock.amazonaws.com`. The role needs `s3:ListBucket` on the
+input bucket for a folder, `s3:GetObject` on the input and `s3:PutObject` on the output, the use
+of the AWS KMS keys these are encrypted with, and, when `modelId` names an inference profile,
+`bedrock:InvokeModel` on the profile and its models. Of a profile the
+[catalog](#foundation-models-and-inference-profiles) leaves out, Floci knows the model only when the
+profile's ID begins with `global.`; for any other it asks for the profile. A bucket of another
+account has to allow the role in its bucket policy too. The first refusal fails the job, and
+`message` says what was refused.
+
 Differences from AWS:
 
-- The job's `roleArn` is stored and returned, but the job does not act as that role, with
-  [IAM enforcement](iam.md) on or off. A job runs even when the role does not exist, is of
-  another account, does not trust `bedrock.amazonaws.com`, or lacks the S3, KMS or
-  `bedrock:InvokeModel` permissions AWS requires. A bucket of another account is used without
-  its bucket policy being read, where `floci.services.s3.global-bucket-namespace` lets the
-  job find it.
+- With [IAM enforcement](iam.md) off, which is the default, nothing is checked of the job's
+  `roleArn`: a job runs even when the role does not exist.
 - The service quotas are not enforced, so a job may have fewer records than AWS requires.
 - Jobs do not queue for capacity, so none ends `Expired`.
 - `vpcConfig` is stored and returned, and has no effect.
@@ -189,7 +195,9 @@ The existing bare-ID form remains accepted.
 ARN, an alias name or an alias ARN. `kmsKeyArn` on the read shapes is a `KmsKeyArn`,
 which is only ever the full key ARN, so every accepted form is resolved through KMS to
 that one shape. A key that does not exist, is disabled, or is pending deletion is
-rejected with `ValidationException`.
+rejected with `ValidationException`, `The kmsKeyId provided is invalid.`, and so is an
+asymmetric one, as the user guide says to "create a symmetric encryption key". What the
+caller needs on the key is under [Guardrail KMS keys](#guardrail-kms-keys).
 
 `CreateGuardrail` and `UpdateGuardrail` are checked against the AWS model's constraints,
 generated from botocore by `tools/aws/regen_bedrock_shapes.py`: required members, lengths,
@@ -326,6 +334,31 @@ giving the kind of key. A token that is no usable key is refused with
 Guardrails are listed by the Resource Groups Tagging API (resource type `bedrock:guardrail`)
 and Resource Explorer with their own tags, and `TagResources` / `UntagResources` there change
 those tags, as `TagResource` and `UntagResource` do.
+
+### Guardrail KMS keys {#guardrail-kms-keys}
+
+With IAM enforcement on, a guardrail with a customer managed key also needs permissions on that key, which
+[Create a customer managed key for your guardrail](https://docs.aws.amazon.com/bedrock/latest/userguide/guardrails-permissions-kms.html)
+lists for those who create and manage guardrails and for those who use one:
+
+- `CreateGuardrail`, and `UpdateGuardrail` for the key it names: `kms:Decrypt`, `kms:DescribeKey`,
+  `kms:GenerateDataKey` and `kms:CreateGrant`.
+- `CreateGuardrailVersion`: `kms:CreateGrant` and `kms:Decrypt`, those of the list that AWS's create handler of
+  `AWS::Bedrock::GuardrailVersion` needs.
+- `GetGuardrail`, `ApplyGuardrail`, and an inference request
+  [the guardrail is applied to](bedrock-runtime.md#guardrails-on-converse-and-conversestream): `kms:Decrypt`.
+
+What a stack makes or changes needs them of whoever the stack acts as, and a request with an API key of the principal
+the key acts as. `ListGuardrails`, `DeleteGuardrail` and the tag operations ask for nothing on the key.
+
+The requests of the control plane carry `kms:ViaService` as `bedrock.<region>.amazonaws.com`. AWS documents no endpoint
+for those of the runtime, and no encryption context for any of them, so a policy that limits the permissions by what
+isn't known refuses the request.
+
+A refusal is `AccessDeniedException` (403), `You don't have sufficient permissions for this KMS key.`, as recorded for
+the create of a guardrail whose key policy refuses it. AWS documents no answer for the use of a guardrail whose key has
+been disabled or deleted since. Floci answers with the same refusal, with IAM enforcement on. An `UpdateGuardrail`
+without `kmsKeyId` isn't asked for the key it takes away. Floci creates no grant.
 
 ## Foundation models and inference profiles
 

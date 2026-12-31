@@ -2,6 +2,7 @@ package io.floci.aws.lifecycle;
 
 import io.floci.aws.config.FlociVersion;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.ec2.Ec2NativePeerDependencies;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.floci.core.storage.StorageFactory;
 import io.quarkus.test.junit.QuarkusTest;
@@ -33,6 +34,9 @@ import static org.junit.jupiter.api.Assertions.*;
 class EmulatorInfoControllerIntegrationTest {
 
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+
+    @Inject
+    Ec2NativePeerDependencies nativePeerDependencies;
 
     @Inject StorageFactory storageFactory;
 
@@ -105,11 +109,14 @@ class EmulatorInfoControllerIntegrationTest {
     void info_keepsItsFieldOrderWithTheRealContributors() throws Exception {
         String body = given().when().get("/_floci/info").then().statusCode(200).extract().body().asString();
 
-        List<String> fields = MAPPER.readTree(body).properties().stream().map(Map.Entry::getKey).toList();
+        JsonNode manifest = MAPPER.readTree(body);
+        List<String> fields = manifest.properties().stream().map(Map.Entry::getKey).toList();
 
         assertEquals(List.of("manifest_version", "console_contract", "cloud", "emulator", "version", "edition",
-                "original_edition", "dynamodb_backend", "endpoint", "health_url", "tls", "services", "defaults",
-                "ui"), fields);
+                "original_edition", "dynamodb_backend", "ec2_native_peer_dependencies", "endpoint", "health_url",
+                "tls", "services", "defaults", "ui"), fields);
+        assertEquals(MAPPER.valueToTree(nativePeerDependencies.attestation()),
+                manifest.get("ec2_native_peer_dependencies"));
     }
 
     @ParameterizedTest
@@ -174,7 +181,7 @@ class EmulatorInfoControllerIntegrationTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"/_floci/state/reset", "/_localstack/state/reset"})
+    @ValueSource(strings = {"/_floci/state/reset", "/_localstack/state/reset", "/_floci/state/nuke", "/_localstack/state/nuke"})
     void stateReset_returnsOkOnAllPaths(String path) {
         given()
             .when().post(path)

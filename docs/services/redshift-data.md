@@ -25,7 +25,7 @@ For the upstream API shape, see the AWS documentation:
 | `DescribeStatement` | Return a stored statement's status, timings, row counts, and sub-statements |
 | `GetStatementResult` | Page through JSON statement results as typed `Records` |
 | `GetStatementResultV2` | Page through CSV statement results as `CSVRecords` strings |
-| `ListStatements` | List stored statements newest first, filtered by `ClusterIdentifier` or `WorkgroupName` (a name or an ARN), `Database`, `StatementName` or `Status` |
+| `ListStatements` | List the caller's stored statements newest first, finished ones by default, filtered by `Status`, name prefix, cluster, workgroup and database |
 | `ListSessions` | List caller-owned session metadata, with lifecycle status, target filters and pagination |
 | `CancelStatement` | Cancel queued or running SQL; returns whether cancellation was accepted, and rejects terminal statements |
 | `ListDatabases` | List databases on the cluster (`pg_database`) |
@@ -40,15 +40,62 @@ A request identifies its target cluster or serverless workgroup one of four ways
 
 - **`ClusterIdentifier` + `DbUser` + `Database`.** The `DbUser` is the cluster master, or the prefixed name returned by `GetClusterCredentials` / `GetClusterCredentialsWithIAM` (for example `IAM:analyst` or `IAMA:analyst`) while that credential is unexpired. For temporary credentials, Floci opens the session as the corresponding PostgreSQL role (honoring `AutoCreate` and session-scoped `DbGroups`), authenticated as that role so PostgreSQL refuses a switch to another user and applies the role's `ALTER USER ... SET` defaults, so `current_user`, `GRANT`, and object ownership match Redshift. Any other `DbUser` returns `ValidationException`.
 - **`ClusterIdentifier` + `Database`, with neither `DbUser` nor `SecretArn`.** The request connects as an IAM identity, as `GetClusterCredentialsWithIAM` does: Floci derives the database user from the signing identity (`IAM:<user>` or `IAMR:<role>`, falling back to `IAMR:floci`), auto-creates that non-superuser PostgreSQL role if missing, and runs the session as that role.
-- **`SecretArn` + `ClusterIdentifier` + `Database`.** The secret must be a local Secrets Manager secret holding JSON credentials (`username` or `user`, plus `password`). A cross-region `SecretArn` is rejected.
+- **`SecretArn` + `ClusterIdentifier` + `Database`.** The secret must be a local Secrets Manager secret holding JSON credentials (`username` or `user`, plus `password`). A cross-region `SecretArn` is rejected. With [IAM enforcement](iam.md) on, whoever makes the request needs `secretsmanager:GetSecretValue` on the secret, as the managed policy `AmazonRedshiftDataFullAccess` ["only allows the action `secretsmanager:GetSecretValue` for secrets tagged with the key `RedshiftDataFullAccess`"](https://docs.aws.amazon.com/redshift/latest/mgmt/data-api-secrets.html), and `kms:Decrypt` on [its key](secrets-manager.md#the-secrets-kms-key) where that is a customer managed one. A refusal is answered as `AccessDeniedException`; the error AWS gives was not measured.
 
 - **`WorkgroupName` + `Database`, with or without `SecretArn`.** `WorkgroupName` is a workgroup name or workgroup ARN created through [Redshift Serverless](redshift-serverless.md). `Database` selects an existing database in the workgroup; the namespace `dbName` is only its initial database. Floci rejects alternate database names beyond the PostgreSQL runtime’s 63-byte identifier limit, but still accepts the namespace’s exact configured dbName. Without a `SecretArn`, Floci derives the database user from the signing identity (`IAM:<user>` or `IAMR:<role>`, falling back to `IAMR:floci`), auto-creates that non-superuser PostgreSQL role if missing, and runs the session as that role; `DbUser` is not used. With a `SecretArn`, the secret must hold credentials the workgroup backend accepts. Sending `ClusterIdentifier` as well returns `ValidationException`, and so does a workgroup whose runtime is not running.
 
-A statement that an EventBridge rule, a pipe or a schedule submits for its target runs as the target's role, the identity AWS calls the Data API with. Where the database user comes from the IAM identity, on a workgroup without `SecretArn` or a cluster with neither `DbUser` nor `SecretArn`, it is `IAMR:<role name>`, whoever sent the event; a `DbUser` or `SecretArn` the target names is used as it is.
+A statement that an EventBridge rule, a pipe or a schedule submits for its target runs as the target's role, the identity AWS calls the Data API with, and a request a Step Functions task makes runs as the role the task calls it with. Where the database user comes from the IAM identity, on a workgroup without `SecretArn` or a cluster with neither `DbUser` nor `SecretArn`, it is `IAMR:<role name>`, whoever sent the event or started the execution; a `DbUser` or `SecretArn` the target or the task names is used as it is.
 
 A statement run against a workgroup reports `WorkgroupName` and omits `ClusterIdentifier`, and the reverse holds for a cluster statement. `ListDatabases`, `ListSchemas`, `ListTables` and `DescribeTable` accept `WorkgroupName` the same way.
 
-Under IAM enforcement, `ExecuteStatement`, `BatchExecuteStatement`, `ListDatabases`, `ListSchemas`, `ListTables` and `DescribeTable` are checked on the cluster's ARN, or on the ARN of the workgroup `WorkgroupName` names, `workgroup/<id>`, whichever form it takes; a workgroup that does not exist is checked on `workgroup/*`. `ExecuteStatement` and `BatchExecuteStatement` naming a `SessionId` are checked on the cluster or workgroup the caller's session runs on, so a grant or a deny on that target covers every statement in the session, and on `*` when the caller has no such session. AWS does not document which resource such a request is authorized on, so the session's target is Floci's inference: a session runs on the cluster or workgroup named by the statement that opened it. For temporary credentials AWS also requires the action that issues them, `redshift:GetClusterCredentialsWithIAM`, `redshift:GetClusterCredentials` or `redshift-serverless:GetCredentials` for the mode the request uses; Floci does not check that action for a request the caller signs.
+Under IAM enforcement, `ExecuteStatement`, `BatchExecuteStatement`, `ListDatabases`, `ListSchemas`, `ListTables` and `DescribeTable` are checked on the cluster's ARN, or on the ARN of the workgroup `WorkgroupName` names, `workgroup/<id>`, whichever form it takes; a workgroup that does not exist is checked on `workgroup/*`. `ExecuteStatement` and `BatchExecuteStatement` naming a `SessionId` are checked on the cluster or workgroup the caller's session runs on, so a grant or a deny on that target covers every statement in the session, and on `*` when the caller has no such session. AWS does not document which resource such a request is authorized on, so the session's target is Floci's inference: a session runs on the cluster or workgroup named by the statement that opened it.
+
+A request that names no secret connects with temporary credentials, and whoever makes it needs the action that issues them, [as the API reference gives it for each of those operations](https://docs.aws.amazon.com/redshift-data/latest/APIReference/API_ExecuteStatement.html). It is checked as the same request for the credentials made directly:
+
+| Request | Action | Resource |
+|---|---|---|
+| `ClusterIdentifier`, no `DbUser` | `redshift:GetClusterCredentialsWithIAM` | `dbname:<cluster>/<database>` |
+| `ClusterIdentifier` and `DbUser` | `redshift:GetClusterCredentials` | `dbname:<cluster>/<database>` and `dbuser:<cluster>/<user>` |
+| `WorkgroupName` | `redshift-serverless:GetCredentials` | `workgroup/<id>` |
+
+The signer of a direct request needs it, and so does the role of a Step Functions task and of an EventBridge, Pipes or Scheduler target. A refusal is answered as `AccessDeniedException`, before the cluster is looked up; the error AWS gives was not measured. A statement that names a `SessionId` uses the credentials its session was opened with, so it needs none.
+
+### Whose a statement is
+
+A statement is the user's or the role's that submitted it, as the
+[management guide](https://docs.aws.amazon.com/redshift/latest/mgmt/data-api.html) has it: "By default, users with the
+same IAM role as the runner of an ExecuteStatement or BatchExecuteStatement API operation can act on the same statement
+with CancelStatement, DescribeStatement, GetStatementResult, GetStatementResultV2, and ListStatements API operations. To
+act on the same SQL statement from another user, the user must be able to assume the IAM role of the user who ran the
+SQL statement." So every session of a role reaches what the others of it submitted, and a statement a service submitted
+for a target is the target's role's. To anybody else it is as a statement that does not exist:
+`ResourceNotFoundException`, an error the guide does not name. The account's root acts on all the account's statements,
+by the account's own credentials or by a session of them, and alone reaches a statement stored before Floci recorded
+whose it is. Without [IAM enforcement](iam.md) an access key IAM does not know counts as the account's own.
+
+Two condition keys restrict that to one session of the role, or to any other owner, by its `aws:userid`:
+
+| Key | Requests | Value |
+|---|---|---|
+| `redshift-data:statement-owner-iam-userid` | `DescribeStatement`, `CancelStatement`, `GetStatementResult`, `GetStatementResultV2` | The `aws:userid` of whoever submitted the statement |
+| | `ListStatements` | The caller's |
+| `redshift-data:session-owner-iam-userid` | `ExecuteStatement`, `BatchExecuteStatement`, `ListSessions` with a `SessionId` | The `aws:userid` of whoever opened the session |
+| | The same without one | The caller's, who opens the session |
+
+With `"StringEquals": {"redshift-data:statement-owner-iam-userid": "${aws:userid}"}`, as AWS's managed policy
+`AmazonRedshiftQueryEditor` has it, a caller reaches its own statements alone. A listing that a role's session makes
+with `RoleLevel` true, the default, returns what all the role's sessions own and has no one owner. Floci gives the key no
+value there, so such a policy allows a role's session to list with `RoleLevel=false` only. AWS does not document that
+case. A statement or a session that does not exist, or that the account's own access key made, gives no value either.
+`redshift-data:glue-catalog-arn` is not read.
+
+### Listing statements
+
+`ListStatements` shows only `FINISHED` statements unless `Status` names another status, or `ALL`. `StatementName` is a
+prefix, matched with its letter case. `ClusterIdentifier` or `WorkgroupName` (a name or an ARN), which cannot be given
+together, and `Database` leave the statements that ran there. An unknown `Status` returns `ValidationException`.
+`RoleLevel` defaults to true and lists what the caller's role submitted. False limits the list to the caller's current
+session of it.
 
 ## Session reuse
 
@@ -59,6 +106,9 @@ their SQL. The database, cluster or workgroup, database user and secret are inhe
 first request. Optional target fields on a reuse request must match the original session.
 Temporary tables and session settings survive between calls, and Execute and Batch can share
 the same session. Metadata operations such as `ListTables` still open independent connections.
+They look into `pg_catalog` alone, whatever `search_path` the database user has, so a `columnDefault` that
+`DescribeTable` returns names a sequence or function of yours with its schema, for example
+`nextval('public.numbers'::regclass)`. How AWS writes such a default was not measured.
 
 `BEGIN` or `START TRANSACTION` opens an explicit transaction for later Execute calls;
 `COMMIT`/`END` commits it, and `ROLLBACK`/`ABORT` rolls it back. SQL errors and accepted running cancellation
@@ -89,9 +139,12 @@ and session ids. Queue or admission-storage failures release their reservation w
 an existing session's idle deadline. Each cluster or workgroup supports up to 500 retained
 sessions, shared across callers and database names.
 
-Sessions are scoped to the signing account, Region and caller independently of `WithEvent`.
+Sessions are scoped to the signing account, Region and the caller's user or role independently of `WithEvent`.
+As the [management guide](https://docs.aws.amazon.com/redshift/latest/mgmt/data-api-iam.html) says, "Anyone who is
+allowed to assume the role is able to submit queries to the database session", unless
+`redshift-data:session-owner-iam-userid` restricts it ([above](#whose-a-statement-is)).
 Floci resolves the caller's IAM ARN when possible and otherwise uses the access key identity;
-an internal caller can supply its captured principal. A foreign, expired or reset session returns
+a target's or a Step Functions task's session is held by the role the request is made as. A foreign, expired or reset session returns
 `ResourceNotFoundException`. These exact error choices and optional-field matching rules have
 not been compared with live AWS. A running session lasts at most 24 hours from creation;
 a one-second sweep cancels active work and closes connections at that deadline.
