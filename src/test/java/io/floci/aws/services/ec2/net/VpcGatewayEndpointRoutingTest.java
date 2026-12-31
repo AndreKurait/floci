@@ -97,7 +97,7 @@ class VpcGatewayEndpointRoutingTest {
         main.setAssociationState("associated");
         other.getAssociations().add(main);
         when(ec2.describeRouteTables(REGION, List.of(), Map.of())).thenReturn(List.of(isolated, other));
-        when(ec2.describeNatGateways(REGION, List.of(), Map.of())).thenReturn(List.of());
+        when(ec2.natGatewaysAsStored(REGION)).thenReturn(List.of());
         when(ec2.describeInternetGateways(REGION, List.of(), Map.of())).thenReturn(List.of());
         s3 = gatewayEndpoint("com.amazonaws." + REGION + ".s3", "rtb-isolated");
         when(ec2.describeVpcEndpoints(REGION, List.of(), Map.of())).thenReturn(List.of(s3));

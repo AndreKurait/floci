@@ -324,15 +324,17 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
 
     /** The subnet of the native interface {@code identity} names, which must be the one it describes. */
     private String nativeSubnet(SecurityGroupNftCompiler.Endpoint identity) {
-        return RequestScopes.callAs(identity.accountId(), identity.region(), () -> {
-            NetworkInterface eni = ec2.describeNetworkInterfaces(identity.accountId(), identity.region(),
-                    List.of(identity.eniId()), Map.of()).networkInterfaces().getFirst();
-            if (!identity.vpcId().equals(eni.getVpcId())
-                    || !identity.logicalAddress().equals(eni.getPrivateIpAddress())) {
-                throw new IllegalStateException("Protected namespace does not match its native network interface");
-            }
-            return eni.getSubnetId();
-        });
+        return RequestScopes.callAs(identity.accountId(), identity.region(), () -> subnetOf(identity,
+                ec2.describeNetworkInterfaces(identity.accountId(), identity.region(), List.of(identity.eniId()),
+                        Map.of()).networkInterfaces().getFirst()));
+    }
+
+    private static String subnetOf(SecurityGroupNftCompiler.Endpoint identity, NetworkInterface eni) {
+        if (!identity.vpcId().equals(eni.getVpcId())
+                || !identity.logicalAddress().equals(eni.getPrivateIpAddress())) {
+            throw new IllegalStateException("Protected namespace does not match its native network interface");
+        }
+        return eni.getSubnetId();
     }
 
     /**
@@ -430,8 +432,10 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
         if (endpoint == null) {
             throw new IllegalStateException("Interface " + primary.eniId() + " has no routed namespace");
         }
+        String subnet = RequestScopes.callAs(attached.accountId(), attached.region(), () -> subnetOf(attached,
+                ec2.attachedInterfaceAsStored(attached.accountId(), attached.region(), attached.eniId())));
         AttachedInterface previous = endpoint.attached.put(attached.eniId(),
-                new AttachedInterface(attached, nativeSubnet(attached), device));
+                new AttachedInterface(attached, subnet, device));
         ClosedDevices closedBefore = recordClosed(endpoint.helper, closed);
         try {
             reconcileFor(endpoint);
@@ -1530,7 +1534,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
      * ready, also one that another call is making.
      */
     private void makeNats(String account, String region, String vpc, Set<String> subnets) {
-        List<NatGateway> missing = ec2.describeNatGateways(region, List.of(), Map.of()).stream()
+        List<NatGateway> missing = ec2.natGatewaysAsStored(region).stream()
                 .filter(gateway -> lacksRuntime(account, region, vpc, gateway)).toList();
         if (missing.isEmpty()) {
             return;
@@ -1552,7 +1556,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
         try {
             createNat(account, region, gateway);
         } catch (RuntimeException failure) {
-            if (ec2.describeNatGateways(region, List.of(), Map.of()).stream()
+            if (ec2.natGatewaysAsStored(region).stream()
                     .filter(current -> gateway.getNatGatewayId().equals(current.getNatGatewayId()))
                     .anyMatch(current -> lacksRuntime(account, region, vpc, current))) {
                 throw failure;
@@ -2706,7 +2710,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
 
     private Topology topology(String region) {
         return new Topology(ec2.describeRouteTables(region, List.of(), Map.of()),
-                ec2.describeNatGateways(region, List.of(), Map.of()),
+                ec2.natGatewaysAsStored(region),
                 ec2.describeInternetGateways(region, List.of(), Map.of()),
                 ec2.describeVpcEndpoints(region, List.of(), Map.of()));
     }
