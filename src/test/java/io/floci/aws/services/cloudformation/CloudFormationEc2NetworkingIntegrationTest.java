@@ -14,6 +14,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 import static io.floci.aws.testing.CfnRequests.cfn;
@@ -21,6 +22,7 @@ import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -1090,6 +1092,219 @@ class CloudFormationEc2NetworkingIntegrationTest {
 
         cloudFormation(stack, "DeleteStack", null);
         CfnStackWaits.awaitStackDeleted(stack);
+    }
+
+    // Catches: a subnet with two route tables, during or after an update, and one that a rollback leaves with the
+    // VPC's main table, with the new one, or with an association under another id.
+    @Test
+    void anUpdateMovesASubnetToAnotherRouteTableAndItsRollbackMovesItBack() {
+        String stack = "ec2-table-association-it";
+        String vpcId = between(ec2("CreateVpc", Map.of("CidrBlock", "10.48.0.0/16")), "<vpcId>", "</vpcId>");
+        String one = subnet(vpcId, "10.48.1.0/24");
+        String two = subnet(vpcId, "10.48.2.0/24");
+        String first = routeTable(vpcId);
+        String second = routeTable(vpcId);
+        cloudFormation(stack, "CreateStack", associations(one, first, two, second, ""));
+        Map<String, String> made = associationIds(stack, "CREATE_COMPLETE");
+        assertAssociated(one, first, made.get("One"));
+        assertAssociated(two, second, made.get("Two"));
+
+        // Another table for the subnet of one, then each takes over the subnet that the other one had.
+        for (String[] moved : List.of(new String[] {one, second, two, second},
+                new String[] {two, first, one, second})) {
+            cloudFormation(stack, "UpdateStack", associations(moved[0], moved[1], moved[2], moved[3],
+                    failingAfter("Two")));
+            assertEquals(made, associationIds(stack, "UPDATE_ROLLBACK_COMPLETE"));
+            assertAssociated(one, first, made.get("One"));
+            assertAssociated(two, second, made.get("Two"));
+
+            cloudFormation(stack, "UpdateStack", associations(moved[0], moved[1], moved[2], moved[3], ""));
+            Map<String, String> now = associationIds(stack, "UPDATE_COMPLETE");
+            assertAssociated(moved[0], moved[1], now.get("One"));
+            assertAssociated(moved[2], moved[3], now.get("Two"));
+            cloudFormation(stack, "UpdateStack", associations(one, first, two, second, ""));
+            made = associationIds(stack, "UPDATE_COMPLETE");
+        }
+
+        cloudFormation(stack, "DeleteStack", null);
+        CfnStackWaits.awaitStackDeleted(stack);
+        assertEquals(List.of(), associationsOf(one));
+        assertEquals(List.of(), associationsOf(two));
+    }
+
+    /** As AWS does it: the later resource has the subnet, and the association of the first one is retired. */
+    @Test
+    void aSecondAssociationOfOneSubnetTakesItOver() {
+        String stack = "ec2-table-takeover-it";
+        String vpcId = between(ec2("CreateVpc", Map.of("CidrBlock", "10.49.0.0/16")), "<vpcId>", "</vpcId>");
+        String subnet = subnet(vpcId, "10.49.1.0/24");
+        String first = routeTable(vpcId);
+        String second = routeTable(vpcId);
+        String third = routeTable(vpcId);
+        String found = associate(subnet, third);
+        cloudFormation(stack, "CreateStack", associations(subnet, first, subnet, second, failingAfter("Two")));
+        associationIds(stack, "ROLLBACK_COMPLETE");
+        assertAssociated(subnet, third, found);
+        cloudFormation(stack, "DeleteStack", null);
+        CfnStackWaits.awaitStackDeleted(stack);
+        cloudFormation(stack, "CreateStack", associations(subnet, first, subnet, second, ""));
+
+        Map<String, String> made = associationIds(stack, "CREATE_COMPLETE");
+        assertAssociated(subnet, second, made.get("Two"));
+        assertNotEquals(made.get("One"), made.get("Two"));
+
+        cloudFormation(stack, "DeleteStack", null);
+        CfnStackWaits.awaitStackDeleted(stack);
+        assertEquals(List.of(), associationsOf(subnet));
+    }
+
+    /**
+     * The subnet has an association from outside the stack, which a resource shares where it names the same table and
+     * takes the place of otherwise, as another resource of the stack does under a new name.
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aFailedStackLeavesASubnetTheAssociationItHad(boolean sameTable) {
+        String stack = "ec2-table-found-it-" + sameTable;
+        String vpcId = between(ec2("CreateVpc", Map.of("CidrBlock", "10.50.0.0/16")), "<vpcId>", "</vpcId>");
+        String subnet = subnet(vpcId, "10.50.1.0/24");
+        String spare = subnet(vpcId, "10.50.2.0/24");
+        String first = routeTable(vpcId);
+        String next = sameTable ? first : routeTable(vpcId);
+        String found = associate(subnet, first);
+
+        cloudFormation(stack, "CreateStack", association("One", subnet, next, failingAfter("One")));
+        associationIds(stack, "ROLLBACK_COMPLETE");
+        assertAssociated(subnet, first, found);
+        cloudFormation(stack, "DeleteStack", null);
+        CfnStackWaits.awaitStackDeleted(stack);
+        assertAssociated(subnet, first, found);
+
+        cloudFormation(stack, "CreateStack", association("One", subnet, first, ""));
+        assertEquals(Map.of("One", found), associationIds(stack, "CREATE_COMPLETE"));
+        cloudFormation(stack, "UpdateStack", association("Renamed", subnet, next, failingAfter("Renamed")));
+        assertEquals(Map.of("One", found), associationIds(stack, "UPDATE_ROLLBACK_COMPLETE"));
+        assertAssociated(subnet, first, found);
+
+        // Such an update replaces nothing, so what fails in the second one is the resource that had the association.
+        for (String after : List.of(failingAfter("Renamed"), """
+                , "One": {"Type": "AWS::EC2::SubnetRouteTableAssociation", "DependsOn": "Renamed",
+                    "Properties": {"SubnetId": "%s", "RouteTableId": "%s"}}
+                """.formatted(spare, first))) {
+            cloudFormationWithoutRollback(stack, "UpdateStack", association("Renamed", subnet, next, after));
+            assertAssociated(subnet, next, associationIds(stack, "UPDATE_FAILED").get("Renamed"));
+            cloudFormation(stack, "RollbackStack", null);
+            Map<String, String> back = associationIds(stack, "UPDATE_ROLLBACK_COMPLETE");
+            assertEquals(Set.of("One"), back.keySet());
+            assertAssociated(subnet, first, back.get("One"));
+            assertEquals(List.of(), associationsOf(spare));
+        }
+
+        cloudFormation(stack, "UpdateStack", association("Renamed", subnet, next, ""));
+        assertAssociated(subnet, next, associationIds(stack, "UPDATE_COMPLETE").get("Renamed"));
+        cloudFormation(stack, "DeleteStack", null);
+        CfnStackWaits.awaitStackDeleted(stack);
+        assertEquals(List.of(), associationsOf(subnet));
+    }
+
+    /** Outside the stack, the subnet goes on to a third table before the stack goes back: that is not undone. */
+    @Test
+    void aStackThatGoesBackLeavesASubnetThatHasMovedOnSince() {
+        String stack = "ec2-table-moved-on-it";
+        String vpcId = between(ec2("CreateVpc", Map.of("CidrBlock", "10.51.0.0/16")), "<vpcId>", "</vpcId>");
+        String subnet = subnet(vpcId, "10.51.1.0/24");
+        String first = routeTable(vpcId);
+        String second = routeTable(vpcId);
+        String third = routeTable(vpcId);
+        associate(subnet, first);
+
+        cloudFormationWithoutRollback(stack, "CreateStack", association("One", subnet, second, failingAfter("One")));
+        String made = associationIds(stack, "CREATE_FAILED").get("One");
+        assertAssociated(subnet, second, made);
+        String since = moveOn(made, third);
+        cloudFormation(stack, "RollbackStack", null);
+        CfnStackWaits.awaitStackDeleted(stack);
+        assertAssociated(subnet, third, since);
+
+        cloudFormation(stack, "CreateStack", association("One", subnet, first, ""));
+        associationIds(stack, "CREATE_COMPLETE");
+        cloudFormationWithoutRollback(stack, "UpdateStack", association("Renamed", subnet, second,
+                failingAfter("Renamed")));
+        since = moveOn(associationIds(stack, "UPDATE_FAILED").get("Renamed"), third);
+        cloudFormation(stack, "RollbackStack", null);
+        assertEquals(Set.of("One"), associationIds(stack, "UPDATE_ROLLBACK_COMPLETE").keySet());
+        assertAssociated(subnet, third, since);
+        cloudFormation(stack, "DeleteStack", null);
+        CfnStackWaits.awaitStackDeleted(stack);
+        assertAssociated(subnet, third, since);
+    }
+
+    private static String associate(String subnetId, String routeTableId) {
+        return between(ec2("AssociateRouteTable", Map.of("SubnetId", subnetId, "RouteTableId", routeTableId)),
+                "<associationId>", "</associationId>");
+    }
+
+    private static String moveOn(String associationId, String routeTableId) {
+        return between(ec2("ReplaceRouteTableAssociation", Map.of("AssociationId", associationId, "RouteTableId",
+                routeTableId)), "<newAssociationId>", "</newAssociationId>");
+    }
+
+    private static void cloudFormationWithoutRollback(String stack, String action, String templateBody) {
+        cfn(action, stack).header("Authorization", CFN_AUTH).formParam("DisableRollback", "true")
+                .formParam("TemplateBody", templateBody).when().post("/").then().statusCode(200);
+    }
+
+    private static String associations(String subnetOfOne, String tableOfOne, String subnetOfTwo, String tableOfTwo,
+                                       String more) {
+        return association("One", subnetOfOne, tableOfOne, """
+                , "Two": {"Type": "AWS::EC2::SubnetRouteTableAssociation", "DependsOn": "One",
+                    "Properties": {"SubnetId": "%s", "RouteTableId": "%s"}}%s
+                """.formatted(subnetOfTwo, tableOfTwo, more));
+    }
+
+    private static String association(String name, String subnetId, String routeTableId, String more) {
+        return """
+                {"Resources": {"%s": {"Type": "AWS::EC2::SubnetRouteTableAssociation",
+                    "Properties": {"SubnetId": "%s", "RouteTableId": "%s"}}%s}}
+                """.formatted(name, subnetId, routeTableId, more);
+    }
+
+    /** A resource that cannot be made, after the one of that name. */
+    private static String failingAfter(String name) {
+        return """
+                , "Boom": {"Type": "AWS::SecretsManager::Secret", "DependsOn": "%s", "Properties": {
+                "SecretString": "x", "GenerateSecretString": {"SecretStringTemplate": "{}",
+                "GenerateStringKey": "k"}}}
+                """.formatted(name);
+    }
+
+    private static Map<String, String> associationIds(String stack, String status) {
+        CfnStackWaits.awaitStatus(stack, status);
+        return XmlParser.extractPairs(cfn("DescribeStackResources", stack).header("Authorization", CFN_AUTH)
+                .when().post("/").then().statusCode(200).extract().asString(), "StackResources", "LogicalResourceId",
+                "PhysicalResourceId");
+    }
+
+    private void assertAssociated(String subnetId, String routeTableId, String associationId) {
+        assertEquals(List.of(routeTableId + " " + associationId), associationsOf(subnetId));
+    }
+
+    /** The subnet's tables of its own, each with the association that gives it. */
+    private List<String> associationsOf(String subnetId) {
+        return ec2Service.describeRouteTables("us-east-1", List.of(),
+                        Map.of("association.subnet-id", List.of(subnetId))).stream()
+                .flatMap(table -> table.getAssociations().stream())
+                .filter(association -> subnetId.equals(association.getSubnetId()))
+                .map(association -> association.getRouteTableId() + " " + association.getRouteTableAssociationId())
+                .toList();
+    }
+
+    private static String subnet(String vpcId, String cidr) {
+        return between(ec2("CreateSubnet", Map.of("VpcId", vpcId, "CidrBlock", cidr)), "<subnetId>", "</subnetId>");
+    }
+
+    private static String routeTable(String vpcId) {
+        return between(ec2("CreateRouteTable", Map.of("VpcId", vpcId)), "<routeTableId>", "</routeTableId>");
     }
 
     /** EC2 keeps a list that a route names, so an update deletes the route to a list before the list. */

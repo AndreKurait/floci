@@ -22,9 +22,13 @@ import io.floci.aws.services.ec2.model.RouteTableAssociation;
 import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.ec2.model.Tag;
 import io.floci.aws.services.ec2.model.VpcIpv6CidrBlockAssociation;
+import io.floci.aws.testing.AwsRefusals;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -43,6 +47,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
@@ -52,13 +57,19 @@ import static io.floci.aws.services.cloudformation.provisioners.ProvisionContext
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockingDetails;
@@ -422,15 +433,11 @@ class Ec2NetworkCfnProvisionerTest {
 
     @Test
     void associationSetsTheSchemasIdAttribute() {
-        RouteTableAssociation assoc = new RouteTableAssociation();
-        assoc.setRouteTableAssociationId(ASSOC_ID);
-        when(ec2.associateRouteTable(REGION, RTB_ID, SUBNET_ID)).thenReturn(assoc);
-        StackResource r = resource("AWS::EC2::SubnetRouteTableAssociation", "Assoc");
+        StackResource r = associate(null, RTB_ID);
 
-        provisioner.provision(r, mapper.createObjectNode().put("RouteTableId", RTB_ID).put("SubnetId", SUBNET_ID), ctx());
-
-        assertEquals(ASSOC_ID, r.getPhysicalId());
-        assertEquals(Set.of("Id"), r.getAttributes().keySet());
+        verify(ec2).associateRouteTable(REGION, RTB_ID, SUBNET_ID, r.getPhysicalId());
+        assertEquals(r.getPhysicalId(), r.getAttributes().get("Id"));
+        assertEquals(Set.of("Id", CfnWrittenPolicy.CLAIMS_ATTR), r.getAttributes().keySet());
     }
 
     @Test
@@ -1233,18 +1240,188 @@ class Ec2NetworkCfnProvisionerTest {
                 .thenReturn(List.of(rt));
         StackResource same = prior("AWS::EC2::SubnetRouteTableAssociation", "Assoc", ASSOC_ID, Map.of("Id", ASSOC_ID));
         provisioner.provision(same, mapper.createObjectNode().put("RouteTableId", RTB_ID).put("SubnetId", SUBNET_ID), ctx(ASSOC_ID));
-        verify(ec2, never()).associateRouteTable(any(), any(), any());
+        verify(ec2, never()).associateRouteTable(any(), any(), any(), anyString());
 
-        RouteTableAssociation replacement = new RouteTableAssociation();
-        replacement.setRouteTableAssociationId("rtbassoc-replacement");
-        when(ec2.associateRouteTable(REGION, RTB_ID, "subnet-other")).thenReturn(replacement);
         StackResource moved = prior("AWS::EC2::SubnetRouteTableAssociation", "Assoc", ASSOC_ID, Map.of("Id", ASSOC_ID));
         moved = ProvisionContexts.provisionUpdate(provisioner, moved,
                 mapper.createObjectNode().put("RouteTableId", RTB_ID).put("SubnetId", "subnet-other"), ctx(ASSOC_ID));
-        assertEquals("rtbassoc-replacement", moved.getPhysicalId());
+        verify(ec2).associateRouteTable(REGION, RTB_ID, "subnet-other", moved.getPhysicalId());
         assertEquals(ASSOC_ID, provisioner.updateCleanupPhysicalId(moved));
         provisioner.completeUpdate(moved);
         verify(ec2).disassociateRouteTable(REGION, ASSOC_ID);
+        verify(ec2, never()).replaceRouteTableAssociation(any(), any(), any(), anyString());
+    }
+
+    /** The association goes back under its id in the place of this update's one, so the subnet never has the main table. */
+    @Test
+    void aSubnetThatMovedToAnotherTableGetsItsAssociationBack() {
+        standing(association(ASSOC_ID, RTB_ID));
+        StackResource moved = associate(ASSOC_ID, "rtb-new");
+        String made = moved.getPhysicalId();
+        assertNotEquals(ASSOC_ID, made);
+        assertEquals(made, moved.getAttributes().get("Id"));
+        verify(ec2).replaceRouteTableAssociation(REGION, ASSOC_ID, "rtb-new", made);
+
+        assertTrue(provisioner.rollbackUpdate(moved));
+
+        assertEquals(ASSOC_ID, moved.getPhysicalId());
+        assertEquals(ASSOC_ID, moved.getAttributes().get("Id"));
+        assertNull(provisioner.updateCleanupPhysicalId(moved));
+        InOrder order = Mockito.inOrder(ec2);
+        order.verify(ec2).replaceRouteTableAssociation(REGION, made, RTB_ID, ASSOC_ID);
+        order.verify(ec2).disassociateRouteTable(REGION, made);
+        verify(ec2, never()).associateRouteTable(any(), any(), any(), anyString());
+    }
+
+    /**
+     * The subnet may have an association that is not the resource's, by another resource or from outside the stack. The
+     * resource takes the subnet over from it, or names it too where it gives the same table. Neither is undone by the
+     * delete that undoes a create or a replacement: the first is put back, the other is left.
+     */
+    @ParameterizedTest
+    @CsvSource({"rtb-new, true", "rtb-new, false", "rtb-other, true", "rtb-other, false"})
+    void theUndoGivesASubnetBackToTheAssociationItWasTakenFrom(String table, boolean update) {
+        RouteTableAssociation former = association(ASSOC_ID, RTB_ID);
+        former.setSubnetId("subnet-former");
+        standing(former);
+        RouteTableAssociation other = association("rtbassoc-other", "rtb-other");
+        standing(other);
+        boolean shares = "rtb-other".equals(table);
+        when(ec2.associateRouteTable(eq(REGION), eq("rtb-other"), eq(SUBNET_ID), anyString())).thenReturn(other);
+        StackResource taken = associate(update ? ASSOC_ID : null, table);
+        String named = taken.getPhysicalId();
+        assertEquals(shares, "rtbassoc-other".equals(named));
+        assertEquals(update || shares ? Set.of() : Set.of("ec2:AssociateRouteTable"),
+                provisioner.deleteRequests(taken, REGION).keySet());
+
+        assertTrue(update ? provisioner.rollbackUpdate(taken) : provisioner.undoTakeover(taken, REGION));
+
+        verify(ec2, times(shares ? 0 : 1)).replaceRouteTableAssociation(REGION, named, "rtb-other", "rtbassoc-other");
+        verify(ec2, times(shares ? 0 : 2)).replaceRouteTableAssociation(any(), any(), any(), anyString());
+        verify(ec2, never()).disassociateRouteTable(REGION, "rtbassoc-other");
+        verify(ec2, never()).disassociateRouteTable(REGION, ASSOC_ID);
+    }
+
+    /** Somebody has moved the subnet on, or has ended what the stack made: the subnet is not the stack's to change. */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void theUndoLeavesASubnetThatHasAnotherAssociationSince(boolean update) {
+        standing(association(ASSOC_ID, RTB_ID));
+        StackResource taken = associate(update ? ASSOC_ID : null, "rtb-new");
+        Executable undo = () -> assertTrue(update ? provisioner.rollbackUpdate(taken)
+                : provisioner.undoTakeover(taken, REGION));
+        when(ec2.replaceRouteTableAssociation(REGION, taken.getPhysicalId(), RTB_ID, ASSOC_ID))
+                .thenThrow(new AwsException("InvalidRouteTableID.NotFound", "gone", 400))
+                .thenThrow(new AwsException("InvalidAssociationID.NotFound", "gone", 400));
+
+        AwsRefusals.assertRefused("InvalidRouteTableID.NotFound", "gone", undo);
+        assertDoesNotThrow(undo);
+
+        verify(ec2, never()).associateRouteTable(any(), any(), any(), anyString());
+        verify(ec2, never()).disassociateRouteTable(REGION, ASSOC_ID);
+    }
+
+    /** A create that found none is undone by its delete, and an update whose own was gone has none to put back. */
+    @Test
+    void theUndoPutsBackNoAssociationThatWasNotThere() {
+        when(ec2.describeRouteTables(any(), any(), any())).thenReturn(List.of());
+
+        assertFalse(provisioner.undoTakeover(associate(null, "rtb-new"), REGION));
+        StackResource moved = associate(ASSOC_ID, "rtb-new");
+        String made = moved.getPhysicalId();
+        assertTrue(provisioner.rollbackUpdate(moved));
+
+        verify(ec2, never()).replaceRouteTableAssociation(any(), any(), any(), anyString());
+        verify(ec2, atLeastOnce()).disassociateRouteTable(REGION, made);
+    }
+
+    /**
+     * A later step of EC2's may fail once the association is stored, as one that gives a guest its routes. The undo
+     * knows the id of what the resource never got to name, and so does the next one where the first fails too.
+     */
+    @Test
+    void aSubnetGetsItsAssociationBackWhereAnotherTableFails() {
+        IllegalStateException failure = new IllegalStateException("no routes");
+        ArgumentCaptor<String> made = ArgumentCaptor.forClass(String.class);
+        when(ec2.associateRouteTable(any(), any(), any(), anyString())).thenThrow(failure);
+        assertSame(failure, assertThrows(IllegalStateException.class, () -> associate(null, "rtb-new")));
+        verify(ec2).associateRouteTable(eq(REGION), eq("rtb-new"), eq(SUBNET_ID), made.capture());
+        verify(ec2).disassociateRouteTable(REGION, made.getValue());
+
+        standing(association(ASSOC_ID, RTB_ID));
+        when(ec2.replaceRouteTableAssociation(any(), any(), any(), anyString())).thenThrow(failure);
+        StackResource moved = prior("AWS::EC2::SubnetRouteTableAssociation", "Assoc", ASSOC_ID, Map.of("Id", ASSOC_ID));
+        assertSame(failure, assertThrows(IllegalStateException.class, () -> provisioner.provision(moved,
+                mapper.createObjectNode().put("RouteTableId", "rtb-new").put("SubnetId", SUBNET_ID), ctx(ASSOC_ID))));
+        verify(ec2).replaceRouteTableAssociation(eq(REGION), eq(ASSOC_ID), eq("rtb-new"), made.capture());
+        doReturn(association(ASSOC_ID, RTB_ID)).when(ec2)
+                .replaceRouteTableAssociation(REGION, made.getValue(), RTB_ID, ASSOC_ID);
+        assertTrue(provisioner.rollbackUpdate(moved));
+        verify(ec2, times(2)).replaceRouteTableAssociation(REGION, made.getValue(), RTB_ID, ASSOC_ID);
+    }
+
+    /** Two resources of a stack that associate one subnet with one table name one association, which the last ends. */
+    @Test
+    void anAssociationEndsWithTheLastResourceThatNamesIt() {
+        StackResource one = associate(null, RTB_ID);
+        String shared = one.getPhysicalId();
+        standing(association(shared, RTB_ID));
+        when(ec2.associateRouteTable(eq(REGION), eq(RTB_ID), eq(SUBNET_ID), anyString()))
+                .thenReturn(association(shared, RTB_ID));
+        StackResource two = resource("AWS::EC2::SubnetRouteTableAssociation", "Two");
+        provisioner.provision(two, mapper.createObjectNode().put("RouteTableId", RTB_ID).put("SubnetId", SUBNET_ID),
+                ctx());
+        assertEquals(shared, two.getPhysicalId());
+
+        assertTrue(provisioner.isDeclaredElsewhere(one, REGION, () -> List.of(one, two)));
+        assertFalse(provisioner.isDeclaredElsewhere(one, REGION, () -> List.of(one, associate(null, "rtb-new"))));
+        two.setStatus("DELETE_COMPLETE");
+        assertFalse(provisioner.isDeclaredElsewhere(one, REGION, () -> List.of(one, two)));
+
+        StackResource moved = associate(shared, "rtb-new");
+        provisioner.completeUpdate(moved, List.of(two));
+        verify(ec2, never()).disassociateRouteTable(any(), any());
+        moved = associate(shared, "rtb-new");
+        provisioner.completeDeleteCleanup(moved, List.of());
+        verify(ec2).disassociateRouteTable(REGION, shared);
+    }
+
+    /** EC2 makes each association under the id that the provisioner gives it. */
+    @BeforeEach
+    void associationsHaveTheIdsTheyAreGiven() {
+        when(ec2.associateRouteTable(any(), any(), any(), anyString()))
+                .thenAnswer(call -> association(call.getArgument(3), call.getArgument(1)));
+        when(ec2.replaceRouteTableAssociation(any(), any(), any(), anyString()))
+                .thenAnswer(call -> association(call.getArgument(3), call.getArgument(2)));
+    }
+
+    /** The association is the one that is there by its id, and the one that its subnet has. */
+    private void standing(RouteTableAssociation association) {
+        RouteTable table = new RouteTable();
+        table.setAssociations(List.of(association));
+        when(ec2.describeRouteTables(REGION, List.of(), Map.of("association.route-table-association-id",
+                List.of(association.getRouteTableAssociationId())))).thenReturn(List.of(table));
+        when(ec2.associationOfSubnet(REGION, association.getSubnetId())).thenReturn(Optional.of(association));
+    }
+
+    /** Creates the resource with {@link #SUBNET_ID} and the table, or updates one of the id {@code prior} to them. */
+    private StackResource associate(String prior, String routeTableId) {
+        ObjectNode properties = mapper.createObjectNode().put("RouteTableId", routeTableId).put("SubnetId", SUBNET_ID);
+        if (prior != null) {
+            return ProvisionContexts.provisionUpdate(provisioner, prior("AWS::EC2::SubnetRouteTableAssociation",
+                    "Assoc", prior, Map.of("Id", prior)), properties, ctx(prior));
+        }
+        StackResource created = resource("AWS::EC2::SubnetRouteTableAssociation", "Assoc");
+        provisioner.provision(created, properties, ctx());
+        return created;
+    }
+
+    private static RouteTableAssociation association(String id, String routeTableId) {
+        RouteTableAssociation association = new RouteTableAssociation();
+        association.setRouteTableAssociationId(id);
+        association.setRouteTableId(routeTableId);
+        association.setSubnetId(SUBNET_ID);
+        return association;
     }
 
     @Test
@@ -2369,7 +2546,7 @@ class Ec2NetworkCfnProvisionerTest {
         }
         verify(ec2, never()).createSubnet(any(), any(), any(), any(), any());
         verify(ec2, never()).createRouteTable(any(), any());
-        verify(ec2, never()).associateRouteTable(any(), any(), any());
+        verify(ec2, never()).associateRouteTable(any(), any(), any(), anyString());
         verify(ec2, never()).createRoute(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(),
                 any());
         verify(ec2, never()).createNatGateway(any(), any(), any(), any(), any(), any(), any(), any(), any());

@@ -11525,6 +11525,30 @@ class Ec2ServiceTest {
         assertEquals(List.of(), stored.through("AssociationId", interfaceAssociation, region));
     }
 
+    /** The replacement of a subnet's route table association is undone by one that gives it its former id. */
+    @Test
+    void aSubnetsRouteTableAssociationGetsTheIdItIsGiven() {
+        String region = "us-east-1";
+        Ec2Service service = mockModeService();
+        String vpc = service.createVpc(region, "10.98.0.0/16", false).getVpcId();
+        String subnet = service.createSubnet(region, vpc, "10.98.1.0/24", region + "a").getSubnetId();
+        String table = service.createRouteTable(region, vpc).getRouteTableId();
+        String other = service.createRouteTable(region, vpc).getRouteTableId();
+
+        assertEquals("rtbassoc-1", service.associateRouteTable(region, table, subnet, "rtbassoc-1")
+                .getRouteTableAssociationId());
+        assertEquals("rtbassoc-1", service.associateRouteTable(region, table, subnet, "rtbassoc-2")
+                .getRouteTableAssociationId());
+        service.replaceRouteTableAssociation(region, "rtbassoc-1", other, "rtbassoc-2");
+        assertEquals("rtbassoc-2", service.associationOfSubnet(region, subnet).orElseThrow()
+                .getRouteTableAssociationId());
+        AwsRefusals.assertRefused("InvalidAssociationID.NotFound", "The association ID 'rtbassoc-1' does not exist",
+                () -> service.replaceRouteTableAssociation(region, "rtbassoc-1", table, "rtbassoc-3"));
+        service.replaceRouteTableAssociation(region, "rtbassoc-2", table, "rtbassoc-1");
+        RouteTableAssociation back = service.associationOfSubnet(region, subnet).orElseThrow();
+        assertEquals("rtbassoc-1 " + table, back.getRouteTableAssociationId() + " " + back.getRouteTableId());
+    }
+
     /** A network interface's permission reaches the interface for the account that granted it, in its Region alone. */
     @Test
     void anInterfacePermissionReachesTheInterfaceItsOwnerHolds() {
