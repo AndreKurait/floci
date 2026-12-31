@@ -232,6 +232,8 @@ as a terminated original. Detachment completes synchronously; Floci does not
 reproduce AWS's asynchronous Detaching transition.
 
 Group deletion retains a `Delete in progress` entry until child cleanup finishes.
+`DescribeAutoScalingGroups` answers with that entry while a forced deletion has EC2
+terminate the group's instances; it does not wait for that call.
 If a storage operation fails, retrying deletion continues cleanup; reconciliation
 does not launch replacement instances for the retained deleting group.
 
