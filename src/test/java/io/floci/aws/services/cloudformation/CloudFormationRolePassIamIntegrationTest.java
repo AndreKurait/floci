@@ -5,6 +5,7 @@ import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcedServiceSettingsProfile;
 import io.floci.aws.testing.PartitionCleanup;
+import io.floci.aws.testing.WafV2Requests;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.RestAssured;
@@ -27,9 +28,10 @@ import static io.floci.aws.testing.EnforcementFixtures.policyOf;
 import static io.floci.aws.testing.EnforcementFixtures.uniqueName;
 import static io.floci.aws.testing.RoleSecretFixture.ACCOUNT;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/** With IAM enforcement on, a stack passes a role to API Gateway, S3 or CloudFront only where whoever runs it may. */
+/** With IAM enforcement on, a stack passes a role to a service only where whoever runs the stack may. */
 @QuarkusTest
 @TestProfile(IamEnforcedServiceSettingsProfile.class)
 class CloudFormationRolePassIamIntegrationTest {
@@ -185,6 +187,113 @@ class CloudFormationRolePassIamIntegrationTest {
                  "KinesisStreamConfig": {"RoleArn": "%s",
                                          "StreamArn": "arn:aws:kinesis:us-east-1:%s:stream/logs"}}]}}}}
                 """.formatted(name, role, ACCOUNT);
+    }
+
+    @Test
+    void theCallerOfTheStackNeedsToPassANewRoleOfAWebAcl() {
+        allow(STACKS);
+        caller.createStack(request -> request.stackName(name).templateBody(protectedBy("", "none")));
+        CfnStackWaits.awaitStatus(root, name, "CREATE_COMPLETE");
+        CfnStackWaits.deleteStack(root, name);
+
+        for (String grants : List.of(STACKS, STACKS + "," + pass(FIRST, "bedrock"))) {
+            allow(grants);
+            caller.createStack(request -> request.stackName(name).templateBody(protectedBy(guardrail(FIRST), "first")));
+            CfnStackWaits.awaitStatus(root, name, "ROLLBACK_COMPLETE");
+            assertTrue(reasons().contains("iam:PassRole on resource: " + FIRST), reasons());
+            assertEquals(List.of(), webAclIds());
+            CfnStackWaits.deleteStack(root, name);
+        }
+
+        allow(STACKS + "," + pass(FIRST, "wafv2"));
+        caller.createStack(request -> request.stackName(name).templateBody(protectedBy(guardrail(FIRST), "first")));
+        CfnStackWaits.awaitStatus(root, name, "CREATE_COMPLETE");
+        assertTrue(webAcl().contains(FIRST), webAcl());
+
+        // The role it has goes with every change of the web ACL and is not asked for again.
+        allow(STACKS);
+        caller.updateStack(request -> request.stackName(name).templateBody(protectedBy(guardrail(FIRST), "second")));
+        CfnStackWaits.awaitStatus(root, name, "UPDATE_COMPLETE");
+        assertTrue(webAcl().contains("second"), webAcl());
+
+        // Another role beside it is the only one asked for, and taking that one away asks for none.
+        allow(STACKS + "," + pass(SECOND, "wafv2"));
+        caller.updateStack(request -> request.stackName(name).templateBody(
+                protectedBy(guardrail(FIRST) + ", " + guardrail("more", 1, SECOND), "both")));
+        CfnStackWaits.awaitStatus(root, name, "UPDATE_COMPLETE");
+        assertTrue(webAcl().contains(FIRST) && webAcl().contains(SECOND), webAcl());
+
+        allow(STACKS);
+        caller.updateStack(request -> request.stackName(name).templateBody(protectedBy(guardrail(FIRST), "second")));
+        CfnStackWaits.awaitStatus(root, name, "UPDATE_COMPLETE");
+        assertFalse(webAcl().contains(SECOND), webAcl());
+
+        caller.updateStack(request -> request.stackName(name).templateBody(protectedBy(guardrail(SECOND), "third")));
+        CfnStackWaits.awaitStatus(root, name, "UPDATE_ROLLBACK_COMPLETE");
+        assertTrue(reasons().contains("iam:PassRole on resource: " + SECOND), reasons());
+        assertTrue(webAcl().contains(FIRST) && webAcl().contains("second"), webAcl());
+
+        allow(STACKS + "," + pass(SECOND, "wafv2"));
+        String failsLater = """
+                , "Set": {"Type": "AWS::WAFv2::IPSet", "DependsOn": "Acl", "Properties": {"Scope": "REGIONAL"}}}}""";
+        caller.updateStack(request -> request.stackName(name).templateBody(
+                protectedBy(guardrail(SECOND), "fourth").strip().replaceFirst("}}$", failsLater)));
+        CfnStackWaits.awaitStatus(root, name, "UPDATE_ROLLBACK_COMPLETE");
+        assertTrue(reasons().contains("requires Addresses"), reasons());
+        assertTrue(webAcl().contains(FIRST) && webAcl().contains("second"), webAcl());
+
+        // Once it is taken off the web ACL outside the stack, the stack gives it a role again.
+        allow(STACKS);
+        waf("UpdateWebACL", """
+                {"Name": "%s", "Scope": "REGIONAL", "Id": "%s", "LockToken": "%s", "DefaultAction": {"Allow": {}},
+                 "VisibilityConfig": {"MetricName": "acl", "SampledRequestsEnabled": false,
+                  "CloudWatchMetricsEnabled": false}}
+                """.formatted(name, webAclIds().getFirst(), readWebAcl().getString("LockToken")));
+        caller.updateStack(request -> request.stackName(name).templateBody(protectedBy(guardrail(FIRST), "fifth")));
+        CfnStackWaits.awaitStatus(root, name, "UPDATE_ROLLBACK_COMPLETE");
+        assertTrue(reasons().contains("iam:PassRole on resource: " + FIRST), reasons());
+        assertFalse(webAcl().contains(FIRST), webAcl());
+    }
+
+    private String protectedBy(String rules, String description) {
+        return """
+                {"Resources": {"Acl": {"Type": "AWS::WAFv2::WebACL", "Properties": {"Name": "%s", "Scope": "REGIONAL",
+                 "Description": "%s", "DefaultAction": {"Allow": {}}, "VisibilityConfig": {"MetricName": "acl",
+                 "SampledRequestsEnabled": false, "CloudWatchMetricsEnabled": false}, "Rules": [%s]}}}}
+                """.formatted(name, description, rules);
+    }
+
+    private static String guardrail(String role) {
+        return guardrail("ai", 0, role);
+    }
+
+    private static String guardrail(String rule, int priority, String role) {
+        return """
+                {"Name": "%s", "Priority": %d, "OverrideAction": {"None": {}}, "VisibilityConfig": {"MetricName": "ai",
+                 "SampledRequestsEnabled": false, "CloudWatchMetricsEnabled": false},
+                 "Statement": {"ManagedRuleGroupStatement": {"VendorName": "AWS",
+                  "Name": "AWSManagedRulesAISecurityRuleSet", "ManagedRuleGroupConfigs": [{"AWSManagedRulesAISecurityRuleSet": {
+                    "BedrockGuardrails": {"ProtectRequestOnly": {"RoleArn": "%s"}}}}]}}}
+                """.formatted(rule, priority, role);
+    }
+
+    private List<String> webAclIds() {
+        return waf("ListWebACLs", "{\"Scope\": \"REGIONAL\"}")
+                .getList("WebACLs.findAll { it.Name == '" + name + "' }.Id");
+    }
+
+    private String webAcl() {
+        return readWebAcl().getString("WebACL");
+    }
+
+    private JsonPath readWebAcl() {
+        return waf("GetWebACL", "{\"Scope\": \"REGIONAL\", \"Name\": \"" + name + "\", \"Id\": \""
+                + webAclIds().getFirst() + "\"}");
+    }
+
+    private static JsonPath waf(String action, String body) {
+        return WafV2Requests.waf(RestAssured.given().header("Authorization", auth(ACCOUNT, "wafv2")), action, body)
+                .statusCode(200).extract().jsonPath();
     }
 
     private String replicationRole(S3Client s3) {
