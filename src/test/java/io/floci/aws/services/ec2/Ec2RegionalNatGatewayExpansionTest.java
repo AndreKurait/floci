@@ -16,7 +16,7 @@ import static io.floci.aws.testing.Ec2ServiceFixtures.mockModeService;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 
-/** What a DescribeNatGateways sees that runs while a new subnet adds a zone to an automatic regional gateway. */
+/** What a reader of the stored gateway sees while a new network interface adds a zone to an automatic regional one. */
 class Ec2RegionalNatGatewayExpansionTest {
 
     private static final String REGION = "us-east-1";
@@ -28,29 +28,31 @@ class Ec2RegionalNatGatewayExpansionTest {
                 .withStore("ec2-addresses.json", store));
         String vpcId = service.createVpc(REGION, "10.97.0.0/16", false).getVpcId();
         service.attachInternetGateway(REGION, service.createInternetGateway(REGION).getInternetGatewayId(), vpcId);
-        service.createSubnet(REGION, vpcId, "10.97.1.0/24", REGION + "a");
+        networkInterface(service, vpcId, "10.97.1.0/24", REGION + "a");
         String natGatewayId = service.createRegionalNatGateway(REGION, vpcId, List.of(), List.of(), null, false)
                 .getNatGatewayId();
 
-        // Each write of an Elastic IP is a moment in the expansion at which a describe can start to read the list.
+        // Each write of an Elastic IP is a moment in the expansion at which another reader can start on the list.
         List<List<NatGatewayAddress>> read = new ArrayList<>();
         List<List<NatGatewayAddress>> asRead = new ArrayList<>();
         store.onPut = () -> {
-            List<NatGatewayAddress> addresses = gateway(service, natGatewayId).getNatGatewayAddresses();
+            List<NatGatewayAddress> addresses = service.natGatewaysAsStored(REGION).getFirst().getNatGatewayAddresses();
             read.add(addresses);
             asRead.add(List.copyOf(addresses));
         };
-        service.createSubnet(REGION, vpcId, "10.97.2.0/24", REGION + "b");
+        networkInterface(service, vpcId, "10.97.2.0/24", REGION + "b");
+        NatGateway described = service.describeNatGateways(REGION, List.of(natGatewayId), Map.of()).getFirst();
         store.onPut = () -> { };
 
         assertFalse(read.isEmpty());
         assertEquals(asRead, read);
-        assertEquals(List.of(REGION + "a", REGION + "b"), gateway(service, natGatewayId).getNatGatewayAddresses()
-                .stream().map(NatGatewayAddress::getAvailabilityZone).toList());
+        assertEquals(List.of(REGION + "a", REGION + "b"), described.getNatGatewayAddresses().stream()
+                .map(NatGatewayAddress::getAvailabilityZone).toList());
     }
 
-    private static NatGateway gateway(Ec2Service service, String natGatewayId) {
-        return service.describeNatGateways(REGION, List.of(natGatewayId), Map.of()).getFirst();
+    private static void networkInterface(Ec2Service service, String vpcId, String cidr, String zone) {
+        String subnetId = service.createSubnet(REGION, vpcId, cidr, zone).getSubnetId();
+        service.createNetworkInterface(REGION, subnetId, null, null, List.of(), List.of(), List.of());
     }
 
     private static final class ObservedAddresses extends InMemoryStorage<String, Address> {

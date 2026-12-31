@@ -172,8 +172,8 @@ class SamEventPermissionTransformTest {
         JsonNode resources = expand(",\"AutoPublishAlias\":\"live\",\"Events\":{\"Note\":{\"Type\":\"SNS\","
                 + "\"Properties\":{\"Topic\":\"arn:aws:sns:us-east-1:000000000000:t\"}}}", "");
 
-        assertEquals(mapper.readTree("{\"Ref\":\"FnAliasLive\"}"), resources.at("/FnNote/Properties/Endpoint"));
-        assertEquals(mapper.readTree("{\"Ref\":\"FnAliasLive\"}"),
+        assertEquals(mapper.readTree("{\"Ref\":\"FnAliaslive\"}"), resources.at("/FnNote/Properties/Endpoint"));
+        assertEquals(mapper.readTree("{\"Ref\":\"FnAliaslive\"}"),
                 resources.at("/FnNotePermission/Properties/FunctionName"));
         assertEquals("arn:aws:sns:us-east-1:000000000000:t",
                 resources.at("/FnNotePermission/Properties/SourceArn").asString());
@@ -316,7 +316,7 @@ class SamEventPermissionTransformTest {
         JsonNode resources = expand(",\"AutoPublishAlias\":\"live\",\"Events\":{\"Nightly\":{\"Type\":\"ScheduleV2\","
                 + "\"Properties\":{\"ScheduleExpression\":\"rate(1 minute)\"}}}", "");
 
-        JsonNode alias = mapper.readTree("{\"Ref\":\"FnAliasLive\"}");
+        JsonNode alias = mapper.readTree("{\"Ref\":\"FnAliaslive\"}");
         assertEquals(alias, resources.at("/FnNightly/Properties/Target/Arn"));
         assertEquals(alias, resources.at("/FnNightlyRole/Properties/Policies/0/PolicyDocument/Statement/0/Resource"));
     }
@@ -389,7 +389,8 @@ class SamEventPermissionTransformTest {
                    "Handler":"index.handler","Runtime":"python3.13","Tracing":%s,"Policies":["AWSLambdaRole"]}}}}
                 """.formatted(tracing)), Map.of(), partition).path("Resources");
 
-        assertEquals(List.of(POLICY + "service-role/AWSLambdaBasicExecutionRole", POLICY + policy, "AWSLambdaRole"),
+        assertEquals(List.of(POLICY + "service-role/AWSLambdaBasicExecutionRole", POLICY + policy,
+                        POLICY + "service-role/AWSLambdaRole"),
                 managedPolicies(resources, "FnRole"));
     }
 
@@ -424,9 +425,11 @@ class SamEventPermissionTransformTest {
     @CsvSource({"SQS, Queue, AWSLambdaSQSQueueExecutionRole", "Kinesis, Stream, AWSLambdaKinesisExecutionRole",
         "DynamoDB, Stream, AWSLambdaDynamoDBExecutionRole"})
     void aPullEventGivesTheRoleThePolicyOfItsType(String type, String source, String policy) {
-        JsonNode resources = expand(",\"Events\":{\"Pull\":{\"Type\":\"" + type + "\",\"Properties\":{\""
-                + source + "\":\"arn:aws:sqs:us-east-1:000000000000:q\"}},\"Again\":{\"Type\":\"" + type
-                + "\",\"Properties\":{\"" + source + "\":\"arn:aws:sqs:us-east-1:000000000000:r\"}}}", "");
+        String position = "Stream".equals(source) ? "\"StartingPosition\":\"LATEST\"," : "";
+        JsonNode resources = expand(",\"Events\":{\"Pull\":{\"Type\":\"" + type + "\",\"Properties\":{" + position
+                + "\"" + source + "\":\"arn:aws:sqs:us-east-1:000000000000:q\"}},\"Again\":{\"Type\":\"" + type
+                + "\",\"Properties\":{" + position + "\"" + source
+                + "\":\"arn:aws:sqs:us-east-1:000000000000:r\"}}}", "");
 
         assertEquals(List.of(POLICY + "service-role/AWSLambdaBasicExecutionRole", POLICY + "service-role/" + policy),
                 managedPolicies(resources, "FnRole"));

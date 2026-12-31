@@ -2,6 +2,7 @@ package io.floci.aws.core.common;
 
 import io.floci.aws.services.iam.IamAuthorizedActions;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.Collection;
 import java.util.List;
@@ -11,7 +12,10 @@ import java.util.function.Function;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 /**
  * Unit tests for the static helper that reads the bucket and key of a denied S3 request's resource
@@ -26,6 +30,7 @@ class IamEnforcementFilterUnitTest {
     private static final String PRODUCT = "arn:aws:apigateway:us-east-1:123456789012:/portalproducts/pp1";
     private static final String CLUSTER = "arn:aws:rds:eu-west-1:123456789012:cluster:c1";
     private static final String DEPLOYMENT = "arn:aws:rds:eu-west-1:123456789012:deployment:bgd-1";
+    private static final String CLUSTER_DEPLOYMENT = "arn:aws:rds:eu-west-1:123456789012:deployment:bgd-2";
     private static final String DB = "arn:aws:rds:eu-west-1:123456789012:db:blue";
 
     /** API Gateway as it would keep a domain holding mutual TLS settings and a portal including a product. */
@@ -49,8 +54,8 @@ class IamEnforcementFilterUnitTest {
         }
     };
     /**
-     * RDS as it would keep a cluster holding two DB instances, named by their identifiers, and a blue/green deployment
-     * made from a DB instance.
+     * RDS as it would keep a cluster holding two DB instances, named by their identifiers, and the blue/green
+     * deployments of a DB instance and of that cluster.
      */
     private static final StoredResourceArns CLUSTERS = new StoredResourceArns() {
         @Override
@@ -67,6 +72,9 @@ class IamEnforcementFilterUnitTest {
         public Map<String, List<String>> recordedValues(String arn, Collection<String> members) {
             if (DEPLOYMENT.equals(arn)) {
                 return Map.of("Source", List.of(DB));
+            }
+            if (CLUSTER_DEPLOYMENT.equals(arn)) {
+                return Map.of("Source", List.of(CLUSTER));
             }
             return CLUSTER.equals(arn) ? Map.of("DBClusterMembers.DBInstanceIdentifier", List.of("i1", "i2"))
                     : Map.of();
@@ -102,16 +110,57 @@ class IamEnforcementFilterUnitTest {
                 IamEnforcementFilter.heldBy(instances, List.of(CLUSTER), SERVICES));
     }
 
+    /** The record names the cluster itself beside its peers, and a request that gives no list takes none away. */
+    @Test
+    void aListThatTakesThePlaceOfTheRecordsNeedsTheActionOnWhatItLeavesOut() {
+        String cluster = "arn:aws:dsql:us-east-1:123456789012:cluster/own";
+        String kept = "arn:aws:dsql:us-east-2:123456789012:cluster/kept";
+        String gone = "arn:aws:dsql:us-west-2:123456789012:cluster/gone";
+        StoredResourceArns clusters = mock(StoredResourceArns.class);
+        when(clusters.recordedValues(cluster, List.of("multiRegionProperties.clusters")))
+                .thenReturn(Map.of("multiRegionProperties.clusters", List.of(kept, gone, cluster)));
+        IamAuthorizedActions.Companion removal = companion("dsql:UpdateCluster", "dsql:RemovePeerCluster");
+        Map<String, List<String>> leftOut = Map.of(
+                "{\"multiRegionProperties\":{\"clusters\":[\"" + kept + "\"]}}", List.of(gone),
+                "{\"multiRegionProperties\":{\"clusters\":[\"" + gone + "\",\"" + kept + "\"]}}", List.of(),
+                "{\"multiRegionProperties\":{\"clusters\":[]}}", List.of(kept, gone),
+                "{\"multiRegionProperties\":{\"witnessRegion\":\"us-west-2\"}}", List.of(),
+                "{\"multiRegionProperties\":{\"clusters\":null}}", List.of());
+        for (Map.Entry<String, List<String>> each : leftOut.entrySet()) {
+            assertEquals(each.getValue(), IamEnforcementFilter.leftOut(removal, List.of(cluster), service -> clusters,
+                    new ObjectMapper().readTree(each.getKey())), each.getKey());
+        }
+        assertEquals(List.of(), IamEnforcementFilter.leftOut(removal, List.of(cluster), service -> clusters, null));
+    }
+
+    /** Each Region the record names is checked, the resource's own only for another action than the request's. */
+    @Test
+    void aCompanionInTheRegionsARecordNamesIsCheckedOnTheResourceInEach() {
+        IamAuthorizedActions.Companion ttl = companion("dynamodb:UpdateTimeToLive", "dynamodb:UpdateTimeToLive");
+        String table = "arn:aws:dynamodb:eu-west-1:123456789012:table/t";
+        StoredResourceArns tables = mock(StoredResourceArns.class);
+        when(tables.recordedValues(table, List.of("Replicas.RegionName")))
+                .thenReturn(Map.of("Replicas.RegionName", List.of("cn-north-1", "eu-west-1")));
+        List<String> checkedOn = List.of(table, table + "2", "*");
+
+        Map<String, List<String>> replica =
+                Map.of("cn-north-1", List.of("arn:aws-cn:dynamodb:cn-north-1:123456789012:table/t"));
+        assertEquals(replica, IamEnforcementFilter.heldIn(ttl, ttl.action(), checkedOn, each -> tables, "aws"));
+        assertEquals(Map.of("cn-north-1", replica.get("cn-north-1"), "eu-west-1", List.of(table)),
+                IamEnforcementFilter.heldIn(ttl, "dynamodb:Other", checkedOn, each -> tables, "aws"));
+        assertEquals(Map.of(), IamEnforcementFilter.heldIn(ttl, ttl.action(), checkedOn, each -> null, "aws"));
+    }
+
     @Test
     void aCompanionNeededOnAnyResourceIsCalledForWhereTheRecordHoldsAResourceOfItsTypes() {
-        IamAuthorizedActions.Companion modify = companion("rds:SwitchoverBlueGreenDeployment", "rds:ModifyDBInstance");
-        assertTrue(modify.anyResource());
-        assertEquals("Source", modify.held());
-        assertEquals(List.of(DB), IamEnforcementFilter.heldBy(modify, List.of(DEPLOYMENT), SERVICES));
-        // A deployment made from a DB instance calls for no action on a cluster.
         IamAuthorizedActions.Companion cluster = companion("rds:SwitchoverBlueGreenDeployment",
                 "rds:ModifyDBCluster");
+        assertTrue(cluster.anyResource());
+        assertEquals("Source", cluster.held());
+        assertEquals(List.of(CLUSTER), IamEnforcementFilter.heldBy(cluster, List.of(CLUSTER_DEPLOYMENT), SERVICES));
+        // A deployment made from a DB instance calls for no action on a cluster, and for one on the instances it names.
         assertEquals(List.of(), IamEnforcementFilter.heldBy(cluster, List.of(DEPLOYMENT), SERVICES));
+        assertFalse(companion("rds:SwitchoverBlueGreenDeployment", "rds:ModifyDBInstance").anyResource());
     }
 
     private static IamAuthorizedActions.Companion companion(String operation, String action) {

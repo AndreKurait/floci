@@ -4,6 +4,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.EnforcementFixtures;
+import io.floci.aws.testing.IamDocuments;
 import io.floci.aws.testing.LambdaCodeFixtures;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
@@ -13,8 +14,6 @@ import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 
-import java.net.URLDecoder;
-import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Base64;
@@ -113,8 +112,10 @@ class SamTransformIntegrationTest {
         .then()
             .statusCode(200)
             .extract().xmlPath().getString("GetRoleResponse.GetRoleResult.Role.AssumeRolePolicyDocument");
-        assertEquals(SamPolicies.functionTrustPolicy(),
-                JacksonConfig.jsonMapper().readTree(URLDecoder.decode(trustPolicy, StandardCharsets.UTF_8)));
+        assertEquals("""
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow",\
+                "Principal":{"Service":"lambda.amazonaws.com"},"Action":"sts:AssumeRole"}]}""",
+                IamDocuments.decoded(trustPolicy));
 
         String resourcesXml = given()
             .contentType("application/x-www-form-urlencoded")
@@ -337,7 +338,7 @@ class SamTransformIntegrationTest {
             .post("/")
         .then()
             .statusCode(200)
-            .body(containsString("lambda:InvokeFunction"));
+            .body(containsString("lambda%3AInvokeFunction"));
     }
 
     @Test
@@ -449,7 +450,7 @@ class SamTransformIntegrationTest {
 
         assertThat(resourcesXml, containsString("<ResourceType>AWS::Lambda::Version</ResourceType>"));
         assertThat(resourcesXml, containsString("<ResourceType>AWS::Lambda::Alias</ResourceType>"));
-        assertThat(resourcesXml, containsString("<LogicalResourceId>AliasFunctionAliasProduction</LogicalResourceId>"));
+        assertThat(resourcesXml, containsString("<LogicalResourceId>AliasFunctionAliasproduction</LogicalResourceId>"));
     }
 
     @Test
@@ -643,6 +644,54 @@ class SamTransformIntegrationTest {
     }
 
     /**
+     * Another resource can name the generated alias, as published templates do. A stack that has the alias under the id
+     * Floci gave it before, here from that very template, keeps it in an update, and the reference follows.
+     */
+    @Test
+    void anotherResourceNamesTheGeneratedAliasAlsoInAStackWithFlocisEarlierId() {
+        String template = """
+            Transform: AWS::Serverless-2016-10-31
+            Resources:
+              Function:
+                Type: AWS::Serverless::Function
+                Properties:
+                  Handler: index.handler
+                  Runtime: nodejs20.x
+                  AutoPublishAlias: live
+                  InlineCode: "exports.handler = async () => ({ release: '%s' });"
+              Topic:
+                Type: AWS::SNS::Topic
+                DependsOn: FunctionAliaslive
+            """;
+        deploy("CreateStack", "sam-alias-named-stack", template.formatted("first"), "CREATE_COMPLETE");
+        String processed = given().contentType("application/x-www-form-urlencoded")
+            .formParam("Action", "GetTemplate").formParam("StackName", "sam-alias-named-stack")
+            .formParam("TemplateStage", "Processed")
+        .when().post("/").then().statusCode(200).extract().xmlPath().getString("GetTemplateResponse.GetTemplateResult.TemplateBody");
+        assertThat(processed, containsString("\"FunctionAliaslive\""));
+
+        String earlier = processed.replace("FunctionAliaslive", "FunctionAliasLive");
+        deploy("CreateStack", "sam-alias-earlier-stack", earlier, "CREATE_COMPLETE");
+        deploy("UpdateStack", "sam-alias-earlier-stack", template.formatted("second"), "UPDATE_COMPLETE");
+
+        List<String> resources = given().contentType("application/x-www-form-urlencoded")
+            .formParam("Action", "ListStackResources").formParam("StackName", "sam-alias-earlier-stack")
+        .when().post("/").then().statusCode(200).extract().xmlPath()
+            .getList("ListStackResourcesResponse.ListStackResourcesResult.StackResourceSummaries.member.LogicalResourceId");
+        assertThat(resources, hasItem("FunctionAliasLive"));
+        assertThat(resources, not(hasItem("FunctionAliaslive")));
+    }
+
+    private void deploy(String action, String stackName, String template, String status) {
+        stacksToDelete.add(stackName);
+        given().contentType("application/x-www-form-urlencoded")
+            .formParam("Action", action).formParam("StackName", stackName)
+            .formParam("TemplateBody", template).formParam("Capabilities.member.1", "CAPABILITY_IAM")
+        .when().post("/").then().statusCode(200);
+        waitForStackStatus(stackName, status);
+    }
+
+    /**
      * A code change names a new version resource: the change set adds it, modifies the alias and
      * removes the old version, which, retained as SAM retains it, stays published.
      */
@@ -683,7 +732,7 @@ class SamTransformIntegrationTest {
             .map(change -> change.get("Action") + " " + change.get("LogicalResourceId"))
             .toList();
         assertThat(changes, hasItems("Add FunctionVersion7ce4e6a12f", "Remove FunctionVersion6a52d0f87f",
-            "Modify FunctionAliasLive", "Modify Function"));
+            "Modify FunctionAliaslive", "Modify Function"));
 
         given().contentType("application/x-www-form-urlencoded")
             .formParam("Action", "ExecuteChangeSet").formParam("StackName", stackName)
@@ -814,12 +863,12 @@ class SamTransformIntegrationTest {
     /**
      * Under AutoPublishAliasAllProperties a Tags change names a new id but publishes nothing, since
      * the function has not changed. A new VersionDescription alone keeps the id: the change set
-     * reports the version replaced, but floci keeps it with its first description, where AWS fails
-     * the update. The next new id, from another Tags change, publishes with the new description,
-     * which no longer matches the last version's.
+     * reports the version replaced, and the update fails, since the function has no other version to
+     * publish. The next new id, from another Tags change, publishes with the new description, which no
+     * longer matches the last version's.
      */
     @Test
-    void samVersionDescriptionAloneKeepsThePublishedVersion() {
+    void samVersionDescriptionAloneFailsTheUpdateAndKeepsThePublishedVersion() {
         String stackName = "sam-version-description-only-stack";
         String function = "sam-version-description-only-func";
         stacksToDelete.add(stackName);
@@ -874,7 +923,9 @@ class SamTransformIntegrationTest {
             .formParam("Action", "ExecuteChangeSet").formParam("StackName", stackName)
             .formParam("ChangeSetName", "described")
         .when().post("/").then().statusCode(200);
-        waitForStackStatus(stackName, "UPDATE_COMPLETE");
+        waitForStackStatus(stackName, "UPDATE_ROLLBACK_COMPLETE");
+        assertThat(CfnStackWaits.failedResourceReason(stackName), equalTo(
+                "A version for this Lambda function exists ( 1 ). Modify the function to create a new version."));
         given().when().get("/2015-03-31/functions/" + function + "/versions")
             .then().statusCode(200)
             .body("Versions.Version", equalTo(List.of("$LATEST", "1")))
@@ -2227,7 +2278,7 @@ class SamTransformIntegrationTest {
                     + "&apos;DefinitionUri&apos; is not a valid S3 Uri of the form "
                     + "&apos;s3://bucket/key&apos; with optional versionId query "
                     + "parameter.</StatusReason>"))
-            .body(not(containsString("<member>")));
+            .body(containsString("<Changes></Changes>"));
     }
 
     @Test
@@ -2283,7 +2334,7 @@ class SamTransformIntegrationTest {
                     + "errors found: 1. Resource with id [OrdersStateMachine] is invalid. "
                     + "&apos;DefinitionUri&apos; requires Bucket and Key properties to be "
                     + "specified.</StatusReason>"))
-            .body(not(containsString("<member>")));
+            .body(containsString("<Changes></Changes>"));
     }
 
     @Test
@@ -2518,7 +2569,8 @@ class SamTransformIntegrationTest {
             given().contentType("application/x-www-form-urlencoded")
                     .formParam("Action", "DeleteStack").formParam("StackName", stack)
                     .when().post("/").then().statusCode(200);
-            await().atMost(Duration.ofSeconds(5)).untilAsserted(() ->
+            await().atMost(Duration.ofSeconds(5)).pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
+                    .untilAsserted(() ->
                     given().when().get("/2018-10-31/layers/sam-shared-layer/versions/2")
                             .then().statusCode(404));
         } finally {

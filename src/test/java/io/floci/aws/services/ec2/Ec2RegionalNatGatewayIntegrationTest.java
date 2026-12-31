@@ -32,9 +32,9 @@ class Ec2RegionalNatGatewayIntegrationTest {
     final PartitionCleanup cleanup = new PartitionCleanup();
 
     @Test
-    void anAutomaticGatewayServesTheZonesOfTheVpcsSubnetsAndFollowsThem() {
+    void anAutomaticGatewayServesTheZonesOfTheVpcsNetworkInterfacesAndFollowsThem() {
         Network network = network();
-        String first = subnet(network, 1, ZONE_A);
+        String first = networkInterface(subnet(network, 1, ZONE_A));
 
         XmlPath created = nat(Map.of("VpcId", network.vpcId(), "AvailabilityMode", "regional"));
         String natId = created.getString("natGatewayId");
@@ -54,10 +54,11 @@ class Ec2RegionalNatGatewayIntegrationTest {
         assertTrue(described.getString("natGatewayAddressSet.item[0].availabilityZoneId").startsWith("use1-az"));
         assertTrue(described.getString("natGatewayAddressSet.item[0].associationId").startsWith("eipassoc-"));
 
-        // A second subnet in a zone it serves changes nothing; one in another zone adds that zone.
-        subnet(network, 2, ZONE_A);
+        // A second interface in a zone it serves and a subnet without one change nothing; one in another zone adds it.
+        networkInterface(subnet(network, 2, ZONE_A));
+        String otherSubnet = subnet(network, 3, ZONE_B);
         assertEquals(List.of(firstEip), describe(natId).getList("natGatewayAddressSet.item.allocationId"));
-        String other = subnet(network, 3, ZONE_B);
+        String other = networkInterface(otherSubnet);
         described = describe(natId);
         assertEquals(List.of(ZONE_A, ZONE_B), zones(described));
         assertEquals(firstEip, described.getString("natGatewayAddressSet.item[0].allocationId"));
@@ -68,11 +69,12 @@ class Ec2RegionalNatGatewayIntegrationTest {
                 address.getString("DescribeAddressesResponse.addressesSet.item.publicIp"));
         refused("ReleaseAddress", Map.of("AllocationId", secondEip), "InvalidIPAddress.InUse");
 
-        // The gateway sits in none of the subnets, so they can go, and it leaves a zone with its last one.
-        call("DeleteSubnet", Map.of("SubnetId", other));
+        // It leaves a zone with its last interface, and sits in none of the subnets, so they can go.
+        call("DeleteNetworkInterface", Map.of("NetworkInterfaceId", other));
         assertEquals(List.of(ZONE_A), zones(describe(natId)));
         assertAddressGone(secondEip);
-        call("DeleteSubnet", Map.of("SubnetId", first));
+        call("DeleteSubnet", Map.of("SubnetId", otherSubnet));
+        call("DeleteNetworkInterface", Map.of("NetworkInterfaceId", first));
         assertEquals(List.of(firstEip), describe(natId).getList("natGatewayAddressSet.item.allocationId"));
 
         call("DeleteNatGateway", Map.of("NatGatewayId", natId));
@@ -102,8 +104,8 @@ class Ec2RegionalNatGatewayIntegrationTest {
         assertEquals(List.of(ZONE_A, ZONE_A, ZONE_B), zones(described));
         assertEquals(List.of(first, second, third), described.getList("natGatewayAddressSet.item.allocationId"));
 
-        subnet(network, 2, "us-east-1c");
-        assertEquals(3, zones(describe(natId)).size(), "a manual gateway does not follow the subnets");
+        networkInterface(subnet(network, 2, "us-east-1c"));
+        assertEquals(3, zones(describe(natId)).size(), "a manual gateway follows nothing");
         refused("ReleaseAddress", Map.of("AllocationId", third), "InvalidIPAddress.InUse");
 
         // As for a zonal gateway, an Elastic IP in use makes a failed gateway that holds nothing.
@@ -260,6 +262,13 @@ class Ec2RegionalNatGatewayIntegrationTest {
                 "AvailabilityZone", zone)).getString("CreateSubnetResponse.subnet.subnetId");
         deleteAfterwards("DeleteSubnet", "SubnetId", subnetId);
         return subnetId;
+    }
+
+    private String networkInterface(String subnetId) {
+        String interfaceId = call("CreateNetworkInterface", Map.of("SubnetId", subnetId))
+                .getString("CreateNetworkInterfaceResponse.networkInterface.networkInterfaceId");
+        deleteAfterwards("DeleteNetworkInterface", "NetworkInterfaceId", interfaceId);
+        return interfaceId;
     }
 
     private String allocate() {

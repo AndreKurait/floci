@@ -9,6 +9,8 @@ import io.restassured.specification.RequestSpecification;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.List;
 import java.util.Map;
@@ -48,6 +50,9 @@ class CloudFormationEc2NetworkingIntegrationTest {
 
     @Inject
     Ec2Service ec2Service;
+
+    @Inject
+    CloudFormationService cloudFormationService;
 
     private static String template(String vpcId, String publicSubnetCidr) {
         return template(vpcId, publicSubnetCidr, "{\"Key\": \"tier\", \"Value\": \"web\"}");
@@ -96,6 +101,125 @@ class CloudFormationEc2NetworkingIntegrationTest {
         ec2("DeleteVpc", Map.of("VpcId", vpcId));
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"", " "})
+    void equivalentZoneIdKeepsSubnetDuringPublicIpUpdate(String zoneId) {
+        String stack = "subnet-zone-id-" + UUID.randomUUID();
+        String vpcId = between(ec2("CreateVpc", Map.of("CidrBlock", "10.47.0.0/16")), "<vpcId>", "</vpcId>");
+        String template = """
+                {"Resources":{"Subnet":{"Type":"AWS::EC2::Subnet","Properties":{
+                "VpcId":"%s","CidrBlock":"10.47.0.0/24","AvailabilityZoneId":"%s",
+                "MapPublicIpOnLaunch":%%s}}},
+                "Outputs":{"SubnetId":{"Value":{"Ref":"Subnet"}},
+                "ZoneId":{"Value":{"Fn::GetAtt":["Subnet","AvailabilityZoneId"]}}}}
+                """.formatted(vpcId, zoneId);
+        try {
+            cloudFormation(stack, "CreateStack", template.formatted(false));
+            Map<String, String> initial = XmlParser.extractPairs(describeStacks(stack, "CREATE_COMPLETE"),
+                    "Outputs", "OutputKey", "OutputValue");
+            assertEquals("use1-az1", initial.get("ZoneId"));
+
+            cloudFormation(stack, "UpdateStack", template.formatted(true));
+
+            Map<String, String> updated = XmlParser.extractPairs(describeStacks(stack, "UPDATE_COMPLETE"),
+                    "Outputs", "OutputKey", "OutputValue");
+            assertEquals(initial, updated);
+            assertTrue(subnetXml(initial.get("SubnetId")).contains("<mapPublicIpOnLaunch>true</mapPublicIpOnLaunch>"));
+        } finally {
+            cloudFormation(stack, "DeleteStack", null);
+            CfnStackWaits.awaitStackDeleted(stack);
+            ec2("DeleteVpc", Map.of("VpcId", vpcId));
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void outputOnlyUpdateResolvesZoneIdFromLegacySubnet(boolean legacy) {
+        String stack = "legacy-subnet-output-" + UUID.randomUUID();
+        String vpcId = between(ec2("CreateVpc", Map.of("CidrBlock", "10.48.0.0/16")), "<vpcId>", "</vpcId>");
+        String resources = """
+                {"Subnet":{"Type":"AWS::EC2::Subnet","Properties":{
+                "VpcId":"%s","CidrBlock":"10.48.0.0/24","AvailabilityZone":"us-east-1a"}}}
+                """.formatted(vpcId);
+        String original = "{\"Resources\":" + resources
+                + ",\"Outputs\":{\"SubnetId\":{\"Value\":{\"Ref\":\"Subnet\"}}}}";
+        String updated = "{\"Resources\":" + resources
+                + ",\"Outputs\":{\"SubnetId\":{\"Value\":{\"Ref\":\"Subnet\"}},"
+                + "\"ZoneId\":{\"Value\":{\"Fn::GetAtt\":[\"Subnet\",\"AvailabilityZoneId\"]},"
+                + "\"Export\":{\"Name\":\"" + stack + "-zone\"}}}}";
+        try {
+            cloudFormation(stack, "CreateStack", original);
+            Map<String, String> initial = XmlParser.extractPairs(describeStacks(stack, "CREATE_COMPLETE"),
+                    "Outputs", "OutputKey", "OutputValue");
+            assertTrue(subnetXml(initial.get("SubnetId")).contains("<availabilityZoneId>use1-az1</availabilityZoneId>"));
+            if (legacy) {
+                assertEquals("use1-az1", cloudFormationService.describeStacks(stack, "us-east-1").getFirst()
+                        .getResources().get("Subnet").getAttributes().remove("AvailabilityZoneId"));
+                cloudFormationService.updateTerminationProtection(stack, false, "us-east-1");
+                cloudFormationService.loadPersistedState();
+                assertFalse(cloudFormationService.describeStacks(stack, "us-east-1").getFirst()
+                        .getResources().get("Subnet").getAttributes().containsKey("AvailabilityZoneId"));
+            }
+            cloudFormation(stack, "UpdateStack", updated);
+            Map<String, String> outputs = XmlParser.extractPairs(describeStacks(stack, "UPDATE_COMPLETE"),
+                    "Outputs", "OutputKey", "OutputValue");
+            assertEquals(initial.get("SubnetId"), outputs.get("SubnetId"));
+            String exports = cfn("ListExports", null).header("Authorization", CFN_AUTH)
+                    .when().post("/").then().statusCode(200).extract().asString();
+            Map<String, String> exported = XmlParser.extractPairs(exports, "Exports", "Name", "Value");
+            assertEquals(outputs.get("ZoneId"), exported.get(stack + "-zone"));
+            assertEquals("use1-az1", outputs.get("ZoneId"),
+                    "An output-only update must resolve the unchanged subnet's actual zone, legacy=" + legacy);
+            cloudFormationService.loadPersistedState();
+            assertEquals("use1-az1", cloudFormationService.describeStacks(stack, "us-east-1").getFirst()
+                    .getResources().get("Subnet").getAttributes().get("AvailabilityZoneId"));
+            assertEquals(initial.get("SubnetId"), cloudFormationService.describeStacks(stack, "us-east-1").getFirst()
+                    .getResources().get("Subnet").getPhysicalId());
+        } finally {
+            cloudFormation(stack, "DeleteStack", null);
+            CfnStackWaits.awaitStackDeleted(stack);
+            ec2("DeleteVpc", Map.of("VpcId", vpcId));
+        }
+    }
+
+    @Test
+    void failedOutputUpdateRollsBackRecoveredLegacyAttributesAndCanRetry() {
+        String stack = "legacy-subnet-rollback-" + UUID.randomUUID();
+        String vpcId = between(ec2("CreateVpc", Map.of("CidrBlock", "10.49.0.0/16")), "<vpcId>", "</vpcId>");
+        String resource = "\"Subnet\":{\"Type\":\"AWS::EC2::Subnet\",\"Properties\":{"
+                + "\"VpcId\":\"" + vpcId + "\",\"CidrBlock\":\"10.49.0.0/24\",\"AvailabilityZone\":\"us-east-1a\"}}";
+        String original = "{\"Resources\":{" + resource + "}}";
+        String output = ",\"Outputs\":{\"ZoneId\":{\"Value\":{\"Fn::GetAtt\":[\"Subnet\",\"AvailabilityZoneId\"]}}}}";
+        String failed = "{\"Resources\":{" + resource + "},\"Outputs\":{\"Invalid\":{"
+                + "\"Value\":{\"Fn::ImportValue\":\"" + stack + "-absent\"}}}}";
+        try {
+            cloudFormation(stack, "CreateStack", original);
+            describeStacks(stack, "CREATE_COMPLETE");
+            String subnetId = cloudFormationService.describeStacks(stack, "us-east-1").getFirst()
+                    .getResources().get("Subnet").getPhysicalId();
+            cloudFormationService.describeStacks(stack, "us-east-1").getFirst()
+                    .getResources().get("Subnet").getAttributes().remove("AvailabilityZoneId");
+            cloudFormationService.updateTerminationProtection(stack, false, "us-east-1");
+            cloudFormation(stack, "UpdateStack", failed);
+            describeStacks(stack, "UPDATE_ROLLBACK_COMPLETE");
+            cloudFormationService.loadPersistedState();
+            assertEquals(subnetId, cloudFormationService.describeStacks(stack, "us-east-1").getFirst()
+                    .getResources().get("Subnet").getPhysicalId());
+            assertFalse(cloudFormationService.describeStacks(stack, "us-east-1").getFirst()
+                    .getResources().get("Subnet").getAttributes().containsKey("AvailabilityZoneId"));
+            cloudFormation(stack, "UpdateStack", "{\"Resources\":{" + resource + "}" + output);
+            Map<String, String> outputs = XmlParser.extractPairs(describeStacks(stack, "UPDATE_COMPLETE"),
+                    "Outputs", "OutputKey", "OutputValue");
+            assertEquals("use1-az1", outputs.get("ZoneId"));
+            assertEquals(subnetId, cloudFormationService.describeStacks(stack, "us-east-1").getFirst()
+                    .getResources().get("Subnet").getPhysicalId());
+        } finally {
+            cloudFormation(stack, "DeleteStack", null);
+            CfnStackWaits.awaitStackDeleted(stack);
+            ec2("DeleteVpc", Map.of("VpcId", vpcId));
+        }
+    }
+
     /** A subnet placed by zone id. */
     private static String zoneIdTemplate(String vpcId, String cidr, String zoneId) {
         return """
@@ -131,6 +255,67 @@ class CloudFormationEc2NetworkingIntegrationTest {
             String replacement = subnetXml(moved.get("SubnetId"));
             assertTrue(replacement.contains("<availabilityZone>us-east-1c</availabilityZone>")
                     && replacement.contains("<availabilityZoneId>use1-az3</availabilityZoneId>"), replacement);
+        } finally {
+            cloudFormation(stack, "DeleteStack", null);
+            CfnStackWaits.awaitStackDeleted(stack);
+            ec2("DeleteVpc", Map.of("VpcId", vpcId));
+        }
+    }
+
+    private static final String OUTPOST_ARN = "arn:aws:outposts:us-east-1:000000000000:outpost/op-0123456789abcdef0";
+
+    /** A subnet that declares its DNS64, LNI and hostname settings and the Outpost it sits on. */
+    private static String subnetSettingsTemplate(String vpcId, String cidr, boolean dns64, int lniIndex,
+                                                 String hostnameType, String outpostArn) {
+        return """
+        {
+          "Resources": {
+            "Subnet": {"Type": "AWS::EC2::Subnet",
+                       "Properties": {"VpcId": "%1$s", "CidrBlock": "%6$s", "EnableDns64": %2$s,
+                                      "EnableLniAtDeviceIndex": %3$d, "OutpostArn": "%5$s",
+                                      "PrivateDnsNameOptionsOnLaunch": {"HostnameType": "%4$s",
+                                                                        "EnableResourceNameDnsARecord": %2$s}}}
+          },
+          "Outputs": {"SubnetId": {"Value": {"Ref": "Subnet"}}}
+        }
+        """.formatted(vpcId, dns64, lniIndex, hostnameType, outpostArn, cidr);
+    }
+
+    @Test
+    void aSubnetAppliesItsDnsLniAndOutpostSettingsAndChangesThemInPlaceButNotItsOutpost() {
+        String stack = "ec2-subnet-settings-" + UUID.randomUUID().toString().substring(0, 8);
+        String vpcId = between(ec2("CreateVpc", Map.of("CidrBlock", "10.58.0.0/16")), "<vpcId>", "</vpcId>");
+        try {
+            cloudFormation(stack, "CreateStack",
+                    subnetSettingsTemplate(vpcId, "10.58.0.0/24", true, 3, "resource-name", OUTPOST_ARN));
+            Map<String, String> created = XmlParser.extractPairs(describeStacks(stack, "CREATE_COMPLETE"),
+                    "Outputs", "OutputKey", "OutputValue");
+            String subnet = subnetXml(created.get("SubnetId"));
+            assertTrue(subnet.contains("<enableDns64>true</enableDns64>")
+                    && subnet.contains("<enableLniAtDeviceIndex>3</enableLniAtDeviceIndex>")
+                    && subnet.contains("<outpostArn>" + OUTPOST_ARN + "</outpostArn>")
+                    && subnet.contains("<hostnameType>resource-name</hostnameType>")
+                    && subnet.contains("<enableResourceNameDnsARecord>true</enableResourceNameDnsARecord>"), subnet);
+
+            cloudFormation(stack, "UpdateStack",
+                    subnetSettingsTemplate(vpcId, "10.58.0.0/24", false, 4, "ip-name", OUTPOST_ARN));
+
+            Map<String, String> changed = XmlParser.extractPairs(describeStacks(stack, "UPDATE_COMPLETE"),
+                    "Outputs", "OutputKey", "OutputValue");
+            assertEquals(created.get("SubnetId"), changed.get("SubnetId"), "the settings change in place");
+            String updated = subnetXml(changed.get("SubnetId"));
+            assertTrue(updated.contains("<enableDns64>false</enableDns64>")
+                    && updated.contains("<enableLniAtDeviceIndex>4</enableLniAtDeviceIndex>")
+                    && updated.contains("<hostnameType>ip-name</hostnameType>")
+                    && updated.contains("<enableResourceNameDnsARecord>false</enableResourceNameDnsARecord>"), updated);
+
+            cloudFormation(stack, "UpdateStack", subnetSettingsTemplate(vpcId, "10.58.1.0/24", false, 4, "ip-name",
+                    OUTPOST_ARN.replace("0123456789abcdef0", "0fedcba9876543210")));
+
+            Map<String, String> moved = XmlParser.extractPairs(describeStacks(stack, "UPDATE_COMPLETE"),
+                    "Outputs", "OutputKey", "OutputValue");
+            assertFalse(created.get("SubnetId").equals(moved.get("SubnetId")), "a new Outpost replaces the subnet");
+            assertTrue(subnetXml(moved.get("SubnetId")).contains("op-0fedcba9876543210"));
         } finally {
             cloudFormation(stack, "DeleteStack", null);
             CfnStackWaits.awaitStackDeleted(stack);
@@ -690,6 +875,77 @@ class CloudFormationEc2NetworkingIntegrationTest {
         }
     }
 
+    private static final String OTHER_TARGETS_STACK = "ec2-networking-other-route-targets-it";
+
+    private static String otherTargetsTemplate(String vpcId, String endpointId, String farTarget) {
+        return """
+        {
+          "Resources": {
+            "Rt": {"Type": "AWS::EC2::RouteTable", "Properties": {"VpcId": "%s"}},
+            "ToEndpoint": {"Type": "AWS::EC2::Route",
+                           "Properties": {"RouteTableId": {"Ref": "Rt"}, "DestinationCidrBlock": "10.47.0.0/16",
+                                          "VpcEndpointId": "%s"}},
+            "ToFar": {"Type": "AWS::EC2::Route",
+                      "Properties": {"RouteTableId": {"Ref": "Rt"}, "DestinationCidrBlock": "10.48.0.0/16",
+                                     %s}}
+          },
+          "Outputs": {"RtId": {"Value": {"Ref": "Rt"}}}
+        }
+        """.formatted(vpcId, endpointId, farTarget);
+    }
+
+    @Test
+    void aRouteKeepsItsVpcEndpointAndCarrierGatewayTargetsChangesThemInPlaceAndFollowsTheEndpointOut() {
+        String vpcId = between(ec2("CreateVpc", Map.of("CidrBlock", "10.46.0.0/16")), "<vpcId>", "</vpcId>");
+        String endpointId = between(ec2("CreateVpcEndpoint", Map.of("VpcId", vpcId,
+                "ServiceName", "com.amazonaws.us-east-1.s3")), "<vpcEndpointId>", "</vpcEndpointId>");
+        try {
+            cloudFormation(OTHER_TARGETS_STACK, "CreateStack",
+                    otherTargetsTemplate(vpcId, endpointId, "\"CarrierGatewayId\": \"cagw-0123456789abcdef0\""));
+
+            String rtId = XmlParser.extractPairs(describeStacks(OTHER_TARGETS_STACK, "CREATE_COMPLETE"),
+                    "Outputs", "OutputKey", "OutputValue").get("RtId");
+            String routes = ec2("DescribeRouteTables", Map.of("RouteTableId.1", rtId));
+            String toEndpoint = between(routes, "<destinationCidrBlock>10.47.0.0/16</destinationCidrBlock>", "</item>");
+            String toFar = between(routes, "<destinationCidrBlock>10.48.0.0/16</destinationCidrBlock>", "</item>");
+            assertEquals(endpointId, between(toEndpoint, "<gatewayId>", "</gatewayId>"));
+            assertEquals("active", between(toEndpoint, "<state>", "</state>"));
+            assertEquals("cagw-0123456789abcdef0", between(toFar, "<carrierGatewayId>", "</carrierGatewayId>"));
+
+            cloudFormation(OTHER_TARGETS_STACK, "UpdateStack",
+                    otherTargetsTemplate(vpcId, endpointId, "\"LocalGatewayId\": \"lgw-0123456789abcdef0\""));
+            describeStacks(OTHER_TARGETS_STACK, "UPDATE_COMPLETE");
+            String updated = between(ec2("DescribeRouteTables", Map.of("RouteTableId.1", rtId)),
+                    "<destinationCidrBlock>10.48.0.0/16</destinationCidrBlock>", "</item>");
+            assertEquals("lgw-0123456789abcdef0", between(updated, "<localGatewayId>", "</localGatewayId>"));
+            assertFalse(updated.contains("<carrierGatewayId>"), "the carrier gateway is cleared: " + updated);
+
+            ec2("DeleteVpcEndpoints", Map.of("VpcEndpointId.1", endpointId));
+            String gone = between(ec2("DescribeRouteTables", Map.of("RouteTableId.1", rtId)),
+                    "<destinationCidrBlock>10.47.0.0/16</destinationCidrBlock>", "</item>");
+            assertEquals("blackhole", between(gone, "<state>", "</state>"));
+        } finally {
+            cloudFormation(OTHER_TARGETS_STACK, "DeleteStack", null);
+            CfnStackWaits.awaitStackDeleted(OTHER_TARGETS_STACK);
+            ec2("DeleteVpc", Map.of("VpcId", vpcId));
+        }
+    }
+
+    @Test
+    void aRouteToAVpcEndpointThatDoesNotExistFailsTheStack() {
+        String vpcId = between(ec2("CreateVpc", Map.of("CidrBlock", "10.49.0.0/16")), "<vpcId>", "</vpcId>");
+        try {
+            cloudFormation("ec2-networking-missing-endpoint-it", "CreateStack",
+                    otherTargetsTemplate(vpcId, "vpce-0123456789abcdef0", "\"CarrierGatewayId\": \"cagw-0123456789abcdef0\""));
+
+            describeStacks("ec2-networking-missing-endpoint-it", "ROLLBACK_COMPLETE");
+        } finally {
+            cloudFormation("ec2-networking-missing-endpoint-it", "DeleteStack", null);
+            CfnStackWaits.awaitStackDeleted("ec2-networking-missing-endpoint-it");
+            ec2("DeleteVpc", Map.of("VpcId", vpcId));
+        }
+    }
+
     @Test
     void aPrefixListIsARealListThatARouteCanTargetAndUpdatesInPlace() {
         String vpcId = between(ec2("CreateVpc", Map.of("CidrBlock", "10.43.0.0/16")), "<vpcId>", "</vpcId>");
@@ -834,6 +1090,37 @@ class CloudFormationEc2NetworkingIntegrationTest {
 
         cloudFormation(stack, "DeleteStack", null);
         CfnStackWaits.awaitStackDeleted(stack);
+    }
+
+    /** EC2 keeps a list that a route names, so an update deletes the route to a list before the list. */
+    @Test
+    void anUpdateDeletesAPrefixListAfterTheRouteToItMovedOrWasDropped() {
+        String stack = "ec2-prefix-list-dropped-it";
+        String vpcId = between(ec2("CreateVpc", Map.of("CidrBlock", "10.45.0.0/16")), "<vpcId>", "</vpcId>");
+        String template = prefixListTemplate(vpcId, "IPv4", 1, "[{\"Cidr\": \"192.0.2.0/24\"}]", "", false);
+        cloudFormation(stack, "CreateStack", template);
+        String first = XmlParser.extractPairs(describeStacks(stack, "CREATE_COMPLETE"),
+                "Outputs", "OutputKey", "OutputValue").get("Ref");
+
+        cloudFormation(stack, "UpdateStack", template.replace("Firewall", "Branch").replace("office-egress", "branch"));
+
+        Map<String, String> out = XmlParser.extractPairs(describeStacks(stack, "UPDATE_COMPLETE"),
+                "Outputs", "OutputKey", "OutputValue");
+        String second = out.get("Ref");
+        String routes = ec2("DescribeRouteTables", Map.of("RouteTableId.1", out.get("RtId")));
+        assertTrue(routes.contains(second) && !routes.contains(first), routes);
+        assertFalse(ec2("DescribeManagedPrefixLists").contains(first));
+
+        cloudFormation(stack, "UpdateStack", """
+        {"Resources": {"Rt": {"Type": "AWS::EC2::RouteTable", "Properties": {"VpcId": "%s"}}}}
+        """.formatted(vpcId));
+
+        describeStacks(stack, "UPDATE_COMPLETE");
+        assertFalse(ec2("DescribeRouteTables", Map.of("RouteTableId.1", out.get("RtId"))).contains(second));
+        assertFalse(ec2("DescribeManagedPrefixLists").contains(second));
+        cloudFormation(stack, "DeleteStack", null);
+        CfnStackWaits.awaitStackDeleted(stack);
+        ec2("DeleteVpc", Map.of("VpcId", vpcId));
     }
 
     /** EC2 checks a prefix list's tags; one it refuses fails the create and leaves no list behind. */
