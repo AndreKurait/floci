@@ -4,6 +4,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.core.common.CompactJws;
+import io.floci.aws.core.common.FederatedLogins;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.WebIdentityTokenVerifier;
@@ -56,7 +57,7 @@ class CognitoIdentitySigningInteropTest {
     private final InMemoryStorageFactory factory = new InMemoryStorageFactory(ACCOUNT)
             .withStore("cognitoidentity-pools.json", pools);
     private final CognitoIdentityService service = new CognitoIdentityService(factory,
-            new RegionResolver(REGION, ACCOUNT), mapper, null, null, Clock.systemUTC(),
+            new RegionResolver(REGION, ACCOUNT), mapper, null, mock(FederatedLogins.class), Clock.systemUTC(),
             deleted -> this.tokens.onPoolDeleted(deleted));
     private final CognitoIdentityTokens tokens = new CognitoIdentityTokens(
             mapper, new WebIdentityTokenVerifier(mapper), service);

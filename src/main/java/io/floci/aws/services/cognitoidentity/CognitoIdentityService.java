@@ -1336,8 +1336,13 @@ public class CognitoIdentityService implements StoredResourceArns {
     /** The {@code amr} of a caller who signed in: with which providers, and as which user of a user pool. */
     private List<String> signInMethods(Map<String, String> loginKeys) {
         List<String> methods = new ArrayList<>(List.of("authenticated"));
-        loginKeys.forEach((provider, login) -> methods.addAll(List.of(provider,
-                provider + ":CognitoSignIn" + login.substring(provider.length()))));
+        loginKeys.forEach((provider, login) -> {
+            methods.add(provider);
+            // What AWS names the user of another public provider by is not documented, so only the provider is named.
+            if (namedUserPoolId(provider).isPresent()) {
+                methods.add(provider + ":CognitoSignIn" + login.substring(provider.length()));
+            }
+        });
         return List.copyOf(methods);
     }
 
@@ -1663,7 +1668,11 @@ public class CognitoIdentityService implements StoredResourceArns {
             return providerName + ":" + loginValue;
         }
         String subject = extractJwtSubject(loginValue);
-        return providerName + ":" + (subject != null ? subject : loginValue);
+        if (subject != null) {
+            return providerName + ":" + subject;
+        }
+        // Not a key of any user: RFC 7519 makes a sub with a colon in it a URI, so none starts with one.
+        return providerName + (federatedLogins.checked() ? "::" : ":") + loginValue;
     }
 
     private String extractJwtSubject(String token) {

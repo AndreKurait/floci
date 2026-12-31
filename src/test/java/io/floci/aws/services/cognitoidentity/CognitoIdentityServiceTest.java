@@ -951,13 +951,42 @@ class CognitoIdentityServiceTest {
         when(federatedLogins.withPublicProvider("accounts.google.com", "app", token)).thenReturn(Standing.UNVERIFIED);
         assertRefusedLogin("Invalid login token. Token signature invalid.", poolId, identityId, google);
         when(federatedLogins.withPublicProvider("accounts.google.com", "app", token)).thenReturn(Standing.TRUSTED);
-        assertEquals(identityId, service.getOpenIdToken(identityId, google, REGION).identityId());
+        assertEquals("[\"authenticated\",\"accounts.google.com\"]",
+                claims(service.getOpenIdToken(identityId, google, REGION), identityId).path("amr").toString());
 
         // An access token names no user, so it only ever stands for itself, and nobody vouches for it.
         Map<String, String> facebook = Map.of("graph.facebook.com", "bogus");
         String other = service.getId(poolId, facebook, REGION);
         assertRefused("NotAuthorizedException", "Invalid login token. Not a valid OpenId Connect identity token.",
                 () -> service.getOpenIdToken(other, facebook, REGION));
+    }
+
+    @Test
+    void withIamEnforcedALoginNamingNoUserHasAnIdentityOfItsOwn() {
+        IdentityPool spec = new IdentityPool();
+        spec.setIdentityPoolName("social");
+        spec.setSupportedLoginProviders(Map.of("accounts.google.com", "app"));
+        spec.setCognitoIdentityProviders(List.of(provider(NORTH, false)));
+        String poolId = service.createIdentityPool(spec, REGION).getIdentityPoolId();
+        String token = publicToken("https://accounts.google.com");
+        when(federatedLogins.checked()).thenReturn(true);
+        when(federatedLogins.withPublicProvider("accounts.google.com", "app", token)).thenReturn(Standing.TRUSTED);
+        Map<String, String> verified = Map.of("accounts.google.com", token);
+        Map<String, String> plain = Map.of("accounts.google.com", "ivy");
+
+        String first = service.getId(poolId, plain, REGION);
+        String ivy = service.getId(poolId, verified, REGION);
+        assertNotEquals(first, ivy);
+        assertEquals(first, service.getId(poolId, plain, REGION));
+        assertEquals(first, service.getId(poolId, Map.of("accounts.google.com", "ivy",
+                NORTH, idToken("us-east-1_north", "kim")), REGION));
+        assertRefused("NotAuthorizedException", "Invalid login token. Not a valid OpenId Connect identity token.",
+                () -> service.getOpenIdToken(ivy, plain, REGION));
+        assertRefused("NotAuthorizedException", LOGINS_DONT_MATCH, () -> service.getOpenIdToken(ivy,
+                Map.of(NORTH, idToken("us-east-1_north", "kim")), REGION));
+        assertRefused("NotAuthorizedException", LOGINS_DONT_MATCH,
+                () -> service.unlinkIdentity(ivy, plain, List.of("accounts.google.com"), REGION));
+        assertEquals(ivy, service.getId(poolId, verified, REGION));
     }
 
     private void assertRefusedLogin(String message, String poolId, String identityId, Map<String, String> login) {
