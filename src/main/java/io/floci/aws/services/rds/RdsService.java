@@ -4560,17 +4560,12 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             source = getDbCluster(clusterIdentifierFromArnOrName(sourceClusterRef, effectiveRegion), effectiveRegion);
         } else {
             synchronized (this) {
-                source = listDbClusters(null, effectiveRegion).stream()
-                        .filter(c -> sourceClusterResourceId.equals(c.getDbClusterResourceId()))
-                        .findFirst()
-                        .orElse(null);
-                if (source == null) {
-                    retained = clusterBackupsIn(effectiveRegion).stream()
-                            .filter(b -> sourceClusterResourceId.equals(b.getCluster().getDbClusterResourceId()))
-                            .findFirst()
-                            .orElseThrow(() -> new AwsException("DBClusterNotFoundFault",
-                                    "DB cluster with resource ID " + sourceClusterResourceId + " not found.", 404));
-                    source = retained.getCluster();
+                PointInTimeCluster found = pointInTimeCluster(sourceClusterResourceId, effectiveRegion)
+                        .orElseThrow(() -> new AwsException("DBClusterNotFoundFault",
+                                "DB cluster with resource ID " + sourceClusterResourceId + " not found.", 404));
+                source = found.cluster();
+                retained = found.retained();
+                if (retained != null) {
                     savedData = retained.isDataSaved()
                             ? snapshotData.get(clusterBackupDataKey(effectiveRegion, sourceClusterResourceId)).orElse(null)
                             : null;
@@ -4656,10 +4651,32 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             return engineName(getDbCluster(clusterIdentifierFromArnOrName(sourceClusterRef, effectiveRegion),
                     effectiveRegion));
         }
-        return Stream.concat(listDbClusters(null, effectiveRegion).stream(),
-                        clusterBackupsIn(effectiveRegion).stream().map(DbClusterAutomatedBackup::getCluster))
-                .filter(cluster -> sourceClusterResourceId.equals(cluster.getDbClusterResourceId()))
-                .findFirst().map(RdsService::engineName).orElse(null);
+        return storedClusterByResourceId(sourceClusterResourceId, effectiveRegion).map(RdsService::engineName)
+                .orElse(null);
+    }
+
+    /** What a point-in-time restore naming a resource ID copies; {@code retained} is null for a live cluster. */
+    private record PointInTimeCluster(DbCluster cluster, DbClusterAutomatedBackup retained) {}
+
+    /**
+     * The caller's cluster of that resource ID in the Region: a live one, or a deleted one as its backup holds it. The
+     * live ones are read first, as a delete keeps the backup before it removes the cluster.
+     */
+    private Optional<PointInTimeCluster> pointInTimeCluster(String resourceId, String region) {
+        return Stream.concat(
+                        listDbClusters(null, region).stream().map(live -> new PointInTimeCluster(live, null)),
+                        clusterBackupsIn(region).stream().map(b -> new PointInTimeCluster(b.getCluster(), b)))
+                .filter(found -> resourceId.equals(found.cluster().getDbClusterResourceId()))
+                .findFirst();
+    }
+
+    /**
+     * The caller's DB cluster whose DbClusterResourceId is {@code resourceId}, found as a point-in-time restore finds
+     * the source it names by one: a live cluster of the Region, or a deleted one as its retained backup holds it, whose
+     * ARN a live cluster of the same name may hold now.
+     */
+    public Optional<DbCluster> storedClusterByResourceId(String resourceId, String region) {
+        return pointInTimeCluster(resourceId, effectiveRegion(region)).map(PointInTimeCluster::cluster);
     }
 
     /**

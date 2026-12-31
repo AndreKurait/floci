@@ -18,6 +18,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.rds.RdsClient;
+import software.amazon.awssdk.services.rds.model.DBCluster;
 import software.amazon.awssdk.services.rds.model.RdsException;
 
 import java.util.List;
@@ -395,17 +396,18 @@ class RdsRestoreSourceIamIntegrationTest {
     @Test
     void aRestoredClusterIsCheckedWithWhatItTakesFromItsSource() {
         String cluster = source + "-pool";
-        String arn = root.createDBCluster(request -> request.dbClusterIdentifier(cluster).engine("postgres")
-                .dbClusterInstanceClass("db.m5d.large").allocatedStorage(100).storageType("io1").iops(1000)
-                .masterUsername("dbadmin").masterUserPassword("Password12345")).dbCluster().dbClusterArn();
+        DBCluster made = makeCluster(root, cluster, "db.m5d.large", 100, 1000);
+        String arn = made.dbClusterArn();
+        String id = made.dbClusterResourceId();
         String taken = root.createDBClusterSnapshot(request -> request.dbClusterIdentifier(cluster)
                 .dbClusterSnapshotIdentifier(cluster)).dbClusterSnapshot().dbClusterSnapshotArn();
         List<Runnable> snapshots = Stream.of(cluster, cluster.toUpperCase(Locale.ROOT), taken)
                 .<Runnable>map(given -> () -> restoreCluster(given, "postgres")).toList();
-        List<Runnable> clusters = Stream.of(cluster, cluster.toUpperCase(Locale.ROOT), arn,
+        List<Runnable> clusters = Stream.concat(Stream.of(cluster, cluster.toUpperCase(Locale.ROOT), arn,
                 arn.replace("arn:aws:", "arn:aws-cn:")).<Runnable>map(given -> () -> limited
                 .restoreDBClusterToPointInTime(request -> request.dbClusterIdentifier(target)
-                        .sourceDBClusterIdentifier(given).useLatestRestorableTime(true))).toList();
+                        .sourceDBClusterIdentifier(given).useLatestRestorableTime(true))),
+                Stream.of(() -> restoreClusterById(id))).toList();
         // A DB snapshot is named by its ARN alone.
         Runnable instance = () -> restoreCluster("arn:aws:rds:us-east-1:" + ACCOUNT + ":snapshot:" + snapshot,
                 "aurora-postgresql");
@@ -419,6 +421,8 @@ class RdsRestoreSourceIamIntegrationTest {
                         .contains("is not authorized to perform: rds:RestoreDBClusterFromSnapshot"), refused[0]);
                 assertTrue(clusterStack("SourceDBClusterIdentifier", cluster, "ROLLBACK_COMPLETE")
                         .contains("is not authorized to perform: rds:RestoreDBClusterToPointInTime"), refused[0]);
+                assertTrue(clusterStack("SourceDbClusterResourceId", id, "ROLLBACK_COMPLETE")
+                        .contains("is not authorized to perform: rds:RestoreDBClusterToPointInTime"), refused[0]);
             }
             refuse("rds:Piops", "1000");
             clusters.forEach(RdsRestoreSourceIamIntegrationTest::denied);
@@ -431,10 +435,96 @@ class RdsRestoreSourceIamIntegrationTest {
             });
             clusterStack("SnapshotIdentifier", cluster, "CREATE_COMPLETE");
             clusterStack("SourceDBClusterIdentifier", cluster, "CREATE_COMPLETE");
+            clusterStack("SourceDbClusterResourceId", id, "CREATE_COMPLETE");
         } finally {
             root.deleteDBClusterSnapshot(request -> request.dbClusterSnapshotIdentifier(cluster));
             removeCluster(cluster);
         }
+    }
+
+    /** A deleted cluster has what its retained backup holds, though another cluster has taken its name and ARN. */
+    @Test
+    void aDeletedClusterNamedByItsResourceIdIsCheckedWithWhatItHad() {
+        String cluster = source + "-pool";
+        String id = makeCluster(root, cluster, "db.m5d.large", 100, 1000).dbClusterResourceId();
+        root.deleteDBCluster(request -> request.dbClusterIdentifier(cluster).skipFinalSnapshot(true)
+                .deleteAutomatedBackups(false));
+        makeCluster(root, cluster, "db.m6gd.large", 200, 2000);
+        try {
+            for (String[] had : new String[][]{{CLASS, "db.m5d.large"}, {STORAGE, "100"}, {"rds:Piops", "1000"}}) {
+                refuse(had[0], had[1]);
+                denied(() -> restoreClusterById(id));
+            }
+            for (String[] has : new String[][]{{CLASS, "db.m6gd.large"}, {STORAGE, "200"}, {"rds:Piops", "2000"}}) {
+                refuse(has[0], has[1]);
+                restoreClusterById(id);
+                removeCluster(target);
+            }
+        } finally {
+            root.deleteDBClusterAutomatedBackup(request -> request.dbClusterResourceId(id));
+            removeCluster(cluster);
+        }
+    }
+
+    /** A deleted Aurora cluster has no Provisioned IOPS, as a live one has none, whatever has its name now. */
+    @Test
+    void aDeletedAuroraClusterNamedByItsResourceIdIsRestoredWithoutIops() {
+        String cluster = source + "-aurora";
+        String id = root.createDBCluster(request -> request.dbClusterIdentifier(cluster).engine("aurora-postgresql")
+                .masterUsername("dbadmin").masterUserPassword("Password12345")).dbCluster().dbClusterResourceId();
+        restoreWithoutIops(id);
+        root.deleteDBCluster(request -> request.dbClusterIdentifier(cluster).skipFinalSnapshot(true)
+                .deleteAutomatedBackups(false));
+        try {
+            restoreWithoutIops(id);
+            makeCluster(root, cluster, "db.m5d.large", 100, 1000);
+            try {
+                restoreWithoutIops(id);
+            } finally {
+                removeCluster(cluster);
+            }
+        } finally {
+            root.deleteDBClusterAutomatedBackup(request -> request.dbClusterResourceId(id));
+        }
+    }
+
+    private void restoreWithoutIops(String id) {
+        refuse("rds:Piops", "0");
+        denied(() -> restoreClusterById(id));
+        refuse("rds:Piops", "1000");
+        restoreClusterById(id);
+        removeCluster(target);
+    }
+
+    /** A resource ID of no cluster of the caller gives nothing, and the request is refused for that. */
+    @Test
+    void aClusterOfAnotherAccountNamedByItsResourceIdIsNotFound() {
+        String cluster = source + "-pool";
+        try (RdsClient other = AwsTestClients.create(RdsClient.builder(), "111122223333", Region.US_EAST_1)) {
+            String theirs = makeCluster(other, cluster, "db.m5d.large", 100, 1000).dbClusterResourceId();
+            String own = makeCluster(root, cluster, "db.m5d.large", 100, 1000).dbClusterResourceId();
+            try {
+                refuse(STORAGE, "100");
+                for (String id : List.of(theirs, own.toLowerCase(Locale.ROOT), "cluster-NONE")) {
+                    assertEquals("DBClusterNotFoundFault", refusal(() -> restoreClusterById(id)), id);
+                }
+            } finally {
+                removeCluster(cluster);
+                other.deleteDBCluster(request -> request.dbClusterIdentifier(cluster).skipFinalSnapshot(true));
+            }
+        }
+    }
+
+    private static DBCluster makeCluster(RdsClient account, String cluster, String instanceClass, int storage,
+                                         int iops) {
+        return account.createDBCluster(request -> request.dbClusterIdentifier(cluster).engine("postgres")
+                .dbClusterInstanceClass(instanceClass).allocatedStorage(storage).storageType("io1").iops(iops)
+                .masterUsername("dbadmin").masterUserPassword("Password12345")).dbCluster();
+    }
+
+    private void restoreClusterById(String id) {
+        limited.restoreDBClusterToPointInTime(request -> request.dbClusterIdentifier(target)
+                .sourceDbClusterResourceId(id).useLatestRestorableTime(true));
     }
 
     /** A DocumentDB or Neptune cluster has no Provisioned IOPS, and one restored from its snapshot is made with 0. */

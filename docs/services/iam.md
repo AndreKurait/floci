@@ -7631,7 +7631,8 @@ floci populates:
   not hold gives nothing. A blank member is left out, as the handler reads it. A point-in-time
   restore naming its source by `SourceDbiResourceId` takes them from what RDS holds of that resource ID: the live
   instance, or, where it is deleted, its retained automated backup, even where a live instance of its name holds its
-  ARN now. An instance restore from a Multi-AZ DB cluster snapshot takes the class of the cluster's instances, which
+  ARN now. One naming its source by `SourceDbClusterResourceId` takes them from the cluster of that ID the same way. An
+  instance restore from a Multi-AZ DB cluster snapshot takes the class of the cluster's instances, which
   the snapshot keeps as AWS's emulator keeps it ("the class a DB instance restored from this snapshot is provisioned
   with when the request names none"), and the cluster's engine; the snapshot keeps no provisioned IOPS (AWS's
   emulator: "A DB cluster snapshot records no provisioned IOPS of its own"), so on `io1` or `io2` it gives no

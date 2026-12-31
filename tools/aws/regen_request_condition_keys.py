@@ -3757,7 +3757,9 @@ def source_members(actions: dict[str, list[str]], members: dict[str, dict[str, l
     (RestoreDBClusterFromSnapshot's `SnapshotIdentifier`, a DB cluster snapshot's name or ARN, or a DB snapshot's
     ARN); one its service finds a resource by, the resource as the action's own
     finds it (`SourceDbiResourceId`, a DB instance's resource ID, which no ARN holds, read only where the request leaves
-    `SourceDBInstanceIdentifier` out). A member no resource of the table names gives none here. A source standing in
+    `SourceDBInstanceIdentifier` out); one the page says gives the resource ID of what another member gives the
+    identifier of, the same for an action authorized on none of the two (RestoreDBClusterToPointInTime's
+    `SourceDbClusterResourceId`, `_found_beside`). A member no resource names gives none here. A source standing in
     for no member of the request (`given` None, RestoreDBClusterFromSnapshot's storage, which its request carries no
     member of) gives the key always; a key the action takes no member of fails the run otherwise, and so does one it
     takes a member of given as none (`sourceMembers`)."""
@@ -3795,6 +3797,10 @@ def source_members(actions: dict[str, list[str]], members: dict[str, dict[str, l
                         raise ValueError(f"{action} names a source of {key} found by {given['member']} in a "
                                          f"resource giving {unread}, which no source reads")
                     given_arns = [{"types": row["types"], "arn": row["arn"]} for row in arns]
+                    if resource is None and not arns and not finding:
+                        named += _found_beside(given, source["from"], lambda member: _key_resource(
+                            action, key, member, formats.get(namespace, {}), rows, filled.get(namespace, {})))
+                        continue
                     named += ([resource] if resource is not None else []) + given_arns if resource is not None or arns \
                         else [{part: row[part] for part in sorted(FOUND_SOURCE_KEYS) if part in row} for row in finding]
                 if named:
@@ -3802,6 +3808,20 @@ def source_members(actions: dict[str, list[str]], members: dict[str, dict[str, l
                                                          **({"unset": source["unset"]} if "unset" in source else {}),
                                                          "sources": named}
     return {action: dict(sorted(keys.items())) for action, keys in sorted(found.items())}
+
+
+def _found_beside(given: dict, beside: list[dict], named: Callable[[str], dict | None]) -> list[dict]:
+    """The resource a source's member gives the resource ID of (`given`), of the type its action names by the identifier
+    another member of the source gives of the same thing (`beside`, `named`), read where the request leaves that member
+    out: RestoreDBClusterToPointInTime's `SourceDbClusterResourceId`, "The resource ID of the source DB cluster from
+    which to restore", beside `SourceDBClusterIdentifier`. None for a member documented as anything else, and where no
+    member, or more than one, gives the identifier of what it is of."""
+    if given["by"] != "resource ID":
+        return []
+    names = [other["member"] for other in beside if other["by"] == "identifier" and other["thing"] == given["thing"]]
+    found = [{"type": resource["type"], "fill": {}, "find": [given["member"]], "when": {name: [None]}}
+             for name in names if (resource := named(name)) and list(resource["fill"].values()) == [name]]
+    return found if len(found) == 1 else []
 
 
 def _placed_resource(action: str, key: str, member: str, formats: dict[str, str], resources: list[dict],

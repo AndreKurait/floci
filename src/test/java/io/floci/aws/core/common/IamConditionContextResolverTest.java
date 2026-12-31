@@ -2815,9 +2815,10 @@ class IamConditionContextResolverTest {
      * {@code rds:DatabaseClass} the IOPS and the class of the cluster's instances its snapshot's record holds, and its
      * {@code rds:StorageSize}, which its request carries no member of, the snapshot's storage, whether it names a
      * Multi-AZ DB cluster snapshot or a DB snapshot by its ARN; a RestoreDBClusterToPointInTime's the source
-     * cluster's; a read replica's {@code rds:Piops} and {@code rds:StorageSize} the source instance's; and a
-     * RestoreDBInstanceFromDBSnapshot's {@code rds:StorageSize} and {@code rds:DatabaseName} the snapshot's, with
-     * {@code rds:MultiAz} {@code false}, the emulator's literal. A member the request gives is read as it is. A
+     * cluster's, whether it names it by its identifier or its resource ID; a read replica's {@code rds:Piops} and
+     * {@code rds:StorageSize} the source instance's; and a RestoreDBInstanceFromDBSnapshot's {@code rds:StorageSize}
+     * and {@code rds:DatabaseName} the snapshot's, with {@code rds:MultiAz} {@code false}, the emulator's literal. A
+     * member the request gives is read as it is. A
      * snapshot its service holds with none of those values, a DocumentDB cluster snapshot's, gives {@code rds:Piops}
      * {@code 0}, the generated unset value, and no storage or class; one it does not hold gives nothing.
      */
@@ -2828,6 +2829,7 @@ class IamConditionContextResolverTest {
         String cluster = "arn:aws:rds:us-east-1:123456789012:cluster:multi";
         String instance = "arn:aws:rds:us-east-1:123456789012:db:source";
         String document = "arn:aws:rds:us-east-1:123456789012:cluster-snapshot:documents";
+        String deleted = "arn:aws:rds:us-east-1:123456789012:cluster:deleted";
         Map<String, Map<String, List<String>>> records = Map.of(
                 clusterSnapshot, Map.of("DBClusterInstanceClass", List.of("db.m6gd.large"),
                         "AllocatedStorage", List.of("100")),
@@ -2845,6 +2847,16 @@ class IamConditionContextResolverTest {
             @Override
             public Optional<String> find(String type, List<String> names, String region) {
                 return Optional.empty();
+            }
+
+            @Override
+            public Optional<String> findByMembers(String type, List<String> members, List<String> names,
+                                                  String region) {
+                if (!"cluster".equals(type) || !List.of("SourceDbClusterResourceId").equals(members)) {
+                    return Optional.empty();
+                }
+                return List.of("cluster-MULTI").equals(names) ? Optional.of(cluster)
+                        : List.of("cluster-DELETED").equals(names) ? Optional.of(deleted) : Optional.empty();
             }
 
             @Override
@@ -2883,6 +2895,15 @@ class IamConditionContextResolverTest {
         assertEquals(List.of("200"), then.get("rds:StorageSize"));
         assertEquals(List.of("3000"), then.get("rds:Piops"));
         assertEquals(List.of("db.r6gd.large"), then.get("rds:DatabaseClass"));
+        String byResourceId = "Action=RestoreDBClusterToPointInTime&Version=2014-10-31&DBClusterIdentifier=then"
+                + "&UseLatestRestorableTime=true&SourceDbClusterResourceId=";
+        assertEquals(then, reading.resolve("rds", "rds:RestoreDBClusterToPointInTime",
+                formRequest(byResourceId + "cluster-MULTI")));
+        // One found by its ID is held, though no live cluster has its ARN.
+        assertEquals(Map.of("rds:Piops", List.of("0")), reading.resolve("rds", "rds:RestoreDBClusterToPointInTime",
+                formRequest(byResourceId + "cluster-DELETED")));
+        assertNull(reading.resolve("rds", "rds:RestoreDBClusterToPointInTime",
+                formRequest(byResourceId + "cluster-GONE")));
         Map<String, List<String>> replica = reading.resolve("rds", "rds:CreateDBInstanceReadReplica",
                 formRequest("Action=CreateDBInstanceReadReplica&Version=2014-10-31&DBInstanceIdentifier=replica"
                         + "&SourceDBInstanceIdentifier=source"));

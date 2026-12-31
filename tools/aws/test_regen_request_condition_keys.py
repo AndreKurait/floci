@@ -4372,8 +4372,14 @@ def test_a_restore_or_a_replica_takes_the_rds_keys_of_what_it_names():
         "rds:DatabaseClass": {"member": "DBClusterInstanceClass", "sources": snapshot},
         "rds:Piops": {"member": "Iops", "unset": "0", "sources": snapshot},
         "rds:StorageSize": {"member": "AllocatedStorage", "sources": snapshot}}
-    assert sources["rds:RestoreDBClusterToPointInTime"]["rds:StorageSize"] == {
-        "member": "AllocatedStorage", "sources": [cluster]}
+    # RestoreDBClusterToPointInTime is authorized on neither member naming its source, a cluster found by its resource
+    # ID where the request leaves its identifier out.
+    in_time = [cluster, {"type": "cluster", "fill": {}, "find": ["SourceDbClusterResourceId"],
+                         "when": {"SourceDBClusterIdentifier": [None]}}]
+    assert sources["rds:RestoreDBClusterToPointInTime"] == {
+        "rds:DatabaseClass": {"member": "DBClusterInstanceClass", "sources": in_time},
+        "rds:Piops": {"member": "Iops", "unset": "0", "sources": in_time},
+        "rds:StorageSize": {"member": "AllocatedStorage", "sources": in_time}}
     assert sources["rds:RestoreDBInstanceFromDBSnapshot"]["rds:Piops"] == {"member": "Iops", "unset": "0",
                                                                            "sources": snapshots}
     found = {"type": "db", "fill": {}, "find": ["SourceDbiResourceId"],
@@ -4382,6 +4388,21 @@ def test_a_restore_or_a_replica_takes_the_rds_keys_of_what_it_names():
                "arn": "SourceDBInstanceAutomatedBackupsArn"}
     assert sources["rds:RestoreDBInstanceToPointInTime"]["rds:DatabaseClass"] == {
         "member": "DBInstanceClass", "sources": [backups, db, found]}
+
+
+def test_a_resource_id_no_row_names_finds_the_type_of_the_identifier_beside_it():
+    given = {"member": "SourceId", "by": "resource ID", "thing": "source DB cluster"}
+    name = {"member": "SourceName", "by": "identifier", "thing": "source DB cluster"}
+    cluster = {"type": "cluster", "fill": {"ClusterName": "SourceName"}}
+    named = {"SourceName": cluster, "Other": {"type": "cluster", "fill": {"ClusterName": "Other"}}}.get
+    assert r._found_beside(given, [name, given], named) == [
+        {"type": "cluster", "fill": {}, "find": ["SourceId"], "when": {"SourceName": [None]}}]
+    assert r._found_beside({**given, "by": "identifier"}, [name, given], named) == []
+    assert r._found_beside(given, [{**name, "thing": "source DB instance"}, given], named) == []
+    assert r._found_beside(given, [name, {**name, "member": "Other"}], named) == []
+    assert r._found_beside(given, [{**name, "member": "Unread"}], named) == []
+    beside = {"SourceName": {"type": "cluster", "fill": {"ClusterName": "SourceName", "Group": "GroupName"}}}.get
+    assert r._found_beside(given, [name, given], beside) == []
 
 
 @pytest.mark.parametrize("resource", [{}, {"type": "db"}, {"type": "db", "fill": {}},

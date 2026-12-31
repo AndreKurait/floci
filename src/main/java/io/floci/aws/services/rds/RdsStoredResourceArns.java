@@ -39,6 +39,7 @@ public class RdsStoredResourceArns implements StoredResourceArns {
             "StaticMembers", "DBInstanceIdentifier",
             "ExcludedMembers", "DBInstanceIdentifier");
     private static final String DB_INSTANCE = "db";
+    private static final String DB_CLUSTER = "cluster";
 
     private final RdsService rds;
     private final DocDbService documentDb;
@@ -67,22 +68,27 @@ public class RdsStoredResourceArns implements StoredResourceArns {
     }
 
     /**
-     * As {@link #find}, and the DB instance a request names by its resource ID, the one member the table finds a DB
-     * instance by (a point-in-time restore's {@code SourceDbiResourceId}, read where the request leaves its identifier
-     * out), as RDS holds it for the caller; none for a resource ID it holds no instance of.
+     * As {@link #find}, and the DB instance or the DB cluster a request names by its resource ID, the one member the
+     * table finds either by (a point-in-time restore's {@code SourceDbiResourceId} or
+     * {@code SourceDbClusterResourceId}, read where the request leaves its identifier out), as RDS holds it for the
+     * caller; none for a resource ID it holds none of.
      */
     @Override
     public Optional<String> findByMembers(String type, List<String> members, List<String> names, String region) {
         if (DB_INSTANCE.equals(type)) {
             return names.size() == 1 ? rds.storedInstanceArnByResourceId(names.getFirst(), region) : Optional.empty();
         }
+        if (DB_CLUSTER.equals(type)) {
+            return names.size() == 1 ? rds.storedClusterByResourceId(names.getFirst(), region)
+                    .map(DbCluster::getDbClusterArn) : Optional.empty();
+        }
         return find(type, names, region);
     }
 
     /**
-     * As {@link #recordedValues}, and for the DB instance found by its resource ID, what the one RDS holds of that ID
-     * recorded: the live instance's description, or what the automated backup kept of it in the Region holds, the one
-     * retained after its deletion even where a live instance of the same name holds its ARN now.
+     * As {@link #recordedValues}, and for the DB instance or the DB cluster found by its resource ID, what the one RDS
+     * holds of that ID recorded: the live one's description, or what the automated backup kept of it in the Region
+     * holds, the one retained after its deletion even where a live one of the same name holds its ARN now.
      */
     @Override
     public Map<String, List<String>> foundRecordedValues(String arn, String type, List<String> members,
@@ -91,6 +97,10 @@ public class RdsStoredResourceArns implements StoredResourceArns {
         if (DB_INSTANCE.equals(type)) {
             return names.size() == 1 ? rds.storedInstanceByResourceId(names.getFirst(), region)
                     .map(instance -> only(instanceMembers(instance), recorded)).orElse(Map.of()) : Map.of();
+        }
+        if (DB_CLUSTER.equals(type)) {
+            return names.size() == 1 ? rds.storedClusterByResourceId(names.getFirst(), region)
+                    .map(cluster -> only(multiAzClusterMembers(cluster), recorded)).orElse(Map.of()) : Map.of();
         }
         return recordedValues(arn, recorded);
     }
