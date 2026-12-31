@@ -80,6 +80,7 @@ import io.floci.aws.services.resourcegroupstagging.ResourceGroupsTaggingService;
 import io.floci.aws.services.secretsmanager.ManagedSecretRotator;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.secretsmanager.model.Secret;
+import io.floci.aws.testing.AwsRefusals;
 import io.floci.aws.testing.KilledProcess;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testing.ParkingStore;
@@ -426,6 +427,98 @@ class RdsServiceTest {
 
         assertEquals("DBInstanceNotFound", assertThrows(AwsException.class,
                 () -> rdsService.getDbInstance("of-a-stack")).getErrorCode());
+    }
+
+    /** Floci stops while the container of a stack's instance starts: {@code starts} is what its next start meets. */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void anInstanceWhoseContainerStillStartedWhenFlociStoppedIsStartedAgain(boolean starts) throws Exception {
+        InMemoryStorage<String, DbInstance> stopped = new InMemoryStorage<>();
+        InMemoryStorage<String, DbInstance> instances = new InMemoryStorage<>();
+        when(containerManager.tryStart(any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenAnswer(call -> {
+                    instances.get("us-east-1::of-a-stack").ifPresent(instance -> stopped.put("us-east-1::of-a-stack",
+                            JacksonConfig.jsonMapper().convertValue(instance, DbInstance.class)));
+                    return new RdsContainerHandle("cont-id", "of-a-stack", "localhost", 3306);
+                });
+        createForAStack(newService(containerManager, proxyManager, instances, new InMemoryStorage<>(),
+                new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>()));
+
+        DbInstance starting = stopped.get("us-east-1::of-a-stack").orElseThrow();
+        assertEquals(DbInstanceStatus.CREATING, starting.getStatus());
+        String volume = starting.getDockerVolumeName();
+        RdsContainerManager after = mock(RdsContainerManager.class);
+        when(after.tryStart(any(), any(), any(), eq(volume), any(), any(), any(), any(), any(), any()))
+                .thenAnswer(call -> {
+                    if (!starts) {
+                        throw new IllegalStateException("no start");
+                    }
+                    return new RdsContainerHandle("next-container", "of-a-stack", "localhost", 3306);
+                });
+        RdsService restarted = newService(after, mock(RdsProxyManager.class), stopped, new InMemoryStorage<>(),
+                new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>());
+        restarted.restorePersistedRuntime();
+        assertEquals(starts ? DbInstanceStatus.AVAILABLE : DbInstanceStatus.FAILED,
+                restarted.getDbInstance("of-a-stack").getStatus());
+
+        restarted.deleteDbInstance("of-a-stack");
+
+        verify(after).removeVolume(any(), any(), eq(volume));
+        assertTrue(stopped.get("us-east-1::of-a-stack").isEmpty());
+    }
+
+    /** A request deletes a stack's instance while its container starts, or a reset takes its record away. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void anInstanceDeletedWhileItsContainerStartsIsNotPutBack(boolean reset) {
+        InMemoryStorage<String, DbInstance> instances = new InMemoryStorage<>();
+        RdsService service = newService(containerManager, proxyManager, instances, new InMemoryStorage<>(),
+                new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>());
+        doAnswer(call -> {
+            if (reset) {
+                instances.clear();
+            } else {
+                assertDoesNotThrow(() -> service.deleteDbInstance("of-a-stack"));
+                assertEquals(DbInstanceStatus.DELETING, service.getDbInstance("of-a-stack").getStatus());
+            }
+            return null;
+        }).when(containerManager).awaitListening(any(), any(), any());
+
+        AwsRefusals.assertRefused("DBInstanceNotFound", 404, "DB instance of-a-stack not found.",
+                () -> createForAStack(service));
+
+        assertTrue(instances.get("us-east-1::of-a-stack").isEmpty());
+        verify(containerManager).removeVolume(eq("arn:aws:rds:us-east-1:123456789012:db:of-a-stack"), any(), any());
+        verify(proxyManager, never()).startProxy(any(), any(), any(), anyBoolean(), anyInt(), any(), anyInt(), any(),
+                any(), any(), any(), any(), any());
+    }
+
+    /** Without its secret on record nobody could learn the password of an instance that the next start brings back. */
+    @Test
+    void aManagedMasterPasswordIsOnRecordBeforeTheContainerStarts() {
+        SecretsManagerService secretsManager = mock(SecretsManagerService.class);
+        Secret secret = new Secret();
+        secret.setArn("arn:aws:secretsmanager:us-east-1:123456789012:secret:rds!db-secret");
+        when(secretsManager.createSecret(any(), any(), eq(null), any(), eq(null), any(), eq("rds"), eq("us-east-1")))
+                .thenReturn(secret);
+        RdsService service = newService(containerManager, proxyManager, new InMemoryStorage<>(),
+                new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(), secretsManager);
+        List<String> recorded = new ArrayList<>();
+        when(containerManager.tryStart(any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenAnswer(call -> {
+                    recorded.add(service.getDbInstance("mydb").getMasterUserSecretArn());
+                    return new RdsContainerHandle("cont-id", "mydb", "localhost", 5432);
+                });
+
+        service.createDbInstance("mydb", "postgres", "13", "admin", null, "dbname", "db.t3.micro", 20, true, null,
+                null, null, true, null);
+
+        assertEquals(List.of(secret.getArn()), recorded);
+    }
+
+    private static DbInstance createForAStack(RdsService service) {
+        return service.createDbInstance("of-a-stack", "mysql", "8.0", "admin", "secret", "app", "db.t3.micro", 20,
+                false, null, null, null);
     }
 
     @ParameterizedTest
@@ -2246,11 +2339,10 @@ class RdsServiceTest {
                         "app", "db.t3.micro", 20, false, null, null, null)));
         assertTrue(List.of(initialFailure.getSuppressed()).contains(tombstoneFailure));
         assertTrue(instances.get("us-east-1::failed-instance").isEmpty());
+        verify(containerManager, never()).tryStart(any(), any(), any(), any(), any(), any(), any(), any(), any(),
+                any());
         ArgumentCaptor<String> volumeName = ArgumentCaptor.forClass(String.class);
-        verify(containerManager).tryStart(eq(instanceArn), eq("failed-instance"), any(), volumeName.capture(),
-                any(), any(), any(), any(), any(), any());
-        verify(containerManager).stop(ArgumentMatchers.argThat(
-                handle -> "cont-id".equals(handle.getContainerId())));
+        verify(containerManager).stopForDelete(eq(instanceArn), volumeName.capture());
         verify(containerManager).removeVolume(eq(instanceArn), any(), eq(volumeName.getValue()));
 
         DbInstance retried = service.createDbInstance("another-instance", "postgres", "13",
@@ -2259,29 +2351,60 @@ class RdsServiceTest {
     }
 
     @Test
-    void failedContainerBeforeInstanceWriteDoesNotReservePortForUnrelatedIoFailure() {
+    void failedSecretBeforeInstanceWriteDoesNotReservePortForUnrelatedIoFailure() {
         when(rdsConfig.proxyMaxPort()).thenReturn(7000);
         InMemoryStorage<String, DbInstance> instances = spy(new InMemoryStorage<>());
+        SecretsManagerService secretsManager = mock(SecretsManagerService.class);
         RdsService service = newService(containerManager, proxyManager, instances,
-                new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>());
-        IOException cause = new IOException("container failed before instance write");
-        cause.addSuppressed(new IOException("container cleanup also failed"));
+                new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(), secretsManager);
+        IOException cause = new IOException("secret failed before instance write");
+        cause.addSuppressed(new IOException("secret cleanup also failed"));
         UncheckedIOException startupFailure = new UncheckedIOException(cause);
         UncheckedIOException tombstoneFailure = new UncheckedIOException(
                 "Failed to inspect WAL before append", new IOException("WAL path is not a regular file"));
-        doThrow(startupFailure).doReturn(new RdsContainerHandle("cont-id", "id", "localhost", 5432))
-                .when(containerManager).tryStart(any(), any(), any(), any(), any(), any(), any(), any(), any(), any());
+        when(secretsManager.createSecret(any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenThrow(startupFailure);
         doThrow(tombstoneFailure).doCallRealMethod()
                 .when(instances).put(eq("us-east-1::failed-instance"), any());
 
         assertSame(startupFailure, assertThrows(UncheckedIOException.class, () ->
-                service.createDbInstance("failed-instance", "postgres", "13", "admin", "secret",
-                        "app", "db.t3.micro", 20, false, null, null, null)));
+                service.createDbInstance("failed-instance", "postgres", "13", "admin", null,
+                        "app", "db.t3.micro", 20, false, null, null, null, true, null)));
         assertTrue(List.of(startupFailure.getSuppressed()).contains(tombstoneFailure));
         assertTrue(instances.get("us-east-1::failed-instance").isEmpty());
         DbInstance retried = service.createDbInstance("failed-instance", "postgres", "13",
                 "admin", "secret", "app", "db.t3.micro", 20, false, null, null, null);
         assertEquals(7000, retried.getProxyPort());
+    }
+
+    /** The record made before the container started stays, for a delete to remove what the start left. */
+    @Test
+    void aFailedStartWhoseRecordCannotBeMarkedKeepsItWithItsPortUntilADelete() {
+        when(rdsConfig.proxyMaxPort()).thenReturn(7000);
+        InMemoryStorage<String, DbInstance> instances = spy(new InMemoryStorage<>());
+        RdsService service = newService(containerManager, proxyManager, instances,
+                new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>());
+        IllegalStateException startupFailure = new IllegalStateException("container failed");
+        IllegalStateException tombstoneFailure = new IllegalStateException("tombstone write failed");
+        doThrow(startupFailure).doReturn(new RdsContainerHandle("cont-id", "id", "localhost", 5432))
+                .when(containerManager).tryStart(any(), any(), any(), any(), any(), any(), any(), any(), any(), any());
+        doCallRealMethod().doThrow(tombstoneFailure).doCallRealMethod()
+                .when(instances).put(eq("us-east-1::failed-instance"), any());
+
+        assertSame(startupFailure, assertThrows(IllegalStateException.class, () ->
+                service.createDbInstance("failed-instance", "postgres", "13", "admin", "secret",
+                        "app", "db.t3.micro", 20, false, null, null, null)));
+
+        assertTrue(List.of(startupFailure.getSuppressed()).contains(tombstoneFailure));
+        String volume = instances.get("us-east-1::failed-instance").orElseThrow().getDockerVolumeName();
+        AwsRefusals.assertRefused("InsufficientDBInstanceCapacity", 503, "No available proxy ports in range 7000-7000",
+                () -> service.createDbInstance("another-instance", "postgres", "13", "admin", "secret", "app",
+                        "db.t3.micro", 20, false, null, null, null));
+        service.deleteDbInstance("failed-instance");
+        verify(containerManager).stopForDelete(any(), eq(volume));
+        verify(containerManager).removeVolume(any(), any(), eq(volume));
+        assertEquals(7000, service.createDbInstance("another-instance", "postgres", "13", "admin", "secret", "app",
+                "db.t3.micro", 20, false, null, null, null).getProxyPort());
     }
 
     @Test
@@ -2303,8 +2426,7 @@ class RdsServiceTest {
         assertTrue(List.of(initialFailure.getSuppressed()).contains(tombstoneFailure));
         assertTrue(List.of(initialFailure.getSuppressed()).contains(cleanupFailure));
         assertTrue(instances.get("us-east-1::failed-instance").isEmpty());
-        verify(containerManager).stop(ArgumentMatchers.argThat(
-                handle -> "cont-id".equals(handle.getContainerId())));
+        verify(containerManager).stopForDelete(any(), any());
         assertEquals("InsufficientDBInstanceCapacity", assertThrows(AwsException.class, () ->
                 service.createDbInstance("another-instance", "postgres", "13", "admin", "secret",
                         "app", "db.t3.micro", 20, false, null, null, null)).getErrorCode());

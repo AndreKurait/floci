@@ -40,6 +40,7 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -311,6 +312,39 @@ class RdsUnfinishedCopyTest {
             }
             stopped = stopped.copy();
         }
+    }
+
+    /** The record names no container yet, and the delete finds what there is of one by the volume's name. */
+    @ParameterizedTest
+    @EnumSource(value = Way.class, names = {"SNAPSHOT", "POINT_IN_TIME", "READ_REPLICA", "GREEN"})
+    void aCopyWhoseContainerStillStartedWhenFlociStoppedIsFailedAndDeletedWithItsVolume(Way way) {
+        RdsService service = withSource(false);
+        AtomicReference<Disk> stopped = new AtomicReference<>();
+        doAnswer(call -> {
+            stopped.set(disk.copy());
+            return new RdsContainerHandle("container of the copy", call.getArgument(0), "localhost", 5400);
+        }).when(containers).tryStart(any(), any(), any(), any(), any(), any(), any(), any(), any(), any());
+
+        way.copy(service);
+
+        DbInstance starting = stopped.get().copiedInstance();
+        assertEquals(DbInstanceStatus.CREATING, starting.getStatus());
+        assertEquals(List.of(way.source), stopped.get().unfinished());
+        assertNull(starting.getContainerId());
+        RdsContainerManager after = containers();
+        RdsService restarted = service(after, stopped.get());
+        restarted.restorePersistedRuntime();
+        assertEquals(DbInstanceStatus.FAILED, stopped.get().statusOfTheCopy(false));
+        verify(after, never()).tryStart(any(), eq(starting.getDbInstanceIdentifier()), any(), any(), any(), any(),
+                any(), any(), any(), any());
+
+        restarted.deleteDbInstance(starting.getDbInstanceIdentifier(), REGION);
+
+        verify(after).stopForDelete(starting.getDbInstanceArn(), starting.getDockerVolumeName());
+        verify(after).removeVolume(starting.getDbInstanceArn(), starting.getContainerStorageResourceId(),
+                starting.getDockerVolumeName());
+        assertFalse(stopped.get().hasTheCopy(false));
+        assertEquals(List.of(), stopped.get().unfinished());
     }
 
     /** An image that does not know the store says available at its next start, or a user stops the database there. */

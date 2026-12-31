@@ -917,16 +917,20 @@ A role the template gives to a resource of another service needs
 | `AWS::SSM::Association`, `AWS::SSM::Document` | `AssociationDispatchAssumeRole`; `assumeRole` of an Automation runbook | `ssm` |
 | `AWS::StepFunctions::StateMachine` | `RoleArn` | `states` |
 | `AWS::Transfer::Server`, `AWS::Transfer::User` | `LoggingRole`, `InvocationRole` and the workflows' `ExecutionRole`; `Role` | `transfer` |
+| `AWS::WAFv2::WebACL` | `RoleArn` of the `BedrockGuardrails` in the `ManagedRuleGroupConfigs` of its rules | `wafv2` |
 
 - These are the types whose
   [resource schema](https://docs.aws.amazon.com/cloudformation-cli/latest/userguide/resource-type-schema.html) lists
   `iam:PassRole` among the permissions of its create or update handler, `AWS::EC2::LaunchTemplate`, whose role an
-  instance launched from it gets, and `AWS::ECS::TaskSet`, as `CreateTaskSet` needs it for the roles its tasks run with.
+  instance launched from it gets, `AWS::ECS::TaskSet`, as `CreateTaskSet` needs it for the roles its tasks run with, and
+  `AWS::WAFv2::WebACL`, as `CreateWebACL` needs it.
   A role is asked for whether or not Floci applies the property.
 - It is needed to create the resource and to update it when one of its properties changed, the role itself or not: new
-  code or a new image runs as the role too. An instance needs it only for another profile or when it is replaced.
+  code or a new image runs as the role too. An instance needs it only for another profile or when it is replaced, a web
+  ACL only for a role it does not have or when it is replaced.
 - An unchanged resource needs none, unless the role behind it changed, such as one read from an SSM parameter. A
-  resource created before its role was checked is asked for once more on the next update.
+  resource created before its role was checked is asked for once more on the next update, a web ACL only for a role it
+  does not have.
 - A refusal comes before the resource is touched. A rollback puts a resource's earlier role back without asking.
 - A role property whose resolved value is itself a dynamic reference is refused, as it names no role. So is a role, an
   instance profile or a launch template given under a name the schema spells otherwise, or as a list where it takes one.

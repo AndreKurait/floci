@@ -82,15 +82,20 @@ public class WafV2CfnProvisioner implements CfnResourceProvisioner {
         WebAcl desired = fromProperties(resolved);
         WebAcl acl;
         if (existing != null && existing.getName().equals(name) && existing.getScope().equals(scope)) {
+            boolean sent = !ctx.leavesAllBut(WEB_ACL, props, "Tags");
+            if (sent) {
+                ctx.passOtherRoles(resource, roleRequests(existing), roleRequests(desired));
+            }
             if (!ctx.leavesTags(resource)) {
                 requireTags(resource, existing.getArn(), desired.getTags(), ctx);
             }
-            if (!ctx.leavesAllBut(WEB_ACL, props, "Tags")) {
+            if (sent) {
                 wafV2Service.updateWebAcl(desired, scope, existing.getId(), name, existing.getLockToken());
             }
             acl = wafV2Service.getWebAcl(scope, existing.getId(), name);
             MovedTags.move(resource, desired.getTags(), ctx, acl.getArn(), this::tagCalls);
         } else {
+            ctx.passRoles(resource, props, roleRequests(desired));
             ctx.requireCreate(resource, props);
             acl = wafV2Service.createWebAcl(desired, scope, name, ctx.region());
         }
@@ -326,6 +331,16 @@ public class WafV2CfnProvisioner implements CfnResourceProvisioner {
     private static String[] associationPair(String physicalId) {
         String[] parts = physicalId == null ? new String[0] : physicalId.split("\\|", -1);
         return parts.length == 2 ? parts : null;
+    }
+
+    /** The request that gives AWS WAF the roles the rules name, such as the one for a Bedrock guardrail. */
+    private static List<RoleRequest> roleRequests(WebAcl acl) {
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
+        ObjectNode request = mapper.createObjectNode();
+        if (acl.getRules() != null) {
+            request.set("Rules", mapper.readTree(acl.getRules()));
+        }
+        return List.of(new RoleRequest("wafv2:CreateWebACL", request));
     }
 
     private WebAcl fromProperties(JsonNode props) {

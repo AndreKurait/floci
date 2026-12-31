@@ -1,9 +1,9 @@
 package io.floci.aws.services.rds.model;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.XmlBuilder;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
-import java.util.List;
 import java.util.Set;
 
 /**
@@ -70,9 +70,8 @@ public record DbClusterEngineSettings(String storageType,
             Set<String> valid = engine == null ? ALL_STORAGE_TYPES
                     : isAurora(engine) ? AURORA_STORAGE_TYPES : MULTI_AZ_STORAGE_TYPES;
             if (!valid.contains(storageType)) {
-                throw new AwsException("InvalidParameterValue",
-                        "Invalid storage type: " + storageType + " for engine " + engine
-                                + ". Valid values are " + String.join(", ", sorted(valid)) + ".", 400);
+                throw new AwsException("StorageTypeNotSupported",
+                        "Invalid storage type: " + XmlBuilder.cleaned(storageType), 400);
             }
         }
         if (networkType != null && !NETWORK_TYPES.contains(networkType)) {
@@ -145,9 +144,5 @@ public record DbClusterEngineSettings(String storageType,
         if (value != null && value < 1) {
             throw new AwsException("InvalidParameterValue", name + " must be a positive integer.", 400);
         }
-    }
-
-    private static List<String> sorted(Set<String> values) {
-        return values.stream().sorted().toList();
     }
 }

@@ -376,6 +376,11 @@ class RdsStorageTypeIntegrationTest {
     void omittedCreateUsesTheExistingFallbackAndInvalidTypesLeaveTheLegacyValueAlone() {
         String id = "storage-type-default";
         try {
+            Response unknown = create(id).formParam("StorageType", "turbo-ssd-9000").post("/");
+            assertEquals(400, unknown.statusCode());
+            assertEquals("StorageTypeNotSupported", unknown.xmlPath().getString("ErrorResponse.Error.Code"));
+            assertEquals("Invalid storage type: turbo-ssd-9000",
+                    unknown.xmlPath().getString("ErrorResponse.Error.Message"));
             Response created = create(id).post("/");
             assertEquals("gp2", type(created, "CreateDBInstance"));
             for (String invalid : List.of("", "GP3", "standard")) {

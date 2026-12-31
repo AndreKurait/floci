@@ -169,6 +169,13 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
         passedRoles.require(resource, writes(resource.getResourceType(), props), requests, region);
     }
 
+    /** As above for a resource that is changed where it is, which has the roles {@code held} pass already. */
+    void passOtherRoles(StackResource resource, List<RoleRequest> held, List<RoleRequest> requests) {
+        if (checksPassedRoles()) {
+            passedRoles.requireOthers(resource, held, requests, region);
+        }
+    }
+
     /** Whether the resource is created or one of its properties changed, so CloudFormation makes a call for it. */
     boolean writes(String resourceType, JsonNode props) {
         return !isUpdate() || !changes(resourceType, props).written().isEmpty();
