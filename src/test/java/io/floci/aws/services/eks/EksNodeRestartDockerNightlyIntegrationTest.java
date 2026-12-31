@@ -71,6 +71,8 @@ class EksNodeRestartDockerNightlyIntegrationTest {
 
     private Cluster cluster;
     private String volumeId;
+    /** A data volume the test made itself, which DeleteCluster keeps as another cluster's. */
+    private String dataVolume;
 
     @BeforeEach
     void requireDocker() {
@@ -105,6 +107,13 @@ class EksNodeRestartDockerNightlyIntegrationTest {
                 eksClusterManager.stopCluster(cluster);
             } catch (Exception e) {
                 LOG.warnv("Failed to stop test cluster: {0}", e.getMessage());
+            }
+        }
+        if (dataVolume != null) {
+            try {
+                dockerClient.removeVolumeCmd(dataVolume).exec();
+            } catch (Exception e) {
+                LOG.warnv("Failed to remove data volume {0}: {1}", dataVolume, e.getMessage());
             }
         }
     }
@@ -185,6 +194,7 @@ class EksNodeRestartDockerNightlyIntegrationTest {
         String volume = eksClusterManager.clusterResourceName(created);
         Map<String, String> labels = eksClusterManager.dataVolumeIdentity(deleted);
         dockerClient.createVolumeCmd().withName(volume).withLabels(labels).exec();
+        dataVolume = volume;
         startRecordedCluster(created);
         String node = cluster.getContainerId();
         assertEquals(0, inNode(node, "touch " + MARKER).exitCode(), "a file in the data volume");

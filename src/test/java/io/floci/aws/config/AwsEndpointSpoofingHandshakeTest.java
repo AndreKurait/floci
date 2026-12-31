@@ -42,7 +42,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class AwsEndpointSpoofingHandshakeTest {
     private static final List<String> PROPERTIES = List.of("floci.tls.enabled", "floci.tls.self-signed",
-            "floci.storage.persistent-path", "floci.dns.spoof-aws-endpoints");
+            "floci.storage.persistent-path", "floci.dns.spoof-aws-endpoints", "floci.default-region");
 
     @TempDir
     Path tempDir;
@@ -70,6 +70,20 @@ class AwsEndpointSpoofingHandshakeTest {
                 assertDoesNotThrow(() -> handshake(issuerHost, ca, port), issuerHost);
             }
             assertThrows(SSLHandshakeException.class, () -> handshake("oidc.eks.cn-north-1.amazonaws.com", ca, port));
+        });
+    }
+
+    @Test
+    void theEcrRegistryAndTheDefaultRegionsEcrApiPassHostnameVerification() throws Exception {
+        System.setProperty("floci.dns.spoof-aws-endpoints", "true");
+        System.setProperty("floci.default-region", "ap-southeast-1");
+        source = new TlsConfigSource();
+        withServer((ca, port) -> {
+            for (String ecrHost : List.of("api.ecr.ap-southeast-1.amazonaws.com",
+                    "111122223333.dkr.ecr.ap-southeast-1.amazonaws.com",
+                    "111122223333.dkr.ecr.eu-west-1.amazonaws.com")) {
+                assertDoesNotThrow(() -> handshake(ecrHost, ca, port), ecrHost);
+            }
         });
     }
 

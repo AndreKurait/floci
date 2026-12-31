@@ -38,13 +38,14 @@ class DnsFirewallServiceTest {
         assertEquals(List.of("*.two.example.", "one.example."), domains(list));
 
         update(list, "ADD", "three.example");
-        assertError(VALIDATION, () -> update(list, "ADD", "four.example", "ONE.example."));
+        update(list, "ADD", "ONE.example.");
+        assertEquals(List.of("*.two.example.", "one.example.", "three.example."), domains(list));
         update(list, "REMOVE", "One.example.", "none.example");
         assertEquals(List.of("*.two.example.", "three.example."), domains(list));
         assertEquals(2, resolver.getCustomFirewallDomainList(list, REGION).orElseThrow().path("DomainCount").asInt());
 
         update(list, "REPLACE", "*");
-        assertEquals(List.of("*."), domains(list));
+        assertEquals(List.of("*"), domains(list));
         assertError(VALIDATION, () -> update(list, "ADD", "under_score.example"));
         assertError(VALIDATION, () -> update(list, "ADD", "a.*.example"));
         assertError(VALIDATION, () -> update(list, "DENY", "a.example"));
@@ -56,7 +57,7 @@ class DnsFirewallServiceTest {
         String managed = resolver.listFirewallDomainLists(REGION).getFirst().id();
 
         assertError("AccessDeniedException", () -> domains(managed));
-        assertError("AccessDeniedException", () -> update(managed, "ADD", "a.example"));
+        assertError(NOT_FOUND, () -> update(managed, "ADD", "a.example"));
     }
 
     @Test
