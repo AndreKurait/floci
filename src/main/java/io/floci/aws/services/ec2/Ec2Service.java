@@ -11394,7 +11394,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      * attachments changing while it is read, is not reported: the manager then keeps every loop device rather than
      * release ones still in use.
      *
-     * <p>When the records of volumes and snapshots end with the process ({@code ephemeral}), it tells it theirs too, so
+     * <p>When the records of volumes and snapshots end with the process ({@code ephemeral}), it tells it that too, so
      * their storage ends with them.
      */
     private void reportVolumesForShutdown(boolean ephemeral) {
@@ -11416,7 +11416,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         volumeBlockDeviceManager.attachedAtShutdown(volumeContainers);
         reportStoredVolumes();
         if (ephemeral) {
-            volumeBlockDeviceManager.forgottenAtShutdown(storedVolumeIds(), storedSnapshotIds());
+            volumeBlockDeviceManager.forgottenAtShutdown();
         }
     }
 
@@ -21634,14 +21634,16 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      * Deletes the data a deleted snapshot held, or a copy into it that was cut short; under {@link #imageRegistryLock}.
      * A file read without a pin is left to its last reader to delete.
      *
-     * @return false when there is data that could not be deleted
+     * @return false when there is data that could not be deleted, but for a Docker that does not answer: the volume
+     *         manager then keeps it for the next reset
      */
     private boolean deleteSnapshotData(Snapshot snapshot) {
-        if (!snapshot.isHoldsData() && "completed".equals(snapshot.getState()) || !blockDevicesAvailable()) {
+        if (!snapshot.isHoldsData() && "completed".equals(snapshot.getState()) || volumeBlockDeviceManager == null) {
             return true;
         }
+        boolean available = blockDevicesAvailable();
         return snapshotFileHolds.deferDelete(snapshot.getSnapshotId())
-                || volumeBlockDeviceManager.deleteSnapshotData(snapshot.getSnapshotId());
+                || volumeBlockDeviceManager.deleteSnapshotData(snapshot.getSnapshotId()) || !available;
     }
 
     /**
@@ -21858,7 +21860,11 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             copyOnceTheSourceIsComplete(sourceRegion, source, destinationRegion, copy.getSnapshotId(), copyStarted);
             return copy;
         }
-        if (source.isHoldsData() && blockDevicesAvailable()) {
+        if (!source.isHoldsData() || !blockDevicesAvailable()) {
+            storeSnapshot(destinationRegion, copy, snapshotTags);
+            return copy;
+        }
+        try {
             int size = source.getVolumeSize() != null ? source.getVolumeSize() : 8;
             // Linked under the lock DeleteSnapshot takes, so a delete since the source was read is seen here rather
             // than taking its file away first. Where the storage allows no link the file is copied once the lock is
@@ -21878,9 +21884,11 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                         "Failed to copy the data of snapshot " + source.getSnapshotId(), 500);
             }
             copy.setHoldsData(true);
+            storeSnapshot(destinationRegion, copy, snapshotTags);
+            return copy;
+        } finally {
+            volumeBlockDeviceManager.snapshotCopyEnded(copy.getSnapshotId());
         }
-        storeSnapshot(destinationRegion, copy, snapshotTags);
-        return copy;
     }
 
     /**
@@ -21913,6 +21921,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     .isPresent());
             boolean copied = ready && copiedWithoutThrowing("snapshot " + copyId,
                     () -> volumeBlockDeviceManager.copySnapshotData(sourceId, copyId, size));
+            volumeBlockDeviceManager.snapshotCopyEnded(copyId);
             if (ebsDataCopyStale(epoch)) {
                 return;
             }
@@ -36304,10 +36313,13 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 throw new AwsException("InternalError", "Managed volume storage is unavailable", 500);
             }
             volumeBlockDeviceManager.deleteManagedVolume(vol, callerAccountId());
-        } else if (!logicalRoot && volumeBlockDeviceManager != null && volumeBlockDeviceManager.isAvailable()
-                && !deleteVolumeFile(vol.getVolumeId())) {
-            throw new AwsException("InternalError",
-                    "Failed to delete backing storage for volume " + vol.getVolumeId(), 500);
+        } else if (!logicalRoot && volumeBlockDeviceManager != null) {
+            // While Docker does not answer, the volume manager keeps the file for the next reset.
+            boolean available = volumeBlockDeviceManager.isAvailable();
+            if (!deleteVolumeFile(vol.getVolumeId()) && available) {
+                throw new AwsException("InternalError",
+                        "Failed to delete backing storage for volume " + vol.getVolumeId(), 500);
+            }
         }
         if (guestStore != null) {
             // Last, so that a guest's data outlives a delete that fails on the volume's other file.

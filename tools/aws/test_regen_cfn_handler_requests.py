@@ -278,9 +278,11 @@ def test_a_key_of_a_members_presence_is_given_by_that_member():
 
 def test_a_create_gives_the_member_naming_the_source_whose_value_a_key_takes_where_its_own_member_is_left_out():
     keys = {"members": {"test:Restore": {"test:Engine": ["Engine"], "test:Size": ["Size"]}, "test:Create": {}},
-            "sourceMembers": {"test:Restore": {"test:Engine": {"member": "Engine", "sources": ["Copy", "SourceId"]}}}}
+            "sourceMembers": {"test:Restore": {"test:Engine": {"member": "Engine", "sources": [
+                {"type": "copy", "fill": {"CopyName": "Copy"}}, {"type": "thing", "fill": {}, "find": ["SourceId"]},
+                {"types": ["backup"], "arn": "BackupArn"}]}}}}
     assert r.condition_reads(keys) == {
-        "test:Restore": {"test:Engine": ["Engine", "Copy", "SourceId"], "test:Size": ["Size"]}, "test:Create": {}}
+        "test:Restore": {"test:Engine": ["Engine", "Copy", "SourceId", "BackupArn"], "test:Size": ["Size"]}, "test:Create": {}}
     restores = {need["call"]: need for need in json.loads(r.OUTPUT.read_text())["types"]["AWS::RDS::DBInstance"]
                 ["needs"]["create"]}
     replica = restores["rds:CreateDBInstanceReadReplica"]["conditions"]
