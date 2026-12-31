@@ -230,6 +230,8 @@ public class EcrRegistryManager implements ShutdownHook {
     private volatile String containerId;
     private volatile Closeable logStream;
     private volatile Consumer<List<String>> reconcileHook;
+    /** The registry's volume, if this run made it: no other Floci had images in it before. Guarded by this manager. */
+    private String volumeMade;
     /** Whether the Docker daemon is Docker Desktop; null until the daemon has answered. */
     private volatile Boolean dockerDesktop;
 
@@ -1019,7 +1021,11 @@ public class EcrRegistryManager implements ShutdownHook {
         }
         if (ContainerStorageHelper.isNamedVolumeMode(config)) {
             String volumeName = registryVolumeName();
+            boolean absent = lifecycleManager.tryVolumePresent(volumeName).filter(present -> !present).isPresent();
             lifecycleManager.ensureOwnedVolume(volumeName, Map.of());
+            if (absent) {
+                volumeMade = volumeName;
+            }
             specBuilder.withNamedVolume(volumeName, DATA_DIRECTORY);
             return;
         }
@@ -1467,8 +1473,17 @@ public class EcrRegistryManager implements ShutdownHook {
         }
         String volume = registryVolumeName();
         // Every Floci on this port uses the volume of this name: the images of one that keeps its state are there.
-        lifecycleManager.tryVolumeLabels(volume).filter(labels -> !FlociOwnership.keptByAnotherState(config, labels))
-                .ifPresent(own -> ContainerStorageHelper.removeOwnedNamedVolume(config, lifecycleManager, volume));
+        Optional<Map<String, String>> labels = lifecycleManager.tryVolumeLabels(volume);
+        if (labels.isEmpty() || FlociOwnership.keptByAnotherState(config, labels.get())) {
+            return;
+        }
+        if (!volume.equals(volumeMade) && !labels.get().containsKey(ContainerStorageHelper.STATE_LABEL)) {
+            LOG.warnv("Floci leaves the Docker volume {0} of the ECR registry: another Floci can have images in it. If"
+                    + " nobody needs them, remove it with docker volume rm {0}.", volume);
+            return;
+        }
+        ContainerStorageHelper.removeOwnedNamedVolume(config, lifecycleManager, volume);
+        volumeMade = null;
     }
 
     private boolean shouldPruneStorage() {
