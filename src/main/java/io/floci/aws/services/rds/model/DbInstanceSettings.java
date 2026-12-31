@@ -2,6 +2,7 @@ package io.floci.aws.services.rds.model;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.BackupWindows;
+import io.floci.aws.core.common.XmlBuilder;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.util.List;
@@ -360,10 +361,12 @@ public record DbInstanceSettings(Boolean storageEncrypted,
                 performanceInsightsKmsKeyId, databaseInsightsMode, options, automatedBackupTags);
     }
 
+    /** Refuses a storage type AWS doesn't have in its words, and {@code standard}, which AWS has, in Floci's. */
     public void validateStorageType() {
         if (storageType != null && !Set.of("gp2", "gp3", "io1", "io2").contains(storageType)) {
-            throw new AwsException("StorageTypeNotSupported",
-                    "Floci supports the gp2, gp3, io1 and io2 storage types for DB instances.", 400);
+            throw new AwsException("StorageTypeNotSupported", "standard".equals(storageType)
+                    ? "Floci supports the gp2, gp3, io1 and io2 storage types for DB instances."
+                    : "Invalid storage type: " + XmlBuilder.cleaned(storageType), 400);
         }
     }
 
