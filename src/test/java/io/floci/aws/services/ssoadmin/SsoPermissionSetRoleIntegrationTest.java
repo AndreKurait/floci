@@ -573,7 +573,6 @@ class SsoPermissionSetRoleIntegrationTest {
                 .get("/federation/credentials");
     }
 
-
     private String permissionSet(String name) {
         ObjectNode create = mapper.createObjectNode().put("InstanceArn", admin.getInstanceArn()).put("Name", name);
         String arn = sso("CreatePermissionSet", create).then().statusCode(200)
@@ -683,7 +682,7 @@ class SsoPermissionSetRoleIntegrationTest {
                 .map(AttachedPolicy::policyArn).collect(Collectors.toSet());
     }
 
-    /** A role stored before IAM marked the ones Identity Center makes stays its permission set's, and is marked. */
+    /** A role stored before IAM marked the ones Identity Center makes stays its permission set's once a start marks it. */
     @Test
     void aRoleStoredWithoutTheMarkStaysItsPermissionSets() {
         String name = "StoredRole" + suffix();
@@ -696,6 +695,7 @@ class SsoPermissionSetRoleIntegrationTest {
         iamService.findRole(TARGET, stored.roleName()).orElseThrow().setIdentityCenterRole(false);
         assertFalse(iamService.findRole(TARGET, stored.roleName()).orElseThrow().isIdentityCenterRole());
 
+        admin.markLegacyProvisionedRoles();
         managedPolicy("AttachManagedPolicyToPermissionSet", permissionSet, AWS_POLICY);
         provision(permissionSet, TARGET);
 
