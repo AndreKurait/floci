@@ -3671,16 +3671,17 @@ class Ec2ContainerManagerTest {
     @CsvSource({
             "true, true, true, 172.29.0.2, false",
             "true, true, true, , true",
-            "false, true, true, 172.29.0.2, true",
-            "true, false, true, 172.29.0.2, true",
-            "true, true, false, 172.29.0.2, true"
+            "true, true, false, 172.29.0.2, true",
+            "true, false, true, 172.29.0.2, false",
+            "false, true, false, 172.29.0.2, true"
     })
-    void sdkEndpointOverrideRequiresAnUnroutedWorkload(boolean protectedNamespace, boolean routed,
-                                                      boolean publicApis, String namespaceResolver, boolean override)
+    void sdkEndpointOverrideIsLeftOutOnlyWhereFlociAnswersTheAwsNames(boolean protectedNamespace, boolean publicApis,
+                                                      boolean spoofed, String namespaceResolver, boolean override)
             throws Exception {
         ContainerSpec spec = launchGuestResolvedBy(Map.of(
-                "FLOCI_NETWORK_VPC_ROUTING_ENABLED", Boolean.toString(routed),
-                "FLOCI_NETWORK_VPC_ROUTING_PUBLIC_AWS_API", Boolean.toString(publicApis)),
+                "FLOCI_NETWORK_VPC_ROUTING_ENABLED", "true",
+                "FLOCI_NETWORK_VPC_ROUTING_PUBLIC_AWS_API", Boolean.toString(publicApis),
+                "FLOCI_DNS_SPOOF_AWS_ENDPOINTS", Boolean.toString(spoofed)),
                 protectedNamespace, true, null, namespaceResolver);
 
         assertEquals(override, spec.env().stream().anyMatch(value -> value.startsWith("AWS_ENDPOINT_URL=")));

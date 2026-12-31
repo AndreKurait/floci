@@ -2621,7 +2621,7 @@ access, other public-instance destinations or VPC endpoints. The host-port
 loopback fallback is not a native public IPv4 address. The shared TLS proxy does
 not preserve the original source for IAM `aws:SourceIp` evaluation.
 
-With both routing flags enabled, Floci omits its automatic `AWS_ENDPOINT_URL`
+With both routing flags and DNS spoofing enabled, Floci omits its automatic `AWS_ENDPOINT_URL`
 from protected EC2 and Docker Lambda workloads. SDKs select their normal AWS
 endpoints, so API calls exercise their declared routes and security groups. Region,
 credentials, IMDS and the Lambda Runtime API keep their existing configuration.

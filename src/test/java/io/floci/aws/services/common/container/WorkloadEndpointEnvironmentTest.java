@@ -28,29 +28,26 @@ class WorkloadEndpointEnvironmentTest {
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.dns().spoofAwsEndpoints()).thenReturn(true);
 
-        assertTrue(WorkloadEndpointEnvironment.reachesAwsByName(config, false, true));
-        assertTrue(WorkloadEndpointEnvironment.reachesAwsByName(config, true, true));
-        assertFalse(WorkloadEndpointEnvironment.reachesAwsByName(config, false, false));
-        assertFalse(WorkloadEndpointEnvironment.reachesAwsByName(config, true, false));
+        assertTrue(WorkloadEndpointEnvironment.reachesAwsByName(config, true));
+        assertFalse(WorkloadEndpointEnvironment.reachesAwsByName(config, false));
     }
 
+    // Catches: a workload left without Floci's endpoint although the AWS names resolve to AWS itself.
     @Test
-    void routingOfThePublicAwsApiReachesOnlyAWorkloadInAVpcThroughFlocisResolver() {
+    void routingOfThePublicAwsApiAloneDoesNotAnswerTheAwsNames() {
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.network().vpcRouting().enabled()).thenReturn(true);
         when(config.network().vpcRouting().publicAwsApi()).thenReturn(true);
 
-        assertTrue(WorkloadEndpointEnvironment.reachesAwsByName(config, true, true));
-        assertFalse(WorkloadEndpointEnvironment.reachesAwsByName(config, false, true));
-        assertFalse(WorkloadEndpointEnvironment.reachesAwsByName(config, true, false));
+        assertFalse(WorkloadEndpointEnvironment.reachesAwsByName(config, true));
+        assertFalse(WorkloadEndpointEnvironment.removesEndpointVariables(config, "Test", () -> null, () -> null));
     }
 
     @Test
-    void neitherSettingLeavesTheEndpointInPlace() {
+    void withoutSpoofingTheEndpointStaysInPlace() {
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
 
-        assertFalse(WorkloadEndpointEnvironment.reachesAwsByName(config, true, true));
-        assertFalse(WorkloadEndpointEnvironment.reachesAwsByName(config, false, true));
+        assertFalse(WorkloadEndpointEnvironment.reachesAwsByName(config, true));
     }
 
     @Test
@@ -58,13 +55,13 @@ class WorkloadEndpointEnvironmentTest {
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.dns().spoofAwsEndpoints()).thenReturn(true);
 
-        assertTrue(WorkloadEndpointEnvironment.removesEndpointVariables(config, "Test", false, () -> null,
+        assertTrue(WorkloadEndpointEnvironment.removesEndpointVariables(config, "Test", () -> null,
                 () -> null));
-        assertFalse(WorkloadEndpointEnvironment.removesEndpointVariables(config, "Test", false,
+        assertFalse(WorkloadEndpointEnvironment.removesEndpointVariables(config, "Test",
                 () -> WorkloadEndpointEnvironment.noResolverOn(Optional.of("floci-net")), () -> null));
-        assertFalse(WorkloadEndpointEnvironment.removesEndpointVariables(config, "Test", false, () -> null,
+        assertFalse(WorkloadEndpointEnvironment.removesEndpointVariables(config, "Test", () -> null,
                 () -> WorkloadEndpointEnvironment.HOST_CREDENTIALS));
-        assertFalse(WorkloadEndpointEnvironment.removesEndpointVariables(config, "Test", false, () -> null,
+        assertFalse(WorkloadEndpointEnvironment.removesEndpointVariables(config, "Test", () -> null,
                 () -> WorkloadEndpointEnvironment.MOUNTED_AWS_CONFIG));
     }
 
@@ -72,7 +69,7 @@ class WorkloadEndpointEnvironmentTest {
     void withoutAwsNamesToAnswerNeitherTheResolverNorTheCredentialsAreAsked() {
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
 
-        assertFalse(WorkloadEndpointEnvironment.removesEndpointVariables(config, "Test", true,
+        assertFalse(WorkloadEndpointEnvironment.removesEndpointVariables(config, "Test",
                 () -> fail("asked for the resolver"), () -> fail("asked for the credentials")));
     }
 
@@ -102,9 +99,9 @@ class WorkloadEndpointEnvironmentTest {
         logger.addHandler(capture);
         try {
             for (int launch = 0; launch < 3; launch++) {
-                WorkloadEndpointEnvironment.removesEndpointVariables(config, "OnceTest", false,
+                WorkloadEndpointEnvironment.removesEndpointVariables(config, "OnceTest",
                         () -> WorkloadEndpointEnvironment.noResolverOn(Optional.empty()), () -> null);
-                WorkloadEndpointEnvironment.removesEndpointVariables(config, "OnceTest", false, () -> null,
+                WorkloadEndpointEnvironment.removesEndpointVariables(config, "OnceTest", () -> null,
                         () -> WorkloadEndpointEnvironment.HOST_CREDENTIALS);
             }
         } finally {

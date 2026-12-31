@@ -1925,8 +1925,7 @@ public class Ec2ContainerManager {
                 LaunchedContainerAwsEnv.iamEnforced(config));
         // The guest's credentials are the placeholder keys, none, or its instance profile's from the metadata
         // service, never the host's, so only its resolver decides whether it reaches AWS by name.
-        if (WorkloadEndpointEnvironment.removesEndpointVariables(config, "EC2", enforceSecurityGroups,
-                withoutFlociResolver, () -> null)) {
+        if (WorkloadEndpointEnvironment.removesEndpointVariables(config, "EC2", withoutFlociResolver, () -> null)) {
             WorkloadEndpointEnvironment.strip(environment);
         }
         // Image runtime keeps the image's startup contract; minimal and systemd retain their commands.
