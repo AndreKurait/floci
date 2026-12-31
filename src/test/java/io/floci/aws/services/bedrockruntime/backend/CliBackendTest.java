@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.EventStreamMessages;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testing.RunnableFile;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.condition.DisabledOnOs;
@@ -1371,10 +1372,9 @@ class CliBackendTest {
     void watchdog_releasesTheStdoutReaderWhenNobodyReadsAFullQueue() throws Exception {
         Path pidFile = dir.resolve("child.pid");
         Path command = dir.resolve("flood.sh");
-        Files.writeString(command, "#!/bin/sh\nsleep 60 &\necho $! > '" + pidFile + "'\n"
+        RunnableFile.write(command, "#!/bin/sh\nsleep 60 &\necho $! > '" + pidFile + "'\n"
                 + "i=0\nwhile [ $i -lt 5000 ]; do\n"
                 + "  echo '{\"contentBlockDelta\":{\"delta\":{\"text\":\"x\"}}}'\n  i=$((i+1))\ndone\nwait\n");
-        assertTrue(command.toFile().setExecutable(true));
 
         CountDownLatch finished = new CountDownLatch(1);
         CliProcess process = CliProcess.start(List.of(command.toString()), new byte[0],
@@ -1694,8 +1694,7 @@ class CliBackendTest {
     private CliBackend backend(String script, Duration timeout, Supplier<BooleanSupplier> cancellation,
             int maxConcurrency) throws IOException {
         Path command = dir.resolve("command-" + System.nanoTime() + ".sh");
-        Files.writeString(command, "#!/bin/sh\n" + script);
-        assertTrue(command.toFile().setExecutable(true));
+        RunnableFile.write(command, "#!/bin/sh\n" + script);
         return new CliBackend(MAPPER, List.of(command.toString()), timeout, cancellation, maxConcurrency,
                 this::nanoTime, CliBackendTest::applicationProfileModels);
     }
