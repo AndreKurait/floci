@@ -5,6 +5,7 @@ import com.github.dockerjava.transport.DockerHttpClient;
 import com.github.dockerjava.transport.DockerHttpClient.Request;
 import com.github.dockerjava.transport.DockerHttpClient.Response;
 import io.floci.aws.core.common.docker.DockerCircuitBreaker.PingResult;
+import io.floci.aws.services.lambda.launcher.HostStartFailure;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.core.docker.DockerRetry;
 import org.apache.hc.core5.http.ConnectionRequestTimeoutException;
@@ -74,6 +75,19 @@ class DockerCircuitBreakerTest {
                 "the fail-fast message should carry the last transport failure: " + failFast.getCause().getMessage());
         assertEquals(3, transport.calls.get(), "an open breaker must not reach the transport");
         assertTrue(pings.get() >= 1);
+    }
+
+    // Catches: a function that cannot start without Docker blamed for it as soon as the breaker answers in its place.
+    @Test
+    void aStartIsTheHostsFaultWithTheBreakerClosedAndOpen() {
+        breaker = new DockerCircuitBreaker(1, Duration.ofMillis(50));
+        breaker.useProbe(() -> PingResult.UNREACHABLE);
+        DockerHttpClient client = new CircuitBreakingDockerHttpClient(CountingTransport.failing(() -> true), breaker);
+
+        assertTrue(HostStartFailure.isCauseOf(assertThrows(RuntimeException.class, () -> client.execute(GET_INFO))));
+        awaitTrue(breaker::isOpen, "a transport failure and a failed ping should open the breaker");
+
+        assertTrue(HostStartFailure.isCauseOf(assertThrows(RuntimeException.class, () -> client.execute(GET_INFO))));
     }
 
     // Catches: a burst of broken pipes during a fan-out build taking Docker away from every service.

@@ -1528,6 +1528,39 @@ class MySqlProtocolHandlerTest {
         assertArrayEquals(response, login.backendResponse());
     }
 
+    /** libmysqlclient 8.0 names its own default plugin and sends no scramble when the server advertised another. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void asksAMasterLoginForAnotherPluginToSwitchToTheAdvertisedOne(boolean tls) throws Exception {
+        SwitchedLogin login = switchedMasterLogin("secret", tls);
+
+        int response = tls ? 2 : 1;
+        assertEquals(MYSQL_NATIVE_PASSWORD, authSwitchPluginName(login.authSwitch()));
+        assertEquals(response + 1, login.authSwitch()[3]);
+        assertOk(login.verdict(), response + 3);
+        assertArrayEquals(fullHandshakeResponse41("admin", scrambleNativePassword("secret", fixedNonce()),
+                        MYSQL_NATIVE_PASSWORD, FULL_RESPONSE_CAPABILITIES, 1), login.backendResponse(),
+                "the backend must get the answer to its own challenge, and everything else unchanged");
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void rejectsAWrongMasterPasswordAfterTheSwitchInSequence(boolean tls) throws Exception {
+        SwitchedLogin login = switchedMasterLogin("wrong", tls);
+
+        assertAccessDenied(login.verdict(), tls ? 5 : 4);
+        assertNull(login.backendResponse(), "a rejected master login must never reach the backend");
+    }
+
+    @Test
+    void rejectsAWrongMasterPasswordOverTlsInSequence() throws Exception {
+        SwitchedLogin login = masterLogin(MYSQL_NATIVE_PASSWORD, "wrong", true);
+
+        assertNull(login.authSwitch());
+        assertAccessDenied(login.verdict(), 3);
+        assertNull(login.backendResponse());
+    }
+
     @Test
     void rejectsWrongMasterPasswordWithoutAuthSwitchWhenIamEnabled() throws Exception {
         byte[] response = fullHandshakeResponse41("admin", scrambleNativePassword("wrong", fixedNonce()),
@@ -1726,6 +1759,59 @@ class MySqlProtocolHandlerTest {
             } finally {
                 finishDrivers(ourClient, authTask, backendTask);
             }
+        }
+    }
+
+    private record SwitchedLogin(byte[] authSwitch, byte[] verdict, byte[] backendResponse) {}
+
+    private SwitchedLogin switchedMasterLogin(String password, boolean tls) throws Exception {
+        return masterLogin(CACHING_SHA2_PASSWORD, password, tls);
+    }
+
+    /** A master login by a client whose default is {@code plugin}, answering an auth switch as MySQL's clients do. */
+    private SwitchedLogin masterLogin(String plugin, String password, boolean tls) throws Exception {
+        AtomicReference<byte[]> backendResponse = new AtomicReference<>();
+        RdsProxyTlsCertificates tlsCertificates = testTlsCertificates();
+        tlsCertificates.ensureHost("172.17.0.6");
+        try (ServerSocket backendServer = loopbackServerSocket();
+             ServerSocket clientServer = loopbackServerSocket();
+             Socket ourClient = new Socket("localhost", clientServer.getLocalPort());
+             Socket proxyClient = clientServer.accept();
+             Socket backend = new Socket("localhost", backendServer.getLocalPort())) {
+            ourClient.setSoTimeout(5_000);
+            ProxyTestTask<Void> backendTask = startBackend(backendServer, fixedNonce(), OK_PAYLOAD, backendResponse);
+            ProxyTestTask<Void> authTask = startProxy(proxyClient, backend, NO_RECONNECT, false,
+                    tlsCertificates, NO_IAM_USERS);
+            byte[] authSwitch = null;
+            byte[] verdict;
+            try {
+                Socket client = ourClient;
+                assertNotNull(readMysqlPacketRaw(client.getInputStream()));
+                int sequence = 1;
+                int capabilities = FULL_RESPONSE_CAPABILITIES;
+                if (tls) {
+                    client.getOutputStream().write(buildSslRequest());
+                    SSLSocket sslClient = trustedClientSocket(ourClient);
+                    sslClient.startHandshake();
+                    client = sslClient;
+                    sequence = 2;
+                    capabilities |= CLIENT_SSL;
+                }
+                byte[] scramble = scrambleNativePassword(password, fixedNonce());
+                byte[] first = plugin.equals(MYSQL_NATIVE_PASSWORD) ? scramble : new byte[0];
+                client.getOutputStream().write(
+                        fullHandshakeResponse41("admin", first, plugin, capabilities, sequence));
+                verdict = readMysqlPacketRaw(client.getInputStream());
+                if (verdict != null && (verdict[4] & 0xFF) == 0xFE) {
+                    authSwitch = verdict;
+                    writeMysqlPacket(client.getOutputStream(), authSwitch[3] + 1, scramble);
+                    client.getOutputStream().flush();
+                    verdict = readMysqlPacketRaw(client.getInputStream());
+                }
+            } finally {
+                finishDrivers(ourClient, authTask, backendTask);
+            }
+            return new SwitchedLogin(authSwitch, verdict, backendResponse.get());
         }
     }
 

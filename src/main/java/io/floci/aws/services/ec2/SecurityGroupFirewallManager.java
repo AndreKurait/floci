@@ -1943,7 +1943,10 @@ public class SecurityGroupFirewallManager
         try {
             action.accept(retirement);
         } finally {
-            retirementPrepared(retirement);
+            // Read without the monitor, which a pass can hold for long: only this thread sets it.
+            if (!retirement.prepared) {
+                retirementPrepared(retirement);
+            }
         }
     }
 
@@ -2037,11 +2040,13 @@ public class SecurityGroupFirewallManager
         try {
             removeRequestedHelpers(helpers);
             unregisterRouting(capturedEndpoints);
-            synchronized (this) {
-                if (!previousPublicAddresses.equals(publicInstanceAddresses())) {
+            // The peers gave up what leaves before its helper was removed. Only a public address that went with the
+            // routes concerns them now; without one there is no reason to wait for the monitor and the passes of others.
+            if (!previousPublicAddresses.equals(publicInstanceAddresses())) {
+                synchronized (this) {
                     peerPoliciesNeedRefresh = true;
+                    reconcileRetirements();
                 }
-                reconcileRetirements();
             }
         } catch (RuntimeException | Error failure) {
             synchronized (this) {

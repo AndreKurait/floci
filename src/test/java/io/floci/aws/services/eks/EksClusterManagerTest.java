@@ -1240,6 +1240,8 @@ class EksClusterManagerTest {
     @Nested
     class RestoreCluster {
 
+        private static final Instant CREATED = Instant.parse("2026-12-31T10:00:00.123456789Z");
+
         private EmulatorConfig config;
         private EmulatorConfig.StorageConfig storage;
         private ContainerLifecycleManager lifecycleManager;
@@ -1752,7 +1754,7 @@ class EksClusterManagerTest {
 
         /** A volume under the cluster's name that isn't this Floci's one for this cluster is kept, and so is the node. */
         @ParameterizedTest
-        @ValueSource(strings = {"io.floci.resource-id", "io.floci.owner"})
+        @ValueSource(strings = {"io.floci.resource-id", "io.floci.owner", "io.floci.eks.cluster-created-at"})
         void aDataVolumeThatIsNotThisClustersOwnIsKeptAndTheNodeLeftStopped(String label) {
             Cluster cluster = neverReadyNode("cid-1");
             Map<String, String> other = new LinkedHashMap<>(manager.dataVolumeIdentity(cluster));
@@ -1764,9 +1766,59 @@ class EksClusterManagerTest {
             EksClusterManager.NodeExitOutcome outcome =
                     manager.restartExitedNode(new EksClusterManager.NodeExit(cluster, "cid-1", 1), cluster);
 
-            assertEquals(EksClusterManager.NodeExitOutcome.LEFT_STOPPED, outcome);
+            assertEquals(EksClusterManager.NodeExitOutcome.DATA_VOLUME_KEPT, outcome);
             verify(lifecycleManager, never()).removeOwnedVolumeStrict(anyString());
+            verify(lifecycleManager, never()).removeIfExistsStrict("cid-1");
             verify(lifecycleManager, never()).create(any());
+        }
+
+        /**
+         * A new cluster starts on the data volume that DeleteCluster kept of an earlier one of its name, account and
+         * Region. That data stays when the new cluster's node exits before it was ever ready, and so does the node.
+         */
+        @Test
+        void theDataVolumeKeptOfADeletedClusterStaysWhenItsNamesNextNodeExits() {
+            stubFreshStart("cid-deleted", 6440);
+            Cluster deleted = cluster();
+            deleted.setCreatedAt(CREATED.minusSeconds(60));
+            deleted.setDockerName("floci-eks-demo");
+            manager.startCluster(deleted);
+            ArgumentCaptor<Map<String, String>> made = ArgumentCaptor.captor();
+            verify(lifecycleManager).ensureVolume(eq("floci-eks-demo"), made.capture());
+            Cluster cluster = neverReadyNode("cid-1");
+            when(lifecycleManager.tryVolumeLabels("floci-eks-demo")).thenReturn(Optional.of(made.getValue()));
+
+            EksClusterManager.NodeExitOutcome outcome =
+                    manager.restartExitedNode(new EksClusterManager.NodeExit(cluster, "cid-1", 1), cluster);
+
+            assertEquals(EksClusterManager.NodeExitOutcome.DATA_VOLUME_KEPT, outcome);
+            verify(lifecycleManager, never()).removeOwnedVolumeStrict(anyString());
+            verify(lifecycleManager, never()).removeIfExistsStrict("cid-1");
+            verify(lifecycleManager, times(1)).create(any());
+        }
+
+        /** Without a creation time nothing tells the cluster's volume from a kept one, whose label may be empty too. */
+        @Test
+        void aClusterWithoutACreationTimeKeepsItsDataVolume() {
+            Cluster cluster = neverReadyNode("cid-1");
+            cluster.setCreatedAt(null);
+            Map<String, String> identity = manager.dataVolumeIdentity(cluster);
+            when(lifecycleManager.tryVolumeLabels("floci-eks-demo")).thenReturn(Optional.of(identity));
+
+            assertEquals(EksClusterManager.NodeExitOutcome.DATA_VOLUME_KEPT,
+                    manager.restartExitedNode(new EksClusterManager.NodeExit(cluster, "cid-1", 1), cluster));
+            verify(lifecycleManager, never()).removeOwnedVolumeStrict(anyString());
+        }
+
+        // Catches: a cluster whose creation a restart of Floci interrupts, and that no longer knows its own volume.
+        @Test
+        void aClusterReadFromItsRecordKnowsItsDataVolume() throws Exception {
+            Cluster cluster = neverReadyNode("cid-1");
+            ObjectMapper mapper = JacksonConfig.jsonMapper();
+
+            Cluster read = mapper.readValue(mapper.writeValueAsString(cluster), Cluster.class);
+
+            assertEquals(manager.dataVolumeIdentity(cluster), manager.dataVolumeIdentity(read));
         }
 
         /** A CREATING cluster finalized before, as a restored one is, starts again on its data. */
@@ -1875,6 +1927,7 @@ class EksClusterManagerTest {
         private Cluster neverReadyNode(String containerId) {
             Cluster cluster = adoptedNode(containerId);
             cluster.setStatus(ClusterStatus.CREATING);
+            cluster.setCreatedAt(CREATED);
             cluster.setCertificateAuthority(null);
             when(lifecycleManager.probeContainer(containerId)).thenReturn(ContainerLiveness.NOT_RUNNING);
             return cluster;
