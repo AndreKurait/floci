@@ -40,6 +40,12 @@ public class DbClusterSnapshot {
     /** How the master user of the source signs in, null where no request has said it. */
     @JsonInclude(JsonInclude.Include.NON_NULL)
     private String masterUserAuthenticationType;
+    // Of a Multi-AZ DB cluster: its storage type, and the class of its instances, which DescribeDBClusterSnapshots
+    // does not report but a DB instance restored from the snapshot takes when the request names no class.
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String storageType;
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String dbClusterInstanceClass;
     private String sourceDbClusterSnapshotArn;
     private boolean iamDatabaseAuthenticationEnabled;
     private String dbClusterResourceId;
@@ -113,6 +119,12 @@ public class DbClusterSnapshot {
     public void setMasterUserAuthenticationType(String type) { this.masterUserAuthenticationType = type; }
     public String getKmsKeyId() { return kmsKeyId; }
     public void setKmsKeyId(String v) { this.kmsKeyId = v; }
+
+    public String getStorageType() { return storageType; }
+    public void setStorageType(String v) { this.storageType = v; }
+
+    public String getDbClusterInstanceClass() { return dbClusterInstanceClass; }
+    public void setDbClusterInstanceClass(String v) { this.dbClusterInstanceClass = v; }
 
     public String getSourceDbClusterSnapshotArn() { return sourceDbClusterSnapshotArn; }
     public void setSourceDbClusterSnapshotArn(String v) { this.sourceDbClusterSnapshotArn = v; }

@@ -344,7 +344,11 @@ Performance Insights is enabled.
     region-scoped like DB instances and clusters: `DBSnapshotArn` reflects the request's signed region, and a snapshot is only visible to `Describe`/`Tag` calls signed
     for that same region. Cluster snapshots follow the same lifecycle: `CreateDBClusterSnapshot`
     dumps a PostgreSQL or MySQL cluster's database as `CreateDBSnapshot` dumps an instance's,
-    `RestoreDBClusterFromSnapshot` loads it into a new cluster, and
+    `RestoreDBClusterFromSnapshot` loads it into a new cluster
+    (and `RestoreDBInstanceFromDBSnapshot`, named by `DBClusterSnapshotIdentifier`, into a new DB
+    instance where the snapshot is of a Multi-AZ DB cluster; the instance takes the class of the
+    cluster's instances where the request names none, the cluster's storage and storage type, and
+    no Provisioned IOPS but the request's), and
     `Copy`, `Delete` and the `restore` attribute behave as they do for instance snapshots, under
     `arn:aws:rds:<region>:<account>:cluster-snapshot:<name>`. A request may name a snapshot by that
     ARN; one with another account or partition is not found. RDS reserved instances aren't
@@ -2285,7 +2289,12 @@ reports us-east-1's certificates under its own ARN.
 
 The identifier is metadata: the auth proxy presents a certificate from Floci's own CA whatever
 the instance names, so clients trust Floci's CA (see [TLS / SSL](#tls-ssl)), not AWS's bundle.
-Multi-AZ DB clusters do not take `CACertificateIdentifier` yet.
+Multi-AZ DB clusters do not take `CACertificateIdentifier` yet. A Multi-AZ DB cluster keeps the
+`DBClusterInstanceClass`, `AllocatedStorage`, `StorageType` and `Iops` that `CreateDBCluster` gives
+its instances, with `io1` where no type is given (the API reference's default), and
+`DescribeDBClusters` reports them. `ModifyDBCluster` sets the ones it names; a cluster restored from
+a snapshot takes the snapshot's class, storage and type, and one restored to a point in time its
+source's four, under what the restore request names.
 
 ## TLS / SSL
 

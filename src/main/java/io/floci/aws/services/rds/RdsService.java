@@ -2141,6 +2141,8 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
 
     /** The size of the smallest general purpose volume of an RDS for PostgreSQL, MySQL or MariaDB instance. */
     private static final int MIN_INSTANCE_STORAGE = 20;
+    // CreateDBCluster's StorageType: "Default: ... Multi-AZ DB clusters - io1".
+    private static final String MULTI_AZ_CLUSTER_STORAGE_TYPE = "io1";
 
     private record SnapshotReference(String accountId, String region, DbSnapshot snapshot) {}
 
@@ -2211,7 +2213,9 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
 
     /**
      * Creates a DB instance from the snapshot of a Multi-AZ DB cluster, which RestoreDBInstanceFromDBSnapshot takes as
-     * its {@code DBClusterSnapshotIdentifier}, otherwise as from an instance's. An Aurora cluster's is refused there.
+     * its {@code DBClusterSnapshotIdentifier}, otherwise as from an instance's: with the class of the cluster's
+     * instances and the cluster's storage and its type, where the request gives none, and no provisioned IOPS but the
+     * request's. An Aurora cluster's is refused there.
      */
     public DbInstance restoreDbInstanceFromDbClusterSnapshot(String instanceId, String clusterSnapshotId,
                                                               String dbInstanceClass, String availabilityZone,
@@ -2239,7 +2243,9 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         snapshot.setMasterPassword(source.getMasterPassword());
         snapshot.setMasterUserAuthenticationType(source.getMasterUserAuthenticationType());
         snapshot.setDbName(source.getDatabaseName());
+        snapshot.setDbInstanceClass(source.getDbClusterInstanceClass());
         snapshot.setAllocatedStorage(Math.max(source.getAllocatedStorage(), MIN_INSTANCE_STORAGE));
+        snapshot.setStorageType(source.getStorageType());
         snapshot.setStorageEncrypted(source.isStorageEncrypted());
         snapshot.setKmsKeyId(source.getKmsKeyId());
         snapshot.setPort(source.getPort());
@@ -2266,8 +2272,11 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                         Optional.ofNullable(findSnapshotForScope(currentAccountId(), effectiveRegion, value))
                                 .map(snapshot -> new InstanceSource(engineName(snapshot), snapshot.getDbInstanceClass(),
                                         sourceIops(snapshot.getStorageType(), RdsQueryHandler.iops(snapshot))));
-                case "DBClusterSnapshotIdentifier" -> Optional.of(new InstanceSource(
-                        engineName(requireNamedClusterSnapshot(value, effectiveRegion)), null, null));
+                case "DBClusterSnapshotIdentifier" ->
+                        Optional.of(requireNamedClusterSnapshot(value, effectiveRegion))
+                                .map(snapshot -> new InstanceSource(engineName(snapshot),
+                                        snapshot.getDbClusterInstanceClass(),
+                                        sourceIops(snapshot.getStorageType(), null)));
                 case "SourceDBInstanceIdentifier" -> Optional.of(
                         instanceSource(resolveReadReplicaSource(value, effectiveRegion)));
                 case "SourceDBClusterIdentifier" -> Optional.of(instanceSource(
@@ -4230,6 +4239,10 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             cluster.setAvailabilityZones(zones);
         }
         cluster.setKmsKeyId(keyArn);
+        // 1 GiB is what the snapshot of a cluster with no storage of its own says. A snapshot keeps no IOPS.
+        takeMultiAzInstances(cluster, new DbClusterEngineSettings(snapshot.getStorageType(), null, null, null, null,
+                snapshot.getAllocatedStorage() > 1 ? snapshot.getAllocatedStorage() : null, null,
+                snapshot.getDbClusterInstanceClass()));
         putClusterForScope(accountId, effectiveRegion, clusterId, cluster);
         try {
             if (!config.services().rds().mock()) {
@@ -4353,6 +4366,8 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                 source.isStorageEncrypted(), port, deletionProtection, tags, null,
                 source.getMasterUserAuthenticationType(), gateway, "DB cluster " + sourceId);
         cluster.setKmsKeyId(keyArn);
+        takeMultiAzInstances(cluster, new DbClusterEngineSettings(source.getStorageType(), null, null, null, null,
+                source.getAllocatedStorage(), source.getIops(), source.getDbClusterInstanceClass()));
         putClusterForScope(accountId, effectiveRegion, clusterId, cluster);
         try {
             if (!config.services().rds().mock()) {
@@ -4379,6 +4394,31 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         }
         LOG.infov("DB cluster {0} restored to point in time as {1}", sourceId, clusterId);
         return cluster;
+    }
+
+    /**
+     * Gives a Multi-AZ DB cluster that a restore has just made what its request names for the instances: their class,
+     * storage type and IOPS, over what the cluster has of its source. An Aurora cluster takes none of them.
+     */
+    public synchronized DbCluster setRestoredClusterInstances(String region, String id, String instanceClass,
+                                                              String storageType, Integer iops) {
+        String effectiveRegion = effectiveRegion(region);
+        DbCluster cluster = getDbCluster(id, effectiveRegion);
+        takeMultiAzInstances(cluster, new DbClusterEngineSettings(firstNonBlank(storageType, null), null, null, null,
+                null, null, iops, firstNonBlank(instanceClass, null)));
+        putClusterForScope(currentAccountId(), effectiveRegion, id, cluster);
+        return RESPONSE_COPIER.convertValue(cluster, DbCluster.class);
+    }
+
+    /** The class, the storage, its type and its IOPS are "Valid for Cluster Type: Multi-AZ DB clusters only". */
+    private static void takeMultiAzInstances(DbCluster cluster, DbClusterEngineSettings instances) {
+        if (isMultiAzCluster(cluster)) {
+            instances.applyTo(cluster);
+        }
+    }
+
+    private static boolean isMultiAzCluster(DbCluster cluster) {
+        return !cluster.getEngineIdentifier().startsWith("aurora");
     }
 
     public List<String> requireClusterAvailabilityZones(String region, String dbSubnetGroupName,
@@ -4616,6 +4656,8 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         // Aurora reports 1 GiB for a cluster snapshot: storage is not provisioned per cluster.
         boolean ownStorage = cluster.getAllocatedStorage() != null && !isAuroraEngine(cluster.getEngineIdentifier());
         snapshot.setAllocatedStorage(ownStorage ? cluster.getAllocatedStorage() : 1);
+        snapshot.setStorageType(cluster.getStorageType());
+        snapshot.setDbClusterInstanceClass(cluster.getDbClusterInstanceClass());
         snapshot.setStatus("available");
         snapshot.setPercentProgress(100);
         snapshot.setPort(cluster.getEndpoint() != null ? cluster.getEndpoint().port() : cluster.getProxyPort());
@@ -4660,6 +4702,8 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         copy.setKmsKeyId(source.getKmsKeyId());
         copy.setIamDatabaseAuthenticationEnabled(source.isIamDatabaseAuthenticationEnabled());
         copy.setDbClusterResourceId(source.getDbClusterResourceId());
+        copy.setStorageType(source.getStorageType());
+        copy.setDbClusterInstanceClass(source.getDbClusterInstanceClass());
         return copy;
     }
 
@@ -10157,6 +10201,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         cluster.setRequestedPort(requestedPort);
         cluster.setEngineIdentifier(effectiveEngineName(engineParam).toLowerCase(Locale.ROOT));
         cluster.setEngineMode(engineMode != null && !engineMode.isBlank() ? engineMode : "provisioned");
+        cluster.setStorageType(isMultiAzCluster(cluster) ? MULTI_AZ_CLUSTER_STORAGE_TYPE : null);
         cluster.setStorageEncrypted(storageEncrypted);
         cluster.setDeletionProtection(deletionProtection);
         cluster.setMasterUserAuthenticationType(masterAuthentication);

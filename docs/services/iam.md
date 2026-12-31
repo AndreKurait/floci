@@ -7615,9 +7615,10 @@ floci populates:
   instance" and "Default: Inherits the value from the source DB instance", and the request condition key table reads
   that as its `sourceMembers`. A `RestoreDBInstanceFromDBSnapshot` leaving its `Iops` out has the snapshot's for
   `rds:Piops`, `0` where it has none: "If this parameter isn't specified, the IOPS value is taken from the backup." One
-  on `io1` or `io2` whose IOPS were not kept gives no `rds:Piops`. The
-  snapshot of a cluster has no class to give, and no IOPS here. A restore that gives an `Engine` is
-  checked with that one, which is the engine of the DB instance it makes. Any other member left out gives no key,
+  on `io1` or `io2` whose IOPS were not kept gives no `rds:Piops`. The snapshot of a Multi-AZ DB cluster gives the
+  class of the cluster's instances, and no IOPS, as the restore takes none from it: on `io1` or `io2` no `rds:Piops`,
+  and `0` otherwise. A restore that gives an `Engine` is checked with that one, which is the engine of the DB instance
+  it makes. Any other member left out gives no key,
   except on a `RestoreDBInstanceToPointInTime` naming its source by `SourceDBInstanceIdentifier` or by
   `SourceDbiResourceId`, which is checked on that instance. The reference lists no `rds:DatabaseEngine` on
   `CreateDBInstanceReadReplica`. A stack's create is
