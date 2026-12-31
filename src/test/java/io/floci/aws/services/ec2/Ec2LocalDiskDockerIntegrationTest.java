@@ -94,7 +94,8 @@ class Ec2LocalDiskDockerIntegrationTest {
                 String instanceId = id;
                 Instance instance = ec2Service.describeInstances("us-east-1", List.of(id), Map.of())
                         .getFirst().getInstances().getFirst();
-                awaitState(instance, "running");
+                // An instance is running before its guest has started.
+                ec2Service.awaitContainerLaunch(instance);
 
                 assertEquals(442L << 30, Long.parseLong(output(instance, "blockdev --getsize64 /dev/nvme1n1")));
                 long mounted = Long.parseLong(output(instance, "df -B1 --output=size /data | tail -n 1"));

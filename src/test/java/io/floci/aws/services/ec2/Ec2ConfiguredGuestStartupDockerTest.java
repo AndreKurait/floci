@@ -2,6 +2,7 @@ package io.floci.aws.services.ec2;
 
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.command.BuildImageResultCallback;
+import com.github.dockerjava.api.exception.ConflictException;
 import com.github.dockerjava.api.model.Capability;
 import com.github.dockerjava.api.model.HostConfig;
 import io.floci.aws.config.EmulatorConfig;
@@ -173,8 +174,10 @@ class Ec2ConfiguredGuestStartupDockerTest {
             try {
                 manager.launch(instance, new ResolvedAmiImage(image, ResolvedAmiImage.IMAGE_RUNTIME, false, null),
                         null, "us-east-1");
-                await().atMost(Duration.ofSeconds(90)).untilAsserted(() -> assertStartup(instance, "first", 1,
-                        customResolver ? endpoint.baseUrl(false) : endpoint.baseUrl()));
+                // An instance is running before its container has started, and Docker refuses a command until then.
+                await().atMost(Duration.ofSeconds(90)).ignoreException(ConflictException.class)
+                        .untilAsserted(() -> assertStartup(instance, "first", 1,
+                                customResolver ? endpoint.baseUrl(false) : endpoint.baseUrl()));
                 if (addCapability) {
                     assertGuestCapability(instance);
                 }
