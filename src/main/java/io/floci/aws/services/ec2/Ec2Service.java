@@ -28453,6 +28453,15 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
+     * The Region's gateways for a route pass. One that follows its VPC has the zones of the last time it was described:
+     * to follow takes the address lock, whose holder may be waiting for the pass.
+     */
+    public List<NatGateway> natGatewaysAsStored(String region) {
+        ensureDefaultResources(region);
+        return natGateways.scan(k -> true).stream().filter(gateway -> gateway.getRegion().equals(region)).toList();
+    }
+
+    /**
      * The filter names DescribeNatGateways documents, with "connectivity-type" and "tag-value", which the matcher has
      * always honoured. A name outside this set is refused, because the matcher would otherwise have answered it for
      * every gateway.
@@ -36387,6 +36396,29 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         // rule DescribeInstances applies.
         detachFromInstance(hostAccount, region, attachment.getInstanceId(), ni.getNetworkInterfaceId());
         return ni;
+    }
+
+    /**
+     * The interface an instance has or gets, for the routes of its device: DescribeNetworkInterfaces releases every
+     * interface of the account whose instance is gone, and the locks for that may be held by a call that waits for
+     * these routes.
+     */
+    public NetworkInterface attachedInterfaceAsStored(String accountId, String region, String networkInterfaceId) {
+        Optional<NetworkInterface> own = AccountAwareStorageBackend.readInAccount(networkInterfaces, accountId,
+                key(region, networkInterfaceId));
+        Optional<NetworkInterface> found = own.isPresent()
+                ? own.flatMap(ni -> releasedIfHostIsGone(accountId, region, ni))
+                        .filter(ni -> !isDeletedBeforeItsHostEnds(region, ni))
+                : AccountAwareStorageBackend.scanInAccount(instances, accountId, k -> k.startsWith(region + "::")).stream()
+                        .filter(instance -> instance.getState() == null
+                                || !"terminated".equals(instance.getState().getName()))
+                        .filter(instance -> !instance.hasDeletedInterface(networkInterfaceId))
+                        .flatMap(instance -> instance.getNetworkInterfaces().stream()
+                                .filter(eni -> networkInterfaceId.equals(eni.getNetworkInterfaceId()))
+                                .map(eni -> instanceNetworkInterface(accountId, region, instance, eni)))
+                        .findFirst();
+        return found.orElseThrow(() -> new AwsException("InvalidNetworkInterfaceID.NotFound",
+                "The networkInterface ID '" + networkInterfaceId + "' does not exist", 400));
     }
 
     /**
