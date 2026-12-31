@@ -130,9 +130,10 @@ class ContainerLogStreamerTest {
         });
         CloudWatchLogsService logs = mock(CloudWatchLogsService.class);
         ContainerLogStreamer streamer = new ContainerLogStreamer(docker, sink(logs));
+        List<String> observed = new ArrayList<>();
         Closeable handle = streamer.attachBeforeStartForAccount(
                 "111111111111", "captured-runtime", "/aws/lambda/example", "stream",
-                "us-east-1", "lambda:example", Duration.ZERO);
+                "us-east-1", "lambda:example", Duration.ZERO, observed::add);
         assertNotNull(handle);
         ArgumentCaptor<ContainerLogStreamer.LogReassemblyCallback> callback =
                 ArgumentCaptor.forClass(ContainerLogStreamer.LogReassemblyCallback.class);
@@ -153,6 +154,7 @@ class ContainerLogStreamerTest {
         order.verify(logs).putLogEventsForAccount(eq("111111111111"), any(), any(),
                 argThat(events -> events.size() == 1 && "err-tail".equals(events.getFirst().get("message"))),
                 eq("us-east-1"));
+        assertEquals(List.of("out-tail", "err-tail"), observed);
         verify(transport).close();
     }
 
@@ -279,6 +281,25 @@ class ContainerLogStreamerTest {
         callback.onNext(new Frame(StreamType.STDOUT, utf8("extension output\n")));
 
         verify(logSink).putEvents(
+                eq("555555555555"), eq("/aws/lambda/example"), eq("stream"), anyList(), eq("us-east-1"));
+    }
+
+    @Test
+    void observedExecCallbackHandsOverEachLineAndThenTheEnd() {
+        ContainerLogSink logSink = mock(ContainerLogSink.class);
+        ContainerLogStreamer streamer = new ContainerLogStreamer(null, logSink);
+        List<String> observed = new ArrayList<>();
+        ResultCallback.Adapter<Frame> callback = streamer.execLineCallbackForAccount(
+                "555555555555", "/aws/lambda/example", "stream", "us-east-1", "lambda:example:extension",
+                observed::add, () -> observed.add("<ended>"));
+
+        callback.onNext(new Frame(StreamType.STDOUT, utf8("first\nsec")));
+        callback.onNext(new Frame(StreamType.STDOUT, utf8("ond\n\nunfinished")));
+        assertEquals(List.of("first", "second"), observed);
+        callback.onComplete();
+
+        assertEquals(List.of("first", "second", "unfinished", "<ended>"), observed);
+        verify(logSink, times(3)).putEvents(
                 eq("555555555555"), eq("/aws/lambda/example"), eq("stream"), anyList(), eq("us-east-1"));
     }
 

@@ -41,7 +41,6 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
@@ -1880,7 +1879,7 @@ class RuntimeApiServerTest {
     @Test
     @Timeout(15)
     void extensionEventNext_receivesInvokeEventWhenRuntimeInvocationEnqueued() throws Exception {
-        String extensionId = registerExtension("lambda-adapter", "INVOKE", "SHUTDOWN");
+        String extensionId = extensions().register("lambda-adapter", "INVOKE", "SHUTDOWN");
 
         CompletableFuture<HttpResponse<String>> asyncNext = httpClient.sendAsync(HttpRequest.newBuilder()
                         .uri(URI.create("http://localhost:" + port + "/2020-01-01/extension/event/next"))
@@ -1926,7 +1925,7 @@ class RuntimeApiServerTest {
     void extensionEventNext_notSubscribedToInvoke_isNotNotified() throws Exception {
         // Registers for SHUTDOWN only — real AWS never delivers INVOKE to an extension that
         // didn't ask for it.
-        String extensionId = registerExtension("shutdown-only-extension", "SHUTDOWN");
+        String extensionId = extensions().register("shutdown-only-extension", "SHUTDOWN");
 
         CompletableFuture<HttpResponse<String>> asyncNext = httpClient.sendAsync(HttpRequest.newBuilder()
                         .uri(URI.create("http://localhost:" + port + "/2020-01-01/extension/event/next"))
@@ -1961,7 +1960,7 @@ class RuntimeApiServerTest {
     @Timeout(15)
     void notifyExtensionsOfInvoke_extensionRegisteredButNotYetPolling_queuesEventForLaterPoll()
             throws Exception {
-        String extensionId = registerExtension("lambda-adapter", "INVOKE");
+        String extensionId = extensions().register("lambda-adapter", "INVOKE");
 
         PendingInvocation invocation = new PendingInvocation(
                 "req-not-yet-polling", "{}".getBytes(), System.currentTimeMillis() + 60_000,
@@ -1977,7 +1976,7 @@ class RuntimeApiServerTest {
 
         // The extension's first poll arrives after the dispatch already happened, so it must find
         // the event waiting rather than parking forever.
-        HttpResponse<String> eventResponse = pollExtensionEventNext(extensionId).get(5, TimeUnit.SECONDS);
+        HttpResponse<String> eventResponse = extensions().pollNext(extensionId).get(5, TimeUnit.SECONDS);
         assertEquals(200, eventResponse.statusCode());
         JsonObject body = new JsonObject(eventResponse.body());
         assertEquals("INVOKE", body.getString("eventType"));
@@ -2001,8 +2000,8 @@ class RuntimeApiServerTest {
                 HttpResponse.BodyHandlers.ofString());
         awaitWaitingContexts(1);
 
-        String extensionId = registerExtension("lambda-adapter", "INVOKE");
-        CompletableFuture<HttpResponse<String>> asyncExtensionNext = pollExtensionEventNext(extensionId);
+        String extensionId = extensions().register("lambda-adapter", "INVOKE");
+        CompletableFuture<HttpResponse<String>> asyncExtensionNext = extensions().pollNext(extensionId);
 
         PendingInvocation invocation = new PendingInvocation(
                 "req-warm-path", "{\"warm\":true}".getBytes(), System.currentTimeMillis() + 60_000,
@@ -2058,8 +2057,8 @@ class RuntimeApiServerTest {
         };
         server.start().get(5, TimeUnit.SECONDS);
 
-        String extensionId = registerExtension("lambda-adapter", "INVOKE");
-        CompletableFuture<HttpResponse<String>> asyncExtensionNext = pollExtensionEventNext(extensionId);
+        String extensionId = extensions().register("lambda-adapter", "INVOKE");
+        CompletableFuture<HttpResponse<String>> asyncExtensionNext = extensions().pollNext(extensionId);
 
         httpClient.sendAsync(HttpRequest.newBuilder()
                         .uri(URI.create("http://localhost:" + port + "/2018-06-01/runtime/invocation/next"))
@@ -2154,7 +2153,7 @@ class RuntimeApiServerTest {
 
         // Registered but never polls /event/next, so quiesce() offers SHUTDOWN straight into
         // pendingEvents (inside its own lock) rather than dispatching to a parked context.
-        String extensionId = registerExtension("adapter", "INVOKE", "SHUTDOWN");
+        String extensionId = extensions().register("adapter", "INVOKE", "SHUTDOWN");
 
         httpClient.sendAsync(HttpRequest.newBuilder()
                         .uri(URI.create("http://localhost:" + port + "/2018-06-01/runtime/invocation/next"))
@@ -2212,9 +2211,9 @@ class RuntimeApiServerTest {
     @Test
     @Timeout(15)
     void notifyExtensionsOfInvoke_neverFiresIfRuntimeNeverPolls() throws Exception {
-        String extensionId = registerExtension("lambda-adapter", "INVOKE");
+        String extensionId = extensions().register("lambda-adapter", "INVOKE");
 
-        CompletableFuture<HttpResponse<String>> asyncNext = pollExtensionEventNext(extensionId);
+        CompletableFuture<HttpResponse<String>> asyncNext = extensions().pollNext(extensionId);
 
         server.enqueue(new PendingInvocation(
                 "req-runtime-never-polls", "{}".getBytes(), System.currentTimeMillis() + 60_000,
@@ -2230,7 +2229,7 @@ class RuntimeApiServerTest {
     @Test
     @Timeout(15)
     void extensionEventNext_receivesShutdownEventWhenServerStops() throws Exception {
-        String extensionId = registerExtension("lambda-adapter", "INVOKE", "SHUTDOWN");
+        String extensionId = extensions().register("lambda-adapter", "INVOKE", "SHUTDOWN");
 
         CompletableFuture<HttpResponse<String>> asyncNext = httpClient.sendAsync(HttpRequest.newBuilder()
                         .uri(URI.create("http://localhost:" + port + "/2020-01-01/extension/event/next"))
@@ -2255,7 +2254,7 @@ class RuntimeApiServerTest {
     void extensionInitError_returns202AndUnregistersExtension() throws Exception {
         AtomicInteger failures = new AtomicInteger();
         server.onRuntimeFailure(failures::incrementAndGet);
-        String extensionId = registerExtension("failing-extension", "INVOKE");
+        String extensionId = extensions().register("failing-extension", "INVOKE");
 
         HttpResponse<String> response = httpClient.send(HttpRequest.newBuilder()
                         .uri(URI.create("http://localhost:" + port + "/2020-01-01/extension/init/error"))
@@ -2286,13 +2285,13 @@ class RuntimeApiServerTest {
     @Test
     @Timeout(30)
     void extensionShutdownSnapshotIncludesOnlySubscribedNamesAndIsIndependent() throws Exception {
-        registerExtension("invoke-only", "INVOKE");
-        registerExtension("none");
-        registerExtension("shutdown", "SHUTDOWN");
+        extensions().register("invoke-only", "INVOKE");
+        extensions().register("none");
+        extensions().register("shutdown", "SHUTDOWN");
         Map<String, Boolean> snapshot = server.extensionShutdownSubscriptions();
         assertEquals(Map.of("invoke-only", false, "none", false, "shutdown", true), snapshot);
 
-        registerExtension("invoke-only", "SHUTDOWN");
+        extensions().register("invoke-only", "SHUTDOWN");
         assertFalse(snapshot.get("invoke-only"), "Existing snapshots must not change during registration");
         assertTrue(server.extensionShutdownSubscriptions().get("invoke-only"));
     }
@@ -2300,7 +2299,7 @@ class RuntimeApiServerTest {
     @Test
     @Timeout(30)
     void extensionExitError_condemnsExecutionEnvironment() throws Exception {
-        String extensionId = registerExtension("failing-extension", "INVOKE");
+        String extensionId = extensions().register("failing-extension", "INVOKE");
         assertFalse(server.isFaulted(), "environment must not be faulted before any error is reported");
 
         HttpResponse<String> response = httpClient.send(HttpRequest.newBuilder()
@@ -2334,18 +2333,18 @@ class RuntimeApiServerTest {
             }
         });
 
-        String first = registerExtension("first-extension", "INVOKE");
-        String second = registerExtension("second-extension", "INVOKE");
+        String first = extensions().register("first-extension", "INVOKE");
+        String second = extensions().register("second-extension", "INVOKE");
         // Both registrations have been answered and neither extension has polled: a wait that
         // cannot block reports the barrier as closed, so the waiter above cannot have got through
         assertFalse(server.awaitExtensionsReady(0), "registering alone must not open the barrier");
         assertFalse(awaited.isDone(), "registering alone must not open the barrier");
 
-        pollExtensionEventNext(first);
+        extensions().pollNext(first);
         Thread.sleep(200);
         assertFalse(awaited.isDone(), "must still be waiting while one extension has not polled");
 
-        pollExtensionEventNext(second);
+        extensions().pollNext(second);
         assertTrue(awaited.get(5, TimeUnit.SECONDS), "must unblock once all extensions are ready");
     }
 
@@ -2359,7 +2358,7 @@ class RuntimeApiServerTest {
     @Timeout(30)
     void awaitExtensionsReady_waitsForDelayedFirstNextAfterFastRegistration() throws Exception {
         server.expectExtensions(1);
-        String extensionId = registerExtension("slow-starting-extension", "INVOKE");
+        String extensionId = extensions().register("slow-starting-extension", "INVOKE");
 
         CompletableFuture<Boolean> awaited = CompletableFuture.supplyAsync(() -> {
             try {
@@ -2377,7 +2376,7 @@ class RuntimeApiServerTest {
         assertFalse(awaited.isDone(),
                 "a registered-but-not-yet-polling extension must keep the barrier closed");
 
-        pollExtensionEventNext(extensionId);
+        extensions().pollNext(extensionId);
         assertTrue(awaited.get(5, TimeUnit.SECONDS),
                 "the delayed first /event/next must open the barrier");
     }
@@ -2391,7 +2390,7 @@ class RuntimeApiServerTest {
     @Timeout(30)
     void awaitExtensionsReady_returnsImmediatelyWhenExtensionAlreadyReady() throws Exception {
         server.expectExtensions(1);
-        pollExtensionEventNext(registerExtension("fast-extension", "INVOKE"));
+        extensions().pollNext(extensions().register("fast-extension", "INVOKE"));
 
         long start = System.currentTimeMillis();
         assertTrue(server.awaitExtensionsReady(10_000));
@@ -2407,11 +2406,11 @@ class RuntimeApiServerTest {
     @Timeout(30)
     void awaitExtensionsReady_countsEachExtensionOnceAcrossRepeatedPolls() throws Exception {
         server.expectExtensions(2);
-        String chatty = registerExtension("chatty-extension", "INVOKE");
-        registerExtension("quiet-extension", "INVOKE");
+        String chatty = extensions().register("chatty-extension", "INVOKE");
+        extensions().register("quiet-extension", "INVOKE");
 
         for (int i = 0; i < 3; i++) {
-            CompletableFuture<HttpResponse<String>> extensionResponse = pollExtensionEventNext(chatty);
+            CompletableFuture<HttpResponse<String>> extensionResponse = extensions().pollNext(chatty);
             String requestId = "req-repeated-poll-" + i;
             server.enqueue(new PendingInvocation(
                     requestId, "{}".getBytes(), System.currentTimeMillis() + 60_000,
@@ -2461,7 +2460,7 @@ class RuntimeApiServerTest {
     @Test
     @Timeout(30)
     void invokeEnqueuedAfterExtensionFatalError_isNotServed() throws Exception {
-        String extensionId = registerExtension("failing-extension", "INVOKE");
+        String extensionId = extensions().register("failing-extension", "INVOKE");
 
         httpClient.send(HttpRequest.newBuilder()
                         .uri(URI.create("http://localhost:" + port + "/2020-01-01/extension/init/error"))
@@ -2507,11 +2506,11 @@ class RuntimeApiServerTest {
     @Test
     @Timeout(30)
     void extensionFatalError_releasesSiblingExtensionParkedOnEventNext() throws Exception {
-        String survivorId = registerExtension("surviving-extension", "INVOKE", "SHUTDOWN");
-        String failingId = registerExtension("failing-extension", "INVOKE");
+        String survivorId = extensions().register("surviving-extension", "INVOKE", "SHUTDOWN");
+        String failingId = extensions().register("failing-extension", "INVOKE");
 
         // The survivor is parked on /event/next before the fault fires.
-        CompletableFuture<HttpResponse<String>> parked = pollExtensionEventNext(survivorId);
+        CompletableFuture<HttpResponse<String>> parked = extensions().pollNext(survivorId);
         assertFalse(parked.isDone(), "sibling extension should be parked with no pending event");
 
         reportExtensionInitError(failingId);
@@ -2531,7 +2530,7 @@ class RuntimeApiServerTest {
     @Test
     @Timeout(30)
     void extensionInitError_withoutErrorTypeHeader_isRejectedAndDoesNotFault() throws Exception {
-        String extensionId = registerExtension("failing-extension", "INVOKE");
+        String extensionId = extensions().register("failing-extension", "INVOKE");
 
         HttpResponse<String> response = httpClient.send(HttpRequest.newBuilder()
                         .uri(URI.create("http://localhost:" + port + "/2020-01-01/extension/init/error"))
@@ -2550,7 +2549,7 @@ class RuntimeApiServerTest {
     @Test
     @Timeout(30)
     void extensionExitError_withoutErrorTypeHeader_isRejectedAndDoesNotFault() throws Exception {
-        String extensionId = registerExtension("failing-extension", "INVOKE");
+        String extensionId = extensions().register("failing-extension", "INVOKE");
 
         HttpResponse<String> response = httpClient.send(HttpRequest.newBuilder()
                         .uri(URI.create("http://localhost:" + port + "/2020-01-01/extension/exit/error"))
@@ -2573,7 +2572,7 @@ class RuntimeApiServerTest {
     @Test
     @Timeout(30)
     void extensionInitError_withUnknownIdentifier_isRejectedAndDoesNotFault() throws Exception {
-        registerExtension("healthy-extension", "INVOKE");
+        extensions().register("healthy-extension", "INVOKE");
 
         HttpResponse<String> response = httpClient.send(HttpRequest.newBuilder()
                         .uri(URI.create("http://localhost:" + port + "/2020-01-01/extension/init/error"))
@@ -2611,7 +2610,7 @@ class RuntimeApiServerTest {
     @Test
     @Timeout(30)
     void extensionInitError_withRequiredHeaders_faultsAsBefore() throws Exception {
-        String extensionId = registerExtension("failing-extension", "INVOKE");
+        String extensionId = extensions().register("failing-extension", "INVOKE");
 
         HttpResponse<String> response = httpClient.send(HttpRequest.newBuilder()
                         .uri(URI.create("http://localhost:" + port + "/2020-01-01/extension/init/error"))
@@ -2635,7 +2634,7 @@ class RuntimeApiServerTest {
     @Test
     @Timeout(30)
     void extensionRegisterAfterFatalError_isRejected() throws Exception {
-        String extensionId = registerExtension("failing-extension", "INVOKE");
+        String extensionId = extensions().register("failing-extension", "INVOKE");
         reportExtensionInitError(extensionId);
 
         HttpResponse<String> response = httpClient.send(HttpRequest.newBuilder()
@@ -2658,8 +2657,8 @@ class RuntimeApiServerTest {
     @Test
     @Timeout(30)
     void extensionEventNextAfterFatalError_isRejected() throws Exception {
-        String survivorId = registerExtension("surviving-extension", "INVOKE");
-        String failingId = registerExtension("failing-extension", "INVOKE");
+        String survivorId = extensions().register("surviving-extension", "INVOKE");
+        String failingId = extensions().register("failing-extension", "INVOKE");
         reportExtensionInitError(failingId);
 
         // The still-registered extension polls after a *different* extension condemned the
@@ -2683,7 +2682,7 @@ class RuntimeApiServerTest {
     @Test
     @Timeout(30)
     void extensionFatalError_doesNotBreakInFlightInvocation() throws Exception {
-        String extensionId = registerExtension("failing-extension", "INVOKE");
+        String extensionId = extensions().register("failing-extension", "INVOKE");
 
         PendingInvocation invocation = new PendingInvocation(
                 "req-fatal", "{\"hello\":\"world\"}".getBytes(), System.currentTimeMillis() + 60_000,
@@ -2748,7 +2747,7 @@ class RuntimeApiServerTest {
                 RuntimeApiServer freshServer = new RuntimeApiServer(vertx, freshPort);
                 try (AutoCloseable serverCleanup = () -> freshServer.stop().get(5, TimeUnit.SECONDS)) {
                     freshServer.start().get(5, TimeUnit.SECONDS);
-                    String extensionId = registerExtensionOn(client, freshPort, "lambda-adapter", "SHUTDOWN");
+                    String extensionId = new ExtensionApiClient(client, freshServer).register("lambda-adapter", "SHUTDOWN");
 
                     CompletableFuture<HttpResponse<String>> asyncNext = client.sendAsync(
                             HttpRequest.newBuilder()
@@ -2855,7 +2854,7 @@ class RuntimeApiServerTest {
             RuntimeApiServer freshServer = new RuntimeApiServer(vertx, freshPort);
             freshServer.start().get(5, TimeUnit.SECONDS);
             try {
-                String extensionId = registerExtensionOn(client, freshPort, "lambda-adapter", "SHUTDOWN");
+                String extensionId = new ExtensionApiClient(client, freshServer).register("lambda-adapter", "SHUTDOWN");
                 // Race stop() against the extension's very first /event/next poll, which may
                 // land before or after stop() — either way SHUTDOWN must still be delivered.
                 CompletableFuture<HttpResponse<String>> asyncNext = client.sendAsync(
@@ -2904,7 +2903,7 @@ class RuntimeApiServerTest {
             RuntimeApiServer freshServer = new RuntimeApiServer(vertx, freshPort);
             freshServer.start().get(5, TimeUnit.SECONDS);
             try {
-                String extensionId = registerExtensionOn(client, freshPort, "failing-extension", "INVOKE", "SHUTDOWN");
+                String extensionId = new ExtensionApiClient(client, freshServer).register("failing-extension", "INVOKE", "SHUTDOWN");
 
                 HttpResponse<String> response = client.send(HttpRequest.newBuilder()
                                 .uri(URI.create(
@@ -2980,17 +2979,9 @@ class RuntimeApiServerTest {
         }
     }
 
-    private String registerExtensionOn(HttpClient client, int targetPort, String name, String... events)
-            throws Exception {
-        String eventsJson = String.join(",", Arrays.stream(events).map(e -> "\"" + e + "\"").toList());
-        HttpResponse<String> response = client.send(HttpRequest.newBuilder()
-                        .uri(URI.create("http://localhost:" + targetPort + "/2020-01-01/extension/register"))
-                        .header("Lambda-Extension-Name", name)
-                        .POST(HttpRequest.BodyPublishers.ofString("{\"events\":[" + eventsJson + "]}"))
-                        .build(),
-                HttpResponse.BodyHandlers.ofString());
-        assertEquals(200, response.statusCode());
-        return response.headers().firstValue("Lambda-Extension-Identifier").orElseThrow();
+    /** The extension calls to the current server, which some tests replace. */
+    private ExtensionApiClient extensions() {
+        return new ExtensionApiClient(httpClient, server);
     }
 
     /** Has the given extension report an init error, condemning the execution environment. */
@@ -3004,41 +2995,6 @@ class RuntimeApiServerTest {
                 HttpResponse.BodyHandlers.ofString());
         assertEquals(202, response.statusCode());
         assertTrue(server.isFaulted());
-    }
-
-    /**
-     * Issues one /extension/event/next for the given extension, which is what marks it init-ready.
-     *
-     * <p>Waits until this poll has parked or returned an already-queued event, rather than awaiting
-     * a response that might require a later INVOKE or SHUTDOWN. The previous poll must have
-     * completed so its parked context cannot satisfy this poll's readiness check.
-     */
-    private CompletableFuture<HttpResponse<String>> pollExtensionEventNext(String extensionId)
-            throws Exception {
-        assertFalse(server.isExtensionParked(extensionId),
-                "the previous extension poll must complete before polling again");
-        CompletableFuture<HttpResponse<String>> pending = httpClient.sendAsync(
-                HttpRequest.newBuilder()
-                        .uri(URI.create("http://localhost:" + port + "/2020-01-01/extension/event/next"))
-                        .header("Lambda-Extension-Identifier", extensionId)
-                        .GET().build(),
-                HttpResponse.BodyHandlers.ofString());
-        await().alias("extension poll reached the server").atMost(Duration.ofSeconds(5))
-                .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
-                .until(() -> server.isExtensionParked(extensionId) || pending.isDone());
-        return pending;
-    }
-
-    private String registerExtension(String name, String... events) throws Exception {
-        String eventsJson = String.join(",", Arrays.stream(events).map(e -> "\"" + e + "\"").toList());
-        HttpResponse<String> response = httpClient.send(HttpRequest.newBuilder()
-                        .uri(URI.create("http://localhost:" + port + "/2020-01-01/extension/register"))
-                        .header("Lambda-Extension-Name", name)
-                        .POST(HttpRequest.BodyPublishers.ofString("{\"events\":[" + eventsJson + "]}"))
-                        .build(),
-                HttpResponse.BodyHandlers.ofString());
-        assertEquals(200, response.statusCode());
-        return response.headers().firstValue("Lambda-Extension-Identifier").orElseThrow();
     }
 
     @Test

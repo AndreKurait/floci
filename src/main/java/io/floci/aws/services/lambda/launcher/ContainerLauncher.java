@@ -9,6 +9,7 @@ import com.github.dockerjava.api.model.ContainerNetwork;
 import com.github.dockerjava.transport.DockerHttpClient;
 import io.floci.aws.config.ContainerCaBundle;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.ApplicationLoaderThreads;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.RegionResolver;
@@ -50,6 +51,7 @@ import io.floci.aws.services.lambda.model.LambdaLayerVersion;
 import io.floci.aws.services.lambda.runtime.RuntimeApiPeers;
 import io.floci.aws.services.lambda.runtime.RuntimeApiServer;
 import io.floci.aws.services.lambda.runtime.RuntimeApiServerFactory;
+import io.floci.aws.services.lambda.runtime.TelemetrySource;
 import io.floci.aws.services.lambda.zip.CodeStore;
 import io.floci.core.docker.DockerHostResolver;
 import io.floci.core.docker.RetryingTarCopier;
@@ -78,6 +80,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.ConcurrentHashMap;
@@ -93,6 +96,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 /**
@@ -109,6 +113,10 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
 
     private static final Logger LOG = Logger.getLogger(ContainerLauncher.class);
     private static final int MEMORY_MB_PER_VCPU = 1769;
+    /** At least the time the server gives its last telemetry, and some for the SHUTDOWN events after it. */
+    private static final long SHUTDOWN_NOTICE_TIMEOUT_MS = 1_000;
+    private static final long FIRST_EXIT_CHECK_DELAY_MS = 100;
+    private static final long MAX_EXIT_CHECK_DELAY_MS = 10_000;
     private static final String TASK_DIR = "/var/task";
     private static final String RUNTIME_DIR = "/var/runtime";
     /** How often one launch starts over when its function's code is replaced while it is being copied. */
@@ -736,6 +744,9 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
             specBuilder.withExtraHost(entry.substring(0, sep), entry.substring(sep + 1));
         });
         specBuilder.withHostDockerInternalOnLinux();
+        if (vpcNetwork == null) {
+            addSandboxHostNames(specBuilder, dockerFlags);
+        }
 
         // Large code is mounted read-only, as /var/task is on AWS, from a volume filled once for every
         // function and container that runs it. Writing many small files into each container instead took
@@ -858,6 +869,10 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
         }
 
         if (vpcNetwork == null) {
+            // A protected namespace admits no connection from Floci, so its extensions are told there is no telemetry.
+            String telemetryContainerId = containerId;
+            runtimeApiServer.enableTelemetry(new TelemetrySource(fn.getFunctionName(), fn.getVersion(), memoryMb,
+                    provisioned, "JSON".equalsIgnoreCase(fn.getLogFormat()), () -> addressesOf(telemetryContainerId)));
             joinVpcNetwork(fn, containerId, lambdaAccountId, lambdaRegion);
         }
 
@@ -878,7 +893,8 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
         logHandle = functionLogs.attachBeforeStartForAccount(
                 lambdaAccountId, containerId, cwLogGroup, cwLogStream, lambdaRegion,
                 "lambda:" + fn.getFunctionName(),
-                Duration.ofNanos(Math.max(0, readinessDeadline - nanoTime.getAsLong())));
+                Duration.ofNanos(Math.max(0, readinessDeadline - nanoTime.getAsLong())),
+                runtimeApiServer::recordFunctionLog);
         Objects.requireNonNull(logHandle, "Lambda output stream was not attached before start");
         if (exitWatcher != null) {
             exitWatcher.requireHealthy();
@@ -971,6 +987,7 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
             }
             boolean workloadRetained = false;
             if (containerId != null) {
+                endTelemetry(runtimeApiServer);
                 try {
                     if (vpcNetwork != null) {
                         lifecycleManager.stopAndRemoveStrict(containerId, logHandle, 1);
@@ -1025,6 +1042,27 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
             }
             throw e;
         }
+    }
+
+    /**
+     * Gives the container the names AWS documents for a Telemetry API listener. They map to the unspecified address,
+     * so a listener bound to one accepts connections on the container's own address, which Floci delivers to. On the
+     * host's network that would open the listener to the host's network, so a function there does not get them.
+     */
+    private void addSandboxHostNames(ContainerBuilder.Builder specBuilder, DockerFlags dockerFlags) {
+        String network = dockerFlags.network() != null ? dockerFlags.network()
+                : containerBuilder.resolveDockerNetwork(config.services().lambda().dockerNetwork()).orElse(null);
+        if (!"host".equals(network)) {
+            specBuilder.withExtraHost(TelemetrySource.SANDBOX_DOMAIN, "0.0.0.0");
+            specBuilder.withExtraHost(TelemetrySource.SANDBOX_HOST, "0.0.0.0");
+        }
+    }
+
+    private Set<String> addressesOf(String containerId) {
+        return lifecycleManager.networksOf(containerId).values().stream()
+                .map(ContainerNetwork::getIpAddress)
+                .filter(address -> address != null && !address.isBlank())
+                .collect(Collectors.toUnmodifiableSet());
     }
 
     private static Optional<String> dockerPlatform(LambdaFunction fn) {
@@ -1116,10 +1154,44 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
         flags.applyTo(builder, "Lambda");
     }
 
+    /**
+     * The output also ends when the connection to Docker breaks, so ask Docker until the process has really exited or
+     * the environment stops. On its own thread, because this is called on the one that reads from Docker.
+     */
+    private void extensionOutputEnded(String containerId, String execId, String name, String functionName,
+                                      RuntimeApiServer runtimeApiServer) {
+        String thread = "lambda-extension-exit-" + functionName + "-" + name;
+        ApplicationLoaderThreads.virtual(ContainerLauncher.class, thread).execute(() -> {
+            long delayMs = FIRST_EXIT_CHECK_DELAY_MS;
+            try {
+                while (!extensionExecExited(containerId, execId)) {
+                    if (runtimeApiServer.awaitStopped(delayMs)) {
+                        return;
+                    }
+                    delayMs = Math.min(delayMs * 2, MAX_EXIT_CHECK_DELAY_MS);
+                }
+                runtimeApiServer.extensionExited(name);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                LOG.debugv("Interrupted while waiting for extension {0} of function {1} to exit", name, functionName);
+            }
+        });
+    }
+
     public void stop(ContainerHandle handle) {
         synchronized (handle) {
             stopOwnedContainer(handle);
         }
+    }
+
+    /** Gives the last telemetry of a failed start its time, among it why the start failed, and sends none after it. */
+    private static void endTelemetry(RuntimeApiServer server) {
+        try {
+            server.awaitShutdownNotified(SHUTDOWN_NOTICE_TIMEOUT_MS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        server.closeTelemetry();
     }
 
     private void stopOwnedContainer(ContainerHandle handle) {
@@ -1154,6 +1226,10 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
             long remainingNanos = extensionShutdownBudget.toNanos() - (nanoTime.getAsLong() - shutdownStarted);
             if (!interrupted && remainingNanos > 0) {
                 try {
+                    // The last telemetry goes out first, also to an extension that asked for no SHUTDOWN.
+                    server.awaitShutdownNotified(Math.min(SHUTDOWN_NOTICE_TIMEOUT_MS,
+                            TimeUnit.NANOSECONDS.toMillis(remainingNanos)));
+                    remainingNanos = extensionShutdownBudget.toNanos() - (nanoTime.getAsLong() - shutdownStarted);
                     if (!extensionWait.await(remainingNanos)) {
                         LOG.debugv("Extensions of container {0} outlived their shutdown budget",
                                 handle.getContainerId());
@@ -1172,6 +1248,7 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
             if (appConfigAgentRelay != null) {
                 appConfigAgentRelay.stop(handle.getAppConfigAgentRelay());
             }
+            server.closeTelemetry();
             try {
                 lifecycleManager.stopAndRemoveStrict(handle.getContainerId(), handle.getLogStream(),
                         RUNTIME_SHUTDOWN_GRACE_SECONDS);
@@ -1912,9 +1989,11 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
                 // Draining is also required in its own right — an unread exec pipe fills up and
                 // stalls the extension process.
                 ExtensionLogCallback callback = new ExtensionLogCallback(logDestination.writer()
-                        .execLogCallbackForAccount(logDestination.accountId(), logDestination.logGroup(),
+                        .execLineCallbackForAccount(logDestination.accountId(), logDestination.logGroup(),
                                 logDestination.logStream(), logDestination.region(),
-                                "lambda:" + functionName + ":" + name));
+                                "lambda:" + functionName + ":" + name, runtimeApiServer::recordExtensionLog,
+                                () -> extensionOutputEnded(containerId, execId, name, functionName,
+                                        runtimeApiServer)));
                 // A synchronous connection error may occur after the daemon starts the exec.
                 // Keep the entry with a failed stream, so that shutdown asks the daemon
                 // whether the process runs instead of assuming either answer.
