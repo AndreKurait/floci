@@ -38,7 +38,9 @@ class DynamoDbCfnTableImport {
 
     /** Creates the table, whose items {@link #await} waits for, and returns the description of the import. */
     JsonNode start(Scope scope, JsonNode source, ObjectNode creationParameters) {
-        ObjectNode request = ((ObjectNode) source).deepCopy();
+        // Nothing else that a template has there: a ClientToken gets the table of an earlier import as the answer.
+        ObjectNode request = ((ObjectNode) source).deepCopy()
+                .retain("S3BucketSource", "InputFormat", "InputFormatOptions", "InputCompressionType");
         request.set("TableCreationParameters", creationParameters);
         access.require("dynamodb:ImportTable", request, scope.region());
         return send(new Call(scope, Api.DYNAMODB, "ImportTable", request, operationCaller.caller(scope.region())));
