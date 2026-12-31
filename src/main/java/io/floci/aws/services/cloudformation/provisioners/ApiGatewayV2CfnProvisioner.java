@@ -2048,15 +2048,8 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
     }
 
     private VpcLink findVpcLink(String region, String vpcLinkId) {
-        try {
-            return apiGatewayV2Service.getVpcLink(region, vpcLinkId);
-        } catch (AwsException e) {
-            if (!"NotFoundException".equals(e.getErrorCode())) {
-                throw e;
-            }
-            // The prior link is gone, so the update creates a new one.
-            return null;
-        }
+        return CfnLookups.findOrNull("VPC link", vpcLinkId,
+                () -> apiGatewayV2Service.getVpcLink(region, vpcLinkId), "NotFoundException");
     }
 
     private static String tagArn(String resource, String region) {

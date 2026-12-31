@@ -12,6 +12,7 @@ import io.floci.aws.services.ec2.Ec2ContainerManager;
 import io.floci.aws.services.ec2.Ec2ImageCatalog;
 import io.floci.aws.services.ec2.Ec2InstanceTypeCatalog;
 import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.services.ec2.EndedShareFixture;
 import io.floci.aws.services.ec2.SecurityGroupFirewallManager;
 import io.floci.aws.services.ec2.SecurityGroupNftCompiler;
 import io.floci.aws.services.ec2.SecurityGroupPolicy;
@@ -481,7 +482,7 @@ class ElbV2VpcNetworkManagerTest {
     void aNetworkLoadBalancerWithoutSecurityGroupsHasNodesThatFilterNothing() {
         LoadBalancer balancer = balancerWithoutGroups("network", "net");
 
-        SecurityGroupNftCompiler.Endpoint node = protectedNode(balancer);
+        SecurityGroupNftCompiler.Endpoint node = protectedNode(balancer).endpoint();
 
         verify(ec2).removeNetworkInterfaceGroupsForService("us-east-1", "eni-node");
         verify(ec2, never()).setNetworkInterfaceGroupsForService(anyString(), anyString(), anyList());
@@ -504,12 +505,25 @@ class ElbV2VpcNetworkManagerTest {
         when(ec2.describeSecurityGroups(eq("us-east-1"), eq(List.of("sg-default")), anyList(), eq(Map.of())))
                 .thenReturn(List.of(byDefault));
 
-        SecurityGroupNftCompiler.Endpoint node = protectedNode(balancer);
+        SecurityGroupNftCompiler.Endpoint node = protectedNode(balancer).endpoint();
 
         assertEquals(List.of("sg-default"), balancer.getSecurityGroups());
         assertEquals(Set.of("sg-default"), node.groupIds());
         assertFalse(SecurityGroupPolicy.allows(node.groups(), false, "tcp", 443, -1,
                 new SecurityGroupPolicy.Peer("203.0.113.9", null, null, Set.of()), Map.of()));
+    }
+
+    @Test
+    void aSecurityGroupMayNameAPrefixListWhoseShareHasEnded() {
+        LoadBalancer balancer = balancerWithoutGroups("application", "app");
+        balancer.setSecurityGroups(List.of("sg-node"));
+        SecurityGroup group = new SecurityGroup();
+        group.setGroupId("sg-node");
+        when(ec2.describeSecurityGroups(eq("us-east-1"), eq(List.of("sg-node")), anyList(), eq(Map.of())))
+                .thenReturn(List.of(group));
+        EndedShareFixture.nameTheList(ec2, "111111111111", "us-east-1", group);
+
+        assertEquals(EndedShareFixture.RANGES, protectedNode(balancer).prefixLists());
     }
 
     private static LoadBalancer balancerWithoutGroups(String type, String prefix) {
@@ -524,7 +538,7 @@ class ElbV2VpcNetworkManagerTest {
     }
 
     /** What the firewall is told of the node {@code balancer} gets, whose interface has its VPC's default group. */
-    private SecurityGroupNftCompiler.Endpoint protectedNode(LoadBalancer balancer) {
+    private SecurityGroupFirewallManager.Protection protectedNode(LoadBalancer balancer) {
         DockerClient docker = nativeDocker();
         when(docker.listContainersCmd().withShowAll(true).withLabelFilter(anyMap()).exec()).thenReturn(List.of());
         NetworkInterface eni = nodeInterface("eni-node", "10.0.1.10");
@@ -540,7 +554,7 @@ class ElbV2VpcNetworkManagerTest {
 
         assertThrows(IllegalStateException.class, () -> manager.reconcile(balancer, () -> {}));
 
-        return batch.getValue().getFirst().endpoint();
+        return batch.getValue().getFirst();
     }
 
     @Test
