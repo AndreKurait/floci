@@ -40,6 +40,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 
 class SageMakerServiceTest {
     private static final String DEFAULT_ACCOUNT = "000000000000";
@@ -604,6 +605,45 @@ class SageMakerServiceTest {
         verify(manager).startEndpointAsync(argThat(endpoint -> "second".equals(endpoint.endpointName)), eq(service));
     }
 
+    @Test
+    void restartRecoversTrainingInItsOwnAccountAndLeavesCompletedJobsAlone() {
+        WorkerFixture fixture = workerFixture();
+        String key = "us-east-1::demo-job";
+        TrainingJobResource completed = trainingJob("Completed");
+        completed.accountId = DEFAULT_ACCOUNT;
+        completed.trainingEndTime = 1234L;
+        fixture.jobs().putForAccount(DEFAULT_ACCOUNT, key, completed);
+
+        fixture.service().restorePersistedRuntime();
+
+        TrainingJobResource interrupted = fixture.jobs().getForAccount(OTHER_ACCOUNT, key).orElseThrow();
+        assertEquals(OTHER_ACCOUNT, interrupted.accountId);
+        verify(fixture.runner()).resumeAsync(interrupted, fixture.service());
+        verifyNoMoreInteractions(fixture.runner());
+        TrainingJobResource saved = fixture.jobs().getForAccount(DEFAULT_ACCOUNT, key).orElseThrow();
+        assertEquals("Completed", saved.trainingJobStatus);
+        assertEquals(1234L, saved.trainingEndTime);
+    }
+
+    @Test
+    void endpointScanFailureDoesNotStrandTrainingJobs() {
+        InMemoryStorage<String, EndpointResource> endpoints = spy(new InMemoryStorage<>());
+        IllegalStateException cause = new IllegalStateException("scan failed");
+        doThrow(cause).when(endpoints).keys();
+        InMemoryStorage<String, TrainingJobResource> jobs = new InMemoryStorage<>();
+        TrainingJobResource job = trainingJob("InProgress");
+        jobs.put("us-east-1::demo-job", job);
+        SageMakerTrainingRunner runner = mock(SageMakerTrainingRunner.class);
+        SageMakerService service = new SageMakerService(new InMemoryStorage<>(), new InMemoryStorage<>(),
+                endpoints, jobs, new RegionResolver("us-east-1", DEFAULT_ACCOUNT), mapper,
+                mock(SageMakerEndpointManager.class), runner);
+
+        IllegalStateException thrown = assertThrows(IllegalStateException.class, service::restorePersistedRuntime);
+
+        assertSame(cause, thrown.getCause());
+        verify(runner).resumeAsync(job, service);
+    }
+
     /**
      * A start worker runs with a copy of the endpoint, so an UpdateEndpoint while a restored endpoint is starting
      * supersedes the restore's start: its result is discarded, not published over the update.
@@ -696,7 +736,8 @@ class SageMakerServiceTest {
 
     private record WorkerFixture(SageMakerService service,
                                  AccountAwareStorageBackend<EndpointResource> endpoints,
-                                 AccountAwareStorageBackend<TrainingJobResource> jobs) {
+                                 AccountAwareStorageBackend<TrainingJobResource> jobs,
+                                 SageMakerTrainingRunner runner) {
     }
 
     /**
@@ -714,9 +755,10 @@ class SageMakerServiceTest {
                 new AccountAwareStorageBackend<>(new InMemoryStorage<>(), null, DEFAULT_ACCOUNT);
         AccountAwareStorageBackend<TrainingJobResource> jobs =
                 new AccountAwareStorageBackend<>(new InMemoryStorage<>(), null, DEFAULT_ACCOUNT);
+        SageMakerTrainingRunner runner = mock(SageMakerTrainingRunner.class);
         SageMakerService service = new SageMakerService(models, configs, endpoints, jobs,
                 new RegionResolver("us-east-1", DEFAULT_ACCOUNT), mapper,
-                mock(SageMakerEndpointManager.class), mock(SageMakerTrainingRunner.class));
+                mock(SageMakerEndpointManager.class), runner);
 
         models.putForAccount(DEFAULT_ACCOUNT, "us-east-1::demo", model("demo", "image-of-default-account"));
         configs.putForAccount(DEFAULT_ACCOUNT, "us-east-1::demo-cfg", endpointConfig("demo-cfg", "demo"));
@@ -726,7 +768,7 @@ class SageMakerServiceTest {
         configs.putForAccount(OTHER_ACCOUNT, "us-east-1::solo-cfg", endpointConfig("solo-cfg", "solo"));
         endpoints.putForAccount(OTHER_ACCOUNT, "us-east-1::demo-ep", endpoint("Creating"));
         jobs.putForAccount(OTHER_ACCOUNT, "us-east-1::demo-job", trainingJob("InProgress"));
-        return new WorkerFixture(service, endpoints, jobs);
+        return new WorkerFixture(service, endpoints, jobs, runner);
     }
 
     private static ModelResource model(String name, String image) {

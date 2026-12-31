@@ -192,6 +192,12 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable, A
             if (endedByStop(job, containerId)) {
                 return;
             }
+            // Staging can take longer than training. Record the ID before the first upload.
+            if (!service.updateTrainingJob(job)) {
+                lifecycleManager.stopAndRemove(containerId, null);
+                containers.remove(identity(job), containerId);
+                return;
+            }
             copyTrainingInput(containerId, job, backoffMillis);
             lifecycleManager.startCreated(containerId, spec);
             job.trainingStartTime = System.currentTimeMillis();
