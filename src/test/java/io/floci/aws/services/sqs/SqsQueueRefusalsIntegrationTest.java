@@ -106,15 +106,11 @@ class SqsQueueRefusalsIntegrationTest {
     }
 
     @Test
-    void aDifferingAttributeNameWithAControlCharacterLeavesTheXmlReadable() {
-        url = query("CreateQueue", "QueueName", name, "Attribute.1.Name", "te\u0001am", "Attribute.1.Value", "a")
-            .statusCode(200)
-            .extract().path("CreateQueueResponse.CreateQueueResult.QueueUrl");
-
-        query("CreateQueue", "QueueName", name, "Attribute.1.Name", "te\u0001am", "Attribute.1.Value", "b")
+    void anUnknownAttributeNameWithAControlCharacterLeavesTheXmlReadable() {
+        query("CreateQueue", "QueueName", name, "Attribute.1.Name", "te\u0001am", "Attribute.1.Value", "a")
             .statusCode(400)
-            .body("ErrorResponse.Error.Code", equalTo("QueueAlreadyExists"))
-            .body("ErrorResponse.Error.Message", equalTo(EXISTS + "attribute te\uFFFDam"));
+            .body("ErrorResponse.Error.Code", equalTo("InvalidAttributeName"))
+            .body("ErrorResponse.Error.Message", equalTo("Unknown Attribute te\uFFFDam."));
     }
 
     @Test

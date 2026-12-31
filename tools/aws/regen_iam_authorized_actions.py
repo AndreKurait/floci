@@ -54,6 +54,16 @@ Two kinds of listed action do not count towards "exactly one":
   and modify budgets", adding "Creating a budget with tags also requires the 'budgets:TagResource'
   permission".
 
+Several actions, none of the operation's own name, still answer where the operation's name holds one of them as a word:
+the one it starts with (CloudFront's CreateDistributionWithTags is `cloudfront:CreateDistribution`), or else the one it
+ends with (DynamoDB's StartBulkPutItems is `dynamodb:BulkPutItems`). The others are what AWS checks beside it. The
+developer guide's page on bulk put items gives that operation's other, copied into
+tools/aws/sources/dynamodb-required-permissions.json by tools/aws/fetch_dynamodb_required_permissions.py:
+`dynamodb:StartBulkOperation` on `bulk-operation/*`, "Required to start a bulk put items operation" (`companions`).
+
+What is left is listed (`unmappedOperations`): each operation whose name is no action of its namespace that the
+reference authorizes as others and this file gives no answer for, so that one AWS adds shows.
+
 Where the reference gives an S3 operation no one answer, the S3 user guide's "Required permissions for
 Amazon S3 API operations" does, copied unchanged into tools/aws/sources/s3-required-actions.json by
 tools/aws/fetch_s3_required_actions.py (`s3_required`): an operation's one required action
@@ -65,8 +75,8 @@ The one answer the reference gives an operation several SDK clients list, all th
 is the namesake client's (`namesake_by_model`: S3's GetBucketLifecycleConfiguration is
 `s3:GetLifecycleConfiguration`, botocore's S3 Control client documenting its own call as
 `s3-outposts:GetLifecycleConfiguration`). Where neither says it, `MEASURED_BY_MODEL` and
-`MEASURED_VERSIONED` give what the Service Authorization Reference's actions table does, quoted
-with its link.
+`MEASURED_VERSIONED` give what the Service Authorization Reference's actions table or the operation's
+own API reference page does, quoted with its link.
 
 A request setting a precondition S3 checks against the object it replaces or deletes needs an action beside its
 operation's own, which the S3 user guide's pages on conditional writes and conditional deletes say, copied unchanged
@@ -92,8 +102,10 @@ operation's page in the Amazon Bedrock API reference says which one it is checke
 tools/aws/sources/bedrock-runtime-required-actions.json by tools/aws/fetch_bedrock_runtime_required_actions.py
 (`required_actions`): Converse "requires permission for the bedrock:InvokeModel action on both the inference target
 and the project", ConverseStream for `bedrock:InvokeModelWithResponseStream`, StartAsyncInvoke for
-`bedrock:InvokeModel`. The others the reference lists beside it (`bedrock:ApplyGuardrail`, `bedrock:InvokeTool`,
-`bedrock:CallWithBearerToken`) stay unchecked: neither source says when a request needs them. Where the reference
+`bedrock:InvokeModel`. The others the reference lists beside it are not what it is checked as:
+`bedrock:ApplyGuardrail` is needed where the request names a guardrail, as the guide's prerequisites say (below), and
+`bedrock:InvokeTool` and `bedrock:CallWithBearerToken` stay unchecked here, as neither source says when a request needs
+them. Where the reference
 lists a Verified Permissions operation with no authorized action and no action of its own name, the operation's page
 in the Verified Permissions API reference says which one authorizes it, copied unchanged into
 tools/aws/sources/verifiedpermissions-required-actions.json by
@@ -128,6 +140,14 @@ is set for azp, the aud condition key maps to the aud claim"). The guide's page 
 names the claim the token's audience, which the provider's client IDs are checked against, is read from: "AWS STS will
 use the value in the azp claim as the aud claim". Both are copied unchanged into
 tools/aws/sources/sts-oidc-claim-keys.json by tools/aws/fetch_sts_oidc_claim_keys.py (`webIdentityClaims`).
+
+A SAML assertion is read as the `saml:` keys of the role's trust policy, which the same page lists under "SAML role
+trust policies": some hold a part of the assertion (`saml:sub`), the others an attribute of it, and the page on
+configuring assertions maps each attribute's name to its key ("Mapping SAML attributes to AWS trust policy context
+keys"). A key of an attribute no row maps to is listed as such, since no page gives what it holds. The list under
+"Cross-service SAML-based AWS STS federation context keys" are the ones a session keeps, and the AWS STS API reference
+names the prefix a subject type is written without. tools/aws/fetch_sts_saml_claim_keys.py copies all of it unchanged
+into tools/aws/sources/sts-saml-claim-keys.json (`samlClaims`).
 
 The guide's page on identity-provider controls lists the OIDC providers whose issuer several organizations share, each
 with the condition keys of which a role trusting it has to evaluate one: "These required claims, called
@@ -172,15 +192,24 @@ into tools/aws/sources/apigateway-invoke-permissions.json by tools/aws/fetch_api
 (`executeApiInvocation`): the action used for that call, which the reference must list, the ARN of the WebSocket route
 it is checked on, and the action the policy a Lambda authorizer returns is checked for.
 
-An event source mapping reads its Amazon SQS queue as the function's execution role, which no operation of botocore's
-says either. The Lambda developer guide's page on an SQS event source mapping names the AWS managed policy holding what
-that role needs ("The AWSLambdaSQSQueueExecutionRole AWS managed policy includes the permissions that Lambda needs to
-read from your Amazon SQS queue"), copied unchanged into tools/aws/sources/lambda-sqs-mapping-permissions.json by
-tools/aws/fetch_lambda_sqs_mapping_permissions.py (`eventSourceMappingRoleActions`): the actions of the policy's
-document in the managed policy catalog that the reference lists on the resource type the sentence reads, in the
-document's order. The record of a batch the mapping discards is sent to its OnFailure destination as the same role, and
-the guide's pages on Kinesis and DynamoDB streams list what that needs ("For an S3 destination: s3:PutObject and
-s3:ListBucket"), which the same script copies into the same file (`onFailureDestinationRoleActions`).
+An event source mapping reads its Amazon SQS queue, Kinesis data stream or DynamoDB stream as the function's execution
+role, which no operation of botocore's says either. The Lambda developer guide's page on each names the AWS managed
+policy holding what that role needs ("The AWSLambdaSQSQueueExecutionRole AWS managed policy includes the permissions
+that Lambda needs to read from your Amazon SQS queue"), copied unchanged into
+tools/aws/sources/lambda-sqs-mapping-permissions.json by tools/aws/fetch_lambda_sqs_mapping_permissions.py
+(`eventSourceMappingRoleActions`): the actions of the policy's document in the managed policy catalog, in the
+document's order, of the namespace whose resource type the sentence reads, each on the resource type the reference
+gives it, but for one a recorded run shows AWS does not ask for (`MEASURED_NOT_NEEDED_BY_MAPPING`). The record of a
+batch the mapping discards is sent to its OnFailure destination as the same role, and the guide's pages on Kinesis and
+DynamoDB streams list what that needs ("For an S3 destination: s3:PutObject and s3:ListBucket"), which the same script
+copies into the same file (`onFailureDestinationRoleActions`).
+
+A pipe of EventBridge Pipes reads its source and calls its target as its execution role, which no operation of
+botocore's says either. The EventBridge user guide lists what the role needs for each source ("For Amazon SQS,
+EventBridge requires the following permissions to manage resources that are related to your Amazon SQS queue") and says
+that a pipe uses a target's batch API, and the API reference links the call of the other targets, copied unchanged into
+tools/aws/sources/pipes-role-permissions.json by tools/aws/fetch_pipes_role_permissions.py (`pipeRole`): the source's
+own actions by the resource type the Service Reference gives each, and the call each target gets.
 
 An ElastiCache, MemoryDB, RDS or Aurora DSQL user whose authentication mode is IAM signs in with an IAM authentication
 token, a presigned request its client hands over as the password, and the connection is no operation of botocore's
@@ -201,7 +230,9 @@ condition key ("Use bedrock:bearerTokenType with bedrock:CallWithBearerToken") a
 of key ("SHORT_TERM - Specifies short-term Amazon Bedrock API keys in the condition"), copied unchanged into
 tools/aws/sources/iam-bearer-token-permissions.json by tools/aws/fetch_iam_bearer_token_permissions.py
 (`bearerTokens`). The action and the key are kept as the reference spells them, where it lists the key among the
-action's condition keys.
+action's condition keys. A CloudWatch Logs API key is of one kind, and its guide names the action alone ("The
+logs:CallWithBearerToken action controls the use of a CloudWatch Logs API key"), kept without a key where the reference
+lists none for it.
 
 A user guide may say an operation needs an action of another namespace beside its own, which neither botocore nor the
 reference says: the AWS CodeArtifact guide's "Both the sts:GetServiceBearerToken and the
@@ -214,6 +245,16 @@ each of the action's condition keys the request carries (`keys`): a member of th
 the key is (`sts:DurationSeconds` is CodeArtifact's `durationSeconds`, sent as the `duration` query parameter), or else
 the one value every example statement's `StringEquals` gives the key (`sts:AWSServiceName` is
 `codeartifact.amazonaws.com`). A key neither gives is carried by no request.
+
+The Data Exports user guide's page on identity and access management gives, in a table of its own, what making an export
+of two of its tables needs beside `bcm-data-exports:CreateExport`: `cur:PutReportDefinition`, which its sample policies
+grant on `*`. Its rows are copied into tools/aws/sources/data-exports-permissions.json by
+tools/aws/fetch_data_exports_permissions.py. A request of the operation checked on one of those tables then needs the
+other action (`companions`, `actingOn`, the resource part of each table's ARN), on `*` (`anyResource`).
+
+The AWS Backup developer guide's table of permissions gives CreateBackupVault `backup-storage:MountCapsule` beside its
+own action and those on the vault's key, in tools/aws/sources/backup-kms-permissions.json. Every request of the
+operation then needs it on `*`, as the reference gives it no resource type.
 
 The Amazon Bedrock user guide's reranking permissions page gives, for each use of a reranker model, the actions the user
 needs: "To use Rerank directly with a list of sources, the user role needs permissions to use both the bedrock:Rerank
@@ -250,6 +291,39 @@ by tools/aws/fetch_bedrock_prompt_permissions.py. Each of those operations then 
 names at those paths (`on`, the label `/modelId` of its URI), of the types the reference gives it (`types`, `prompt`
 and `prompt-version`), and nothing more when they name no prompt. Each path is checked against botocore's request
 shapes.
+
+Its guardrail prerequisites give "bedrock:ApplyGuardrail – Required to apply a guardrail during model invocation" and
+"bedrock:GetGuardrail – Required to use a guardrail during model invocation", copied into
+tools/aws/sources/bedrock-guardrail-permissions.json by tools/aws/fetch_bedrock_guardrail_permissions.py. Each operation
+the guardrail condition key page says applies a guardrail (tools/aws/sources/bedrock-guardrail-condition-keys.json) then
+needs both on the guardrail its request names, the resource `bedrock:GuardrailIdentifier` holds the ARN of
+(`keyResource`), and nothing more when it names none.
+
+The Application Load Balancers guide's page on authenticating users says "To enable a user to configure a load balancer
+to use Amazon Cognito to authenticate users, you must grant the user permission to call the
+cognito-idp:DescribeUserPoolClient action", copied into tools/aws/sources/elbv2-cognito-permissions.json by
+tools/aws/fetch_elbv2_cognito_permissions.py. Each Elastic Load Balancing operation whose request in botocore names an
+ARN of a type the reference gives that action then needs it on what the request names there (`on`,
+`Actions.*.AuthenticateCognitoConfig.UserPoolArn`), and nothing more when it names none.
+
+The CodeDeploy user guide's permissions reference says "When you specify CreateDeployment permissions, you must also
+specify GetDeploymentConfig permissions for the deployment configuration and GetApplicationRevision or
+RegisterApplicationRevision permissions for the application revision", copied into
+tools/aws/sources/codedeploy-deployment-permissions.json by tools/aws/fetch_codedeploy_deployment_permissions.py. Each
+of those is needed on the resource the request names by the member the action's own operation requires (`named`), any
+one of those joined by "or" (`or`), and the deployment configuration also on the one the deployment group's record holds
+(`held`) where the request gives none (`without`), as botocore says of the member: "If not specified, the value
+configured in the deployment group is used as the default".
+
+The RDS user guide's page on authorizing access to blue/green deployment operations lists what the user of each needs
+beside its own permission ("The user who switches over a blue/green deployment must have permissions to perform the
+following RDS operations: rds:SwitchoverBlueGreenDeployment, rds:ModifyDBInstance, rds:PromoteReadReplica"), copied into
+tools/aws/sources/rds-blue-green-permissions.json by tools/aws/fetch_rds_blue_green_permissions.py. The resources are the
+DB instances "in the staging environment", which "use an internally defined naming convention": one a create is still to
+make has no name to check, so its actions are needed on every one ("Only wildcards (*) are supported"), `db:*` in the
+request's Region and account (`makes`), and CreateDBInstanceReadReplica on the instance it copies as well (`on`); those of
+a deployment already made are the one its record names (`held`), with the production one where a switchover "Renames the
+DB instances in the both environments". A DB cluster's deployment needs others, which Floci makes none of.
 
 A package manager reads from an AWS CodeArtifact repository through the repository's endpoint, with a token
 GetAuthorizationToken gave, in requests that are no operation of botocore's. The guide's permissions reference says
@@ -317,8 +391,8 @@ As with `regen_iam_action_resources.py`, what must hold is that nothing here is 
   the one action a query of a GraphQL API is checked for; `credentialOperations` gives an operation, for each choice
   of request members, another operation; and `clientActions` the one action of a type of resource that no operation
   needs; and `authTokens` gives each namespace one action of its own, another of its own for each database role that
-  names one, and global condition keys by resource type; and `bearerTokens` gives each namespace one action and one
-  condition key of its own, with a different value of the key for each kind of key; and `packageEndpoints` gives each
+  names one, and global condition keys by resource type; and `bearerTokens` gives each namespace one action and, where
+  its keys are of two kinds, one condition key of its own, with a different value of the key for each kind of key; and `packageEndpoints` gives each
   namespace the actions of its own a package manager's reads and publishes are checked for, and by format those a
   format's publish needs beside them and those changing a format's tags needs, each on one resource type.
 - `--verify` is the real gate and needs the network. Every vendored entry must still be what AWS
@@ -331,7 +405,7 @@ As with `regen_iam_action_resources.py`, what must hold is that nothing here is 
   `credentialOperations` what botocore's Redshift Data API model documents,
   `exporterGrants` and `clusterPolicyRefusals` what the AMP user guide, the reference and botocore's AMP and MSK models
   give, `authTokens` what the ElastiCache, MemoryDB, RDS and
-  Aurora DSQL guides and the reference give, `bearerTokens` what the Amazon Bedrock guide and the reference give, and
+  Aurora DSQL guides and the reference give, `bearerTokens` what the Amazon Bedrock and CloudWatch Logs guides and the reference give, and
   `packageEndpoints` what the AWS CodeArtifact guide's pages, the reference and botocore's package formats give. An
   entry AWS has added is reported without failing: being behind leaves that operation authorized as its own name,
   or that route unchecked, which is where it was before this existed.
@@ -361,11 +435,12 @@ import unicodedata
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import fetch_tagging_api_permissions
+import http_fetch
 from regen_partitions import latest_version, resolve_botocore_data
 from regen_query_services import latest_model_dir, load_model
-import vendored_sources
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "src/main/resources/aws/iam-authorized-actions.json"
@@ -380,6 +455,12 @@ SESSION_TAGS = REPO_ROOT / "tools/aws/sources/sts-session-tags.json"
 # The IAM user guide's Default mapping of OIDC claims to condition keys, and its sentence naming the claim a token's
 # audience is read from, as tools/aws/fetch_sts_oidc_claim_keys.py copies them.
 WEB_IDENTITY_CLAIMS = REPO_ROOT / "tools/aws/sources/sts-oidc-claim-keys.json"
+# The IAM user guide's condition keys of a SAML role's trust policy, the attributes they are read from, and how the AWS
+# STS API reference writes a subject type, as tools/aws/fetch_sts_saml_claim_keys.py vendors them.
+SAML_CLAIMS = REPO_ROOT / "tools/aws/sources/sts-saml-claim-keys.json"
+SAML_KEY_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*$")
+SAML_IDENTIFIER_RE = re.compile(r"^(?:urn:oid:)?(?P<identifier>[0-9]+(?:\.[0-9]+)+)$")
+SAML_FORMAT_RE = re.compile(r"^urn:[A-Za-z0-9:.-]*[A-Za-z0-9-]$")
 # The IAM user guide's table of shared OIDC providers, as tools/aws/fetch_iam_shared_oidc_providers.py copies it.
 SHARED_OIDC_PROVIDERS = REPO_ROOT / "tools/aws/sources/iam-shared-oidc-providers.json"
 # The AWS STS API reference's sentences on the token claims naming, limiting and authorizing an AssumeRoleWithWebIdentity
@@ -391,6 +472,12 @@ SESSION_CLAIM_RE = re.compile(r"^https://aws\.amazon\.com/[a-z][a-z0-9_]*$")
 # The AWS Secrets Manager API reference's required permissions of each operation the Service Reference lists as
 # authorized by another of its actions, as tools/aws/fetch_secretsmanager_required_permissions.py copies them.
 REQUIRED_PERMISSIONS = REPO_ROOT / "tools/aws/sources/secretsmanager-required-permissions.json"
+# The Resource Groups Tagging API reference's sentences saying each of its writes also needs the tagging permission of the
+# service that owns each resource, as tools/aws/fetch_tagging_api_permissions.py copies them.
+TAGGING_API_PERMISSIONS = REPO_ROOT / "tools/aws/sources/tagging-api-permissions.json"
+# The sides of src/main/resources/aws/iam-tagging-api-actions.json an action on each entry can be chosen from, each with
+# the members of a request a row on it names.
+BY_RESOURCE_TYPE_MEMBERS = {side: {"resources", kind} for kind, side in fetch_tagging_api_permissions.SIDE_OF.items()}
 # Namespaces whose Service Reference document lists no operation, each with the vendored pages that pair its actions
 # with operations (`with_vendored_operations`): S3 Express One Zone's, as tools/aws/fetch_s3express_permissions.py
 # copies the user guide's table of directory bucket operations and each operation's API reference page.
@@ -403,15 +490,10 @@ LISTED_OPERATION_SOURCES = {"s3-object-lambda": REPO_ROOT / "tools/aws/sources/s
 # The page of an S3 API reference operation, named after it.
 API_PAGE_RE = re.compile(r"https://docs\.aws\.amazon\.com/AmazonS3/latest/API/API_(?P<operation>[A-Z][A-Za-z0-9]+)"
                          r"\.html")
-# The Resource Groups Tagging API reference's sentences saying each of its writes also needs the tagging permission of
-# the service that owns each resource, as tools/aws/fetch_tagging_api_permissions.py copies them.
-TAGGING_API_PERMISSIONS = REPO_ROOT / "tools/aws/sources/tagging-api-permissions.json"
-# The sides of src/main/resources/aws/iam-tagging-api-actions.json an action on each entry can be chosen from, each with
-# the members of a request a row on it names.
-BY_RESOURCE_TYPE_MEMBERS = {side: {"resources", kind} for kind, side in fetch_tagging_api_permissions.SIDE_OF.items()}
 # The permissions bullets from the S3 Tables CreateTable and CreateTableBucket API reference pages.
 S3TABLES_REQUIRED_PERMISSIONS = REPO_ROOT / "tools/aws/sources/s3tables-required-permissions.json"
-# The notes of the DynamoDB API reference naming the IAM actions a request member needs.
+# The notes of the DynamoDB API reference naming the IAM actions a request member needs, and the developer guide's table
+# of those bulk put items needs.
 DYNAMODB_REQUIRED_PERMISSIONS = REPO_ROOT / "tools/aws/sources/dynamodb-required-permissions.json"
 # The sentences of the DynamoDB developer guide's global tables security pages naming the actions each operation on a
 # global table needs and where, as tools/aws/fetch_dynamodb_global_tables_permissions.py copies them.
@@ -466,9 +548,6 @@ WAFV2_ASSOCIATION_PERMISSIONS = REPO_ROOT / "tools/aws/sources/wafv2-association
 # What the AWS Amplify user guide says each first-party integration lets an app do, as
 # tools/aws/fetch_amplifygen3_integration_permissions.py copies it.
 AMPLIFYGEN3_INTEGRATION_PERMISSIONS = REPO_ROOT / "tools/aws/sources/amplifygen3-integration-permissions.json"
-# The Secrets Manager user guide's sentences on the request to AWS KMS a read of a secret makes as its caller, as
-# tools/aws/fetch_secretsmanager_kms_permissions.py copies them.
-SECRETSMANAGER_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/secretsmanager-kms-permissions.json"
 # What the Secrets Manager user guide says cross-account replication needs and on which secret, and the resource policy
 # Secrets Manager attaches to the replica, as tools/aws/fetch_secretsmanager_cross_account_replication.py copies them.
 SECRETSMANAGER_CROSS_ACCOUNT = REPO_ROOT / "tools/aws/sources/secretsmanager-cross-account-replication.json"
@@ -476,6 +555,69 @@ SECRETSMANAGER_CROSS_ACCOUNT = REPO_ROOT / "tools/aws/sources/secretsmanager-cro
 # sentences on the parameter a read decrypts with and on the encryption context Parameter Store sends, as
 # tools/aws/fetch_ssm_kms_permissions.py copies them.
 SSM_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/ssm-kms-permissions.json"
+SECRETSMANAGER_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/secretsmanager-kms-permissions.json"
+# The CloudWatch Logs user guide's AWS KMS permissions a caller, and CloudWatch Logs itself, need for a log group
+# encrypted with a customer managed key: tools/aws/fetch_logs_kms_permissions.py copies them.
+LOGS_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/logs-kms-permissions.json"
+# The DynamoDB developer guide's AWS KMS permissions a caller needs to choose a table's customer managed key and to
+# access a table encrypted with one, and the IAM user guide's on aws:CalledVia naming DynamoDB:
+# tools/aws/fetch_dynamodb_kms_permissions.py copies them.
+DYNAMODB_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/dynamodb-kms-permissions.json"
+# What the EBS, AWS KMS and Amazon EC2 guides say making and attaching an encrypted volume needs of AWS KMS, whose
+# requests they are and how each fails: tools/aws/fetch_ebs_kms_permissions.py copies them.
+EBS_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/ebs-kms-permissions.json"
+# The Amazon SQS developer guide's sentences on what a producer and a consumer of a queue encrypted with a customer
+# managed key need of AWS KMS, the service principals of the AWS services sending to one, and how long a data key is
+# reused: tools/aws/fetch_sqs_kms_permissions.py copies them.
+SQS_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/sqs-kms-permissions.json"
+# The Amazon SNS developer guide's sentences on what a publisher to a topic encrypted with a customer
+# managed key needs of AWS KMS, the service principals of the AWS services publishing to one, how long a
+# data key is reused, and the errors the publish pages give: tools/aws/fetch_sns_kms_permissions.py copies
+# them.
+SNS_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/sns-kms-permissions.json"
+# The Amazon Kinesis Data Streams developer guide's sentences on what a producer and a consumer of a
+# stream encrypted with a customer managed key need of AWS KMS, the encryption context it names, and the
+# errors the API pages give: tools/aws/fetch_kinesis_stream_key_permissions.py copies them.
+KINESIS_STREAM_KEY_PERMISSIONS = REPO_ROOT / "tools/aws/sources/kinesis-stream-key-permissions.json"
+# The Amazon EventBridge user guide's sentences on what a caller of an event bus's rule operations needs of AWS KMS
+# when the bus is encrypted with a customer managed key, and the encryption context EventBridge uses:
+# tools/aws/fetch_eventbridge_kms_permissions.py copies them.
+EVENTBRIDGE_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/eventbridge-kms-permissions.json"
+# What the AWS KMS developer guide says each KMS condition key holds: tools/aws/fetch_kms_conditions.py copies it.
+KMS_CONDITION_KEYS = REPO_ROOT / "tools/aws/sources/kms-condition-keys.json"
+# The Lambda developer guide's AWS KMS permissions a caller needs for a function whose environment variables are
+# encrypted with a customer managed key, the AWS KMS developer guide's kms:ViaService value of Lambda and the encryption
+# context key of Lambda's requests, as tools/aws/fetch_lambda_kms_permissions.py copies them.
+LAMBDA_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/lambda-kms-permissions.json"
+# What the principal creating a web function revision with a customer managed key needs of AWS KMS, and the encryption
+# context of the requests: the Lambda developer guide's page, as tools/aws/fetch_lambda_web_kms_permissions.py copies it.
+LAMBDA_WEB_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/lambda-web-kms-permissions.json"
+# The AWS KMS permissions whoever makes a resource of Amazon Bedrock AgentCore with a customer managed key needs: the
+# developer guide's pages on a memory and a gateway, as tools/aws/fetch_agentcore_kms_permissions.py copies them.
+AGENTCORE_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/agentcore-kms-permissions.json"
+# What whoever creates an Amazon Verified Permissions policy store with a customer managed key, and whoever uses the
+# resources inside one, needs of AWS KMS, and the encryption context of the requests: the user guide's page, as
+# tools/aws/fetch_verifiedpermissions_kms_permissions.py copies it.
+VERIFIEDPERMISSIONS_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/verifiedpermissions-kms-permissions.json"
+# What whoever creates or updates an Amazon Cognito user pool needs on the AWS KMS key of its custom sender triggers and
+# on the one it is encrypted at rest with: the developer guide's pages, as
+# tools/aws/fetch_cognito_kms_permissions.py copies them.
+COGNITO_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/cognito-kms-permissions.json"
+# What the service principal that maintains S3 Tables' tables needs on the AWS KMS key of a new one: the Amazon S3 user
+# guide's page, as tools/aws/fetch_s3tables_kms_permissions.py copies it.
+S3TABLES_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/s3tables-kms-permissions.json"
+# The action of S3 Tables each S3 API of a table's objects needs, from the Amazon S3 user guide's page, as
+# tools/aws/fetch_s3tables_data_actions.py copies it.
+S3TABLES_DATA_ACTIONS = REPO_ROOT / "tools/aws/sources/s3tables-data-actions.json"
+# The actions of S3 Tables a principal querying S3 Tables with Athena needs, from the Amazon Athena user guide's page, as
+# tools/aws/fetch_athena_s3tables_permissions.py copies it.
+ATHENA_S3TABLES_PERMISSIONS = REPO_ROOT / "tools/aws/sources/athena-s3tables-permissions.json"
+# What a request to AWS Glue on a catalog federated from S3 Tables needs beside Glue's action, from the AWS Glue Developer
+# Guide's page and the Amazon S3 user guide's, as tools/aws/fetch_glue_s3tables_permissions.py copies it.
+GLUE_S3TABLES_PERMISSIONS = REPO_ROOT / "tools/aws/sources/glue-s3tables-permissions.json"
+# The permissions AWS Lake Formation grants on the Data Catalog's resources, from the AWS Lake Formation Developer
+# Guide's reference, as tools/aws/fetch_lakeformation_permissions.py copies them.
+LAKEFORMATION_PERMISSIONS = REPO_ROOT / "tools/aws/sources/lakeformation-permissions.json"
 # The Amazon Managed Service for Prometheus user guide's member naming a workspace's customer managed key, its key
 # policy statement for AMP and the AWS CloudTrail events of the requests AMP sends to AWS KMS for the workspace, as
 # tools/aws/fetch_aps_kms_permissions.py copies them.
@@ -489,11 +631,70 @@ APS_KAFKA_EXPORTER_ACCESS = REPO_ROOT / "tools/aws/sources/aps-kafka-exporter-ac
 # and the name it sends its requests from: the MWAA user guide's and the AWS KMS developer guide's pages, as
 # tools/aws/fetch_mwaa_kms_permissions.py copies them.
 MWAA_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/mwaa-kms-permissions.json"
+# What the user who has X-Ray encrypt its traces with a customer managed key needs of AWS KMS: the X-Ray developer
+# guide's section, as tools/aws/fetch_xray_kms_permissions.py copies it.
+XRAY_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/xray-kms-permissions.json"
+# What the principal calling EventBridge Scheduler and a schedule's execution role need of the customer managed key the
+# schedule is encrypted with: the user guide's page, as tools/aws/fetch_scheduler_kms_permissions.py copies it.
+SCHEDULER_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/scheduler-kms-permissions.json"
+# What the identity calling an AWS AppConfig operation needs of the customer managed key configuration data is encrypted
+# with: the user guide's page and AWS's recorded check, as tools/aws/fetch_appconfig_kms_permissions.py copies them.
+APPCONFIG_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/appconfig-kms-permissions.json"
+# What the caller creating a CodeArtifact domain needs of its customer managed key, and the grant CodeArtifact makes on
+# it: the user guide's pages and AWS's recorded check, as tools/aws/fetch_codeartifact_kms_permissions.py copies them.
+CODEARTIFACT_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/codeartifact-kms-permissions.json"
+# What the callers creating and deleting an ECR repository need of its KMS key, and the grants ECR makes on it: the user
+# guide's pages, as tools/aws/fetch_ecr_kms_permissions.py copies them.
+ECR_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/ecr-kms-permissions.json"
+# What a user who creates an RDS or Aurora resource under a customer managed key needs of AWS KMS, from the two user
+# guides, as tools/aws/fetch_rds_kms_permissions.py copies them.
+RDS_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/rds-kms-permissions.json"
+# What who creates a Neptune DB cluster under a KMS key needs on it: the user guide's page, as
+# tools/aws/fetch_neptune_kms_permissions.py copies it.
+NEPTUNE_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/neptune-kms-permissions.json"
+# What an EFS file system encrypted with a KMS key needs of AWS KMS, whose credentials EFS asks it with and the
+# encryption context it sends: the user guide's pages, as tools/aws/fetch_efs_kms_permissions.py copies them.
+EFS_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/efs-kms-permissions.json"
+# What who creates an AWS Backup vault under a KMS key needs on it: the developer guide's permissions table and key
+# policies, as tools/aws/fetch_backup_kms_permissions.py copies them.
+BACKUP_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/backup-kms-permissions.json"
+# What an S3 vector bucket or index encrypted with a KMS key needs of AWS KMS, S3 Vectors' own and the caller's: the S3
+# user guide's page, as tools/aws/fetch_s3vectors_kms_permissions.py copies it.
+S3VECTORS_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/s3vectors-kms-permissions.json"
+# What the caller of a delivery stream encrypted with a customer managed key needs of AWS KMS: the Amazon Data Firehose
+# developer guide's page, as tools/aws/fetch_firehose_kms_permissions.py copies it.
+FIREHOSE_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/firehose-kms-permissions.json"
+# What the principal who selects a customer managed key for an Aurora DSQL cluster needs of AWS KMS, and the encryption
+# context of the requests: the user guide's page, as tools/aws/fetch_dsql_kms_permissions.py copies it.
+DSQL_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/dsql-kms-permissions.json"
+# What whoever encrypts an OpenSearch Service domain with a customer managed key needs of AWS KMS: the developer guide's
+# page, as tools/aws/fetch_opensearch_kms_permissions.py copies it.
+OPENSEARCH_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/opensearch-kms-permissions.json"
+# What a cache or a backup of ElastiCache encrypted with a customer managed key takes of AWS KMS: the user guide's page,
+# as tools/aws/fetch_elasticache_kms_permissions.py copies it.
+ELASTICACHE_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/elasticache-kms-permissions.json"
+# What the AWS DMS user guide says whoever has DMS encrypt with a customer managed key needs of AWS KMS, as
+# tools/aws/fetch_dms_kms_permissions.py copies it.
+DMS_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/dms-kms-permissions.json"
+# What whoever makes or uses an Amazon Bedrock guardrail encrypted with a customer managed key needs of AWS KMS: the
+# user guide's page, as tools/aws/fetch_bedrock_kms_permissions.py copies it.
+BEDROCK_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/bedrock-kms-permissions.json"
+# What Amazon Redshift does with the AWS KMS key of an encrypted cluster, and the encryption context of its requests:
+# the AWS KMS developer guide's page, as tools/aws/fetch_redshift_kms_permissions.py copies it.
+REDSHIFT_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/redshift-kms-permissions.json"
+# What the caller of an Amazon SageMaker AI operation needs of AWS KMS for the key it names: the developer guide's API
+# permissions reference, as tools/aws/fetch_sagemaker_kms_permissions.py copies it.
+SAGEMAKER_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/sagemaker-kms-permissions.json"
+# What the execution role of an EventBridge pipe needs on the pipe's customer managed key, and the encryption context of
+# the requests: the EventBridge user guide's page, as tools/aws/fetch_pipes_kms_permissions.py copies it.
+PIPES_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/pipes-kms-permissions.json"
+# The configurations of an EMR Serverless job run that name a key and what the user submitting the run needs of it: the
+# EMR Serverless user guide's pages, as tools/aws/fetch_emr_serverless_kms_permissions.py copies them.
+EMR_SERVERLESS_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/emr-serverless-kms-permissions.json"
 # How AWS's emulator of DynamoDB decides the caller's use of the KMS key a table is encrypted under, for a call on its
 # items, as tools/aws/fetch_dynamodb_request_keys.py copies it beside the keys those calls give.
 DYNAMODB_REQUEST_KEYS = REPO_ROOT / "tools/aws/sources/dynamodb-request-keys.json"
 DYNAMODB_PERMISSIONS = REPO_ROOT / "tools/aws/sources/dynamodb-permissions.json"
-DYNAMODB_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/dynamodb-kms-permissions.json"
 # What the producers and consumers of an encrypted Kinesis stream need on its KMS key, and the encryption context
 # Kinesis sends: the Kinesis Data Streams developer guide's pages, as tools/aws/fetch_kinesis_kms_permissions.py copies
 # them.
@@ -507,6 +708,15 @@ SSM_SECRET_REFERENCES = REPO_ROOT / "tools/aws/sources/ssm-secret-references.jso
 # The Application Load Balancers guide's access log bucket policies and the accounts its legacy policy grants by Region:
 # tools/aws/fetch_elbv2_access_log_delivery.py copies them. The Regions are read by the names partitions.json gives.
 ELBV2_ACCESS_LOG_DELIVERY = REPO_ROOT / "tools/aws/sources/elbv2-access-log-delivery.json"
+# The Application Load Balancers guide's sentence on what a user configuring a load balancer to authenticate users with
+# Amazon Cognito needs: tools/aws/fetch_elbv2_cognito_permissions.py copies it.
+ELBV2_COGNITO_PERMISSIONS = REPO_ROOT / "tools/aws/sources/elbv2-cognito-permissions.json"
+# The CodeDeploy user guide's sentence on what creating a deployment needs beside its own permission:
+# tools/aws/fetch_codedeploy_deployment_permissions.py copies it.
+CODEDEPLOY_DEPLOYMENT_PERMISSIONS = REPO_ROOT / "tools/aws/sources/codedeploy-deployment-permissions.json"
+# The RDS user guide's lists of what the user of each blue/green deployment operation needs beside its own permission:
+# tools/aws/fetch_rds_blue_green_permissions.py copies them.
+RDS_BLUE_GREEN_PERMISSIONS = REPO_ROOT / "tools/aws/sources/rds-blue-green-permissions.json"
 # The S3 User Guide's sentences on what server access logging of a vector bucket needs, and the policy of the bucket the
 # logs go to: tools/aws/fetch_s3vectors_server_logs.py copies them.
 S3VECTORS_SERVER_LOGS = REPO_ROOT / "tools/aws/sources/s3vectors-server-logs.json"
@@ -532,10 +742,17 @@ SES_OVERRIDE_PERMISSIONS = REPO_ROOT / "tools/aws/sources/ses-override-permissio
 # value of its command is, what DEED needs and the policy allowing the replication:
 # tools/aws/fetch_ses_deed_permissions.py copies them.
 SES_DEED_PERMISSIONS = REPO_ROOT / "tools/aws/sources/ses-deed-permissions.json"
+# The AWS CloudFormation User Guide's sentences on the action giving an existing stack a policy needs, as
+# tools/aws/fetch_cloudformation_stack_policy_permissions.py copies them.
+STACK_POLICY_PERMISSIONS = REPO_ROOT / "tools/aws/sources/cloudformation-stack-policy-permissions.json"
 # The EventBridge user guide's pages on a Custom Event Bus subscriber's targets, with what its delivery role needs on
 # each and the call a delivery makes, and on what it needs on the dead-letter queue:
 # tools/aws/fetch_eventbridgev2_target_permissions.py copies them.
 EVENTBRIDGEV2_TARGET_PERMISSIONS = REPO_ROOT / "tools/aws/sources/eventbridgev2-target-permissions.json"
+# The EventBridge user guide's lists of what a pipe's execution role needs to read each source, and the targets a pipe
+# calls the batch API of, with the calls the API reference of Pipes links for the other targets:
+# tools/aws/fetch_pipes_role_permissions.py copies them.
+PIPES_ROLE_PERMISSIONS = REPO_ROOT / "tools/aws/sources/pipes-role-permissions.json"
 # The EventBridge user guide's sentence on the role in a rule target's RoleARN, and its policy statements for each kind
 # of target a rule reaches through a resource-based policy: tools/aws/fetch_eventbridge_rule_target_permissions.py
 # copies them.
@@ -551,20 +768,24 @@ FUNCTION_URL_PERMISSIONS = REPO_ROOT / "tools/aws/sources/lambda-function-url-pe
 # an HTTP API route under IAM authorization, its exceptions for a WebSocket API's and what each kind of API's Lambda
 # authorizer returns, as tools/aws/fetch_apigateway_invoke_permissions.py copies them.
 EXECUTE_API_PERMISSIONS = REPO_ROOT / "tools/aws/sources/apigateway-invoke-permissions.json"
-# The AWS Lambda developer guide's sentence naming the managed policy an SQS event source mapping's execution role
-# needs and its list of what that role needs on each OnFailure destination, as
-# tools/aws/fetch_lambda_sqs_mapping_permissions.py copies them, and the managed policy catalog's documents.
+# The AWS Lambda developer guide's sentences naming the managed policy the execution role of an event source mapping of
+# an SQS queue, a Kinesis or a DynamoDB stream needs and its list of what that role needs on each OnFailure destination,
+# as tools/aws/fetch_lambda_sqs_mapping_permissions.py copies them, and the managed policy catalog's documents.
 SQS_MAPPING_PERMISSIONS = REPO_ROOT / "tools/aws/sources/lambda-sqs-mapping-permissions.json"
 MANAGED_POLICY_DOCUMENTS = REPO_ROOT / "src/main/resources/iam/managed-policy-documents.json"
 # The ElastiCache, MemoryDB, RDS and Aurora DSQL guides' actions an IAM authentication token needs to connect, with their
 # example policies' statements, as tools/aws/fetch_iam_auth_token_permissions.py copies them.
 AUTH_TOKEN_PERMISSIONS = REPO_ROOT / "tools/aws/sources/iam-auth-token-permissions.json"
 # The Amazon Bedrock guide's actions controlling the use of an API key, each with its condition key and the values that
-# key takes for short-term and long-term keys, as tools/aws/fetch_iam_bearer_token_permissions.py copies them.
+# key takes for short-term and long-term keys, and the CloudWatch Logs guide's, as
+# tools/aws/fetch_iam_bearer_token_permissions.py copies them.
 BEARER_TOKEN_PERMISSIONS = REPO_ROOT / "tools/aws/sources/iam-bearer-token-permissions.json"
 # The user guides' sentences saying an operation needs an action beside its own, and their example policies' statements
 # granting such an action, as tools/aws/fetch_required_together_permissions.py copies them.
 REQUIRED_TOGETHER_PERMISSIONS = REPO_ROOT / "tools/aws/sources/required-together-permissions.json"
+# What an export of some of Data Exports' tables needs beside its own action, as the user guide's table gives it and
+# tools/aws/fetch_data_exports_permissions.py copies it.
+DATA_EXPORTS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/data-exports-permissions.json"
 # The Amazon Bedrock user guide's reranking permissions, by use of a reranker model, and the member of each Agents for
 # Amazon Bedrock Runtime request naming each model they are scoped to, as
 # tools/aws/fetch_bedrock_reranking_permissions.py copies them.
@@ -629,6 +850,8 @@ CARRIED_KEY_RE = re.compile(r"^aws:[A-Za-z]+(?:/\$\{TagKey\})?$")
 _MEMBER_STEP = r"[A-Za-z][A-Za-z0-9]*(?:\[[A-Za-z][A-Za-z0-9]*=/[A-Za-z][A-Za-z0-9]*])?"
 _MEMBER_PATH = rf"{_MEMBER_STEP}(?:\.(?:\*|{_MEMBER_STEP}))*"
 COMPANION_MEMBER_RE = re.compile(rf"^(?:/[A-Za-z][A-Za-z0-9_-]*|{_MEMBER_PATH}(?:#{_MEMBER_PATH})?)$")
+# The resource part of the ARN of what a companion's operation acts on (`table/COST_AND_USAGE_REPORT`).
+ACTING_ON_RE = re.compile(r"[a-z][a-z0-9-]*/[A-Za-z0-9_.-]+")
 URI_LABEL_RE = re.compile(r"^/[A-Za-z][A-Za-z0-9_-]*$")
 # A member of a request's URI query, spelled as the request condition key table spells it (`?accessSystemProfileLogs`).
 QUERY_MEMBER_RE = re.compile(r"^\?[A-Za-z][A-Za-z0-9_-]*$")
@@ -714,6 +937,16 @@ MEASURED_MISSING_OBJECT: dict[tuple[str, str], tuple[str, str, str]] = {
         "of a missing key, or of one whose current version is a delete marker, answered AccessDenied to a role its "
         "identity policy allowed the read without s3:ListBucket, and NoSuchKey to one also allowed s3:ListBucket"),
 }
+# ---------------------------------------------------------------------------------------------------------------------
+# What AWS does not ask of an event source mapping's role, though the managed policy and the Lambda developer guide list
+# it: AWS makes the mapping and delivers from the source without it. Each entry links the recorded run that shows it, in
+# AWS's emulator evaluation suite. An entry is refused when the policy no longer allows the action.
+# ---------------------------------------------------------------------------------------------------------------------
+MEASURED_NOT_NEEDED_BY_MAPPING: dict[str, str] = {
+    "kinesis:DescribeStreamSummary":
+        "https://github.com/aws/aws-emulator-evaluation-suite/blob/main/behavioral/dynamodb__kinesis__lambda/"
+        "check_check_kinesis_stream_triggers_lambda.py",
+}
 MEASURED_VERSIONED: dict[tuple[str, str], tuple[str, str, str, str]] = {
     ("s3", operation): ("versionId", f"s3:{operation}", f"s3:{version}",
                         f"the Service Authorization Reference's Amazon S3 actions table ({_S3_ACTIONS_TABLE}) gives "
@@ -729,6 +962,11 @@ MEASURED_VERSIONED: dict[tuple[str, str], tuple[str, str, str, str]] = {
          "Grants permission to delete an annotation from a specific version of an object"),
         ("ListObjectAnnotations", "ListObjectVersionAnnotations",
          "Grants permission to list annotations on a specific version of an object"))
+} | {
+    ("s3", "HeadObject"): ("versionId", "s3:GetObject", "s3:GetObjectVersion",
+                           "https://docs.aws.amazon.com/AmazonS3/latest/API/API_HeadObject.html says 'You need the "
+                           "relevant read object (or version) permission for this operation.', and its request names "
+                           "the version by versionId"),
 }
 
 
@@ -759,7 +997,7 @@ MEASURED_STACK_PROPERTIES: dict[tuple[str, str], tuple[str, str]] = {
 
 
 def _get_json(url: str):
-    body = vendored_sources.fetch_bytes(url, headers={"Accept": "application/json"}, timeout=FETCH_TIMEOUT_SECONDS)
+    body = http_fetch.get(url, headers={"Accept": "application/json"}, timeout=FETCH_TIMEOUT_SECONDS)
     return json.loads(body.decode("utf-8"))
 
 
@@ -910,7 +1148,7 @@ def authorized_actions_from(documents: list[dict]) -> dict[str, dict[str, str]]:
     namespace, sorted.
 
     An operation whose own name is no action and that several authorize is the one its name starts
-    with as a word, when one does. An operation keeps its own name when the reference gives it no single answer: when it is listed
+    with as a word, when one does, or else the one it ends with. An operation keeps its own name when the reference gives it no single answer: when it is listed
     for several SDK clients, which the reference gives one action between them although AWS can
     authorize each client's call differently (S3's GetPublicAccessBlock is
     s3:GetBucketPublicAccessBlock, S3 Control's is the account's), or when its name is listed more
@@ -937,8 +1175,12 @@ def authorized_actions_from(documents: list[dict]) -> dict[str, dict[str, str]]:
                 prefixed = [(service, action) for service, action in authorized
                             if service == namespace and action != name and name.startswith(action)
                             and (name[len(action)].isupper() or name[len(action)].isdigit())]
-                if len(prefixed) == 1:
-                    authorized = prefixed
+                # Or the one its name ends with: DynamoDB's StartBulkPutItems is dynamodb:BulkPutItems.
+                ending = [(service, action) for service, action in authorized
+                          if service == namespace and action != name and name.endswith(action)
+                          and action[0].isupper()]
+                if len(prefixed or ending) == 1:
+                    authorized = prefixed or ending
             mapped = None
             if len(authorized) == 1 and len(_sdk_clients(namespace, operation)) <= 1:
                 service, action = authorized[0]
@@ -1383,15 +1625,45 @@ def load_web_identity_claims(source: Path = WEB_IDENTITY_CLAIMS) -> dict | None:
 def web_identity_claims(source: dict | None) -> dict:
     """The `webIdentityClaims` section, from the IAM user guide's pages (`source`, `load_web_identity_claims`): under
     `default`, each condition key a token's claims are read as when the guide gives its issuer no tab of its own, the
-    claim it is read from, the claim the row's sentence reads it from when that claim has no value (`otherwise`), and
-    whether the row says it is available in session (`session`);
-    under `audience`, the claims a token's audience is read from, the one AWS STS uses in place of the other first."""
+    claim it is read from, and the claim the row's sentence reads it from when that claim has no value (`otherwise`);
+    under `audience`, the claims a token's audience is read from, the one AWS STS uses in place of the other first; and
+    under `session`, the keys the table marks "Available in session", which the session's own requests carry."""
     if not source:
         return {}
     keys = [{"key": row["key"], "claim": row["claim"],
-             **({"otherwise": row["otherwise"]} if "otherwise" in row else {}),
-             **({"session": True} if row["inSession"] else {})} for row in source["default"]["keys"]]
-    return {"default": keys, "audience": [source["audience"]["preferred"], source["audience"]["claim"]]}
+             **({"otherwise": row["otherwise"]} if "otherwise" in row else {})} for row in source["default"]["keys"]]
+    return {"default": keys, "audience": [source["audience"]["preferred"], source["audience"]["claim"]],
+            "session": [row["key"] for row in source["default"]["keys"] if row["inSession"]]}
+
+
+def load_saml_claims(source: Path = SAML_CLAIMS) -> dict:
+    """The vendored condition keys of a SAML assertion. The file is required: without it a trust policy's condition on a
+    key it names would be read as one on a key the request does not carry."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
+def saml_claims(source: dict) -> dict:
+    """The `samlClaims` section, from the vendored pages (`source`, `load_saml_claims`): the key each attribute of an
+    assertion is read as (`attributes`), the keys an object identifier stands for, where the guide's rows or the RFC
+    defining an attribute of the key's name give it, with no `urn:oid:` before it (`identifiers`), the keys holding
+    another part of the assertion or of its provider (`claims`), those of an attribute the guide names no attribute for
+    (`unmapped`), those of an attribute it lists as holding one value (`single`), the ones a session keeps (`session`),
+    and the prefix a subject type is written without (`subjectTypePrefix`)."""
+    attributes = {row["attribute"]: row["key"] for row in source["attributes"]["rows"]}
+    mapped = set(attributes.values())
+    identified: dict[str, set[str]] = {}
+    for name, key in [*attributes.items(), *((row["identifier"], row["key"]) for row in source["identifiers"])]:
+        if match := SAML_IDENTIFIER_RE.match(name):
+            identified.setdefault(match.group("identifier"), set()).add(key)
+    return {"attributes": dict(sorted(attributes.items())),
+            "identifiers": {identifier: sorted(keys) for identifier, keys in sorted(identified.items())},
+            "claims": sorted(row["key"] for row in source["keys"] if not row["attribute"]),
+            "unmapped": sorted(row["key"] for row in source["keys"]
+                               if row["attribute"] and row["key"] not in mapped),
+            "single": sorted(row["key"] for row in source["keys"]
+                             if row["attribute"] and row["key"] in mapped and not row["list"]),
+            "session": sorted(source["session"]["keys"]),
+            "subjectTypePrefix": source["values"]["subjectType"]["prefix"]}
 
 
 def load_shared_oidc_providers(source: Path = SHARED_OIDC_PROVIDERS) -> dict:
@@ -1432,11 +1704,6 @@ def web_identity_session(source: dict) -> dict:
 
 def load_required_permissions(source: Path = REQUIRED_PERMISSIONS) -> dict | None:
     """The vendored API reference's required permissions, none when the file is missing."""
-    return json.loads(source.read_text(encoding="utf-8")) if source.exists() else None
-
-
-def load_tagging_api_permissions(source: Path = TAGGING_API_PERMISSIONS) -> dict | None:
-    """The vendored Resource Groups Tagging API reference's minimum permissions, none when the file is missing."""
     return json.loads(source.read_text(encoding="utf-8")) if source.exists() else None
 
 
@@ -2148,6 +2415,11 @@ def service_role_grants(documents: list[dict], source: dict | None) -> dict[str,
     return found_grants
 
 
+def load_tagging_api_permissions(source: Path = TAGGING_API_PERMISSIONS) -> dict | None:
+    """The vendored Resource Groups Tagging API reference's minimum permissions, none when the file is missing."""
+    return json.loads(source.read_text(encoding="utf-8")) if source.exists() else None
+
+
 def guide_role_grants(documents: list[dict], source: dict | None) -> dict[str, list[dict]]:
     """What a role a service uses needs, by the service and the page of its guide giving the role's policy (`source`'s
     `guideRolePolicies`): the role the Amazon Redshift database developer guide has read a Kinesis stream may
@@ -2242,6 +2514,151 @@ def load_rds_data_secret_permissions(source: Path = RDS_DATA_SECRET_PERMISSIONS)
     return json.loads(source.read_text(encoding="utf-8"))
 
 
+def load_secretsmanager_kms_permissions(source: Path = SECRETSMANAGER_KMS_PERMISSIONS) -> dict:
+    """The vendored Secrets Manager pages' sentences on the AWS KMS permissions a caller needs for a secret encrypted
+    with a customer managed key (`fetch_secretsmanager_kms_permissions`). The file is required: without it a read of
+    such a secret would need nothing beside its operation's own action."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
+def load_forwarded_calls(source: Path = KMS_CONDITION_KEYS) -> list[dict]:
+    """The keys the AWS KMS developer guide says are of the calls an AWS service makes for the user, with their
+    operations and the sentences saying so (`fetch_kms_conditions`, `forwardedCalls`). The file is required: without it
+    a key policy allowing kms:CreateGrant to AWS services alone would refuse them."""
+    return json.loads(source.read_text(encoding="utf-8"))["forwardedCalls"]
+
+
+def load_logs_kms_permissions(source: Path = LOGS_KMS_PERMISSIONS) -> dict:
+    """The vendored CloudWatch Logs pages' sentences and statements on the AWS KMS permissions a caller and CloudWatch
+    Logs need for a log group encrypted with a customer managed key (`fetch_logs_kms_permissions`). The file is
+    required: without it a read of such a log group would need nothing beside its operation's own action."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
+def load_dynamodb_kms_permissions(source: Path = DYNAMODB_KMS_PERMISSIONS) -> dict:
+    """The vendored DynamoDB pages' sentences on the AWS KMS permissions a caller needs to choose a table's customer
+    managed key and to access a table encrypted with one (`fetch_dynamodb_kms_permissions`). The file is required:
+    without it a read of such a table would need nothing beside its operation's own action."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
+def load_ebs_kms_permissions(source: Path = EBS_KMS_PERMISSIONS) -> dict:
+    """The vendored EBS, AWS KMS and Amazon EC2 pages' sentences and records on the AWS KMS requests an encrypted
+    volume has Amazon EC2 make as its caller (`fetch_ebs_kms_permissions`). The file is required: without it a volume
+    would be made with a key its caller may not use."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
+def load_via_services(source: Path = KMS_CONDITION_KEYS) -> dict[str, str]:
+    """The value of `kms:ViaService` the AWS KMS developer guide gives each service it lists, by the service's name."""
+    return {row["service"]: row["viaService"] for row in
+            json.loads(source.read_text(encoding="utf-8"))["managedKeys"]["viaServices"]}
+
+
+def load_sqs_kms_permissions(source: Path = SQS_KMS_PERMISSIONS) -> dict:
+    """The vendored Amazon SQS pages' sentences on the AWS KMS permissions a producer and a consumer of a queue
+    encrypted with a customer managed key need (`fetch_sqs_kms_permissions`). The file is required: without it a send to
+    or a receive from such a queue would need nothing beside its operation's own action."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
+def load_sns_kms_permissions(source: Path = SNS_KMS_PERMISSIONS) -> dict:
+    """The vendored Amazon SNS pages' sentences on the AWS KMS permissions a publisher to a topic encrypted
+    with a customer managed key needs (`fetch_sns_kms_permissions`). The file is required: without it a
+    publish to such a topic would need nothing beside its operation's own action."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
+def load_lambda_kms_permissions(source: Path = LAMBDA_KMS_PERMISSIONS) -> dict:
+    """The vendored Lambda and AWS KMS pages' sentences on the AWS KMS permissions a caller needs for a function whose
+    environment variables are encrypted with a customer managed key (`fetch_lambda_kms_permissions`). The file is
+    required: without it a read of such a function would need nothing beside its operation's own action."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
+def load_lambda_web_kms_permissions(source: Path = LAMBDA_WEB_KMS_PERMISSIONS) -> dict:
+    """The vendored Lambda developer guide's sentence on the AWS KMS permissions the principal who creates a web
+    function revision with a customer managed key needs, and its key policy's statements for that principal. The file is
+    required: without it a caller could have a revision encrypted with a key that caller may not use, with nothing
+    beside the operation's own action."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
+def load_agentcore_kms_permissions(source: Path = AGENTCORE_KMS_PERMISSIONS) -> dict:
+    """The vendored Bedrock AgentCore developer guide's sentence on the policy whoever sets up a memory with a customer
+    managed key needs, and that policy, and what it has such a key allow the service role of a gateway. The file is
+    required: without it a caller could have a memory or a gateway encrypted with a key that the caller, or the
+    gateway's role, may not use, with nothing beside the operation's own action."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
+def load_cognito_kms_permissions(source: Path = COGNITO_KMS_PERMISSIONS) -> dict:
+    """The vendored Amazon Cognito developer guide's sentences on the grant that whoever creates or updates a user pool
+    with a custom sender trigger creates on its key, and on the key a user pool is encrypted at rest with, with what the
+    requests carry (`fetch_cognito_kms_permissions`). The file is required: without it a caller could have Amazon
+    Cognito encrypt with a key that caller may not use, with nothing beside the operation's own action."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
+def load_s3tables_kms_permissions(source: Path = S3TABLES_KMS_PERMISSIONS) -> dict:
+    """The vendored Amazon S3 user guide's sentences on what the service principal that maintains S3 Tables' tables needs
+    on the AWS KMS key of a new table, with what the requests carry (`fetch_s3tables_kms_permissions`). The file is
+    required: without it a table would be made under a key whose policy keeps S3 Tables out."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
+def load_s3tables_data_actions(source: Path = S3TABLES_DATA_ACTIONS) -> dict:
+    """The vendored Amazon S3 user guide's table of the actions of S3 Tables that S3's APIs on a table's objects need
+    (`fetch_s3tables_data_actions`). The file is required: without it a table's data would be open to whoever may read
+    or write the objects of any bucket."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
+def load_athena_s3tables_permissions(source: Path = ATHENA_S3TABLES_PERMISSIONS) -> dict:
+    """The vendored Amazon Athena user guide's list of the actions of S3 Tables that a principal querying S3 Tables with
+    Athena needs (`fetch_athena_s3tables_permissions`). The file is required: without it whoever may start a query could
+    create, read and delete any table of S3 Tables with it."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
+def load_glue_s3tables_permissions(source: Path = GLUE_S3TABLES_PERMISSIONS) -> dict:
+    """What the vendored guides say the caller of a request to AWS Glue on a catalog federated from S3 Tables needs beside
+    Glue's own action (`fetch_glue_s3tables_permissions`). The file is required: without it an action of Glue alone
+    could drop a table of S3 Tables with its data."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
+def load_lakeformation_permissions(source: Path = LAKEFORMATION_PERMISSIONS) -> dict:
+    """The vendored AWS Lake Formation Developer Guide's permissions on each resource of the Data Catalog, with the
+    actions a grantee also needs (`fetch_lakeformation_permissions`). The file is required: without it a request to a
+    catalog under Lake Formation's access control would need no grant of it."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
+def load_verifiedpermissions_kms_permissions(source: Path = VERIFIEDPERMISSIONS_KMS_PERMISSIONS) -> dict:
+    """The vendored Amazon Verified Permissions user guide's sentences on the AWS KMS permissions a policy store with a
+    customer managed key needs, for Verified Permissions, for whoever creates it and for whoever uses the resources
+    inside it, and on the encryption context of the requests. The file is required: without it a caller could encrypt a
+    policy store with a key that caller may not use, and read what is in one, with nothing beside the operation's own
+    action."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
+def load_kinesis_stream_key_permissions(source: Path = KINESIS_STREAM_KEY_PERMISSIONS) -> dict:
+    """The vendored Amazon Kinesis Data Streams pages' sentences on the AWS KMS permissions a producer and a
+    consumer of a stream encrypted with a customer managed key need (`fetch_kinesis_stream_key_permissions`).
+    The file is required: without it a put to or a read of such a stream would need nothing beside its
+    operation's own action."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
+def load_eventbridge_kms_permissions(source: Path = EVENTBRIDGE_KMS_PERMISSIONS) -> dict:
+    """The vendored Amazon EventBridge page's sentences on the AWS KMS permission a caller of an event bus's rule
+    operations needs when the bus is encrypted with a customer managed key (`fetch_eventbridge_kms_permissions`).
+    The file is required: without it a rule operation on such a bus would need nothing beside its own action."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
 def load_vended_log_delivery_permissions(source: Path = VENDED_LOG_DELIVERY_PERMISSIONS) -> dict:
     """The vendored guides' sentences on the action of the service whose resource sends a delivery source's logs. The
     file is required: without it a delivery source would be created from a resource its caller may not send logs
@@ -2278,9 +2695,23 @@ def integration_grants(documents: list[dict], source: dict) -> dict[str, list[di
     return found
 
 
-def load_secretsmanager_kms_permissions(source: Path = SECRETSMANAGER_KMS_PERMISSIONS) -> dict:
-    """The vendored Secrets Manager user guide's sentences on the request to AWS KMS a read of a secret makes. The file
-    is required: without it a request naming a secret would not be checked for the key it is encrypted with."""
+def load_elbv2_cognito_permissions(source: Path = ELBV2_COGNITO_PERMISSIONS) -> dict:
+    """The vendored Application Load Balancers guide's sentence on what a user configuring a load balancer to use Amazon
+    Cognito needs. The file is required: without it a rule would sign users in with a user pool its author may not
+    read a client of."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
+def load_codedeploy_deployment_permissions(source: Path = CODEDEPLOY_DEPLOYMENT_PERMISSIONS) -> dict:
+    """The vendored CodeDeploy user guide's sentence on what creating a deployment needs beside its own permission. The
+    file is required: without it a caller would deploy with a configuration, or a revision, it may not use."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
+def load_rds_blue_green_permissions(source: Path = RDS_BLUE_GREEN_PERMISSIONS) -> dict:
+    """The vendored RDS user guide's lists of what the user of each blue/green deployment operation needs beside its own
+    permission. The file is required: without it a caller would make, rename and delete DB instances through a deployment
+    that it may not make, rename or delete itself."""
     return json.loads(source.read_text(encoding="utf-8"))
 
 
@@ -2355,14 +2786,6 @@ def load_dynamodb_bulk_failure_codes(source: Path = DYNAMODB_PERMISSIONS) -> dic
     return json.loads(source.read_text(encoding="utf-8"))["bulkFailureCodes"]
 
 
-def load_dynamodb_kms_permissions(source: Path = DYNAMODB_KMS_PERMISSIONS) -> dict:
-    """The vendored DynamoDB developer guide's sentence on selecting a key, its key policies, the encryption context,
-    the requests and AWS CloudTrail events of what DynamoDB sends AWS KMS, and the AWS CLI examples naming a key. The
-    file is required: without it a table created under a customer managed key would need nothing beside its operation's
-    own action."""
-    return json.loads(source.read_text(encoding="utf-8"))
-
-
 def load_kinesis_kms_permissions(source: Path = KINESIS_KMS_PERMISSIONS) -> dict:
     """The vendored Kinesis Data Streams developer guide's sentences, policies and table on what the callers of an
     encrypted stream need on its key. The file is required: without it a read or write of such a stream would need
@@ -2374,6 +2797,149 @@ def load_mwaa_kms_permissions(source: Path = MWAA_KMS_PERMISSIONS) -> dict:
     """The vendored MWAA user guide's sentences, policy and grants on a customer managed key, and MWAA's kms:ViaService
     name. The file is required: without it an environment created with a customer managed key would need nothing beside
     its operation's own action."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
+def load_xray_kms_permissions(source: Path = XRAY_KMS_PERMISSIONS) -> dict:
+    """The vendored X-Ray developer guide's sentences on what the user who configures a customer managed key needs of AWS
+    KMS, and the operation that does. The file is required: without it a caller could have X-Ray use a key that caller
+    may not use, with nothing beside the operation's own action."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
+def load_scheduler_kms_permissions(source: Path = SCHEDULER_KMS_PERMISSIONS) -> dict:
+    """The vendored EventBridge Scheduler user guide's sentences on the AWS KMS actions a schedule encrypted with a
+    customer managed key needs, and what its AWS CloudTrail event says of a decryption. The file is required: without it
+    a caller could have Scheduler use a key that caller may not use, with nothing beside the operation's own action."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
+def load_appconfig_kms_permissions(source: Path = APPCONFIG_KMS_PERMISSIONS) -> dict:
+    """The vendored AWS AppConfig user guide's sentences and policies on the AWS KMS actions configuration data
+    encrypted with a customer managed key needs, and the encryption contexts AppConfig sends. The file is required:
+    without it a caller could read, or have AppConfig encrypt, data under a key that caller may not use, with nothing
+    beside the operation's own action."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
+def load_codeartifact_kms_permissions(source: Path = CODEARTIFACT_KMS_PERMISSIONS) -> dict:
+    """The vendored CodeArtifact user guide's sentence and key policy statement on the AWS KMS actions a domain
+    encrypted with a customer managed key needs, and the grant CodeArtifact is recorded to create on it. The file is
+    required: without it a caller could have CodeArtifact granted a key that caller may not use, with nothing beside the
+    operation's own action."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
+def load_ecr_kms_permissions(source: Path = ECR_KMS_PERMISSIONS) -> dict:
+    """The vendored Amazon ECR user guide's sentences on the AWS KMS requests a repository encrypted with a KMS key
+    has ECR make, and its AWS CloudTrail event of a grant. The file is required: without it a caller could have ECR
+    granted a key that caller may not use, with nothing beside the operation's own action."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
+def load_rds_kms_permissions(source: Path = RDS_KMS_PERMISSIONS) -> dict:
+    """The vendored Amazon RDS and Amazon Aurora user guides' sentences on what a user who creates a resource under a
+    customer managed key must be allowed on it. The file is required: without it a caller could have a database
+    encrypted with a key that caller may not use, with nothing beside the operation's own action."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
+def load_neptune_kms_permissions(source: Path = NEPTUNE_KMS_PERMISSIONS) -> dict:
+    """The vendored Amazon Neptune user guide's sentence on the permissions who creates a DB cluster must have on its
+    KMS key. The file is required: without it a caller could have a cluster encrypted with a key that caller may not
+    use, with nothing beside the operation's own action."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
+def load_efs_kms_permissions(source: Path = EFS_KMS_PERMISSIONS) -> dict:
+    """The vendored Amazon EFS user guide's sentences on the AWS KMS permissions an encrypted file system needs, on
+    whose credentials EFS asks AWS KMS with, and on the encryption context it sends. The file is required: without it a
+    caller could have a file system encrypted with a key that caller may not use, with nothing beside the operation's
+    own action."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
+def load_backup_kms_permissions(source: Path = BACKUP_KMS_PERMISSIONS) -> dict:
+    """The vendored AWS Backup developer guide's permissions of CreateBackupVault, its key policy statement for who
+    creates a logically air-gapped vault and its condition on the grant. The file is required: without it a caller could
+    have a vault encrypted with a key that caller may not use, with nothing beside the operation's own action."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
+def load_s3vectors_kms_permissions(source: Path = S3VECTORS_KMS_PERMISSIONS) -> dict:
+    """The vendored S3 user guide's list of the AWS KMS permissions a vector bucket or index encrypted with a customer
+    managed key needs, with its example key policy's two statements. The file is required: without it a caller could
+    store and read vectors under a key that caller may not use, with nothing beside the operation's own action."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
+def load_firehose_kms_permissions(source: Path = FIREHOSE_KMS_PERMISSIONS) -> dict:
+    """The vendored Amazon Data Firehose developer guide's sentences on the AWS KMS permissions the caller of a stream
+    encrypted with a customer managed key needs. The file is required: without it a caller could encrypt a stream with a
+    key that caller may not use, and put records into it, with nothing beside the operation's own action."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
+def load_dsql_kms_permissions(source: Path = DSQL_KMS_PERMISSIONS) -> dict:
+    """The vendored Amazon Aurora DSQL user guide's sentences on the AWS KMS permissions the principal who selects a
+    customer managed key for a cluster needs, and on the encryption context of the requests. The file is required:
+    without it a caller could have a cluster encrypted with a key that caller may not use, with nothing beside the
+    operation's own action."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
+def load_elasticache_kms_permissions(source: Path = ELASTICACHE_KMS_PERMISSIONS) -> dict:
+    """The vendored Amazon ElastiCache user guide's sentences on the grants that a cache and a backup encrypted with a
+    customer managed key take, and on the names of `kms:ViaService` for it. The file is required: without it a caller
+    could have a cache encrypted with a key that caller may not use."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
+def load_bedrock_kms_permissions(source: Path = BEDROCK_KMS_PERMISSIONS) -> dict:
+    """The vendored Amazon Bedrock user guide's AWS KMS permissions of whoever creates and manages, and of whoever uses,
+    a guardrail encrypted with a customer managed key. The file is required: without it a caller could have a guardrail
+    encrypted with a key that caller may not use, and use one."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
+def load_redshift_kms_permissions(source: Path = REDSHIFT_KMS_PERMISSIONS) -> dict:
+    """The vendored AWS KMS developer guide's page on the key of an encrypted Amazon Redshift cluster. The file is
+    required: without it a policy that limits the key by its encryption context would refuse everybody."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
+def load_sagemaker_kms_permissions(source: Path = SAGEMAKER_KMS_PERMISSIONS) -> dict:
+    """The vendored AWS KMS part of the Amazon SageMaker AI developer guide's API permissions reference, with what the
+    guide says of the grant for a training job's volume. The file is required: without it a caller could have SageMaker
+    encrypt with any key it names."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
+def load_dms_kms_permissions(source: Path = DMS_KMS_PERMISSIONS) -> dict:
+    """The vendored AWS DMS user guide's AWS KMS permissions of whoever uses DMS with a customer managed key, with what
+    DMS encrypts with it and the kind of key it takes. The file is required: without it a caller could have DMS encrypt
+    with a key that caller may not use."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
+def load_opensearch_kms_permissions(source: Path = OPENSEARCH_KMS_PERMISSIONS) -> dict:
+    """The vendored Amazon OpenSearch Service developer guide's sentence on the AWS KMS permission of whoever encrypts a
+    domain with a key other than the AWS owned key, with the condition it gives a key policy. The file is required:
+    without it a caller could have a domain encrypted with a key that caller may not use."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
+def load_pipes_kms_permissions(source: Path = PIPES_KMS_PERMISSIONS) -> dict:
+    """The vendored Amazon EventBridge user guide's list of the AWS KMS permissions a pipe requires on its customer
+    managed key, with the role its example key policy allows them and the encryption context. The file is required:
+    without it a pipe could be given a key its execution role may not use."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
+def load_emr_serverless_kms_permissions(source: Path = EMR_SERVERLESS_KMS_PERMISSIONS) -> dict:
+    """The vendored EMR Serverless user guide's configurations of a job run naming a key, and its paragraphs, policies
+    and conditions on the user who submits the run. The file is required: without it a run whose logs or disks are
+    encrypted with a customer managed key would need nothing beside its operation's own action."""
     return json.loads(source.read_text(encoding="utf-8"))
 
 
@@ -2423,6 +2989,13 @@ def load_ses_override_permissions(source: Path = SES_OVERRIDE_PERMISSIONS) -> di
     return json.loads(source.read_text(encoding="utf-8"))
 
 
+def load_stack_policy_permissions(source: Path = STACK_POLICY_PERMISSIONS) -> dict:
+    """The vendored AWS CloudFormation User Guide's sentences on the action giving an existing stack a policy needs. The
+    file is required: without it an update would replace or override a stack's policy whatever its caller's policies say
+    of that action."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
 def load_ses_deed_permissions(source: Path = SES_DEED_PERMISSIONS) -> dict:
     """The vendored Amazon SES developer guide's sentences on what creating a replica identity with DEED needs beside
     its own action. The file is required: without it a replica identity would take a parent identity's signing key
@@ -2452,6 +3025,12 @@ def load_eventbridgev2_target_permissions(source: Path = EVENTBRIDGEV2_TARGET_PE
     """The vendored EventBridge user guide's sentences on what a subscriber's delivery role needs on its target and
     dead-letter queue, on the call each target gets, and the policy an identity publishing through each kind of schema
     registry needs. The file is required: without it a delivery would need nothing of the role."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
+def load_pipes_role_permissions(source: Path = PIPES_ROLE_PERMISSIONS) -> dict:
+    """The vendored EventBridge user guide's lists of what a pipe's execution role needs on each source, and the call
+    a pipe makes to each target. The file is required: without it a pipe would need nothing of its role."""
     return json.loads(source.read_text(encoding="utf-8"))
 
 
@@ -2761,8 +3340,8 @@ def web_socket_route(document: dict, action: str, written: str) -> str:
 
 
 def load_sqs_mapping_permissions(source: Path = SQS_MAPPING_PERMISSIONS) -> dict | None:
-    """The vendored Lambda developer guide's sentence on an SQS event source mapping's execution role and its list of
-    what that role needs on each OnFailure destination, none when the file is missing."""
+    """The vendored Lambda developer guide's sentences on an event source mapping's execution role and its list of what
+    that role needs on each OnFailure destination, none when the file is missing."""
     return json.loads(source.read_text(encoding="utf-8")) if source.exists() else None
 
 
@@ -2772,20 +3351,56 @@ def load_managed_policy_documents(source: Path = MANAGED_POLICY_DOCUMENTS) -> di
 
 
 def event_source_mapping_role_actions(documents: list[dict], source: dict | None, policies: dict) -> dict:
-    """The actions an event source mapping's execution role must be allowed on the resource it reads, by the namespace
-    of that resource, from the Lambda developer guide (`source`, `load_sqs_mapping_permissions`): the actions of the
-    managed policy its sentence names ("The AWSLambdaSQSQueueExecutionRole AWS managed policy includes the permissions
-    that Lambda needs to read from your Amazon SQS queue"), as the policy's document in the catalog (`policies`,
-    `load_managed_policy_documents`) allows them, that the reference lists on the resource type the sentence names, in
-    the document's order. None where the source is missing; a policy the catalog does not hold, a wildcard, or actions
-    on that resource type of no namespace or of several fail the generation: the sources no longer say one thing."""
+    """The actions an event source mapping's execution role must be allowed on the source it reads, by the namespace of
+    that source and the resource type each acts on, from the Lambda developer guide (`source`,
+    `load_sqs_mapping_permissions`): the actions of the managed policy its sentence names ("The
+    AWSLambdaSQSQueueExecutionRole AWS managed policy includes the permissions that Lambda needs to read from your
+    Amazon SQS queue"), as the policy's document in the catalog (`policies`, `load_managed_policy_documents`) allows
+    them, in the document's order, that are of the namespace whose resource type the sentence names. One the reference
+    gives no resource type, such as kinesis:ListStreams, is no action on the source and is left out, as are one AWS was
+    measured not to ask for (`MEASURED_NOT_NEEDED_BY_MAPPING`) and a source whose service `documents` do not hold. None
+    where the guide is missing; a policy the catalog does not hold or that no longer allows such a measured action, a
+    wildcard, actions on that resource type of no namespace or of several, an action on several types and two policies
+    for one namespace fail the generation: the sources no longer say one thing."""
     if not source:
         return {}
-    role = source["executionRole"]
-    document = policies.get(role["policy"])
+    by_name = {document.get("Name"): document for document in documents}
+    found: dict[str, dict[str, list[str]]] = {}
+    for role in source["executionRoles"]:
+        allowed = _allowed_actions(role["policy"], policies)
+        types = {action: _action_and_types(by_name, action)[1] for action in allowed}
+        namespaces = {action.split(":", 1)[0] for action in allowed if role["resource"] in types[action]}
+        if not namespaces and any(action.split(":", 1)[0] not in by_name for action in allowed):
+            continue
+        if len(namespaces) != 1:
+            raise ValueError(f"{role['policy']} allows actions on a {role['resource']} of {sorted(namespaces)}, not of "
+                             f"one namespace")
+        namespace = next(iter(namespaces))
+        if namespace in found:
+            raise ValueError(f"the Lambda developer guide names two policies for event sources of {namespace}")
+        unneeded = {action for action in MEASURED_NOT_NEEDED_BY_MAPPING if action.split(":", 1)[0] == namespace}
+        if not unneeded <= set(allowed):
+            raise ValueError(f"{role['policy']} no longer allows {sorted(unneeded - set(allowed))}, which "
+                             f"MEASURED_NOT_NEEDED_BY_MAPPING leaves out")
+        kinds: dict[str, list[str]] = {}
+        for action in allowed:
+            if action.split(":", 1)[0] != namespace or action in unneeded:
+                continue
+            if len(types[action]) > 1:
+                raise ValueError(f"{role['policy']} allows {action}, which the Service Reference gives the resource "
+                                 f"types {types[action]}")
+            for kind in types[action]:
+                kinds.setdefault(kind, []).append(action)
+        found[namespace] = dict(sorted(kinds.items()))
+    return dict(sorted(found.items()))
+
+
+def _allowed_actions(policy: str, policies: dict) -> list[str]:
+    """The actions the managed policy the guide names allows, each once, in its document's order (`policies`)."""
+    document = policies.get(policy)
     if document is None:
-        raise ValueError(f"the SQS event source mapping page names {role['policy']}, which the managed policy catalog "
-                         f"does not hold")
+        raise ValueError(f"the Lambda developer guide names {policy} for an event source mapping, which the managed "
+                         f"policy catalog does not hold")
     statements = document.get("Statement")
     allowed = [action for statement in (statements if isinstance(statements, list) else [statements])
                if isinstance(statement, dict) and statement.get("Effect") == "Allow"
@@ -2793,20 +3408,8 @@ def event_source_mapping_role_actions(documents: list[dict], source: dict | None
                               else statement.get("Action") or [])]
     wildcards = [action for action in allowed if "*" in action or "?" in action]
     if wildcards:
-        raise ValueError(f"{role['policy']} allows {wildcards}, which name no one action")
-    on_resource = {(reference.get("Name"), action.get("Name")) for reference in documents
-                   for action in reference.get("Actions") or []
-                   if any(each.get("Name") == role["resource"] for each in action.get("Resources") or [])}
-    actions = []
-    for action in allowed:
-        namespace, name = action.split(":", 1)
-        if (namespace, name) in on_resource and action not in actions:
-            actions.append(action)
-    namespaces = {action.split(":", 1)[0] for action in actions}
-    if len(namespaces) != 1:
-        raise ValueError(f"{role['policy']} allows actions on a {role['resource']} of {sorted(namespaces)}, not of "
-                         f"one namespace")
-    return {next(iter(namespaces)): actions}
+        raise ValueError(f"{policy} allows {wildcards}, which name no one action")
+    return list(dict.fromkeys(allowed))
 
 
 def on_failure_destination_role_actions(documents: list[dict], source: dict | None) -> dict:
@@ -2856,15 +3459,57 @@ ACTION_CODE_RE = re.compile(r"^[a-z0-9-]+:[A-Za-z0-9]+$")
 
 def all_forwarded(documents: list[dict], page: dict | None, stepfunctions: dict, ssm: dict, aps: dict) -> dict:
     """The requests each service makes to another as the caller of its operations, by its namespace, the generated
-    `forwarded`: S3's from its user guide's `page`, and those of Step Functions, Systems Manager and AMP from their
-    vendored KMS pages (`stepfunctions`, `ssm`, `aps`), Amazon MWAA's and DynamoDB's from theirs. The generation and
+    `forwarded`: S3's from its user guide's `page`, those of Step Functions, Systems Manager and AMP from their
+    vendored KMS pages (`stepfunctions`, `ssm`, `aps`), and each other service's from its own. The generation and
     its verification both take them from here, as `caller_run_checks` reads them too."""
+    via_services = load_via_services()
     return {**forwarded(documents, page),
             **stepfunctions_forwarded(documents, stepfunctions),
             **ssm_forwarded(documents, ssm),
+            **secretsmanager_forwarded(documents, load_secretsmanager_kms_permissions()),
+            **logs_forwarded(documents, load_logs_kms_permissions()),
+            **dynamodb_forwarded(documents, load_dynamodb_kms_permissions()),
+            **sqs_forwarded(documents, load_sqs_kms_permissions(), via_services),
+            **sns_forwarded(documents, load_sns_kms_permissions(), via_services),
+            **_of_one_namespace(lambda_forwarded(documents, load_lambda_kms_permissions()),
+                                lambda_web_forwarded(documents, load_lambda_web_kms_permissions())),
+            **kinesis_forwarded(documents, load_kinesis_stream_key_permissions(), via_services),
+            **_of_one_namespace(events_forwarded(documents, load_eventbridge_kms_permissions(), via_services),
+                                events_key_requests(documents, load_eventbridge_kms_permissions())),
             **aps_forwarded(documents, aps),
             **mwaa_forwarded(documents, load_mwaa_kms_permissions()),
-            **dynamodb_forwarded(documents, load_dynamodb_kms_permissions())}
+            **glue_forwarded(documents, via_services),
+            **xray_forwarded(documents, load_xray_kms_permissions(), via_services),
+            **scheduler_forwarded(documents, load_scheduler_kms_permissions()),
+            **appconfig_forwarded(documents, load_appconfig_kms_permissions(), via_services),
+            **codeartifact_forwarded(documents, load_codeartifact_kms_permissions(), via_services),
+            **ecr_forwarded(documents, load_ecr_kms_permissions(), via_services),
+            **rds_forwarded(documents, load_rds_kms_permissions(), via_services),
+            **neptune_forwarded(documents, load_neptune_kms_permissions(), via_services),
+            **efs_forwarded(documents, load_efs_kms_permissions(), via_services),
+            **backup_forwarded(documents, load_backup_kms_permissions(), via_services,
+                               load_managed_policy_documents()),
+            **s3vectors_forwarded(documents, load_s3vectors_kms_permissions()),
+            **firehose_forwarded(documents, load_firehose_kms_permissions(), via_services),
+            **dsql_forwarded(documents, load_dsql_kms_permissions(), load_managed_policy_documents()),
+            **opensearch_forwarded(documents, load_opensearch_kms_permissions(), load_via_services()),
+            **agentcore_forwarded(documents, load_agentcore_kms_permissions()),
+            **bedrock_forwarded(documents, load_bedrock_kms_permissions(), via_services),
+            **redshift_forwarded(documents, load_redshift_kms_permissions(), via_services),
+            **sagemaker_forwarded(documents, load_sagemaker_kms_permissions(), via_services),
+            **dms_forwarded(documents, load_dms_kms_permissions(), via_services),
+            **handler_keys_forwarded(documents, via_services, load_managed_policy_documents(),
+                                     {"elasticache": load_elasticache_kms_permissions()}),
+            **verifiedpermissions_forwarded(documents, load_verifiedpermissions_kms_permissions()),
+            **cognito_forwarded(documents, load_cognito_kms_permissions()),
+            **s3tables_forwarded(documents),
+            **route53_forwarded(documents)}
+
+
+def all_principal_keys(documents: list[dict]) -> dict:
+    """The requests services make to AWS KMS as service principals of their own, the generated `principalKeys`."""
+    return {**s3tables_principal_keys(documents, load_s3tables_kms_permissions()),
+            **events_principal_keys(documents, load_eventbridge_kms_permissions())}
 
 
 def caller_run_requests(documents: list[dict], source: dict, models=None) -> dict:
@@ -3569,17 +4214,18 @@ def load_auth_token_permissions(source: Path = AUTH_TOKEN_PERMISSIONS) -> dict |
 
 
 def load_bearer_token_permissions(source: Path = BEARER_TOKEN_PERMISSIONS) -> dict | None:
-    """The vendored Amazon Bedrock guide's API key permissions, none when the file is missing."""
+    """The vendored guides' API key permissions, none when the file is missing."""
     return json.loads(source.read_text(encoding="utf-8")) if source.exists() else None
 
 
 def bearer_tokens(documents: list[dict], source: dict | None) -> dict[str, dict]:
-    """What a call made with a bearer token of each namespace is checked for, from the Amazon Bedrock guide
-    (`source`, `load_bearer_token_permissions`): the action controlling the use of a key and its condition key, as the
+    """What a call made with a bearer token of each namespace is checked for, from the Amazon Bedrock and CloudWatch Logs
+    guides (`source`, `load_bearer_token_permissions`): the action controlling the use of a key and its condition key, as the
     page pairs them ("Use bedrock:bearerTokenType with bedrock:CallWithBearerToken"), both as the Service Reference
     spells them, and the value that key takes for a short-term key and for a long-term one ("SHORT_TERM - Specifies
-    short-term Amazon Bedrock API keys in the condition"). The reference has to list the action for its namespace and
-    the key among that action's condition keys; anything else fails the generation, as the page no longer says one
+    short-term Amazon Bedrock API keys in the condition"); or the action alone, where its page names no condition key. The
+    reference has to list the action for its namespace and the key among that action's condition keys, or no condition
+    key of the namespace for an action without one; anything else fails the generation, as the page no longer says one
     thing."""
     if not source:
         return {}
@@ -3587,7 +4233,8 @@ def bearer_tokens(documents: list[dict], source: dict | None) -> dict[str, dict]
     tokens: dict[str, dict] = {}
     for entry in source["bearerTokens"]:
         terms = {value["term"]: value["value"] for value in entry["values"]}
-        if sorted(terms) != ["long-term", "short-term"]:
+        keyed = any("conditionKey" in pair for pair in entry["pairs"])
+        if keyed and sorted(terms) != ["long-term", "short-term"]:
             raise ValueError(f"{entry['page']} gives the values of its condition keys for {sorted(terms)}, not for "
                              f"short-term and long-term keys")
         for pair in entry["pairs"]:
@@ -3597,17 +4244,23 @@ def bearer_tokens(documents: list[dict], source: dict | None) -> dict[str, dict]
                 raise ValueError(f"{entry['page']} names {pair['action']}, but the reference gives no document for "
                                  f"{namespace}")
             listed = _listed_action(document, namespace, pair["action"], entry["page"])
+            if namespace in tokens:
+                raise ValueError(f"the bearer token pages name an action for {namespace} twice")
+            if not keyed:
+                own = [key for key in listed.get("ActionConditionKeys") or [] if key.startswith(f"{namespace}:")]
+                if own:
+                    raise ValueError(f"{entry['page']} names {pair['action']} without a condition key, and the "
+                                     f"reference lists {own} for it")
+                tokens[namespace] = {"action": f"{namespace}:{listed['Name']}"}
+                continue
             keys = [key for key in listed.get("ActionConditionKeys") or []
                     if key.lower() == pair["conditionKey"].lower()]
             if len(keys) != 1:
                 raise ValueError(f"{entry['page']} pairs {pair['action']} with {pair['conditionKey']}, which the "
                                  f"reference does not list among its condition keys")
-            if namespace in tokens:
-                raise ValueError(f"the bearer token pages name an action for {namespace} twice")
             tokens[namespace] = {"action": f"{namespace}:{listed['Name']}", "conditionKey": keys[0],
                                  "longTerm": terms["long-term"], "shortTerm": terms["short-term"]}
     return dict(sorted(tokens.items()))
-
 
 
 def load_codeartifact_permissions(source: Path = CODEARTIFACT_PERMISSIONS) -> dict:
@@ -3856,11 +4509,73 @@ def required_together(documents: list[dict], source: dict | None,
                  "keys": keys, "callerPolicyWhenChained": False})
     return found
 
+
+def load_data_exports_permissions(source: Path = DATA_EXPORTS_PERMISSIONS) -> dict:
+    """What the Data Exports user guide says an export of a table needs. A missing file fails the generation rather than
+    leaving out the action it gives."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
+# How the operation each verb of the user guide's sentence on who is blocked from what names begins.
+DATA_EXPORTS_VERBS = {"creating": "Create", "updating": "Update"}
+
+
+def data_exports_companions(documents: list[dict], source: dict | None) -> dict[str, dict[str, list[dict]]]:
+    """The actions an export of some tables needs beside Data Exports' own, from the user guide's table of them
+    (`source`, `load_data_exports_permissions`): a CreateExport of COST_AND_USAGE_REPORT needs cur:PutReportDefinition.
+    The table names CreateExport alone, but a user without the action is "blocked from creating or updating exports of
+    these two tables", so an UpdateExport needs it too, though the reference lists it for CreateExport only. Each is needed where the operation is checked on one of the row's tables (`actingOn`), the resource part the
+    reference's ARN format of a table gives its name, and is checked on `*`, on which every sample policy grants it: the
+    resource type the reference gives it is a report's definition, and an export names none. An action the reference
+    does not list among those the table's operation is authorized as, a grant on anything but `*`, or none, fails the
+    generation: the guide and the reference no longer say one thing. So does a sentence that blocks from something else
+    than an operation on what the table's own is on."""
+    if not source:
+        return {}
+    documents_by_name = {document.get("Name"): document for document in documents}
+    found: dict[str, dict[str, list[dict]]] = {}
+    for row in source["required"]:
+        namespace, name = row["action"].split(":", 1)
+        document = documents_by_name.get(namespace)
+        if document is None:
+            continue
+        page = source["_source"]["page"]
+        operations = {each.get("Name"): each for each in document.get("Operations") or []}
+        authorized = _authorized_actions(namespace, operations.get(name) or {})
+        formats = {arn_format.split(":", 5)[5] for each in document.get("Resources") or []
+                   if each.get("Name") == "table" for arn_format in each.get("ARNFormats") or []}
+        if (namespace, name) not in authorized or len(formats) != 1 \
+                or not re.fullmatch(r"[^$]+\$\{\w+\}", next(iter(formats))):
+            raise ValueError(f"{page} gives what {row['action']} needs on a table, but the reference does not list it "
+                             f"as an operation's own action, or gives a table no one ARN: {sorted(formats)}")
+        prefix = next(iter(formats)).split("${", 1)[0]
+        begins = [DATA_EXPORTS_VERBS.get(verb, "?") for verb in source["blocked"]["from"]]
+        own = next((begin for begin in begins if name.startswith(begin)), name)
+        names = [begin + name.removeprefix(own) for begin in begins]
+        if name not in names or not all((namespace, each) in _authorized_actions(namespace, operations.get(each) or {})
+                                        for each in names):
+            raise ValueError(f"{page} blocks from {source['blocked']['from']}, which are not operations as "
+                             f"{row['action']} is one")
+        for action in row["needs"]:
+            if tuple(action.split(":", 1)) not in authorized:
+                raise ValueError(f"{page} says {row['action']} needs {action}, which the reference does not list among "
+                                 f"the actions it is authorized as")
+            grants = [grant["on"] for grant in source["granted"] if grant["action"] == action]
+            if not grants or any(on != ["*"] for on in grants):
+                raise ValueError(f"{page} grants {action} on {grants}, not on * alone")
+            for each in names if action.split(":", 1)[0] == source["blocked"]["namespace"] else [name]:
+                found.setdefault(namespace, {}).setdefault(each, []).append(
+                    {"action": action, "actingOn": sorted(prefix + table for table in row["tables"]),
+                     "anyResource": True, "keys": {}, "callerPolicyWhenChained": False})
+    return found
+
+
 def load_bedrock_permissions(source: Path) -> dict:
     """A vendored Amazon Bedrock permissions source: its reranking permissions (`BEDROCK_RERANKING_PERMISSIONS`), its
-    organization and project scope permissions (`BEDROCK_SCOPE_PERMISSIONS`) or its prompt permissions
-    (`BEDROCK_PROMPT_PERMISSIONS`). A missing file fails the generation rather than leaving out the actions it
-    gives."""
+    organization and project scope permissions (`BEDROCK_SCOPE_PERMISSIONS`), its prompt permissions
+    (`BEDROCK_PROMPT_PERMISSIONS`), its guardrail permissions (`BEDROCK_GUARDRAIL_PERMISSIONS`) or the members naming
+    an inference request's guardrail (`BEDROCK_GUARDRAIL_CONDITIONS`). A missing file fails the generation rather than
+    leaving out the actions it gives."""
     return json.loads(source.read_text(encoding="utf-8"))
 
 
@@ -4142,6 +4857,185 @@ def vended_log_companions(documents: list[dict], source: dict | None, models: di
     return found
 
 
+def load_balancer_cognito_companions(documents: list[dict], source: dict | None,
+                                     models: dict[str, dict] | None = None) -> dict[str, dict[str, list[dict]]]:
+    """The action a request configuring a load balancer to use Amazon Cognito needs beside its own, from the Application
+    Load Balancers guide (`source`, `ELBV2_COGNITO_PERMISSIONS`): "To enable a user to configure a load balancer to use
+    Amazon Cognito to authenticate users, you must grant the user permission to call the
+    `cognito-idp:DescribeUserPoolClient` action". Each operation of the guide's service, the namespace its address
+    names, whose request holds a structure naming an ARN of a type the Service Reference gives the action (`_arn_paths`:
+    `UserPoolArn`, of `userpool`) needs it on what the request names there: CreateRule's
+    `Actions.*.AuthenticateCognitoConfig.UserPoolArn`. Every operation of every client the reference lists it for is
+    read, in botocore's model of the client (`models` by client, botocore's own unless given).
+
+    An action the reference does not list or gives no type, or one no request names a resource of, fails the
+    generation. A reference giving no document of the guide's namespace or the action's gives none."""
+    if not source:
+        return {}
+    by_name = {document.get("Name"): document for document in documents}
+    page = source["_source"]["pages"][0]
+    namespace = urlsplit(page).path.split("/")[1]
+    found: dict[str, dict[str, list[dict]]] = {}
+    for action in (each["action"] for each in source["permissions"]):
+        if namespace not in by_name or action.split(":", 1)[0] not in by_name:
+            continue
+        types = _action_and_types(by_name, action)[1]
+        for operation in by_name[namespace].get("Operations") or []:
+            paths: dict[str, list[str]] = {}
+            for client in sorted(_sdk_clients(namespace, operation)):
+                model = _client_model(client, models)
+                request = (model["operations"].get(operation["Name"]) or {}).get("input", {}).get("shape")
+                if request is None:
+                    continue
+                paths.update({".".join((*path, arn)): of_types for path, structure in _structures(model, request)
+                              for arn, of_types in _arn_paths(model, model["shapes"][structure].get("members") or {},
+                                                              types)})
+            for path, of_types in sorted(paths.items()):
+                _companion_entry(found, namespace, operation["Name"],
+                                 {"action": action, "member": path, "on": [path], "types": of_types,
+                                  "callerPolicyWhenChained": False})
+        if not found:
+            raise ValueError(f"{page} says a user needs {action}, which the reference gives {types or 'no type'}, but "
+                             f"no request of {namespace} names a resource of it")
+    return found
+
+
+# The words botocore describes the two databases of a blue/green deployment with ("Before switchover, the source
+# database is the production database in the blue environment.").
+ENVIRONMENT_RE = re.compile(r"\bBefore switchover, the [a-z]+ database is the [a-z]+ database in the "
+                            r"(?P<environment>blue|green) environment\.")
+
+
+def blue_green_companions(documents: list[dict], source: dict | None,
+                          models: dict[str, dict] | None = None) -> dict[str, dict[str, list[dict]]]:
+    """The actions the user of a blue/green deployment's operations needs beside their own, from the RDS user guide
+    (`source`, `RDS_BLUE_GREEN_PERMISSIONS`): "The user who creates a blue/green deployment must have permissions to
+    perform the following RDS operations". Each is checked on resources of the one type the Service Reference gives all
+    of them, a DB instance.
+
+    Botocore's description of a deployment (`models` by client, botocore's own unless given) says which of its members
+    names the database of which environment (`ENVIRONMENT_RE`). An operation whose request requires the one of the blue
+    environment makes the green one, under a name of the service's own, so each action is checked on every instance the
+    account may have in the Region (`makes`), and one whose own operation takes such a source on the instance the request
+    names as well (`on`). Any other operation acts on a deployment there is, and each action is checked on the green
+    instance its record holds (`held`), and one whose own operation gives an instance a new identifier on the blue one
+    too, as a switchover "Renames the DB instances in the both environments" (`renames`).
+
+    An action the reference does not list for the operation, or a type or an environment found nowhere or twice, fails
+    the generation. A reference giving no document of the guide's service gives none."""
+    if not source:
+        return {}
+    by_name = {document.get("Name"): document for document in documents}
+    page = source["_source"]["pages"][0]
+    namespace = source["permissions"][0]["operation"].split(":", 1)[0]
+    if namespace not in by_name:
+        return {}
+    model = _client_model(namespace, models)
+    shapes = model["shapes"]
+    listed = {operation["Name"]: {f"{service}:{name}" for service, name in _authorized_actions(namespace, operation)}
+              for operation in by_name[namespace].get("Operations") or []}
+    kinds = set.intersection(*(set(_action_and_types(by_name, action)[1])
+                               for permission in source["permissions"] for action in permission["needs"]))
+
+    def shape(operation: str, side: str) -> dict:
+        return shapes.get((model["operations"].get(operation) or {}).get(side, {}).get("shape"), {})
+
+    found: dict[str, dict[str, list[dict]]] = {}
+    for permission in source["permissions"]:
+        operation = permission["operation"].split(":", 1)[1]
+        described = [shapes[member["shape"]] for member in (shape(operation, "output").get("members") or {}).values()]
+        named = [(said.group("environment"), member) for each in described
+                 for member, held in (each.get("members") or {}).items()
+                 if (said := ENVIRONMENT_RE.search(re.sub(r"<[^>]+>", "", held.get("documentation", ""))))]
+        environments = dict(named)
+        if len(kinds) != 1 or sorted(environments) != ["blue", "green"] or len(named) != 2 \
+                or not set(permission["needs"]) <= listed.get(operation, set()):
+            raise ValueError(f"{page} says {operation} needs {', '.join(permission['needs'])}, which the reference does "
+                             f"not list for it on one type, or botocore does not say where a deployment names both "
+                             f"databases")
+        blue, green = environments["blue"], environments["green"]
+        for action in permission["needs"]:
+            own = shape(action.split(":", 1)[1], "input").get("members") or {}
+            if blue in (shape(operation, "input").get("required") or []):
+                on = {"action": action, "member": blue, "on": [blue], "types": sorted(kinds)}
+                if any(member.startswith(blue) for member in own):
+                    _companion_entry(found, namespace, operation, {**on, "callerPolicyWhenChained": False})
+                _companion_entry(found, namespace, operation, {**on, "makes": True, "callerPolicyWhenChained": False})
+                continue
+            renames = source["renames"] and any(re.fullmatch(r"New[A-Za-z]+Identifier", member) for member in own)
+            for member in (green, blue) if renames else (green,):
+                _companion_entry(found, namespace, operation, {"action": action, "held": member, "types": sorted(kinds),
+                                                               "callerPolicyWhenChained": False})
+    return found
+
+
+# The sentence botocore documents a member with that the record of what the request acts on stands in for ("If not
+# specified, the value configured in the deployment group is used as the default.").
+CONFIGURED_IN_RE = re.compile(r"\bIf not specified, the value configured in the (?P<holder>[a-z]+(?: [a-z]+)*) is used as "
+                              r"the default\.")
+
+
+def deployment_companions(documents: list[dict], source: dict | None,
+                          models: dict[str, dict] | None = None) -> dict[str, dict[str, list[dict]]]:
+    """The actions a request creating a deployment needs beside its own, from the CodeDeploy user guide (`source`,
+    `CODEDEPLOY_DEPLOYMENT_PERMISSIONS`): "you must also specify GetDeploymentConfig permissions for the deployment
+    configuration and GetApplicationRevision or RegisterApplicationRevision permissions for the application revision".
+    Each is checked on the resource of the one type the Service Reference gives it that the request names (`named`), by
+    the string member the action's own operation requires and the request has too, in botocore's model of the guide's
+    service (`models` by client, botocore's own unless given). Of several joined by "or" any one will do (`or`). A
+    member the request may leave out has to be one botocore says the resource the operation acts on gives the value of
+    then (`CONFIGURED_IN_RE`), and the action is checked on the one its record holds (`held`) for a request without the
+    member (`without`).
+
+    An action the reference does not list for the operation, or gives no type or another than those beside it, or a
+    resource no member names, fails the generation. A reference giving no document of the guide's service gives none."""
+    if not source:
+        return {}
+    by_name = {document.get("Name"): document for document in documents}
+    page = source["_source"]["pages"][0]
+    namespace = urlsplit(page).path.split("/")[1]
+    if namespace not in by_name:
+        return {}
+    model = _client_model(namespace, models)
+    shapes = model["shapes"]
+    listed = {operation["Name"]: {f"{service}:{name}" for service, name in _authorized_actions(namespace, operation)}
+              for operation in by_name[namespace].get("Operations") or []}
+
+    def request(name: str) -> dict:
+        return shapes.get((model["operations"].get(name) or {}).get("input", {}).get("shape"), {})
+
+    found: dict[str, dict[str, list[dict]]] = {}
+    for permission in source["permissions"]:
+        operation = permission["operation"]
+        members = request(operation).get("members") or {}
+        for need in permission["needs"]:
+            first, *others = [f"{namespace}:{action}" for action in need["actions"]]
+            types = {tuple(_action_and_types(by_name, action)[1]) for action in (first, *others)}
+            naming = {tuple(member for member in request(action).get("required") or []
+                            if member in members and shapes[members[member]["shape"]]["type"] == "string")
+                      for action in need["actions"]}
+            kinds, named = next(iter(types)), next(iter(naming))
+            if not {first, *others} <= listed.get(operation, set()) or len(types) != 1 or len(kinds) != 1 \
+                    or len(naming) != 1 or len(named) != 1:
+                raise ValueError(f"{page} says {operation} needs {' or '.join(need['actions'])} for the {need['on']}, "
+                                 f"which the reference does not list for it on one type, or no one member names")
+            member = named[0]
+            _companion_entry(found, namespace, operation,
+                             {"action": first, **({"or": others} if others else {}), "member": member, "on": [member],
+                              "named": True, "types": list(kinds), "callerPolicyWhenChained": False})
+            if member in (request(operation).get("required") or []):
+                continue
+            said = CONFIGURED_IN_RE.search(re.sub(r"<[^>]+>", "", members[member].get("documentation", "")))
+            acts_on = _action_and_types(by_name, f"{namespace}:{operation}")[1]
+            if said is None or said.group("holder").replace(" ", "") not in acts_on:
+                raise ValueError(f"botocore does not say where {namespace}:{operation} takes {member} from when it is "
+                                 f"left out, which {page} needs {first} for")
+            _companion_entry(found, namespace, operation,
+                             {"action": first, "held": member, "types": list(kinds), "without": member,
+                              "callerPolicyWhenChained": False})
+    return found
+
+
 def _letters(name: str) -> str:
     """`name` in lowercase, without what separates its words."""
     return re.sub(r"[^a-z0-9]", "", name.lower())
@@ -4332,16 +5226,15 @@ def secret_and_key_companions(documents: list[dict], source: dict | None, models
     with an uppercase letter": PutAccountPolicy's
     `policyDocument#OtlpDestination.Authentication.ApiKey.SecretArn`.
 
-    The other action is needed of the request to AWS KMS the read makes (`forwarded`), as the Secrets Manager user guide
-    describes it (`source`, `SECRETSMANAGER_KMS_PERMISSIONS`): "it acts on behalf of the user who is accessing or
-    updating the secret value", through the endpoint its `ViaService` value names, with the ARN of the secret under the
-    key its encryption context gives. It is made on what the secret's record holds in the member of botocore's
-    `Describe` operation of the type named for the action's own namespace and type (`KmsKeyId`: `held`). The version the
-    guide's context also names is not carried, as the request names none. Every operation of every client the reference
-    lists it for is read, in botocore's model of the client (`models` by client, botocore's own unless given).
+    The other action is needed of the request to AWS KMS the read makes (`forwarded`), the one the read's own row gives
+    it (`secretsmanager_forwarded`, from `source`, `SECRETSMANAGER_KMS_PERMISSIONS`). It is made on what the secret's
+    record holds in the member of botocore's `Describe` operation of the type named for the action's own namespace and
+    type (`KmsKeyId`: `held`), with the version the record holds, which a secret without a value has none of
+    (`givenOrNone`). Every operation of every client the reference lists it for is read, in botocore's model of the
+    client (`models` by client, botocore's own unless given).
 
     A structure so documented that names no such ARN, an action the reference does not list or gives no type, or more
-    than one for the key, a key the guide does not say the read decrypts with, or a secret's record naming its key in no
+    than one for the key, a key the read's own row does not decrypt with, or a secret's record naming its key in no
     one member, fails the generation. So does a text reworded so that it is no longer read: no structure documented so,
     where the reference gives the namespaces the guide names, or a string member whose documentation names the structure
     but gives no path to it. A reference giving no document of the actions' namespaces gives none."""
@@ -4389,7 +5282,7 @@ def secret_and_key_companions(documents: list[dict], source: dict | None, models
                     _companion_entry(found, namespace, operation,
                                      {"action": sentence["read"], "member": path, "on": [path], "types": of_types,
                                       "forwarded": forwarded_use, "callerPolicyWhenChained": False})
-    named = {source["viaService"]["endpoint"], source["viaService"]["key"].split(":", 1)[0]}
+    named = {source["viaService"][each].split(separator, 1)[0] for each, separator in (("value", "."), ("key", ":"))}
     if not found and named <= set(by_name):
         raise ValueError(f"botocore documents no request as needing the read of a secret of {sorted(named)} and the "
                          f"use of its key: its wording changed")
@@ -4577,36 +5470,32 @@ def _secret_and_key(by_name: dict[str, dict], source: dict, sentence: re.Match,
     key's service that action makes (`secret_and_key_companions`)."""
     read, decrypt = sentence["read"], sentence["decrypt"]
     (read_action, types), (decrypt_action, keys) = _action_and_types(by_name, read), _action_and_types(by_name, decrypt)
-    context = source["context"]
     namespace, reading = read.split(":", 1)
     kms, decrypting = decrypt.split(":", 1)
     if read_action is None or decrypt_action is None or [kind.lower() for kind in types] != [sentence["named"]] \
-            or keys != [sentence["key"]] or context["arn"] != sentence["named"]:
+            or keys != [sentence["key"]]:
         raise ValueError(f"botocore says a request needs {read} on the {sentence['named']} and {decrypt} on its "
-                         f"{sentence['key']}, which the Service Reference gives the types {types} and {keys}, and "
-                         f"whose context the Secrets Manager user guide gives the ARN of the {context['arn']}")
-    if reading not in source["decrypt"]["operations"] or decrypting != source["decrypt"]["kmsOperation"] \
-            or decrypting not in context["kmsOperations"]:
-        raise ValueError(f"the Secrets Manager user guide does not say {reading} calls {decrypt} with a context")
+                         f"{sentence['key']}, which the Service Reference gives the types {types} and {keys}")
+    uses = secretsmanager_forwarded(list(by_name.values()), source, {reading: (decrypt,)}).get(namespace, {})
+    if reading not in uses:
+        raise ValueError(f"the Service Reference lists no operation {reading}, which botocore says calls {decrypt}")
+    (use,) = uses[reading]
     clients = {client for operation in by_name[namespace].get("Operations") or [] if operation.get("Name") == reading
                for client in _sdk_clients(namespace, operation)}
     if len(clients) != 1:
         raise ValueError(f"the Service Reference lists {read} for the clients {sorted(clients)}, not one")
     model = _client_model(clients.pop(), models)
-    use = _forwarded_use(decrypt, decrypt_action, keys[0], model["metadata"]["endpointPrefix"])
-    if (use.get("viaService"), use["endpoint"]) != (source["viaService"]["key"], source["viaService"]["endpoint"]):
-        raise ValueError(f"the Secrets Manager user guide gives {source['viaService']['key']} the endpoint "
-                         f"{source['viaService']['endpoint']}, not {use['endpoint']} under {use.get('viaService')}")
     described = _shape_members(model, (model["operations"].get(f"Describe{types[0]}") or {}).get("output"))
     held = [name for name in sorted(described) if _name_words(name) == [kms, keys[0], "id"]]
     if len(held) != 1:
         raise ValueError(f"botocore's Describe{types[0]} names the {keys[0]} of {kms} in the members {held}, not one")
-    member = "".join(word.capitalize() for word in context["named"].split())
+    context = use["context"]
     requests = _shape_members(_client_model(kms, models), _client_model(kms, models)["operations"][decrypting]["input"])
-    if member not in requests:
-        raise ValueError(f"the Secrets Manager user guide says it sends an {context['named']} with {decrypt}, whose "
-                         f"request in botocore has no member {member}")
-    return types, {**use, "held": held[0], "context": {"member": member, "key": context["key"], "arn": "resource"}}
+    if context["member"] not in requests:
+        raise ValueError(f"the request {reading} makes of {decrypt} sends {context['member']}, which botocore's does "
+                         f"not have")
+    pairs = {key: "givenOrNone" if value == "given" else value for key, value in context["pairs"].items()}
+    return types, {**use, "held": held[0], "context": {**context, "pairs": pairs}}
 
 
 def bedrock_prompt_companions(documents: list[dict], source: dict | None,
@@ -4781,6 +5670,57 @@ def ses_override_companions(documents: list[dict], source: dict | None,
     return found
 
 
+def stack_policy_companions(documents: list[dict], source: dict | None,
+                            models: dict[str, dict] | None = None) -> dict[str, dict[str, list[dict]]]:
+    """The action a request giving an existing stack a policy needs beside its own, from the AWS CloudFormation User
+    Guide's page on stack policies (`source`, `STACK_POLICY_PERMISSIONS`): "To add a policy to an existing stack, you
+    must have permission to the CloudFormation SetStackPolicy action", with those on replacing it and on overriding it
+    for one update. The operations are those the reference authorizes as that action beside their own, which leaves
+    CreateStack out, as it makes the stack. Each needs the action on the stack when its request gives one of the members
+    a policy is given in: the ones named after what the action sets (`StackPolicyBody`, `StackPolicyDuringUpdateURL`),
+    whose botocore documentation says it is a stack policy (`models` by client, botocore's own unless given). A
+    reference giving no document of the action's namespace gives it none. An action the reference does not list or lists
+    without a resource type, an operation whose request lacks a member the action's own request gives the policy in, or
+    a member documented as something else, fails the generation."""
+    if not source:
+        return {}
+    page = "the AWS CloudFormation User Guide's stack policy page"
+    found: dict[str, dict[str, list[dict]]] = {}
+    for named in sorted({requirement["action"] for requirement in source["requirements"]}):
+        namespace = named.split(":", 1)[0]
+        document = next((each for each in documents if each.get("Name") == namespace), None)
+        if document is None:
+            continue
+        listed = _listed_action(document, namespace, named, page)
+        action = f"{namespace}:{listed['Name']}"
+        types = sorted(resource["Name"] for resource in listed.get("Resources") or [])
+        if not types:
+            raise ValueError(f"{page} needs {action} on a stack, but the reference gives it no resource type")
+        what = _noun(listed["Name"])
+        words = " ".join(_name_words(what))
+        operations = {operation.get("Name"): operation for operation in document.get("Operations") or []}
+        given: dict[str, list[str]] = {}
+        for name, operation in operations.items():
+            if (namespace, listed["Name"]) not in _authorized_actions(namespace, operation):
+                continue
+            for client in sorted(_sdk_clients(namespace, operation)):
+                members = (_request_structure(_client_model(client, models), name, []) or {}).get("members") or {}
+                given[name] = [member for member in members if member.startswith(what)]
+                unlike = [member for member in given[name]
+                          if words not in re.sub(r"<[^>]+>", "", members[member].get("documentation", "")).lower()]
+                if unlike:
+                    raise ValueError(f"botocore documents {unlike} of {namespace}:{name} as no {words}")
+        own = given.pop(listed["Name"], [])
+        for name, members in given.items():
+            if not own or not set(own) <= set(members):
+                raise ValueError(f"the reference authorizes {namespace}:{name} as {action}, but botocore gives its "
+                                 f"request {members}, not the {own} that action's own request gives a {words} in")
+            for member in members:
+                _companion_entry(found, namespace, name, {"action": action, "member": member, "types": types,
+                                                          "callerPolicyWhenChained": False})
+    return found
+
+
 # botocore's documentation of the member a replica identity names its parent's Region in: the value's form and how it
 # spells the Region.
 DEED_VALUE_RE = re.compile(r"\b(?P<prefix>[A-Z]+(?:_[A-Z]+)*_)<REGION> \u2013 Configure DKIM for the identity by "
@@ -4950,10 +5890,11 @@ def _record_members(model: dict, operation: str) -> dict[str, dict]:
 def _arn_paths(model: dict, members: dict[str, dict], types: list[str],
                own: str | None = None) -> list[tuple[str, list[str]]]:
     """The paths of the members, or each element of a list member, holding an ARN of one of `types` by their name: a
-    string member named for the type, its last words the type's or the type's its own, followed by `Arn`, or a list of
-    them named so followed by `Arns`, each with the types its name gives (`includedPortalProductArns.*` of
-    `PortalProduct`, `domainNameArn` of `PrivateDomainName`). A record's member named for the record's own noun
-    (`own`), as a domain name's `domainNameArn` is, is the ARN of the resource itself, not one it holds."""
+    string member named for the type, its last words the type's or the type's its own, or its words the type's one
+    (`UserPoolArn` of `userpool`), followed by `Arn`, or a list of them named so followed by `Arns`, each with the types
+    its name gives (`includedPortalProductArns.*` of `PortalProduct`, `domainNameArn` of `PrivateDomainName`). A
+    record's member named for the record's own noun (`own`), as a domain name's `domainNameArn` is, is the ARN of the
+    resource itself, not one it holds."""
     found = []
     for name, member in sorted(members.items()):
         words = _name_words(name)
@@ -4962,7 +5903,8 @@ def _arn_paths(model: dict, members: dict[str, dict], types: list[str],
         if member.get("location") or not words or words[-1] != ("arns" if listed else "arn") \
                 or not listed and shape.get("type") != "string" or own is not None and words[:-1] == _name_words(own):
             continue
-        named = [each for each in types if _ends_alike(_name_words(each), words[:-1])]
+        named = [each for each in types
+                 if _ends_alike(_name_words(each), words[:-1]) or each == "".join(words[:-1])]
         if named:
             found.append((member.get("locationName", name) + (".*" if listed else ""), named))
     return found
@@ -4980,6 +5922,10 @@ def _patch_ops(model: dict, members: dict[str, dict]) -> list[str] | None:
     if not {"op", "path"} <= set(fields):
         return None
     return list(model["shapes"][fields["op"]["shape"]].get("enum") or [])
+
+
+# The `op` of a patch operation that takes away what its path names, as a request is read that leaves it empty.
+REMOVING = "remove"
 
 
 def apigateway_companions(documents: list[dict], source: dict | None, roles: dict | None,
@@ -5013,10 +5959,14 @@ def apigateway_companions(documents: list[dict], source: dict | None, roles: dic
     of its name the guide's page says gives it for the record's noun ("x-amazon-apigateway-policy: Specifies a
     resource policy for a REST API"), as a key of the definition. An action whose first word is a value of the patch
     operation's `op` (`AddCertificateToDomain`, `RemoveCertificateFromDomain`) is needed by a patch operation of that
-    `op` alone (`values`). Where the operation lists two actions bound to the member, a request setting it with no
-    such `op` gives neither, as no source says which; where it lists one and its request carries no such member but
-    names the resource, it is needed where the resource holds the member (`held`): `DeleteDomainName`'s
-    `RemoveCertificateFromDomain`.
+    `op` alone (`values`), one that leaves its path empty being read as `remove`: the guide turns mutual TLS off with
+    `op='replace',path='/mutualTlsAuthentication/truststoreUri',value=''` (`disabling`), so that `op` with a value
+    needs the other action. Where the operation lists two such actions bound to a member its body carries, the
+    client's page saying an empty value there turns it off (`TruststoreUri=''`, "remove the truststore from your
+    custom domain name"), a request giving any of the member's an empty value needs the one named for removing and one
+    giving a value the other (`emptied`); with no such page neither is given. Where it lists one and its request
+    carries no such member but names the resource, it is needed where the resource holds the member (`held`):
+    `DeleteDomainName`'s `RemoveCertificateFromDomain`.
 
     And the action the developer guide names for updating a resource's tags ("To update the tags for a resource, the
     user must have PATCH permissions for that resource"), where the reference lists it beside the route's method of an
@@ -5063,6 +6013,8 @@ def apigateway_companions(documents: list[dict], source: dict | None, roles: dic
                 tagging = source["tagging"]["action"]
                 tags = [member for member in request if _name_words(member) in (["tags"], ["tag", "keys"])]
                 arns = [label for member_name, label in labels.items() if _name_words(member_name)[-1:] == ["arn"]]
+                emptying = next((page for page in source["disabling"] if page["model"] == client
+                                 and _name_words(page["command"]) == _name_words(name)), {})
                 bound: dict[str, tuple[str, str]] = {}
                 for action in listed:
                     if action in (own, name) or action in route_methods.values():
@@ -5102,8 +6054,15 @@ def apigateway_companions(documents: list[dict], source: dict | None, roles: dic
                     if member in request and not request[member].get("location") and len(sharing) == 1:
                         entry = {"member": request[member].get("locationName", member)}
                     elif ops is not None and (kind == "named" or verb in ops):
+                        giving = [emptying["op"]] if verb != REMOVING and emptying.get("path", "").startswith(
+                            f"/{sent}/") else []
                         entry = {"member": f"patchOperations[path=/{sent}].op",
-                                 **({"values": [verb]} if kind == "described" else {})}
+                                 **({"values": sorted({verb, *giving})} if kind == "described" else {})}
+                    elif member in request and not request[member].get("location") and kind == "described" \
+                            and _name_words(emptying.get("option", "")) == _name_words(member) \
+                            and len(sharing) == 2:
+                        entry = {"member": request[member].get("locationName", member) + ".*",
+                                 "emptied": verb == REMOVING}
                     elif definitions.get((client, name)) == payload and payload is not None \
                             and extension.split("-")[-1] == sent \
                             and _phrase_in(_name_words(noun), extension_words):
@@ -5607,7 +6566,6 @@ def without_permissions(documents: list[dict],
     return dict(sorted(found.items()))
 
 
-
 # The sentence botocore documents an operation's need of another action on a resource its request names with ("You also
 # need lambda:InvokeFunction permissions on the rotation function."), and the words botocore documents the member naming
 # that resource with ("the ARN of the Lambda rotation function").
@@ -5938,6 +6896,14 @@ def anonymous_refused(documents: list[dict], model: dict | None = None) -> dict[
 # if you want to encrypt an object with an AWS KMS customer managed key"), and those naming the source a copy reads.
 CUSTOMER_MANAGED_KEY_RE = re.compile(r"\bAWS KMS customer managed key\b")
 COPY_SOURCE_RE = re.compile(r"\bfrom the source bucket\b")
+# The principal `aws:CalledVia` names Amazon S3 by in a request it makes for its caller: the IAM user guide's "Forward
+# access sessions" page names Amazon S3 among the services that make them (its example is S3 asking AWS KMS to decrypt an
+# object for a GetObject caller) and says the keys hold the service principal of the service that made the request.
+S3_CALLED_VIA = "s3.amazonaws.com"
+# The principal Step Functions makes its requests to AWS KMS as: the developer guide's page on encryption at rest shows
+# the AWS KMS Decrypt, DescribeKey and GenerateDataKey requests it makes for the caller of its API as invoked by
+# `states.amazonaws.com`.
+STEPFUNCTIONS_CALLED_VIA = "states.amazonaws.com"
 
 
 def s3_endpoint_prefix() -> str:
@@ -5953,10 +6919,10 @@ def forwarded(documents: list[dict], page: dict | None, endpoint: str | None = N
     KMS for kms:GenerateDataKey "if you want to encrypt an object with an AWS KMS customer managed key". Each is
     checked as the caller on the key the operation's target is encrypted with, a customer managed one only, with the
     one resource type the Service Reference gives the action, its namespace's `ViaService` key where the reference
-    lists that for the action, naming S3's endpoint (botocore's endpoint prefix, `endpoint` unless read), and `source`
-    where the row needs it on the object a copy reads ("from the source bucket"). A row naming an action on a key
-    without naming a customer managed key, or one the reference does not list with one resource type, fails rather
-    than dropping a check; one naming an action on another type is no request about what the operation's target
+    lists that for the action, naming S3's endpoint (botocore's endpoint prefix, `endpoint` unless read), S3's principal
+    in `aws:CalledVia` (`S3_CALLED_VIA`), and `source` where the row needs it on the object a copy reads ("from the
+    source bucket"). A row naming an action on a key without naming a customer managed key, or one the reference does
+    not list with one resource type, fails rather than dropping a check; one naming an action on another type is no request about what the operation's target
     holds, and is left out (UpdateObjectEncryption's organizations:DescribeAccount "if you're using AWS
     Organizations").
 
@@ -5991,7 +6957,7 @@ def forwarded(documents: list[dict], page: dict | None, endpoint: str | None = N
                     endpoint = s3_endpoint_prefix()
                 carried = _forwarded_context(namespace, short, context, requests)
                 found.setdefault(name, []).append(
-                    {**_forwarded_use(action, listed, kinds[0], endpoint),
+                    {**_forwarded_use(action, listed, kinds[0], endpoint), "calledVia": S3_CALLED_VIA,
                      **({"source": True} if COPY_SOURCE_RE.search(row["sentence"]) else {}),
                      **({"context": carried} if carried else {})})
     return {"s3": found} if found else {}
@@ -6021,7 +6987,8 @@ def stepfunctions_forwarded(documents: list[dict], source: dict, model: dict | N
     caller needs (`source`, `load_stepfunctions_kms_permissions`): CreateStateMachine's "kms:DescribeKey,
     kms:GenerateDataKey", in the order its row gives them, which is the one AWS refuses them in. An operation whose row
     needs none is left out. Each carries, as `forwarded`'s do, the one resource type the Service Reference gives the
-    action, its `ViaService` key and the endpoint prefix of `model`, botocore's of Step Functions unless given.
+    action, its `ViaService` key and the endpoint prefix of `model`, botocore's of Step Functions unless given, and
+    Step Functions' principal in `aws:CalledVia` (`STEPFUNCTIONS_CALLED_VIA`).
 
     `unless` is the member of the operation's own request leaving the permissions out, with the value that does: "some
     API actions have an option (METADATA_ONLY) to return only metadata, removing the requirement for AWS KMS
@@ -6051,9 +7018,1215 @@ def stepfunctions_forwarded(documents: list[dict], source: dict, model: dict | N
                 listed, kind = _stepfunctions_key_action(by_name, name, action)
                 found.setdefault(name, []).append(
                     {**_forwarded_use(action, listed, kind, model["metadata"]["endpointPrefix"]),
+                     "calledVia": STEPFUNCTIONS_CALLED_VIA,
                      **({"unless": {"member": unless, "value": option}} if unless else {}),
                      **_stepfunctions_context(by_name, source, key, action, requests)})
     return {"states": dict(sorted(found.items()))} if found else {}
+
+
+# What each Secrets Manager operation has Secrets Manager ask AWS KMS for as the caller, by the operation, checked
+# against the vendored pages (`secretsmanager_forwarded`). kms:Encrypt is left out of UpdateSecret, for the page's own
+# reason ("If you change the KMS key and you don't have kms:Encrypt permission to the new key, Secrets Manager does not
+# re-encrypt existing secret versions"): it decides what the update does, not whether it is allowed.
+SECRETSMANAGER_KMS_USES = {
+    "BatchGetSecretValue": ("kms:Decrypt",),
+    "CreateSecret": ("kms:GenerateDataKey", "kms:Decrypt"),
+    "GetSecretValue": ("kms:Decrypt",),
+    "PutSecretValue": ("kms:GenerateDataKey",),
+    "ReplicateSecretToRegions": ("kms:Decrypt", "kms:GenerateDataKey", "kms:Encrypt"),
+    "UpdateSecret": ("kms:GenerateDataKey", "kms:Decrypt"),
+}
+
+
+def secretsmanager_forwarded(documents: list[dict], source: dict, uses: dict[str, tuple[str, ...]] | None = None
+                             ) -> dict[str, dict[str, list[dict]]]:
+    """The AWS KMS requests a Secrets Manager operation has Secrets Manager make as the caller, on the customer managed
+    key its secret is encrypted with, from the vendored pages (`source`, `load_secretsmanager_kms_permissions`), for
+    the operations and actions `uses` gives (`SECRETSMANAGER_KMS_USES` unless given).
+
+    Where the operation's API reference names AWS KMS actions for a customer managed key, the actions must be exactly
+    those, without one it says the operation goes on without: CreateSecret's "you need kms:GenerateDataKey and
+    kms:Decrypt permission to the key", whose Decrypt the encryption page gives as validating access to the key rather
+    than in its list. Where it names none (PutSecretValue), each must be one the encryption page lists the operation
+    under ("Secrets Manager calls the AWS KMS GenerateDataKey operation in response to the following Secrets Manager
+    operations"). Either page saying otherwise fails rather than dropping a check.
+
+    Each carries, as `forwarded`'s do, the one resource type the Service Reference gives the action, its `ViaService`
+    key, which the page gives the value `secretsmanager.<Region>.amazonaws.com`, naming Secrets Manager's endpoint, its
+    principal in `aws:CalledVia`, and the encryption context the page gives: its `SecretARN` pair, holding the ARN of
+    the secret whose value is encrypted, and its `SecretVersionId` pair, which the handler gives with each request. The
+    page gives it for GenerateDataKey and Decrypt; an Encrypt carries the same one, as KMS decrypts only what was
+    encrypted with the context the Decrypt sends. An operation the reference does not list is left out, as `forwarded`
+    leaves one out; an action it does not give a key alone fails rather than dropping a check."""
+    by_name = {document.get("Name"): document for document in documents}
+    secretsmanager = by_name.get("secretsmanager")
+    if secretsmanager is None or "kms" not in by_name:
+        return {}
+    uses = SECRETSMANAGER_KMS_USES if uses is None else uses
+    listed_operations = {operation.get("Name") for operation in secretsmanager.get("Operations") or []}
+    via = source["viaService"]
+    if via["key"] != "kms:ViaService" or via["value"] != "secretsmanager.<Region>.amazonaws.com":
+        raise ValueError(f"the Secrets Manager encryption page gives {via['key']} the value {via['value']}, not "
+                         f"Secrets Manager's endpoint")
+    pairs = source["context"]["pairs"]
+    if pairs != {"SecretARN": "secret", "SecretVersionId": "version of the secret"}:
+        raise ValueError(f"the Secrets Manager encryption page's encryption context is not the SecretARN pair of the "
+                         f"secret and the SecretVersionId pair of its version: {pairs}")
+    found: dict[str, list[dict]] = {}
+    for name, actions in sorted(uses.items()):
+        if name not in listed_operations:
+            continue
+        required = source["required"].get(name)
+        if required is not None:
+            needed = {each for said in required["needed"] for each in said["actions"]}
+            needed -= {each for said in required["notNeeded"] for each in said["actions"]}
+            if set(actions) != needed:
+                raise ValueError(f"the {name} API reference says {sorted(needed)} are needed for a customer managed "
+                                 f"key, not {sorted(actions)}")
+        for action in actions:
+            short = action.split(":", 1)[1]
+            if required is None and name not in source["calls"].get(short, {}).get("operations", {}):
+                raise ValueError(f"the Secrets Manager encryption page does not list {name} as calling AWS KMS {short}")
+            if short != "Encrypt" and short not in source["context"]["operations"]:
+                raise ValueError(f"the Secrets Manager encryption page gives no encryption context for {short}")
+            listed, kinds = _action_and_types(by_name, action)
+            if listed is None or kinds != ["key"]:
+                raise ValueError(f"Secrets Manager needs {action}, which the Service Reference does not give a key "
+                                 f"alone")
+            found.setdefault(name, []).append(
+                {**_forwarded_use(action, listed, kinds[0], "secretsmanager"),
+                 "calledVia": "secretsmanager.amazonaws.com",
+                 "context": {"member": "EncryptionContext", "pairs": {"SecretARN": "arn", "SecretVersionId": "given"}}})
+    return {"secretsmanager": found} if found else {}
+
+
+def forwarded_keys(documents: list[dict], calls: list[dict]) -> dict[str, list[str]]:
+    """The condition keys that are true on an action's request an AWS service makes for its caller, by action, from the
+    AWS KMS developer guide (`calls`, `load_forwarded_calls`): kms:GrantIsForAWSResource "Allows or denies permission
+    for the CreateGrant, ListGrants, or RevokeGrant operations only when an AWS service integrated with AWS KMS calls
+    the operation on the user's behalf". The Service Reference must list the key for each."""
+    kms = {document.get("Name"): document for document in documents}.get("kms")
+    if kms is None:
+        return {}
+    listed = {entry.get("Name"): entry.get("ActionConditionKeys") or [] for entry in kms.get("Actions") or []}
+    found: dict[str, list[str]] = {}
+    for call in calls:
+        for operation in call["operations"]:
+            if call["key"] not in listed.get(operation, []):
+                raise ValueError(f"the AWS KMS developer guide gives {operation} the key {call['key']}, which the "
+                                 f"Service Reference does not list for it")
+            found.setdefault(f"kms:{operation}", []).append(call["key"])
+    return {action: sorted(keys) for action, keys in sorted(found.items())}
+
+
+def _matching(document: dict, patterns: list[str]) -> list[str]:
+    """The actions of the namespace the reference lists that match one of a policy statement's `patterns`."""
+    namespace = document["Name"]
+    found = set()
+    for pattern in patterns:
+        matched = [f"{namespace}:{entry['Name']}" for entry in document.get("Actions") or []
+                   if fnmatch.fnmatchcase(f"{namespace}:{entry.get('Name', '')}".lower(), pattern.lower())]
+        if not matched:
+            raise ValueError(f"a policy statement allows {pattern}, which the Service Reference does not list")
+        found.update(matched)
+    return sorted(found)
+
+
+# The operation that gives a log anomaly detector its customer managed key, and the CloudFormation type it makes. "If a
+# key is assigned, the anomalies found and the model used by this detector are encrypted at rest with the key":
+# https://docs.aws.amazon.com/AmazonCloudWatchLogs/latest/APIReference/API_CreateLogAnomalyDetector.html
+LOGS_DETECTOR = ("CreateLogAnomalyDetector", "AWS::Logs::LogAnomalyDetector")
+
+
+def logs_forwarded(documents: list[dict], source: dict,
+                   requests: dict[str, dict[str, dict[str, str | None]]] | None = None, handlers: dict | None = None
+                   ) -> dict[str, dict[str, list[dict]]]:
+    """The AWS KMS requests a CloudWatch Logs operation has CloudWatch Logs make as the caller on the customer managed
+    key of its log group, from the vendored pages (`source`, `load_logs_kms_permissions`).
+
+    An operation associating the key needs the action the page says it must have (kms:DescribeKey), which sends no
+    encryption context. One the page names as reading or writing encrypted log data "needs additional AWS KMS
+    permissions", for which it gives one statement and does not say which operation needs which:
+
+    - one the Service Reference does not mark as writing reads what is encrypted, and needs the action the page leaves
+      CloudWatch Logs on an old key to do that (kms:Decrypt), which must be one of the statement's;
+    - one it marks as writing (PutLogEvents) is given EVERY action of the statement beyond associating's whose AWS KMS
+      operation takes the data's encryption context, as the alternatives its need is among. A caller allowed none of
+      them can't write, whichever CloudWatch Logs asks for; the page says no more, so a caller lacking only some is not
+      known to be refused. kms:ReEncrypt* is no alternative: AWS KMS's ReEncrypt takes ciphertext, never log data.
+
+    `LOGS_DETECTOR` needs the AWS KMS actions the create handler of its CloudFormation type does (`handlers`, the
+    vendored registry permissions). The guide's page on a detector's key gives no caller's, but allows CloudWatch Logs
+    the same ones, under the context key a log group's data has with the ARN of the detector in place of the group's:
+    https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/LogsAnomalyDetection-KMS.html
+
+    Each carries, as `forwarded`'s do, the key it acts on, its `ViaService` key, which the page gives the value
+    `logs.region.amazonaws.com`, naming CloudWatch Logs' endpoint, the principal the CalledVia keys name CloudWatch
+    Logs by ("When FAS requests are made, aws:CalledVia ... condition keys are populated with the service principal of
+    the service that initiated the FAS call", the IAM user guide), and the encryption context the page gives, the log
+    group's ARN under `aws:logs:arn`, in the member botocore gives the action's request (`requests` by namespace,
+    `request_members` unless given). An action the reference does not give a key alone, a read's that botocore gives no
+    encryption context, or an operation the reference does not list fails rather than dropping a check."""
+    by_name = {document.get("Name"): document for document in documents}
+    logs = by_name.get("logs")
+    if logs is None or "kms" not in by_name:
+        return {}
+    via = source["viaService"]
+    if via["key"] != "kms:ViaService" or via["value"] != "logs.region.amazonaws.com":
+        raise ValueError(f"the CloudWatch Logs guide gives {via['key']} the value {via['value']}, not CloudWatch Logs' "
+                         f"endpoint")
+    if source["context"]["arn"] != "log group":
+        raise ValueError(f"the CloudWatch Logs guide's encryption context holds the ARN of the "
+                         f"{source['context']['arn']}, not of the log group")
+    members = (requests or {}).get("kms") if requests is not None else request_members("kms")
+    context = {"member": "EncryptionContext", "key": source["context"]["key"], "arn": "resource"}
+
+    def use(action: str) -> dict:
+        listed, kinds = _action_and_types(by_name, action)
+        if listed is None or kinds != ["key"]:
+            raise ValueError(f"CloudWatch Logs needs {action}, which the Service Reference does not give a key alone")
+        carries = context["member"] in (members or {}).get(action.split(":", 1)[1], {})
+        return {**_forwarded_use(action, listed, kinds[0], "logs"), "calledVia": "logs.amazonaws.com",
+                **({"context": context} if carries else {})}
+
+    associating = _matching(by_name["kms"], source["associate"]["statement"])
+    if source["associate"]["action"] not in associating:
+        raise ValueError(f"the CloudWatch Logs guide says associating a key needs {source['associate']['action']}, "
+                         f"which its statement does not allow")
+    additional = [action for action in _matching(by_name["kms"], source["readWrite"]["statement"])
+                  if action not in associating]
+    reading = source["service"]["reading"]
+    if len(reading) != 1 or reading[0] not in additional:
+        raise ValueError(f"the CloudWatch Logs guide says CloudWatch Logs reads with {reading}, which is not one action "
+                         f"its statement allows a caller: {additional}")
+    found = {name: [use(source["associate"]["action"])] for name in source["associate"]["operations"]}
+    for name in source["readWrite"]["operations"]:
+        listed, _ = _action_and_types(by_name, f"logs:{name}")
+        writes = ((listed or {}).get("Annotations") or {}).get("Properties", {}).get("IsWrite")
+        if not isinstance(writes, bool):
+            raise ValueError(f"the Service Reference does not say whether logs:{name} writes")
+        found[name] = [each for each in map(use, additional if writes else reading) if "context" in each]
+        if not found[name]:
+            raise ValueError(f"botocore gives no AWS KMS action logs:{name} needs an encryption context")
+    listed_operations = {operation.get("Name") for operation in logs.get("Operations") or []}
+    unlisted = sorted(set(found) - listed_operations)
+    if unlisted:
+        raise ValueError(f"the CloudWatch Logs guide names {unlisted}, which the Service Reference does not list")
+    detecting, detector = LOGS_DETECTOR
+    if detecting in listed_operations:
+        if handlers is None:
+            handlers = json.loads(CFN_HANDLER_PERMISSIONS.read_text(encoding="utf-8"))["types"]
+        needed = [action for action in handlers[detector]["handlers"]["create"] if action.startswith("kms:")]
+        if not needed:
+            raise ValueError(f"the create handler of {detector} needs no AWS KMS action any more")
+        found[detecting] = [use(action) for action in needed]
+    return {"logs": dict(sorted(found.items()))}
+
+
+def _reaching_operations(model: dict, member: str) -> set[str]:
+    """The operations of botocore's `model` whose request holds `member` in one of its structures, not in an entry of a
+    list or a map, which names another resource than the one the request does."""
+    shapes = model["shapes"]
+
+    def holds(shape: str, within: tuple[str, ...]) -> bool:
+        described = shapes[shape]
+        if described.get("type") != "structure" or shape in within:
+            return False
+        members = described.get("members") or {}
+        return member in members or any(holds(each["shape"], (*within, shape)) for each in members.values())
+
+    return {name for name, operation in model["operations"].items()
+            if "input" in operation and holds(operation["input"]["shape"], ())}
+
+
+# The member of a DynamoDB request choosing the KMS key of the table it makes or changes.
+DYNAMODB_KEY_MEMBER = "KMSMasterKeyId"
+# What the pairs of DynamoDB's encryption context hold, in the developer guide's words, by what of the table's ARN it is.
+DYNAMODB_CONTEXT_HOLDS = {"name of the table": "name", "account ID": "account"}
+# The members of the requests DynamoDB makes of AWS KMS that carry its encryption context, where not `EncryptionContext`:
+# "DynamoDB uses the same encryption context in all AWS KMS cryptographic operations". A ReEncrypt's request has one for
+# the ciphertext it is given and one for the ciphertext it makes, each read by the action of that side.
+KMS_CONTEXT_MEMBERS = {"ReEncryptFrom": ("ReEncrypt", "SourceEncryptionContext"),
+                       "ReEncryptTo": ("ReEncrypt", "DestinationEncryptionContext")}
+
+
+# The operations that have Route 53 start to sign a hosted zone with a customer managed key, each with the CloudFormation
+# type and handler that make it, and the principal that signs. The key's policy "must give permission for the following
+# actions" and "include the Amazon Route 53 service in the principal":
+# https://docs.aws.amazon.com/Route53/latest/APIReference/API_CreateKeySigningKey.html
+ROUTE53_SIGNING = {
+    "ActivateKeySigningKey": ("AWS::Route53::KeySigningKey", "update"),
+    "CreateKeySigningKey": ("AWS::Route53::KeySigningKey", "create"),
+    "EnableHostedZoneDNSSEC": ("AWS::Route53::DNSSEC", "create"),
+}
+ROUTE53_SIGNER = {"page": "https://docs.aws.amazon.com/Route53/latest/APIReference/API_CreateKeySigningKey.html",
+                  "service": "dnssec-route53", "actions": ["kms:DescribeKey", "kms:GetPublicKey", "kms:Sign"]}
+# What the policy that gives "full access to the Amazon Route 53 console", which makes these requests, has of the
+# actions on a key the handlers list:
+# https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/access-control-managing-permissions.html
+ROUTE53_SIGNING_CALLER = ("kms:DescribeKey", "kms:Sign")
+
+
+def route53_forwarded(documents: list[dict], handlers: dict | None = None) -> dict[str, dict[str, list[dict]]]:
+    """The AWS KMS requests a `ROUTE53_SIGNING` operation has Route 53 make as the caller on the key it signs with.
+
+    No page says what the caller of the API needs. The create and update handlers of the CloudFormation types
+    (`handlers`, the vendored registry permissions) list four actions, and the console's policy has two of them, which
+    are enough to make the same requests: so those two, and a handler that no longer lists one fails the generation.
+    The AWS KMS developer guide names no kms:ViaService value for Route 53, so the requests carry none."""
+    by_name = {document.get("Name"): document for document in documents}
+    listed = {operation.get("Name") for operation in by_name.get("route53", {}).get("Operations") or []}
+    if "kms" not in by_name or not listed & set(ROUTE53_SIGNING):
+        return {}
+    if handlers is None:
+        handlers = json.loads(CFN_HANDLER_PERMISSIONS.read_text(encoding="utf-8"))["types"]
+    found = {}
+    for operation, (kind, handler) in ROUTE53_SIGNING.items():
+        needed = handlers[kind]["handlers"][handler]
+        for action in ROUTE53_SIGNING_CALLER:
+            if action not in needed:
+                raise ValueError(f"the {handler} handler of {kind} needs no {action} any more")
+            if _action_and_types(by_name, action)[1] != ["key"]:
+                raise ValueError(f"the Service Reference does not give {action} a key alone")
+        found[operation] = [{"action": action, "type": "key", "endpoint": "route53"}
+                            for action in ROUTE53_SIGNING_CALLER]
+    return {"route53": found}
+
+
+def with_route53_signer(grants: dict | None) -> dict | None:
+    """The service principal grants with what a signing key's policy has to allow Route 53 (`ROUTE53_SIGNER`)."""
+    return None if grants is None else {**grants, "grants": grants["grants"] + [ROUTE53_SIGNER]}
+
+
+def dynamodb_forwarded(documents: list[dict], source: dict, model: dict | None = None,
+                       requests: dict[str, dict[str, dict[str, str | None]]] | None = None
+                       ) -> dict[str, dict[str, list[dict]]]:
+    """The AWS KMS requests a DynamoDB operation has DynamoDB make as the caller on the customer managed key of its
+    table, from the vendored pages (`source`, `load_dynamodb_kms_permissions`).
+
+    - An operation choosing a table's key needs every permission of the guide's list ("That principal, a user or role,
+      must have the permissions on the KMS key that DynamoDB requires"), in its order. They are those whose request in
+      botocore's model (`model`, DynamoDB's unless given) holds the key (`DYNAMODB_KEY_MEMBER`). One of an entry of a
+      list is another Region's replica's, which UpdateTable's own key is not.
+    - An operation accessing the table needs the one that decrypts its table key (kms:Decrypt): "The user is the
+      principal in your AWS account who is accessing the table". They are those the Service Reference authorizes by
+      actions on a table alone, each marked as of the data plane, and the three the guide says it of outside those: the
+      bulk write, whose caller "needs kms:Decrypt on that key", the export ("This permission is given through the IAM
+      User/Role that triggers the export job") and the search of a vector index, which "inherits the table's
+      encryption configuration".
+
+    Each carries, as `forwarded`'s do, the key it acts on, its `ViaService` key, whose value in the guide,
+    `dynamodb.*.amazonaws.com`, names DynamoDB's endpoint, and the encryption context of the guide's two pairs, in the
+    member botocore gives the action's request (`requests` by namespace, `request_members` unless given), and the
+    service the IAM user guide has in `aws:CalledVia`. The grant's carries the context as its constraint, and the
+    principals and operations of the guide's example. An action the reference does not give a key alone, or a
+    cryptographic one with no member for the context, fails rather than dropping a check."""
+    by_name = {document.get("Name"): document for document in documents}
+    dynamodb = by_name.get("dynamodb")
+    if dynamodb is None or "kms" not in by_name:
+        return {}
+    via = source["viaService"]
+    if via["key"] != "kms:ViaService" or via["value"] != "dynamodb.*.amazonaws.com":
+        raise ValueError(f"the DynamoDB guide gives {via['key']} the value {via['value']}, not DynamoDB's endpoint")
+    held = {key: DYNAMODB_CONTEXT_HOLDS.get(pair["holds"]) for key, pair in source["context"].items()}
+    if set(held.values()) != set(DYNAMODB_CONTEXT_HOLDS.values()):
+        raise ValueError(f"the DynamoDB guide's encryption context is not the table's name and its account: {held}")
+    grant = source["grant"]
+    if grant["constraintKeys"] != sorted(held):
+        raise ValueError(f"the DynamoDB guide's grant is constrained to {grant['constraintKeys']}, not to the encryption "
+                         f"context's {sorted(held)}")
+    if model is None:
+        model = load_model(latest_model_dir(resolve_botocore_data(None)[0], "dynamodb"))
+    members = ((requests or {}).get("kms") if requests is not None else request_members("kms")) or {}
+
+    def named(action: str, member: str) -> str:
+        found = member[0].upper() + member[1:]
+        if found not in members.get(action, {}):
+            raise ValueError(f"botocore gives AWS KMS {action} no member {found}")
+        return found
+
+    def use(action: str) -> dict:
+        listed, kinds = _action_and_types(by_name, action)
+        if listed is None or kinds != ["key"]:
+            raise ValueError(f"DynamoDB needs {action}, which the Service Reference does not give a key alone")
+        short = action.split(":", 1)[1]
+        made = {**_forwarded_use(action, listed, kinds[0], model["metadata"]["endpointPrefix"]),
+                "calledVia": source["calledVia"]["service"]}
+        if action == grant["action"]:
+            constraint = named(short, "constraints") + "." + grant["constraint"][0].upper() + grant["constraint"][1:]
+            return {**made, "context": {"member": constraint, "pairs": held},
+                    "request": {named(short, member): grant[member]
+                                for member in ("granteePrincipal", "retiringPrincipal", "operations")}}
+        operation, member = KMS_CONTEXT_MEMBERS.get(short, (short, "EncryptionContext"))
+        keys = listed.get("ActionConditionKeys") or []
+        if any(str(key).startswith("kms:EncryptionContext") for key in keys):
+            made["context"] = {"member": named(operation, member), "pairs": held}
+        return made
+
+    listed_operations = {operation.get("Name"): operation for operation in dynamodb.get("Operations") or []}
+    choosing = _reaching_operations(model, DYNAMODB_KEY_MEMBER)
+    accessing = {name for name, operation in listed_operations.items()
+                 if _on_table_data(by_name, operation.get("AuthorizedActions") or [])}
+    if source["bulk"]["as"] not in accessing or source["bulk"]["action"] != source["access"]["action"]:
+        raise ValueError(f"the DynamoDB guide says a bulk write needs {source['bulk']['action']}, as "
+                         f"{source['bulk']['as']} does, and that accessing a table needs {source['access']['action']}")
+    accessing |= {source["bulk"]["operation"], source["export"]["operation"], source["vectorIndex"]["operation"]}
+    unlisted = sorted((choosing | accessing) - set(listed_operations))
+    if unlisted or not choosing or choosing & accessing:
+        raise ValueError(f"the DynamoDB operations choosing a key are {sorted(choosing)} and those accessing a table "
+                         f"{sorted(accessing)}, of which the Service Reference does not list {unlisted}")
+    chosen = [use(action) for action in source["select"]["actions"]]
+    if grant["action"] not in source["select"]["actions"] or source["access"]["action"] not in source["select"]["actions"]:
+        raise ValueError(f"the DynamoDB guide's permissions leave out its grant or its decryption: "
+                         f"{source['select']['actions']}")
+    return {"dynamodb": {name: chosen if name in choosing else [use(source["access"]["action"])]
+                         for name in sorted(choosing | accessing)}}
+
+
+def _on_table_data(by_name: dict[str, dict], actions: list) -> bool:
+    """Whether an operation is authorized by actions on a DynamoDB table alone, each marked as of the data plane.
+    DescribeTable is not, though a replica reads it as a data plane action (`ReadDataForReplication`), nor GetRecords,
+    which reads a stream."""
+    names = [action.get("Name") if isinstance(action, dict) else action for action in actions]
+    found = [_action_and_types(by_name, f"dynamodb:{name}") for name in names]
+    return bool(found) and all(
+        listed is not None and "table" in kinds
+        and ((listed.get("Annotations") or {}).get("Properties") or {}).get("IsDataPlane") is True
+        for listed, kinds in found)
+
+
+# The AWS KMS developer guide's row of `kms:ViaService` for Amazon EBS, whose requests Amazon EC2 sends.
+EBS_VIA_SERVICE = "Amazon Elastic Block Store (Amazon EBS)"
+# What limits a grant beside its operations. No page gives it for the grant for a volume from an unencrypted snapshot.
+UNDOCUMENTED_GRANT = ("GranteePrincipal", "GranteeServicePrincipal", "RetiringPrincipal", "RetiringServicePrincipal",
+                      "Constraints")
+EBS_VIA_SERVICE_RE = re.compile(r"(?P<endpoint>[a-z0-9-]+)\.AWS_region\.amazonaws\.com \(EBS only\)")
+
+
+def volume_keys(documents: list[dict], source: dict, via: dict[str, str],
+                requests: dict[str, dict[str, dict[str, str | None]]] | None = None
+                ) -> dict[str, dict[str, list[dict]]]:
+    """The AWS KMS requests Amazon EC2 makes as the caller for an encrypted EBS volume, from the vendored pages
+    (`source`, `load_ebs_kms_permissions`), by what the volume's key is used for rather than by operation: CreateVolume
+    and RunInstances both make volumes, and what one needs depends on the snapshot it is made from.
+
+    - `Encrypt`, on the key a new volume is encrypted with: "For each volume, Amazon EBS asks AWS KMS to generate a
+      unique data key", which the guide's steps for a volume from an encrypted snapshot give too.
+    - `EncryptUnencryptedSnapshot`, on that key where the snapshot is not encrypted: the requests of the guide's steps
+      for one, but for those of the attachment.
+    - `DecryptSnapshot`, on the key an encrypted snapshot is encrypted with: a launch needs "permissions to access the
+      KMS key for decryption", the kms:Decrypt of the permissions EBS encryption needs.
+    - `Attach`, on the volume's key: of the requests of the steps' attachment, those AWS KMS's example of a launch
+      records as made by the caller (kms:CreateGrant). It records the Decrypt as made by the instance.
+
+    Each carries, as `forwarded`'s do, the key it acts on, its `ViaService` key and the endpoint the AWS KMS guide's row
+    for Amazon EBS names (`via`, `load_via_services`), the principal the CalledVia keys name Amazon EC2 by (as
+    `logs_forwarded` says of its own), and, where the guide gives its action one, the encryption context
+    in the member botocore gives the action's request (`requests` by namespace, `request_members` unless given): the
+    volume's ID, or a copied snapshot's, which no ARN of the request's holds. The attachment's grant is constrained to
+    that context and given to the instance, as the pages say. No page lists a grant's `Operations`, so each has what
+    the pages say it is for: the attachment's what the example records the instance requesting ("so that it can decrypt
+    the data key"), an unencrypted snapshot's the steps' other requests ("so that it can encrypt the volume that is
+    created from the snapshot"). None says who the latter is for, who may retire it or what it is constrained to, so
+    each of those is None. An action the permissions EBS encryption needs leave out, or the reference does not give a
+    key alone, fails rather than dropping a check."""
+    by_name = {document.get("Name"): document for document in documents}
+    if "ec2" not in by_name or "kms" not in by_name:
+        return {}
+    endpoint = EBS_VIA_SERVICE_RE.fullmatch(via.get(EBS_VIA_SERVICE, ""))
+    if endpoint is None:
+        raise ValueError(f"the AWS KMS guide gives {EBS_VIA_SERVICE} the kms:ViaService value "
+                         f"{via.get(EBS_VIA_SERVICE)}, not Amazon EC2's endpoint for EBS")
+    members = ((requests or {}).get("kms") if requests is not None else request_members("kms")) or {}
+    context, grant, required = source["context"], source["launch"]["grant"], source["required"]["actions"]
+    if grant["constraintKeys"] != [context["key"]]:
+        raise ValueError(f"the grant of an attached volume is constrained to {grant['constraintKeys']}, not to the "
+                         f"encryption context's {context['key']}")
+    pairs = {context["key"]: "given"}
+
+    def use(action: str, attached: bool = False, permits: list[str] | None = None) -> dict:
+        listed, kinds = _action_and_types(by_name, action)
+        if action not in required or listed is None or kinds != ["key"]:
+            raise ValueError(f"an encrypted volume needs {action}, which EBS encryption's permissions {required} leave "
+                             f"out or the Service Reference does not give a key alone")
+        short = action.split(":", 1)[1]
+        made = {**_forwarded_use(action, listed, kinds[0], endpoint.group("endpoint")),
+                "calledVia": "ec2.amazonaws.com"}
+        if attached:
+            constraint = grant["constraint"][0].upper() + grant["constraint"][1:]
+            carried = {"context": {"member": f"Constraints.{constraint}", "pairs": pairs},
+                       "request": {GRANTEE: source["grantee"]["arn"]}}
+        else:
+            carried = {"context": {"member": "EncryptionContext", "pairs": pairs}} if action in context["actions"] else {}
+        if action == grant["action"]:
+            carried["request"] = {**carried.get("request", dict.fromkeys(UNDOCUMENTED_GRANT)),
+                                  "Operations": [each.split(":", 1)[1] for each in permits or []]}
+        sent = set(carried.get("request", {}))
+        if "context" in carried:
+            sent.add(carried["context"]["member"].split(".", 1)[0])
+        absent = sorted(sent - set(members.get(short, {})))
+        if absent:
+            raise ValueError(f"botocore gives AWS KMS {short} no member {absent}")
+        return {**made, **carried}
+
+    create, attach = source["encryptedSnapshot"]["create"], source["encryptedSnapshot"]["attach"]
+    if create != [source["volume"]["action"]]:
+        raise ValueError(f"the EBS guide has a volume from an encrypted snapshot need {create}, not the "
+                         f"{source['volume']['action']} of every volume")
+    attaching = [action for action in attach if action in source["launch"]["asCaller"]]
+    if attaching != [grant["action"]] or not set(source["unencryptedSnapshot"]["attach"]) <= {
+            *attaching, *source["launch"]["asInstance"]}:
+        raise ValueError(f"an attachment needs {attach} and {source['unencryptedSnapshot']['attach']}, of which a launch "
+                         f"records {attaching} as the caller's, not one grant beside the instance's own requests")
+    if "for decryption" not in source["failure"]["launchNeeds"]:
+        raise ValueError(f"a launch no longer needs an encrypted snapshot's key for decryption: "
+                         f"{source['failure']['launchNeeds']}")
+    unencrypted = source["unencryptedSnapshot"]["create"]
+    encrypting = [action for action in unencrypted if action != grant["action"]]
+    return {"ec2": {"Encrypt": [use(action) for action in create],
+                    "EncryptUnencryptedSnapshot": [use(action, permits=encrypting) for action in unencrypted],
+                    "DecryptSnapshot": [use("kms:Decrypt")],
+                    "Attach": [use(action, attached=True, permits=source["launch"]["asInstance"])
+                               for action in attaching]}}
+
+
+def job_run_keys(documents: list[dict], source: dict, model: dict | None = None) -> dict[str, dict[str, list[dict]]]:
+    """The AWS KMS requests EMR Serverless makes as the user submitting a job run, on the key each configuration of the
+    run names, from the EMR Serverless user guide (`source`, `load_emr_serverless_kms_permissions`): "The user who
+    submits the job must have permissions to use the key", and "If the user who submits the job lacks the KMS key
+    permissions, EMR Serverless rejects the job run submission". They are by configuration rather than by operation, as
+    `volume_keys`' are by what the key is used for: a run may name a key for its logs in each place they go to and
+    another for its workers' disks, which needs more.
+
+    Each configuration's requests are the actions of its page's policies, in their order. Each carries, as `forwarded`'s
+    do, the one resource type the Service Reference gives the action, its `ViaService` key and the endpoint prefix of
+    botocore's model of EMR Serverless (`model`, unless given), which the value of `kms:ViaService` in the pages' key
+    policies has to name. An action that a key policy allows on the encryption context of the configuration's example
+    alone (`kms:EncryptionContext:key`) sends the pairs the configuration itself gives (`provided`).
+
+    A configuration that the operation submitting a job run does not take with its key and its context, an operation the
+    reference does not list, an action it does not give a key alone, or a condition on another key fails rather than
+    dropping a check."""
+    by_name = {document.get("Name"): document for document in documents}
+    reference = by_name.get("emr-serverless")
+    if reference is None or "kms" not in by_name:
+        return {}
+    if model is None:
+        model = load_model(latest_model_dir(resolve_botocore_data(None)[0], "emr-serverless"))
+    endpoint = model["metadata"]["endpointPrefix"]
+    listed_operations = {operation.get("Name") for operation in reference.get("Operations") or []}
+    submitting = [name for name in model["operations"] if name.startswith("Start") and name.endswith("JobRun")]
+    if len(submitting) != 1 or submitting[0] not in listed_operations:
+        raise ValueError(f"botocore's model of EMR Serverless submits a job run with {submitting}, not with one "
+                         f"operation the Service Reference lists")
+    taken = _structures_taken(model, submitting[0])
+    found: dict[str, list[dict]] = {}
+    for page in source["pages"]:
+        limited: dict[str, set[str]] = {}
+        for condition in page["submitter"]["conditions"]:
+            if condition["keys"].get("kms:ViaService") != f"{endpoint}.region.amazonaws.com" \
+                    or set(condition["keys"]) != {"kms:ViaService", "kms:EncryptionContext:key"}:
+                raise ValueError(f"the EMR Serverless user guide's key policy limits a submitting user by "
+                                 f"{condition['keys']}, not by the {endpoint} endpoint in the Region and the "
+                                 f"encryption context")
+            limited.update({action: set(condition["keys"]) for action in condition["actions"]})
+        for configuration in page["configurations"]:
+            members = {configuration["key"], *([configuration["context"]] if "context" in configuration else [])}
+            if not members <= taken.get(configuration["configuration"], set()) \
+                    or bool(limited) != ("context" in configuration):
+                raise ValueError(f"the EMR Serverless user guide names {configuration['configuration']} with "
+                                 f"{sorted(members)} for a job run, which {submitting[0]} does not take or the key "
+                                 f"policy does not limit alike")
+            uses = []
+            for action in page["submitter"]["actions"]:
+                listed, kinds = _action_and_types(by_name, action)
+                if listed is None or kinds != ["key"]:
+                    raise ValueError(f"the user submitting a job run needs {action}, an action the Service Reference "
+                                     f"does not give a key alone")
+                uses.append({**_forwarded_use(action, listed, kinds[0], endpoint),
+                             **({"context": dict(PROVIDED_CONTEXT)}
+                                if action in limited else {})})
+            found[configuration["configuration"]] = uses
+    return {"emr-serverless": dict(sorted(found.items()))}
+
+
+PIPES_NAMESPACE = "pipes"
+
+
+def role_keys(documents: list[dict], source: dict, model: dict | None = None) -> dict[str, dict[str, list[dict]]]:
+    """The AWS KMS requests a service makes as the role a resource names, on the customer managed key the resource is
+    encrypted with, by the resource's namespace and type. They are of the resource rather than of an operation, whose
+    caller they are not made as.
+
+    A pipe's are what the EventBridge user guide requires (`source`, `load_pipes_kms_permissions`): its example key
+    policy "provides the required permissions for a pipe" and allows them to the pipe's execution role alone. Each
+    carries, as `forwarded`'s do, the one resource type the Service Reference gives the action and the endpoint prefix
+    of botocore's `model` of Pipes. Those the policy holds to an encryption context send its pair, the pipe's ARN.
+    `undocumented` names the other condition keys the reference gives an action, `kms:ViaService` too: neither the page
+    nor the AWS KMS guide gives Pipes a value of it.
+
+    A context of another resource's ARN than one the reference gives Pipes, an action the reference doesn't give a key
+    alone, or one held to a context that its condition keys don't have, fails rather than dropping a check."""
+    by_name = {document.get("Name"): document for document in documents}
+    pipes = by_name.get(PIPES_NAMESPACE)
+    if pipes is None or "kms" not in by_name:
+        return {}
+    context = source["context"]
+    if context["service"] != PIPES_NAMESPACE or context["resource"] not in {
+            resource.get("Name") for resource in pipes.get("Resources") or []}:
+        raise ValueError(f"the encryption context of a pipe holds the ARN of a {context['service']} "
+                         f"{context['resource']}, no resource the Service Reference gives Pipes")
+    endpoint = (model or _botocore_model(PIPES_NAMESPACE))["metadata"]["endpointPrefix"]
+    uses = []
+    for action in source["required"]["actions"]:
+        listed, kinds = _action_and_types(by_name, action)
+        sent = KMS_CONTEXT_KEYS if action in context["actions"] else ()
+        taken = {key.replace("${EncryptionContextKey}", "*") for key in (listed or {}).get("ActionConditionKeys") or []}
+        if listed is None or kinds != ["key"] or not set(sent) <= taken:
+            raise ValueError(f"a pipe requires {action}, an action the Service Reference does not give a key alone or "
+                             f"gives no condition key on the encryption context the guide holds it to")
+        use = _forwarded_use(action, listed, kinds[0], endpoint)
+        use.pop("viaService", None)
+        uses.append({**use, **({"context": {"member": "EncryptionContext", "pairs": {context["key"]: "arn"}}}
+                               if sent else {}), **_undocumented(use, listed, sent)})
+    return {PIPES_NAMESPACE: {context["resource"]: uses}}
+
+
+def resource_role_keys(documents: list[dict]) -> dict[str, dict[str, list[dict]]]:
+    """The requests of every resource whose own role uses its key: a pipe's (`role_keys`), a gateway's
+    (`agentcore_role_keys`) and a training job's (`sagemaker_role_keys`)."""
+    return {**agentcore_role_keys(documents, load_agentcore_kms_permissions()),
+            **role_keys(documents, load_pipes_kms_permissions()),
+            **sagemaker_role_keys(documents, load_sagemaker_kms_permissions())}
+
+
+def _structures_taken(model: dict, operation: str) -> dict[str, set[str]]:
+    """The members of each structure the input of `operation` holds, at any depth, by the member that holds it."""
+    found: dict[str, set[str]] = {}
+    pending = [model["operations"][operation]["input"]["shape"]]
+    seen = set()
+    while pending:
+        name = pending.pop()
+        if name in seen:
+            continue
+        seen.add(name)
+        for member, of in (model["shapes"][name].get("members") or {}).items():
+            held = model["shapes"].get(of["shape"], {})
+            if held.get("type") == "structure":
+                found.setdefault(member, set()).update(held.get("members") or {})
+                pending.append(of["shape"])
+    return found
+
+
+def with_logs_grant(grants: dict | None, source: dict) -> dict | None:
+    """The service principal grants with the statement the CloudWatch Logs guide allows CloudWatch Logs a key in use
+    (`source`, `load_logs_kms_permissions`), whose principal names a Region the others' do not."""
+    if grants is None:
+        return None
+    return {**grants, "grants": grants["grants"] + [
+        {"page": source["_source"]["pages"][0], "service": "logs", "actions": source["service"]["encrypting"]}]}
+
+
+# What each Amazon SQS operation has Amazon SQS ask AWS KMS for as the caller, by the operation, checked against the
+# vendored pages (`sqs_forwarded`), in the order AWS refuses them in: its own example of a refused send names
+# kms:GenerateDataKey.
+SQS_KMS_USES = {
+    "ReceiveMessage": ("kms:Decrypt",),
+    "SendMessage": ("kms:GenerateDataKey", "kms:Decrypt"),
+    "SendMessageBatch": ("kms:GenerateDataKey", "kms:Decrypt"),
+}
+SQS_VIA_SERVICE_NAME = "Amazon Simple Queue Service (Amazon SQS)"
+# The principal `aws:CalledVia` names Amazon SQS by in a request it makes for its caller, as the IAM user guide's
+# "Forward access sessions" page names the services that make them.
+SQS_CALLED_VIA = "sqs.amazonaws.com"
+# The pair Amazon SQS sends as the encryption context of its requests to AWS KMS, holding the queue's ARN. No Amazon SQS
+# page names it, as the Amazon SQS developer guide gives no encryption context at all: it is the key Amazon SQS's own
+# requests are recorded under, and is not read from a vendored page.
+SQS_ENCRYPTION_CONTEXT = {"member": "EncryptionContext", "key": "aws:sqs:arn", "arn": "resource"}
+
+
+def sqs_forwarded(documents: list[dict], source: dict, via_services: dict[str, str],
+                  uses: dict[str, tuple[str, ...]] | None = None) -> dict[str, dict[str, list[dict]]]:
+    """The AWS KMS requests an Amazon SQS operation has Amazon SQS make as the caller, on the customer managed key its
+    queue is encrypted with, from the vendored pages (`source`, `load_sqs_kms_permissions`), for the operations and
+    actions `uses` gives (`SQS_KMS_USES` unless given).
+
+    The producer's operations (SendMessage, SendMessageBatch) must be those the key management page says need
+    kms:Decrypt and kms:GenerateDataKey, "also triggers calls to kms:Decrypt and kms:GenerateDataKey ... the producer
+    must have the kms:Decrypt and kms:GenerateDataKey permissions", and the consumer's (ReceiveMessage) those it says
+    need kms:Decrypt: either page saying otherwise fails rather than dropping a check, as does an operation or action
+    the page does not give. The services that send to a queue for their own account (S3, EventBridge, SNS) are
+    decided as a producer is: the page has a key policy allow them the same actions, which fails if it says otherwise.
+
+    Each carries, as `forwarded`'s do, the one resource type the Service Reference gives the action, its `ViaService`
+    key, which the AWS KMS guide gives the value `sqs.<Region>.amazonaws.com` (`via_services`, `load_via_services`),
+    naming Amazon SQS's endpoint, its principal in `aws:CalledVia` (`SQS_CALLED_VIA`), and the one-pair encryption
+    context `SQS_ENCRYPTION_CONTEXT` holding the queue's ARN, which no Amazon SQS page names. An operation the reference
+    does not list is left out; an action it does not give a key alone fails."""
+    by_name = {document.get("Name"): document for document in documents}
+    sqs = by_name.get("sqs")
+    if sqs is None or "kms" not in by_name:
+        return {}
+    uses = SQS_KMS_USES if uses is None else uses
+    listed_operations = {operation.get("Name") for operation in sqs.get("Operations") or []}
+    via = via_services.get(SQS_VIA_SERVICE_NAME)
+    if via != "sqs.AWS_region.amazonaws.com":
+        raise ValueError(f"the AWS KMS guide gives {SQS_VIA_SERVICE_NAME} the ViaService value {via}, not Amazon "
+                         f"SQS's endpoint")
+    sources = source["eventSources"]
+    if set(sources["actions"]) != set(source["producer"]["needed"]) or not sources["sources"]:
+        raise ValueError(f"the Amazon SQS key management page has a key policy allow the services that send to a queue "
+                         f"{sorted(sources['actions'])}, not what its producer needs {sorted(source['producer']['needed'])}")
+    said = {name: source[side] for side in ("producer", "consumer") for name in source[side]["operations"]}
+    found: dict[str, list[dict]] = {}
+    for name, actions in sorted(uses.items()):
+        if name not in listed_operations:
+            continue
+        if name not in said:
+            raise ValueError(f"the Amazon SQS key management page does not say what {name} needs of AWS KMS")
+        if set(actions) != set(said[name]["needed"]):
+            raise ValueError(f"the Amazon SQS key management page says {name} needs {said[name]['needed']} of AWS "
+                             f"KMS, not {sorted(actions)}")
+        for action in actions:
+            listed, kinds = _action_and_types(by_name, action)
+            if listed is None or kinds != ["key"]:
+                raise ValueError(f"Amazon SQS needs {action}, which the Service Reference does not give a key alone")
+            found.setdefault(name, []).append(
+                {**_forwarded_use(action, listed, kinds[0], "sqs"), "calledVia": SQS_CALLED_VIA,
+                 "context": dict(SQS_ENCRYPTION_CONTEXT)})
+    return {"sqs": found} if found else {}
+
+
+# What each Amazon SNS operation has Amazon SNS ask AWS KMS for as the caller, by the operation, checked against the
+# vendored pages (`sns_forwarded`): the guide's "kms:GenerateDataKey*" is the one data key request SNS makes of a
+# symmetric key, kms:GenerateDataKey, and its kms:Decrypt the request that verifies the data key it gets.
+SNS_KMS_USES = {
+    "Publish": ("kms:GenerateDataKey", "kms:Decrypt"),
+    "PublishBatch": ("kms:GenerateDataKey", "kms:Decrypt"),
+}
+SNS_VIA_SERVICE_NAME = "Amazon Simple Notification Service (Amazon SNS)"
+# The principal `aws:CalledVia` names Amazon SNS by in a request it makes for its caller, as the IAM user guide's
+# "Forward access sessions" page names the services that make them.
+SNS_CALLED_VIA = "sns.amazonaws.com"
+# The pair the table treats as the encryption context of a topic's requests to AWS KMS, holding the topic's ARN. No
+# Amazon SNS page names it and no vendored page was read for it: `aws:sns:topicArn` is this table's choice, by the
+# pattern of the other services' contexts, and a policy condition on it matches a value no page confirms.
+SNS_ENCRYPTION_CONTEXT = {"member": "EncryptionContext", "key": "aws:sns:topicArn", "arn": "resource"}
+
+
+def sns_forwarded(documents: list[dict], source: dict, via_services: dict[str, str],
+                  uses: dict[str, tuple[str, ...]] | None = None) -> dict[str, dict[str, list[dict]]]:
+    """The AWS KMS requests an Amazon SNS operation has Amazon SNS make as the caller, on the customer managed key its
+    topic is encrypted with, from the vendored pages (`source`, `load_sns_kms_permissions`), for the operations and
+    actions `uses` gives (`SNS_KMS_USES` unless given).
+
+    The key management page says the publisher "must have the kms:GenerateDataKey* and kms:Decrypt permissions for the
+    AWS KMS key": every action of `uses` must be one of those patterns allows (`fnmatch`) and every pattern must allow
+    one, so a page naming another action fails rather than dropping a check. The publish API pages must list the
+    operations, and the services that publish to a topic for their own account (S3, EventBridge, CloudWatch) are decided
+    as a publisher is: the page has a key policy allow them the same actions, which fails if it says otherwise.
+
+    Each carries, as `forwarded`'s do, the one resource type the Service Reference gives the action, its `ViaService`
+    key, which the AWS KMS guide gives the value `sns.<Region>.amazonaws.com` (`via_services`, `load_via_services`),
+    naming Amazon SNS's endpoint, its principal in `aws:CalledVia` (`SNS_CALLED_VIA`), and the one-pair encryption
+    context `SNS_ENCRYPTION_CONTEXT` holding the topic's ARN, which no Amazon SNS page names. An operation the reference
+    does not list is left out; an action it does not give a key alone fails."""
+    by_name = {document.get("Name"): document for document in documents}
+    sns = by_name.get("sns")
+    if sns is None or "kms" not in by_name:
+        return {}
+    uses = SNS_KMS_USES if uses is None else uses
+    listed_operations = {operation.get("Name") for operation in sns.get("Operations") or []}
+    via = via_services.get(SNS_VIA_SERVICE_NAME)
+    if via != "sns.AWS_region.amazonaws.com":
+        raise ValueError(f"the AWS KMS guide gives {SNS_VIA_SERVICE_NAME} the ViaService value {via}, not Amazon "
+                         f"SNS's endpoint")
+    needed = source["producer"]["needed"]
+    sources = source["eventSources"]
+    if sources["actions"] != needed or not sources["sources"]:
+        raise ValueError(f"the Amazon SNS key management page has a key policy allow the services that publish to a "
+                         f"topic {sources['actions']}, not what its publisher needs {needed}")
+    published = {name for name in ("Publish", "PublishBatch") if name in source["errors"]}
+    found: dict[str, list[dict]] = {}
+    for name, actions in sorted(uses.items()):
+        if name not in listed_operations:
+            continue
+        if name not in published:
+            raise ValueError(f"the Amazon SNS API pages do not give {name} the AWS KMS errors of an encrypted topic")
+        for pattern in needed:
+            if not any(fnmatch.fnmatchcase(action, pattern) for action in actions):
+                raise ValueError(f"the Amazon SNS key management page says a publisher needs {pattern} of AWS KMS, "
+                                 f"which {name}'s {sorted(actions)} do not include")
+        for action in actions:
+            if not any(fnmatch.fnmatchcase(action, pattern) for pattern in needed):
+                raise ValueError(f"{name} asks AWS KMS for {action}, which the Amazon SNS key management page does "
+                                 f"not say a publisher needs ({needed})")
+            listed, kinds = _action_and_types(by_name, action)
+            if listed is None or kinds != ["key"]:
+                raise ValueError(f"Amazon SNS needs {action}, which the Service Reference does not give a key alone")
+            found.setdefault(name, []).append(
+                {**_forwarded_use(action, listed, kinds[0], "sns"), "calledVia": SNS_CALLED_VIA,
+                 "context": dict(SNS_ENCRYPTION_CONTEXT)})
+    return {"sns": found} if found else {}
+
+
+# The shape of botocore's response holding a function's environment variables, the shape of a request setting them, and
+# the member of a request naming the customer managed key to encrypt them with (`lambda_forwarded`).
+LAMBDA_ENVIRONMENT_RESPONSE = "EnvironmentResponse"
+LAMBDA_ENVIRONMENT_REQUEST = "Environment"
+LAMBDA_KEY_MEMBER = "KMSKeyArn"
+# The principal `aws:CalledVia` names Lambda by in the requests it makes to AWS KMS for its caller.
+LAMBDA_CALLED_VIA = "lambda.amazonaws.com"
+# What the grant Lambda creates carries. No AWS page gives it ("Lambda uses your permissions to create a grant on the
+# key" is all the Lambda guide says), so it is Floci's own: no grantee is named (None), and the one operation the
+# grant's documented use needs, decrypting the variables ("Lambda was unable to decrypt the environment variables").
+# The encryption context constraints are left out, as no page gives them. A loader refuses a grant with no operations.
+LAMBDA_GRANT_REQUEST = {"GranteePrincipal": None, "Operations": ["Decrypt"]}
+
+
+def _shape_reaches(shapes: dict[str, dict], name: str, target: str, seen: set[str] | None = None) -> bool:
+    """Whether the shape `name` of botocore's model holds the shape `target`, in a member, a list or a map."""
+    seen = set() if seen is None else seen
+    if name == target:
+        return True
+    if name in seen:
+        return False
+    seen.add(name)
+    shape = shapes[name]
+    parts = [member["shape"] for member in (shape.get("members") or {}).values()]
+    parts += [shape[part]["shape"] for part in ("member", "key", "value") if part in shape]
+    return any(_shape_reaches(shapes, part, target, seen) for part in parts)
+
+
+# The shapes of botocore's request setting an event source mapping's filter criteria and of its response saying why it
+# holds none, and the encryption context keys the event filtering page gives with what each holds: the function's ARN,
+# and the source's, which a mapping to a self-managed Apache Kafka cluster has none of (`_lambda_filter_uses`).
+LAMBDA_FILTER_REQUEST = "FilterCriteria"
+LAMBDA_FILTER_ERROR_RESPONSE = "FilterCriteriaError"
+LAMBDA_FILTER_CONTEXT = {"aws:lambda:FunctionArn": "arn", "aws:lambda:EventSourceArn": "givenOrNone"}
+
+
+def _lambda_filter_uses(by_name: dict[str, dict], said: dict, model: dict, listed_operations: set[str]
+                        ) -> dict[str, list[dict]]:
+    """The AWS KMS requests an event source mapping operation has Lambda make as the caller, on the customer managed key
+    the mapping's filter criteria are encrypted with, from the vendored pages (`said`) and botocore's model.
+
+    The operations whose request sets the criteria beside a key ask for the key's details and a data key: "Provides the
+    customer managed key details to allow the specified principal to use the key" and "Provides permissions for Lambda to
+    generate a data key to encrypt the filter criteria, on behalf of the specified principal". They have to be the ones
+    the page on encryption at rest names. The operations whose response holds the criteria ask to decrypt them, all but
+    the one that "redacts the value": the two the event filtering page names and, as their response has the same members,
+    the two that set them. The requests on the data carry the context `LAMBDA_FILTER_CONTEXT`."""
+    needed, shapes = said["permissions"], model["shapes"]
+    if set(said["context"]["keys"]) != set(LAMBDA_FILTER_CONTEXT):
+        raise ValueError(f"the Lambda event filtering page gives the encryption context keys {said['context']['keys']}, "
+                         f"not {sorted(LAMBDA_FILTER_CONTEXT)}")
+
+    def use(action: str) -> dict:
+        listed, kinds = _action_and_types(by_name, action)
+        if listed is None or kinds != ["key"]:
+            raise ValueError(f"Lambda needs {action}, which the Service Reference does not give a key alone")
+        return {**_forwarded_use(action, listed, kinds[0], model["metadata"]["endpointPrefix"]),
+                "calledVia": LAMBDA_CALLED_VIA}
+
+    with_context = {"context": {"member": "EncryptionContext", "pairs": dict(LAMBDA_FILTER_CONTEXT)}}
+    configures = [use(action) for action in needed["describe"]["actions"]] + [
+        {**use(action), **with_context} for action in needed["encrypt"]["actions"]]
+    views = [{**use(action), **with_context} for action in needed["view"]["actions"]]
+    found, setting, viewing = {}, set(), set()
+    for name, operation in sorted(model["operations"].items()):
+        request = shapes[operation["input"]["shape"]] if "input" in operation else {}
+        members = {member["shape"] for member in (request.get("members") or {}).values()}
+        sets = LAMBDA_KEY_MEMBER in (request.get("members") or {}) and LAMBDA_FILTER_REQUEST in members
+        holds = "output" in operation and name not in said["redacted"]["operations"] and _shape_reaches(
+            shapes, operation["output"]["shape"], LAMBDA_FILTER_ERROR_RESPONSE)
+        setting.update([name] if sets else [])
+        viewing.update([name] if holds else [])
+        if name in listed_operations and (sets or holds):
+            found[name] = (configures if sets else []) + (views if holds else [])
+    if setting != set(said["encrypts"]["operations"]) or not set(needed["view"]["operations"]) <= viewing:
+        raise ValueError(f"the Lambda pages have {said['encrypts']['operations']} encrypt filter criteria and "
+                         f"{needed['view']['operations']} show them, not {sorted(setting)} and {sorted(viewing)}")
+    return found
+
+
+def lambda_forwarded(documents: list[dict], source: dict, model: dict | None = None
+                     ) -> dict[str, dict[str, list[dict]]]:
+    """The AWS KMS requests a Lambda operation has Lambda make as the caller, on the customer managed key a function's
+    environment variables are encrypted with, from the vendored pages (`source`, `load_lambda_kms_permissions`) and
+    botocore's model of Lambda (`model`, loaded unless given): "Lambda uses your permissions to create a grant on the
+    key", "kms:CreateGrant, kms:Encrypt - To configure a customer managed key on a function" and "kms:Decrypt - To view
+    and manage environment variables that are encrypted with a customer managed key".
+
+    The operations taking the first are those whose request sets the function's environment variables (`Environment`)
+    and has the member naming the key (`KMSKeyArn`), in the order the page lists the actions: not the event source
+    mapping operations, whose `KMSKeyArn` encrypts filter criteria and which come from `_lambda_filter_uses`. The
+    operations taking the second are those whose response holds the environment variables (`EnvironmentResponse`: "If
+    the operation succeeds, the response contains the environment variables"), after them. An operation the Service
+    Reference does not list is left out, as `forwarded` leaves one out.
+
+    Each carries, as `forwarded`'s do, the one resource type the Service Reference gives the action, its `ViaService`
+    key, which the AWS KMS page gives the value `lambda.AWS_region.amazonaws.com`, naming Lambda's endpoint, the
+    principal `aws:CalledVia` names Lambda by (`calledVia`), and the encryption context key the .zip package page gives
+    Lambda's requests, `aws:lambda:FunctionArn`, holding the ARN of the function, on an Encrypt and a Decrypt. The
+    CreateGrant carries no context, since no page gives the constraints of Lambda's grant, and the grantee and
+    operations of `LAMBDA_GRANT_REQUEST`, which no page gives either. An action the reference does not give a key alone,
+    or a page saying other than that, fails rather than dropping a check."""
+    by_name = {document.get("Name"): document for document in documents}
+    lambda_document = by_name.get("lambda")
+    if lambda_document is None or "kms" not in by_name:
+        return {}
+    if model is None:
+        model = load_model(latest_model_dir(resolve_botocore_data(None)[0], "lambda"))
+    via = source["viaService"]
+    if via["key"] != "kms:ViaService" or via["value"] != "lambda.AWS_region.amazonaws.com":
+        raise ValueError(f"the AWS KMS condition keys page gives {via['key']} the value {via['value']} for Lambda, not "
+                         f"Lambda's endpoint")
+    carried = source["context"]
+    if carried["key"] != "aws:lambda:FunctionArn" or carried["holds"] != "function":
+        raise ValueError(f"the Lambda .zip package page gives the encryption context key {carried['key']} holding "
+                         f"{carried['holds']}, not aws:lambda:FunctionArn holding the function's ARN")
+    permissions = source["permissions"]
+    listed_operations = {operation.get("Name") for operation in lambda_document.get("Operations") or []}
+    shapes = model["shapes"]
+    found: dict[str, list[dict]] = {}
+    for name, operation in sorted(model["operations"].items()):
+        request = shapes[operation["input"]["shape"]] if "input" in operation else {}
+        members = request.get("members") or {}
+        takes = LAMBDA_KEY_MEMBER in members and any(
+            member["shape"] == LAMBDA_ENVIRONMENT_REQUEST for member in members.values())
+        returns = "output" in operation and _shape_reaches(shapes, operation["output"]["shape"],
+                                                            LAMBDA_ENVIRONMENT_RESPONSE)
+        if name not in listed_operations or not (takes or returns):
+            continue
+        for action in (permissions["configure"]["actions"] if takes else []) + (
+                permissions["view"]["actions"] if returns else []):
+            listed, kinds = _action_and_types(by_name, action)
+            if listed is None or kinds != ["key"]:
+                raise ValueError(f"Lambda needs {action}, which the Service Reference does not give a key alone")
+            use = _forwarded_use(action, listed, kinds[0], model["metadata"]["endpointPrefix"])
+            use = {**use, "calledVia": LAMBDA_CALLED_VIA}
+            found.setdefault(name, []).append(
+                {**use, "request": {**LAMBDA_GRANT_REQUEST, "Operations": list(LAMBDA_GRANT_REQUEST["Operations"])}}
+                if action == CREATE_GRANT else
+                {**use, "context": {"member": "EncryptionContext", "pairs": {carried["key"]: "arn"}}})
+    found.update(_lambda_filter_uses(by_name, source["filterCriteria"], model, listed_operations))
+    return {"lambda": dict(sorted(found.items()))} if found else {}
+
+
+# The resource of Lambda whose ARN the encryption context of a web function's requests holds, and botocore's name of the
+# key a request names for one.
+LAMBDA_WEB_REVISION = "webFunctionRevision"
+LAMBDA_WEB_KEY_MEMBER = "kmsKeyArn"
+# botocore's name of a revision's environment variables.
+LAMBDA_WEB_VARIABLES = "environmentVariables"
+
+
+def lambda_web_forwarded(documents: list[dict], source: dict, model: dict | None = None,
+                         kms_model: dict | None = None) -> dict[str, dict[str, list[dict]]]:
+    """The AWS KMS requests a Lambda operation that creates a web function revision with a customer managed key has
+    Lambda make as the caller, on the key the request names, from the developer guide (`source`,
+    `load_lambda_web_kms_permissions`): "To create a revision with a customer managed key, you need the following
+    permissions on the AWS KMS key", in that order. The operations are those the Service Reference lists whose request
+    names a `kmsKeyArn` in botocore's `model` of Lambda Web: CreateWebFunction and CreateWebFunctionRevision.
+
+    The guide's key policy gives the creator the same actions, each through Lambda's endpoint. Each request carries, as
+    `forwarded`'s do, the one resource type the reference gives the action, its `ViaService` key and the principal
+    `aws:CalledVia` names Lambda by (`calledVia`), and, where botocore's model of AWS KMS (`kms_model`) has it take an
+    encryption context, the policy's: the ARN of the revision under its key. `undocumented` names the other condition
+    keys the reference gives an action.
+
+    "Principals that read a revision with GetWebFunctionRevision also need kms:Decrypt on the key to see its environment
+    variables": the operation that sentence names, which has to answer them, has Lambda make that one request.
+
+    A policy of other actions, for another endpoint or with a context on other requests than those that take one, a
+    context of no web function revision, no such operation, or an action the reference doesn't give a key alone, fails
+    rather than dropping a check."""
+    by_name = {document.get("Name"): document for document in documents}
+    lambda_document = by_name.get("lambda")
+    if lambda_document is None or "kms" not in by_name:
+        return {}
+    model = model or _botocore_model("lambda-web")
+    kms_model = kms_model or _botocore_model("kms")
+    needed, statements = source["required"]["actions"], source["creator"]
+    if sorted(needed) != sorted(action for statement in statements for action in statement["actions"]):
+        raise ValueError(f"the Lambda guide has the creator of a web function revision need {needed}, and its key "
+                         f"policy allows other actions: {statements}")
+    endpoint = model["metadata"]["endpointPrefix"]
+    formats = [arn for resource in lambda_document.get("Resources") or [] if resource.get("Name") == LAMBDA_WEB_REVISION
+               for arn in resource.get("ARNFormats") or []]
+    taking = set(_operations_taking(kms_model, "EncryptionContext"))
+    uses = []
+    for action in needed:
+        statement = next(statement for statement in statements if action in statement["actions"])
+        context = statement.get("context")
+        if re.fullmatch(rf"{endpoint}\.[a-z0-9-]+\.amazonaws\.com", statement["viaService"]) is None \
+                or (context is not None) != (action.split(":")[1] in taking):
+            raise ValueError(f"the Lambda guide's key policy allows {action} through {statement['viaService']} under "
+                             f"{context}, not through {endpoint} with a context where AWS KMS takes one")
+        if context is not None and not any(_fits(context["holds"], arn) for arn in formats):
+            raise ValueError(f"the encryption context of a web function revision holds {context['holds']}, which is no "
+                             f"ARN the Service Reference gives a {LAMBDA_WEB_REVISION}")
+        listed, kinds = _action_and_types(by_name, action)
+        if listed is None or kinds != ["key"]:
+            raise ValueError(f"Lambda makes {action} for a web function revision, an action the Service Reference does "
+                             f"not give a key alone")
+        use = {**_forwarded_use(action, listed, kinds[0], endpoint), "calledVia": LAMBDA_CALLED_VIA}
+        uses.append({**use, **_undocumented(use, listed)} if context is None else
+                    {**use, "context": {"member": "EncryptionContext", "pairs": {context["key"]: "arn"}},
+                     **_undocumented(use, listed, KMS_CONTEXT_KEYS)})
+    listed_operations = {operation.get("Name") for operation in lambda_document.get("Operations") or []}
+    names = [name for name in model["operations"]
+             if name in listed_operations and LAMBDA_WEB_KEY_MEMBER in _members_at_any_depth(model, name)]
+    if not uses or not names:
+        raise ValueError(f"no operation of Lambda names a {LAMBDA_WEB_KEY_MEMBER} for a web function any more")
+    reader = source["reader"]
+    read = [use for use in uses if use["action"] == reader["action"]]
+    if reader["operation"] not in listed_operations or not read \
+            or LAMBDA_WEB_VARIABLES not in _members_at_any_depth(model, reader["operation"], "output"):
+        raise ValueError(f"the Lambda guide has a reader of a revision's environment variables need {reader['action']} "
+                         f"for {reader['operation']}, no operation of Lambda that answers them or no action of the "
+                         f"revision's creator")
+    return {"lambda": {name: [dict(use) for use in made] for name, made in
+                       sorted({**dict.fromkeys(names, uses), reader["operation"]: read}.items())}}
+
+
+def _of_one_namespace(*found: dict[str, dict[str, list[dict]]]) -> dict[str, dict[str, list[dict]]]:
+    """The requests of the operations of one namespace that several pages give, each operation by one of them."""
+    merged: dict[str, dict[str, list[dict]]] = {}
+    for of_page in found:
+        for namespace, operations in of_page.items():
+            named = merged.setdefault(namespace, {})
+            if named.keys() & operations.keys():
+                raise ValueError(f"two pages give the requests of {sorted(named.keys() & operations.keys())}")
+            named.update(operations)
+    return {namespace: dict(sorted(operations.items())) for namespace, operations in merged.items()}
+
+
+# What each Amazon Kinesis Data Streams operation has the service ask AWS KMS for as the caller, by the operation, checked
+# against the vendored pages (`kinesis_forwarded`): a producer's kms:GenerateDataKey for the records it puts and a
+# consumer's kms:Decrypt for the records it reads.
+KINESIS_KMS_USES = {
+    "PutRecord": ("kms:GenerateDataKey",),
+    "PutRecords": ("kms:GenerateDataKey",),
+    "GetRecords": ("kms:Decrypt",),
+    "SubscribeToShard": ("kms:Decrypt",),
+}
+KINESIS_VIA_SERVICE_NAME = "Amazon Kinesis"
+# The principal `aws:CalledVia` names Amazon Kinesis Data Streams by in a request it makes for its caller, as the IAM user
+# guide's "Forward access sessions" page names the services that make them.
+KINESIS_CALLED_VIA = "kinesis.amazonaws.com"
+
+
+def kinesis_forwarded(documents: list[dict], source: dict, via_services: dict[str, str],
+                      uses: dict[str, tuple[str, ...]] | None = None) -> dict[str, dict[str, list[dict]]]:
+    """The AWS KMS requests an Amazon Kinesis Data Streams operation has the service make as the caller, on the customer
+    managed key its stream is encrypted with, from the vendored pages (`source`, `load_kinesis_stream_key_permissions`), for
+    the operations and actions `uses` gives (`KINESIS_KMS_USES` unless given).
+
+    The developer guide says a producer "must have the kms:GenerateDataKey permission" and a consumer "must have the
+    kms:Decrypt permission": a producing operation (the ones the guide's producer policy gives beside it) must ask for
+    exactly the first and a consuming one exactly the second, so a page naming another action fails rather than dropping
+    a check. The API pages must give each operation the AWS KMS errors of an encrypted stream.
+
+    Each carries, as `forwarded`'s do, the one resource type the Service Reference gives the action, its `ViaService`
+    key, which the AWS KMS guide gives the value `kinesis.<Region>.amazonaws.com` (`via_services`,
+    `load_via_services`), naming Amazon Kinesis Data Streams's endpoint, its principal in `aws:CalledVia`
+    (`KINESIS_CALLED_VIA`), and the one-pair encryption context the guide gives (`aws:kinesis:arn`), holding the stream's
+    ARN. An operation the reference does not list is left out; an action it does not give a key alone fails."""
+    by_name = {document.get("Name"): document for document in documents}
+    kinesis = by_name.get("kinesis")
+    if kinesis is None or "kms" not in by_name:
+        return {}
+    uses = KINESIS_KMS_USES if uses is None else uses
+    listed_operations = {operation.get("Name") for operation in kinesis.get("Operations") or []}
+    via = via_services.get(KINESIS_VIA_SERVICE_NAME)
+    if via != "kinesis.AWS_region.amazonaws.com":
+        raise ValueError(f"the AWS KMS guide gives {KINESIS_VIA_SERVICE_NAME} the ViaService value {via}, not Amazon "
+                         f"Kinesis Data Streams's endpoint")
+    context = source["encryptionContext"]
+    if context["conditionKey"] != f"kms:EncryptionContext:{context['key']}":
+        raise ValueError("the Amazon Kinesis developer guide's condition key does not match its encryption context key")
+    producing = {"kinesis:" + name for name in ("PutRecord", "PutRecords")}
+    consuming = {"kinesis:GetRecords"}
+    if not producing <= set(source["producer"]["example"]["alsoAllows"]) or not consuming <= set(
+            source["consumer"]["example"]["alsoAllows"]):
+        raise ValueError("the Amazon Kinesis developer guide's producer and consumer policies no longer give "
+                         "PutRecord, PutRecords and GetRecords")
+    needs = {"PutRecord": source["producer"]["needed"], "PutRecords": source["producer"]["needed"],
+             "GetRecords": source["consumer"]["needed"], "SubscribeToShard": source["consumer"]["needed"]}
+    found: dict[str, list[dict]] = {}
+    for name, actions in sorted(uses.items()):
+        if name not in listed_operations:
+            continue
+        if name not in source["errors"]:
+            raise ValueError(f"the Amazon Kinesis API pages do not give {name} the AWS KMS errors of an encrypted stream")
+        if list(actions) != needs.get(name):
+            raise ValueError(f"{name} asks AWS KMS for {list(actions)}, which the Amazon Kinesis developer guide does "
+                             f"not say its caller needs ({needs.get(name)})")
+        for action in actions:
+            listed, kinds = _action_and_types(by_name, action)
+            if listed is None or kinds != ["key"]:
+                raise ValueError(f"Amazon Kinesis Data Streams needs {action}, which the Service Reference does not "
+                                 f"give a key alone")
+            found.setdefault(name, []).append(
+                {**_forwarded_use(action, listed, kinds[0], "kinesis"), "calledVia": KINESIS_CALLED_VIA,
+                 "context": {"member": "EncryptionContext", "key": context["key"], "arn": "resource"}})
+    return {"kinesis": found} if found else {}
+
+
+EVENTBRIDGE_VIA_SERVICE_NAME = "Amazon EventBridge"
+# Botocore's name of the key a request encrypts an event bus, an archive or a connection with, and the CloudFormation
+# types whose handlers make and change those.
+EVENTS_KEY_MEMBER = "KmsKeyIdentifier"
+EVENTS_BUS, EVENTS_ARCHIVE = "AWS::Events::EventBus", "AWS::Events::Archive"
+EVENTS_CONNECTION = "AWS::Events::Connection"
+
+
+def _events_keyed(handlers: dict, kind: str, model: dict) -> dict[str, list[str]]:
+    """The AWS KMS actions the create or update handler of the CloudFormation type `kind` needs, by the one operation it
+    calls whose request names a `KmsKeyIdentifier` in botocore's `model`."""
+    found = {}
+    for handler in ("create", "update"):
+        actions = handlers[kind]["handlers"].get(handler, [])
+        names = [name for name in (action.removeprefix("events:") for action in actions if action.startswith("events:"))
+                 if name in model["operations"] and EVENTS_KEY_MEMBER in _members_at_any_depth(model, name)]
+        if len(names) != 1:
+            raise ValueError(f"the {handler} handler of {kind} calls {names} with a {EVENTS_KEY_MEMBER}, not one "
+                             f"operation")
+        found[names[0]] = [action for action in actions if action.startswith("kms:")]
+    return found
+
+
+def events_key_requests(documents: list[dict], source: dict, model: dict | None = None, kms_model: dict | None = None,
+                        handlers: dict | None = None) -> dict[str, dict[str, list[dict]]]:
+    """The AWS KMS requests an Amazon EventBridge operation that gives an event bus, an archive or a connection a
+    customer managed key has made as its caller, on that key: the operations AWS's create and update handlers of the
+    three CloudFormation types (`handlers`, the vendored handler permissions) call with a `KmsKeyIdentifier`.
+
+    For an event bus they are those the user guide (`source`, `load_eventbridge_kms_permissions`) lists: "To create or
+    update an event bus encrypted using a customer managed key, you must have the following permissions to the specified
+    customer managed key". Its handlers need each of them. For an archive the guide lists what EventBridge needs alone,
+    and for a connection what EventBridge does "on your behalf", which isn't all its update needs, so both take what
+    their handlers need, which call EventBridge as whom the stack acts as.
+
+    Each carries, as `forwarded`'s do, the one resource type the Service Reference gives the action, its `ViaService`
+    key and, where botocore's model of AWS KMS (`kms_model`) has the request take one, the guide's encryption context:
+    the ARN of the event bus, an archive's too, or of the secret that holds a connection's authorization. A connection's
+    requests come through AWS Secrets Manager, by the guide's example condition, the others through EventBridge.
+    `undocumented` names the other condition keys the reference gives an action. None carries `calledVia`.
+
+    A connection's requests through another service, handlers without what the guide lists or without an operation that
+    names the key, or an action the reference doesn't give a key alone, fails rather than dropping a check."""
+    by_name = {document.get("Name"): document for document in documents}
+    if "events" not in by_name or "kms" not in by_name:
+        return {}
+    model, kms_model = model or _botocore_model("events"), kms_model or _botocore_model("kms")
+    if handlers is None:
+        handlers = json.loads(CFN_HANDLER_PERMISSIONS.read_text(encoding="utf-8"))["types"]
+    bus, connection = source["encryptionContext"]["key"], source["connectionKey"]
+    through = connection["viaService"].removesuffix(".*.amazonaws.com")
+    if through != "secretsmanager":
+        raise ValueError(f"the Amazon EventBridge user guide has a connection's requests come through "
+                         f"{connection['viaService']}, not AWS Secrets Manager")
+    found: dict[str, list[dict]] = {}
+    for kind, endpoint, pair, listed in (
+            (EVENTS_BUS, model["metadata"]["endpointPrefix"], bus, source["busKey"]["needed"]),
+            (EVENTS_ARCHIVE, model["metadata"]["endpointPrefix"], source["archiveContext"]["key"], None),
+            (EVENTS_CONNECTION, through, connection["context"]["key"], connection["needed"])):
+        for name, needed in _events_keyed(handlers, kind, model).items():
+            if not needed or not set(listed or []) <= set(needed):
+                raise ValueError(f"the handler of {kind} that calls {name} needs {needed} of AWS KMS, not what the "
+                                 f"Amazon EventBridge user guide lists, {listed}")
+            found[name] = [_context_use(by_name, kms_model, action, endpoint, {"pairs": {pair: "arn"}}, name)
+                           for action in (listed if kind == EVENTS_BUS else needed)]
+    return {"events": dict(sorted(found.items()))}
+
+
+def events_principal_keys(documents: list[dict], source: dict, model: dict | None = None,
+                          kms_model: dict | None = None, handlers: dict | None = None
+                          ) -> dict[str, dict[str, list[dict]]]:
+    """The AWS KMS requests Amazon EventBridge makes itself, as its service principal, on the customer managed key an
+    operation gives an event bus or an archive, by the principal without its DNS suffix and the operation: those the
+    example key policies of the user guide (`source`, `load_eventbridge_kms_permissions`) allow it, which "provides the
+    required permissions for an event bus" and "for an event archive". The operations are those of
+    `events_key_requests`.
+
+    An action the guide gives as a pattern is every one of the Service Reference's it fits. Each carries the guide's
+    encryption context, and the ones that take one come first: AWS's evaluation suite recorded that an event bus with a
+    key that allows EventBridge nothing is refused for kms:GenerateDataKey. `undocumented` names the other condition
+    keys the reference gives an action. `viaService` is there as in every request of the table, for a caller's, and no
+    service principal's request has it. Their source is not here: the guide holds both to "the specified bus or account"
+    by `aws:SourceArn` and `aws:SourceAccount`, which whoever makes the requests names.
+
+    A policy for another principal, a guide that no longer names those two, or an action the reference doesn't give a
+    key alone, fails rather than dropping a check."""
+    by_name = {document.get("Name"): document for document in documents}
+    if "events" not in by_name or "kms" not in by_name:
+        return {}
+    model, kms_model = model or _botocore_model("events"), kms_model or _botocore_model("kms")
+    if handlers is None:
+        handlers = json.loads(CFN_HANDLER_PERMISSIONS.read_text(encoding="utf-8"))["types"]
+    endpoint = model["metadata"]["endpointPrefix"]
+    if not {"aws:sourcearn", "aws:sourceaccount"} <= set(map(str.lower, source["sourceConditions"]["conditions"])):
+        raise ValueError(f"the Amazon EventBridge user guide holds a key policy to {source['sourceConditions']}, not to "
+                         f"the event bus and the account EventBridge uses the key for")
+    found: dict[str, list[dict]] = {}
+    for kind, policy, pair in (
+            (EVENTS_BUS, source["busKeyPolicy"], source["encryptionContext"]["key"]),
+            (EVENTS_ARCHIVE, source["archiveKeyPolicy"], source["archiveContext"]["key"])):
+        if policy["principal"] != "events.amazonaws.com" or f"{KMS_CONTEXT_PAIR}{pair}" not in policy["conditions"]:
+            raise ValueError(f"the Amazon EventBridge user guide's key policy for {kind} allows {policy['principal']} "
+                             f"and holds it to {policy['conditions']}, not EventBridge and {pair}")
+        uses = [_context_use(by_name, kms_model, action, endpoint, {"pairs": {pair: "arn"}}, kind)
+                for pattern in policy["needed"] for action in _kms_actions(by_name, pattern)]
+        uses.sort(key=lambda use: "context" not in use)
+        found |= {name: [dict(use) for use in uses] for name in _events_keyed(handlers, kind, model)}
+    return {"events": dict(sorted(found.items()))}
+
+
+def events_forwarded(documents: list[dict], source: dict, via_services: dict[str, str]
+                     ) -> dict[str, dict[str, list[dict]]]:
+    """The AWS KMS request an Amazon EventBridge rule operation has the service make as the caller, on the customer
+    managed key its event bus is encrypted with, from the vendored page (`source`, `load_eventbridge_kms_permissions`):
+    "to perform certain event bus actions on an event bus encrypted using a customer managed key, you must have
+    kms:Decrypt permission for the specified customer managed key", for the operations the page lists. Each carries, as
+    `forwarded`'s do, the one resource type the Service Reference gives the action, its `ViaService` key, which the AWS
+    KMS guide gives the value `events.<Region>.amazonaws.com` (`via_services`, `load_via_services`), naming Amazon
+    EventBridge's endpoint, and the one-pair encryption context the page gives (`aws:events:event-bus:arn`), holding the
+    event bus's ARN. None carries `calledVia`: the page names no principal EventBridge makes the request as.
+
+    The page's list says the operations "include" those, and no operation beside them is read here, nor PutEvents, for
+    which the page names no permission of its caller. An operation the page lists that the reference does not list for
+    EventBridge, an action it does not give a key alone, or a page whose condition key does not match its context key
+    fails rather than dropping a check."""
+    by_name = {document.get("Name"): document for document in documents}
+    events = by_name.get("events")
+    if events is None or "kms" not in by_name:
+        return {}
+    via = via_services.get(EVENTBRIDGE_VIA_SERVICE_NAME)
+    if via != "events.AWS_region.amazonaws.com":
+        raise ValueError(f"the AWS KMS guide gives {EVENTBRIDGE_VIA_SERVICE_NAME} the ViaService value {via}, not Amazon "
+                         f"EventBridge's endpoint")
+    context = source["encryptionContext"]
+    if context["conditionKey"] != f"kms:EncryptionContext:{context['key']}":
+        raise ValueError("the Amazon EventBridge user guide's condition key does not match its encryption context key")
+    rules = source["ruleOperations"]
+    listed_operations = {operation.get("Name") for operation in events.get("Operations") or []}
+    found: dict[str, list[dict]] = {}
+    for name in sorted(rules["operations"]):
+        if name not in listed_operations:
+            raise ValueError(f"the Amazon EventBridge user guide lists {name}, which the Service Reference does not "
+                             f"list for EventBridge")
+        for action in rules["needed"]:
+            listed, kinds = _action_and_types(by_name, action)
+            if listed is None or kinds != ["key"]:
+                raise ValueError(f"Amazon EventBridge needs {action}, which the Service Reference does not give a "
+                                 f"key alone")
+            found.setdefault(name, []).append(
+                {**_forwarded_use(action, listed, kinds[0], "events"),
+                 "context": {"member": "EncryptionContext", "key": context["key"], "arn": "resource"}})
+    return {"events": found} if found else {}
 
 
 def ssm_forwarded(documents: list[dict], source: dict, model: dict | None = None,
@@ -6070,7 +8243,8 @@ def ssm_forwarded(documents: list[dict], source: dict, model: dict | None = None
     context the guide gives, where the action's request in botocore (`requests` by namespace, `request_members` unless
     given) has the member its words name joined in camel case: its pair (`PARAMETER_ARN`) holds the ARN of the
     parameter the guide names, the resource type each read acts on in the reference, so of the parameter whose value
-    is decrypted.
+    is decrypted. None carries `calledVia`: no page names the principal Parameter Store makes the request as, the
+    guide saying only that it "calls the AWS KMS Decrypt operation on your behalf".
 
     The guide's encrypt permissions are PutParameter's, needed by the parameter's tier, and are not read here.
 
@@ -6121,10 +8295,10 @@ def aps_forwarded(documents: list[dict], source: dict, model: dict | None = None
     names the key by ("by entering a KMS Key ARN": `kmsKeyArn`). Each caller's request is one of the actions of the
     page's key policy statement for AMP, in that statement's order, conditioned on the `kms:ViaService` value naming
     AMP's endpoint in the Region (`aps.region.amazonaws.com`), and carries, as `forwarded`'s do, the one resource type
-    the Service Reference gives the action, its `ViaService` key and the model's endpoint prefix. Where the event gives
-    the request's parameters, the use carries them as `request`, under the member botocore's AWS KMS model (`kms_model`)
-    gives each in the action's request, the service's principal in the Region as `${ServicePrincipal}`: the grant AMP
-    creates, its operations and the principal it is for.
+    the Service Reference gives the action, its `ViaService` key and the model's endpoint prefix, and the service the
+    event says invoked it, as `calledVia`. Where the event gives the request's parameters, the use carries them as
+    `request`, under the member botocore's AWS KMS model (`kms_model`) gives each in the action's request, the Region
+    of the endpoint's name written `<Region>`: the grant AMP creates, its operations and the principal it is for.
 
     A key policy naming the endpoint otherwise, an event invoked by another service, a caller's request that is not an
     action of that statement or that the reference does not give a key alone, a parameter botocore's AWS KMS request
@@ -6173,7 +8347,7 @@ def aps_forwarded(documents: list[dict], source: dict, model: dict | None = None
             raise ValueError(f"the AMP user guide conditions {action} on kms:ViaService, which the Service Reference "
                              f"does not give it")
         request = _aps_kms_request(kms_model, action, callers[action]["request"], via)
-        uses.append({**use, **({"request": request} if request else {})})
+        uses.append({**use, "calledVia": callers[action]["invokedBy"], **({"request": request} if request else {})})
     return {"aps": {name: uses for name in operations}}
 
 
@@ -6277,9 +8451,10 @@ def mwaa_forwarded(documents: list[dict], source: dict, handlers: dict | None = 
     model's endpoint prefix, which the AWS KMS developer guide's name for MWAA has to be.
 
     The action making a grant is one request for each the guide gives, with its members as botocore's AWS KMS model
-    (`kms_model`) names them: a principal that is MWAA in the Region as `${ServicePrincipal}`, the environment's
-    name as the operation's member holding it (`${Name}`), and each operation, by the names of the model's enum the
-    guide's `kms:ReEncrypt*` covers. Anything the sources give otherwise fails rather than dropping a check."""
+    (`kms_model`) names them: a principal that is MWAA in the Region with that Region written `<Region>`, the
+    environment's name as the operation's member holding it (`<Name>`), which the service gives, and each operation, by
+    the names of the model's enum the guide's `kms:ReEncrypt*` covers. Anything the sources give otherwise, another
+    operation taking the key included, fails rather than dropping a check."""
     by_name = {document.get("Name"): document for document in documents}
     if "airflow" not in by_name:
         return {}
@@ -6303,12 +8478,16 @@ def mwaa_forwarded(documents: list[dict], source: dict, handlers: dict | None = 
         shape = (of["operations"].get(name, {}).get("input") or {}).get("shape")
         return of["shapes"].get(shape, {}).get("members") or {}
 
-    operations = [name for name in model["operations"] if name.lower() == f"create{resource}"
-                  and any(member.lower() == wanted for member in members(model, name))]
+    having = [name for name in model["operations"] if any(member.lower() == wanted for member in members(model, name))]
+    operations = [name for name in having if name.lower() == f"create{resource}"]
     types = [entry for name, entry in handlers.items() if name.split("::")[1:] == ["MWAA", resource.capitalize()]]
     if len(operations) != 1 or len(types) != 1:
         raise ValueError(f"the MWAA user guide creates an {resource} with a {said.group('member')}, which {operations} "
                          f"of botocore's model and {len(types)} CloudFormation types do, not one of each")
+    listed_operations = {each.get("Name") for each in by_name["airflow"].get("Operations") or []}
+    if having != operations or operations[0] not in listed_operations:
+        raise ValueError(f"botocore's model has {having} take a {said.group('member')} and the Service Reference has to "
+                         f"list the one that does, {operations[0]}, for MWAA")
     created_by = types[0]["handlers"]["create"]
     actions = [action for action in source["caller"]["actions"] if action in created_by]
     if not actions:
@@ -6346,177 +8525,6 @@ def _snake(name: str) -> str:
 
 # A path of members of a request, each a member's name: SSESpecification.KMSMasterKeyId.
 MEMBER_PATH_RE = re.compile(r"^[A-Za-z][A-Za-z0-9]*(?:\.[A-Za-z][A-Za-z0-9]*)*$")
-# The sentence of a DynamoDB event's lead saying whom the request is made as: the principal who created the table.
-DYNAMODB_CREATOR_RE = re.compile(r"^The principal in the (?P<operation>[A-Z][A-Za-z]+) request is the user who created "
-                                 r"the table\.$")
-# What a request the DynamoDB guide names without an event is sent for, when it is for the key the caller selected.
-DYNAMODB_SELECTED_RE = re.compile(r"\bthe KMS key you selected\b")
-# The sentence of a DynamoDB event's lead naming the kinds of key it is sent for: "When you use a customer managed key
-# or an AWS managed key to protect your DynamoDB table".
-DYNAMODB_KEYS_USED_RE = re.compile(r"^When you use (?P<kinds>.+?) to protect your DynamoDB table\b")
-# A kind of key the DynamoDB guide names, with its article: "an AWS managed key".
-KEY_KIND_RE = re.compile(r"^(?:an? )?(?P<manager>\S+) managed key$")
-# botocore's sentence of a boolean member taking an AWS managed key: SSESpecification's Enabled.
-MANAGED_KEY_ENABLED_RE = re.compile(r"\bIf enabled \(true\),.*?\ban Amazon Web Services managed key is used\b")
-# botocore's sentence of a member naming a key that names the key taken where it is absent: KMSMasterKeyId's "the
-# default DynamoDB key alias/aws/dynamodb".
-DEFAULT_KEY_RE = re.compile(r"\bthe default \w+ key (?P<key>alias/[A-Za-z0-9/_-]*[A-Za-z0-9_-])")
-# botocore's AWS KMS sentence on the alias prefix the keys of one manager hold: "The alias/aws/ prefix is reserved for
-# Amazon Web Services managed keys".
-MANAGED_ALIAS_PREFIX_RE = re.compile(r"\bThe (?P<prefix>alias/[a-z]+/) prefix is reserved for "
-                                     r"(?P<manager>[A-Z][a-z]+(?: [A-Z][a-z]+)*) managed keys\b")
-
-
-def dynamodb_forwarded(documents: list[dict], source: dict, model: dict | None = None,
-                       kms_model: dict | None = None) -> dict[str, dict[str, list[dict]]]:
-    """The AWS KMS requests a DynamoDB operation selecting a customer managed key for a table has DynamoDB make as the
-    caller, from the DynamoDB developer guide (`source`, `load_dynamodb_kms_permissions`): "When you select a customer
-    managed key to protect a DynamoDB table, DynamoDB gets permission to use the KMS key on behalf of the principal who
-    makes the selection". Its AWS CloudTrail events say whom each request is made as: one whose lead says "The principal
-    in the CreateGrant request is the user who created the table" is made as the caller, as the event's identity must
-    agree; GenerateDataKey is made as DynamoDB (`AWSService`), and Decrypt, made as "the principal in your AWS account
-    who is accessing the table", is a read's (`dynamodb_held_forwarded`). A request the guide names without an event,
-    for "the KMS key you selected" (DescribeKey), is made as the caller too where the guide's example policy for a
-    customer managed key, which "provides only the required permissions", gives it through `kms:ViaService` and lets
-    DynamoDB's service principal make it in no statement. Each such request must be an action of that statement and of
-    the permissions DynamoDB requires, and is taken in that statement's order.
-
-    Each request is made on the kinds of key the guide says it is made as the caller for: an event's on those its lead
-    names ("When you use a customer managed key or an AWS managed key to protect your DynamoDB table"), each of whose
-    example key policies must give it through `kms:ViaService`; one without an event on those whose example policy
-    gives it so and lets DynamoDB's service principal make it in no statement (DescribeKey not on the AWS managed key,
-    whose policy lets DynamoDB's principal make `kms:Describe*`). A request made on one kind alone carries
-    `keyManager`, the member of botocore's AWS KMS key record whose value names that kind (`KeyManager`, `CUSTOMER`:
-    the kind's first word). One made on the AWS managed key carries `unnamed`, what a request naming no key takes, as
-    botocore's DynamoDB model says: the key "the default DynamoDB key alias/aws/dynamodb" names, under the alias prefix
-    botocore's AWS KMS model reserves for the AWS managed keys, where the boolean member beside the key's ("If enabled
-    (true), ... an Amazon Web Services managed key is used") is true.
-
-    The operations are those of botocore's model whose request reaches the structure holding the member the guide's AWS
-    CLI examples name the key with (`--sse-specification ...KMSMasterKeyId=...` of `create-table` and `update-table`):
-    those creating or updating a table, restoring one and importing one, each with the path of members naming the key
-    (`named`) and the resource type whose ARN's variables its request carries (`of`). Each request carries, as
-    `forwarded`'s do, the one resource type the Service Reference gives the action, its `ViaService` key and the
-    model's endpoint prefix;
-    `kms:ViaService` names DynamoDB's endpoint ("dynamodb.*.amazonaws.com" in the statement). Where the event gives the
-    request's parameters, the use carries them as `request`, under the members botocore's AWS KMS model gives them, the
-    service's principal in the event's Region as `${ServicePrincipal}` and each encryption context pair as the variable
-    of the ARN format of the operations' resource whose words its value names ("name of the table": `${TableName}`,
-    "account ID": `${Account}`).
-
-    A statement naming another endpoint, an event invoked by another service or whose lead and identity disagree, a
-    caller's request that is not an action of the statement or of the required permissions, that DynamoDB's principal
-    may make itself or that the reference does not give a key alone, a parameter or constraint botocore's AWS KMS
-    request has no member for, a context value naming no one variable, or no operation reaching the member, fails
-    rather than dropping a check, as do an event naming no kind of key, a kind no example policy or no value of
-    botocore's key record gives the request to, and a model saying not which key a request naming none takes."""
-    by_name = {document.get("Name"): document for document in documents}
-    if "dynamodb" not in by_name or "kms" not in by_name:
-        return {}
-    from fnmatch import fnmatchcase
-
-    from botocore import xform_name
-    data = resolve_botocore_data(None)[0] if model is None or kms_model is None else None
-    if model is None:
-        model = load_model(latest_model_dir(data, "dynamodb"))
-    if kms_model is None:
-        kms_model = load_model(latest_model_dir(data, "kms"))
-    endpoint = model["metadata"]["endpointPrefix"]
-    page = "the DynamoDB developer guide"
-    policy = source["keyPolicies"]["customerManaged"]
-    vias = [value for keys in policy["condition"].values() for key, value in keys.items() if key == "kms:ViaService"]
-    if vias != [f"{endpoint}.*.amazonaws.com"]:
-        raise ValueError(f"{page} conditions DynamoDB's use of a customer managed key on kms:ViaService {vias}, not "
-                         f"the {endpoint} endpoint in any Region")
-    policies = {re.match(r"[a-z]+", name).group(0).upper(): statement
-                for name, statement in source["keyPolicies"].items()}
-    for kind, statement in policies.items():
-        through = [value for keys in statement["condition"].values() for key, value in keys.items()
-                   if key == "kms:ViaService"]
-        if len(through) != 1 or not fnmatchcase(through[0], f"{endpoint}.*.amazonaws.com"):
-            raise ValueError(f"{page} conditions DynamoDB's use of a key managed by {kind} on kms:ViaService "
-                             f"{through}, not the {endpoint} endpoint")
-    operations = _dynamodb_key_operations(model, source["keyMembers"], xform_name, page)
-    callers = {}
-    for event in source["events"]:
-        if event["invokedBy"] != f"{endpoint}.amazonaws.com":
-            raise ValueError(f"{page} gives {event['eventName']} invoked by {event['invokedBy']}, not DynamoDB")
-        creators = [match.group("operation") for sentence in event["lead"]
-                    for match in [DYNAMODB_CREATOR_RE.match(sentence)] if match]
-        if creators and (creators != [event["eventName"]] or event["userIdentity"] == "AWSService"):
-            raise ValueError(f"{page} says the principal who created the table makes {creators}, under the event of "
-                             f"{event['eventName']} made as {event['userIdentity']}")
-        if creators:
-            callers[f"kms:{event['eventName']}"] = event
-    service = f"{endpoint}.amazonaws.com"
-
-    def made_itself(action: str, statement: dict) -> bool:
-        """Whether the example policy `statement` lets DynamoDB's service principal make `action` itself."""
-        return any(each["service"] == service and each["effect"] == "Allow"
-                   and any(fnmatchcase(action, allowed) for allowed in each["actions"])
-                   for each in statement["servicePrincipals"])
-    for request in source["requests"]:
-        if DYNAMODB_SELECTED_RE.search(request["purpose"]):
-            action = f"kms:{request['operation']}"
-            if made_itself(action, policy):
-                raise ValueError(f"{page} lets DynamoDB's service principal make {action} on a customer managed key "
-                                 f"itself, so it says not whom the request for the key you selected is made as")
-            callers.setdefault(action, None)
-    required = {permission["action"] for permission in source["minimum"]["permissions"]}
-    unknown = sorted(action for action in callers if action not in policy["actions"] or action not in required)
-    if unknown or not callers:
-        raise ValueError(f"{page} has DynamoDB make {sorted(callers)} as the caller, not actions of its key policy "
-                         f"statement {policy['actions']} and of the permissions it requires {sorted(required)}")
-    managed = {}
-    for action, event in callers.items():
-        if event is None:
-            managed[action] = [kind for kind, statement in policies.items()
-                             if any(fnmatchcase(action, allowed) for allowed in statement["actions"])
-                             and not made_itself(action, statement)]
-            continue
-        named = [match.group("kinds") for sentence in event["lead"]
-                 for match in [DYNAMODB_KEYS_USED_RE.match(sentence)] if match]
-        found = [KEY_KIND_RE.match(each.strip()) for each in (named[0].split(" or ") if len(named) == 1 else [])]
-        managed[action] = [match.group("manager").upper() for match in found if match]
-        if not found or len(managed[action]) != len(found):
-            raise ValueError(f"{page} names the kinds of key DynamoDB makes {action} as the caller for as {named}, "
-                             f"not one sentence of kinds")
-        refused = [kind for kind in managed[action] if kind not in policies
-                   or not any(fnmatchcase(action, allowed) for allowed in policies[kind]["actions"])
-                   or made_itself(action, policies[kind])]
-        if refused:
-            raise ValueError(f"{page} has DynamoDB make {action} as the caller on keys managed by {refused}, whose "
-                             f"example key policy gives it not through kms:ViaService alone")
-    manager, values = _kms_key_manager(kms_model, {kind for found in managed.values() for kind in found}, page)
-    unnamed = _dynamodb_unnamed_keys(model, kms_model, operations, values, page)
-    of, variables = _dynamodb_context_variables(by_name, list(operations), source["context"], page)
-    uses = []
-    for action in (action for action in policy["actions"] if action in callers):
-        listed, kinds = _action_and_types(by_name, action)
-        if listed is None or kinds != ["key"]:
-            raise ValueError(f"{page} has DynamoDB make {action} as the caller, an action the Service Reference does "
-                             f"not give a key alone")
-        use = _forwarded_use(action, listed, kinds[0], endpoint)
-        if "viaService" not in use:
-            raise ValueError(f"{page} conditions {action} on kms:ViaService, which the Service Reference does not give "
-                             f"it")
-        event = callers[action]
-        request = _dynamodb_kms_request(kms_model, action, event, endpoint, variables, page) if event else None
-        uses.append((managed[action], {**use, **({"request": request} if request else {})}))
-    for made_on, use in uses:
-        if set(made_on) != set(values) and len(made_on) != 1:
-            raise ValueError(f"{page} has DynamoDB make {use['action']} as the caller on {made_on}, not on one kind "
-                             f"of key or every kind")
-    found = {}
-    for name, named in operations.items():
-        default = unnamed[name]
-        found[name] = [{**use, "named": named, "of": of,
-                        **({"keyManager": {"member": manager, "value": made_on[0]}}
-                           if set(made_on) != set(values) else {}),
-                        **({"unnamed": {"when": default["when"], "resource": default["resource"]}}
-                           if default["manager"] in made_on else {})}
-                       for made_on, use in uses]
-    return {"dynamodb": found}
 
 
 def _kms_key_manager(kms_model: dict, kinds: set[str], page: str) -> tuple[str, list[str]]:
@@ -6531,134 +8539,6 @@ def _kms_key_manager(kms_model: dict, kinds: set[str], page: str) -> tuple[str, 
                          f"AWS KMS model")
     member, shape = next(iter(members))
     return member, list(shapes[shape]["enum"])
-
-
-def _dynamodb_unnamed_keys(model: dict, kms_model: dict, operations: dict[str, str], managers: list[str],
-                           page: str) -> dict[str, dict]:
-    """By operation, what its request naming no key at its path takes, as botocore's DynamoDB model says: the key
-    "the default DynamoDB key alias/aws/dynamodb" names in the key member's words, where the boolean member beside it
-    that "If enabled (true), ... an Amazon Web Services managed key is used" is true, with the manager the alias prefix
-    botocore's AWS KMS model reserves gives ("The alias/aws/ prefix is reserved for Amazon Web Services managed keys":
-    `AWS`, the words' initials)."""
-    shapes = model["shapes"]
-    operation = kms_model["operations"].get("CreateAlias", {})
-    request = kms_model["shapes"].get(operation.get("input", {}).get("shape"), {})
-    reserved = MANAGED_ALIAS_PREFIX_RE.search(_documentation_text(
-        ((request.get("members") or {}).get("AliasName") or {}).get("documentation", "")))
-    manager = "".join(word[0] for word in reserved.group("manager").split()) if reserved else None
-    if manager not in managers:
-        raise ValueError(f"botocore's AWS KMS model reserves an alias prefix for no manager of {managers}")
-    unnamed = {}
-    for name, path in operations.items():
-        steps = path.split(".")
-        holder = shapes[model["operations"][name]["input"]["shape"]]
-        for step in steps[:-1]:
-            holder = shapes[holder["members"][step]["shape"]]
-        members = holder.get("members") or {}
-        enabled = [member for member, data in members.items()
-                   if shapes.get(data["shape"], {}).get("type") == "boolean"
-                   and MANAGED_KEY_ENABLED_RE.search(_documentation_text(data.get("documentation", "")))]
-        default = DEFAULT_KEY_RE.search(_documentation_text(members[steps[-1]].get("documentation", "")))
-        if len(enabled) != 1 or default is None or not default.group("key").startswith(reserved.group("prefix")):
-            raise ValueError(f"botocore's {name} request says not which key it takes naming none at {path}: the "
-                             f"boolean members taking an AWS managed key {enabled}, the default key "
-                             f"{default.group('key') if default else None}")
-        unnamed[name] = {"when": ".".join([*steps[:-1], enabled[0]]), "resource": default.group("key"),
-                         "manager": manager}
-    return unnamed
-
-
-def _dynamodb_key_operations(model: dict, members: list[dict], xform_name, page: str) -> dict[str, str]:
-    """The operations of botocore's DynamoDB model whose request reaches the structure holding the member the guide's
-    AWS CLI examples name the key with, each with the path of members to the key: the option of each example's command
-    names a member of its operation's request, whose structure has the member."""
-    shapes = model["shapes"]
-    holders = set()
-    for example in members:
-        named = [name for name in model["operations"] if xform_name(name, "-") == example["command"]]
-        request = shapes.get(((model["operations"].get(named[0]) or {}).get("input") or {}).get("shape")) \
-            if len(named) == 1 else None
-        found = [member for member in (request or {}).get("members") or {}
-                 if xform_name(member, "-") == example["option"].removeprefix("--")]
-        holder = request["members"][found[0]]["shape"] if len(found) == 1 else None
-        if holder is None or example["member"] not in (shapes.get(holder, {}).get("members") or {}):
-            raise ValueError(f"{page} names the key with aws dynamodb {example['command']} {example['option']} "
-                             f"{example['member']}, which botocore's model has no member of")
-        holders.add(holder)
-
-    def paths(shape: str, seen: frozenset) -> list[list[str]]:
-        """Each path of members from `shape` to a holder's key member; a list or map on the way reaches none."""
-        if shape in holders:
-            return [[key] for key in {example["member"] for example in members}
-                    if key in (shapes[shape].get("members") or {})]
-        if shape in seen:
-            return []
-        return [[name, *rest] for name, member in (shapes.get(shape, {}).get("members") or {}).items()
-                for rest in paths(member["shape"], seen | {shape})]
-
-    operations = {}
-    for name, operation in sorted(model["operations"].items()):
-        found = paths(operation["input"]["shape"], frozenset()) if "input" in operation else []
-        if len(found) > 1:
-            raise ValueError(f"{page} names the key with {sorted(holders)}, which botocore's {name} request reaches "
-                             f"at {['.'.join(path) for path in found]}, not at one member")
-        if found:
-            operations[name] = ".".join(found[0])
-    if not operations:
-        raise ValueError(f"{page} names the key with {sorted(holders)}, which no operation of botocore's model reaches")
-    return operations
-
-
-def _dynamodb_context_variables(by_name: dict, operations: list[str], context: list[dict],
-                                page: str) -> tuple[str, dict]:
-    """The one resource type every operation is authorized on (a restore from a backup is on the backup too), and each
-    encryption context key as the variable of the type's ARN format whose words its value names: "name of the table"
-    names `TableName`."""
-    types = set.intersection(*({*(_action_and_types(by_name, f"dynamodb:{operation}")[1] or [])}
-                               for operation in operations))
-    formats = [arn for resource in by_name["dynamodb"].get("Resources") or [] if resource.get("Name") in types
-               for arn in resource.get("ARNFormats") or []]
-    if len(types) != 1 or len(formats) != 1:
-        raise ValueError(f"{page} gives the operations {operations} the shared resource types {sorted(types)}, not "
-                         f"one with one ARN format")
-    names = re.findall(r"\$\{(\w+)}", formats[0])
-    variables = {}
-    for pair in context:
-        words = set(pair["value"].lower().split())
-        matched = [name for name in names
-                   if {word.lower() for word in re.findall(r"[A-Z][a-z]*", name)} <= words]
-        if len(matched) != 1:
-            raise ValueError(f"{page} gives the encryption context {pair['key']} the {pair['value']}, which names "
-                             f"{matched} of the variables of {formats[0]}, not one")
-        variables[pair["key"]] = "${" + matched[0] + "}"
-    return next(iter(types)), variables
-
-
-def _dynamodb_kms_request(kms_model: dict, action: str, event: dict, endpoint: str, variables: dict,
-                          page: str) -> dict:
-    """The parameters of the request DynamoDB sends for `action`, under the member botocore's AWS KMS model gives
-    each, a value naming DynamoDB's endpoint in the event's Region written `${ServicePrincipal}`, and each pair of an
-    encryption context constraint as its variable."""
-    operation = kms_model["operations"].get(action.split(":", 1)[1])
-    members = kms_model["shapes"].get(((operation or {}).get("input") or {}).get("shape"), {}).get("members") or {}
-    by_lower = {member.lower(): member for member in members}
-    principal = f"{endpoint}.{event['awsRegion']}.amazonaws.com"
-    request = {}
-    for name, value in event["request"].items():
-        if name == "encryptionContext" or name.lower() not in by_lower:
-            raise ValueError(f"{page} has DynamoDB send {action} with {name}, which botocore's AWS KMS request has "
-                             f"no member for or which no caller's request carries")
-        member = by_lower[name.lower()]
-        if isinstance(value, dict):
-            inner = {each.lower(): each for each in
-                     kms_model["shapes"].get(members[member]["shape"], {}).get("members") or {}}
-            unknown = [each for each in value if each.lower() not in inner]
-            if unknown:
-                raise ValueError(f"{page} has DynamoDB send {action} with {name} {unknown}, which botocore's AWS KMS "
-                                 f"model has no member for")
-            value = {inner[each.lower()]: {key: variables[key] for key in pairs} for each, pairs in value.items()}
-        request[member] = "${ServicePrincipal}" if value == principal else value
-    return request
 
 
 def dynamodb_held_forwarded(documents: list[dict], source: dict, model: dict | None = None,
@@ -7193,9 +9073,9 @@ def _mwaa_grant(grant: dict, kms_model: dict, members: dict, endpoint: str, reso
                                  f"operations of botocore's AWS KMS model")
             request[member] = list(dict.fromkeys(each for names in covered for each in names))
         elif re.fullmatch(rf"{re.escape(endpoint)}\.[a-z]{{2}}(?:-[a-z]+)+-\d\.amazonaws\.com", value):
-            request[member] = "${ServicePrincipal}"
+            request[member] = f"{endpoint}.<Region>.amazonaws.com"
         elif value.endswith(f"-{resource} name") and len(named) == 1:
-            request[member] = value.removesuffix(f"{resource} name") + f"${{{named[0]}}}"
+            request[member] = value.removesuffix(f"{resource} name") + f"<{named[0]}>"
         else:
             raise ValueError(f"the MWAA user guide's grant {grant['Name']} has the {member} {value}, neither MWAA's "
                              f"endpoint in a Region nor a name ending with the {resource}'s")
@@ -7204,7 +9084,7 @@ def _mwaa_grant(grant: dict, kms_model: dict, members: dict, endpoint: str, reso
 
 def _aps_kms_request(kms_model: dict, action: str, parameters: dict, via: str) -> dict:
     """The parameters of the request AMP sends for `action`, under the member botocore's AWS KMS model gives each, a
-    value naming AMP's endpoint in the Region written `${ServicePrincipal}`."""
+    value naming AMP's endpoint in the Region written with `<Region>`."""
     operation = kms_model["operations"].get(action.split(":", 1)[1])
     members = kms_model["shapes"].get(((operation or {}).get("input") or {}).get("shape"), {}).get("members") or {}
     by_lower = {member.lower(): member for member in members}
@@ -7213,8 +9093,2031 @@ def _aps_kms_request(kms_model: dict, action: str, parameters: dict, via: str) -
         if name == "encryptionContext" or name.lower() not in by_lower:
             raise ValueError(f"the AMP user guide has AMP send {action} with {name}, which botocore's AWS KMS request "
                              f"has no member for or which no caller's request carries")
-        request[by_lower[name.lower()]] = "${ServicePrincipal}" if value == via else value
+        request[by_lower[name.lower()]] = via.replace(".region.", ".<Region>.") if value == via else value
     return request
+
+
+# What botocore's model of AWS Glue says of the key connection passwords are encrypted with, without its markup.
+GLUE_PASSWORD_KEY_RE = re.compile(r"\bthe caller of (?P<operations>\w+(?:(?:, (?:and )?| and )\w+)*) needs at least "
+                                  r"(?P<action>kms:\w+) permission on the specified KMS key\b")
+GLUE_VIA_SERVICE_NAME = "AWS Glue"
+
+
+def glue_forwarded(documents: list[dict], via_services: dict[str, str], model: dict | None = None
+                   ) -> dict[str, dict[str, list[dict]]]:
+    """The AWS KMS request an AWS Glue connection operation has AWS Glue make as the caller, on the key the Data
+    Catalog's settings give connection passwords, from botocore's model of AWS Glue (`model`, unless given): "If
+    connection password protection is enabled, the caller of CreateConnection and UpdateConnection needs at least
+    kms:Encrypt permission on the specified KMS key, to encrypt passwords before storing them in the Data Catalog." The
+    one member of the model saying so names the operations and the action.
+
+    Each carries, as `forwarded`'s do, the one resource type the Service Reference gives the action, its `ViaService`
+    key, which the AWS KMS guide gives the value `glue.<Region>.amazonaws.com` (`via_services`, `load_via_services`),
+    and the model's endpoint prefix. None carries an encryption context or `calledVia`: no page gives either.
+
+    A model saying so of no member or of more than one, an operation the model or the reference does not have, or an
+    action the reference does not give a key alone fails rather than dropping a check."""
+    by_name = {document.get("Name"): document for document in documents}
+    glue = by_name.get("glue")
+    if glue is None or "kms" not in by_name:
+        return {}
+    if model is None:
+        model = load_model(latest_model_dir(resolve_botocore_data(None)[0], "glue"))
+    endpoint = model["metadata"]["endpointPrefix"]
+    if via_services.get(GLUE_VIA_SERVICE_NAME) != f"{endpoint}.AWS_region.amazonaws.com":
+        raise ValueError(f"the AWS KMS guide gives {GLUE_VIA_SERVICE_NAME} the ViaService value "
+                         f"{via_services.get(GLUE_VIA_SERVICE_NAME)}, not the {endpoint} endpoint in the Region")
+    said = [found for shape in model["shapes"].values() for member in (shape.get("members") or {}).values()
+            if (found := GLUE_PASSWORD_KEY_RE.search(_plain(member.get("documentation") or ""))) is not None]
+    if len(said) != 1:
+        raise ValueError(f"botocore's model of AWS Glue says of {len(said)} members what the caller of a connection "
+                         f"operation needs on the key of its password, not of one")
+    listed_operations = {operation.get("Name") for operation in glue.get("Operations") or []}
+    operations = re.split(r", (?:and )?| and ", said[0].group("operations"))
+    unknown = [name for name in operations if name not in model["operations"] or name not in listed_operations]
+    if unknown:
+        raise ValueError(f"botocore's model of AWS Glue gives {unknown} the key of a connection's password, which it or "
+                         f"the Service Reference does not list")
+    action = said[0].group("action")
+    listed, kinds = _action_and_types(by_name, action)
+    if listed is None or kinds != ["key"]:
+        raise ValueError(f"AWS Glue makes {action} as the caller, an action the Service Reference does not give a key "
+                         f"alone")
+    use = _forwarded_use(action, listed, kinds[0], endpoint)
+    return {"glue": {name: [use] for name in sorted(operations)}}
+
+
+XRAY_VIA_SERVICE_NAME = "AWS X-Ray"
+XRAY_VIA_SERVICE_RE = re.compile(r"(?P<endpoint>[a-z0-9-]+)\.AWS_region\.amazonaws\.com")
+
+
+def xray_forwarded(documents: list[dict], source: dict, via_services: dict[str, str]
+                   ) -> dict[str, dict[str, list[dict]]]:
+    """The AWS KMS requests the X-Ray operation changing the encryption configuration has X-Ray make as the caller, on
+    the customer managed key it names, from the developer guide (`source`, `load_xray_kms_permissions`): "User who
+    configures the key in X-Ray has permission to call kms:CreateGrant and kms:DescribeKey", in that order, and "Anyone
+    with access to PutEncryptionConfig [...] can change the encryption configuration".
+
+    Each carries, as `forwarded`'s do, the one resource type the Service Reference gives the action, its `ViaService`
+    key and the endpoint the AWS KMS guide's row for X-Ray names (`via_services`, `load_via_services`). No page says
+    what the grant holds, its operations and its grantee included, so each of those members is None, which leaves a
+    condition on it undecided. None carries `calledVia`: no page names the principal X-Ray makes the request as.
+
+    What a user reading encrypted traces needs is not read here: the guide names no operation for it. An operation the
+    reference does not list for X-Ray, or an action it does not give a key alone, fails rather than dropping a check."""
+    by_name = {document.get("Name"): document for document in documents}
+    xray = by_name.get("xray")
+    if xray is None or "kms" not in by_name:
+        return {}
+    via = XRAY_VIA_SERVICE_RE.fullmatch(via_services.get(XRAY_VIA_SERVICE_NAME, ""))
+    if via is None:
+        raise ValueError(f"the AWS KMS guide gives {XRAY_VIA_SERVICE_NAME} the ViaService value "
+                         f"{via_services.get(XRAY_VIA_SERVICE_NAME)}, not an endpoint in the Region")
+    name = source["operation"]["name"]
+    if name not in {operation.get("Name") for operation in xray.get("Operations") or []}:
+        raise ValueError(f"the X-Ray developer guide says {name} changes the encryption configuration, which the "
+                         f"Service Reference does not list for X-Ray")
+    uses = []
+    for action in source["configures"]["actions"]:
+        listed, kinds = _action_and_types(by_name, action)
+        if listed is None or kinds != ["key"]:
+            raise ValueError(f"X-Ray makes {action} as the caller, an action the Service Reference does not give a key "
+                             f"alone")
+        use = _forwarded_use(action, listed, kinds[0], via.group("endpoint"))
+        uses.append({**use, "request": dict.fromkeys((*UNDOCUMENTED_GRANT, "Operations"))}
+                    if action == CREATE_GRANT else use)
+    return {"xray": {name: uses}}
+
+
+# The model's pattern of the ARN of an AWS KMS key.
+KMS_KEY_ARN_PATTERN = ":kms:"
+
+
+def scheduler_forwarded(documents: list[dict], source: dict, model: dict | None = None, kms_model: dict | None = None
+                        ) -> dict[str, dict[str, list[dict]]]:
+    """The AWS KMS requests an EventBridge Scheduler operation has Scheduler make as the caller, on the customer managed
+    key a schedule is encrypted with, from the user guide (`source`, `load_scheduler_kms_permissions`): it needs
+    kms:DescribeKey "to validate that the key you provide is a symmetric encryption KMS key" and kms:GenerateDataKey "to
+    generate the data key that EventBridge Scheduler uses to perform client side encryption", and kms:Decrypt "[to]
+    decrypt the encrypted data key that EventBridge Scheduler stores together with your encrypted data".
+
+    The guide says so of a caller "creating a schedule" and names no operation. An operation makes the first two where
+    botocore's model of Scheduler (`model`, unless given) has its request give the key, CreateSchedule and
+    UpdateSchedule, and the third where the model has its answer give the key beside the data it decrypts, GetSchedule:
+    AWS's evaluation suite records CreateSchedule accepted for a caller without kms:Decrypt, and GetSchedule refused.
+    https://github.com/aws/aws-emulator-evaluation-suite/blob/f50b34c641b6bf6672ece25e44e6ac269475d276/behavioral/iam__kms__scheduler/check_get_schedule_caller_without_kms_decrypt_rejected_until_granted.py
+
+    Each carries, as `forwarded`'s do, the one resource type the Service Reference gives the action, its `ViaService`
+    key and the model's endpoint prefix, and, where AWS KMS's model (`kms_model`, unless given) has the action's request
+    take one, the one-pair encryption context of the guide's AWS CloudTrail event, holding the schedule's ARN. None
+    carries `calledVia`: no page names the principal Scheduler makes the request as.
+
+    The guide's action for the execution role has to be the one that decrypts for a caller, as Scheduler reads it from
+    here for a delivery too, and its event that action's, made by a session of the role itself. A guide saying anything
+    else, a model giving the key otherwise, an operation the reference does not list, or an action it does not give a
+    key alone fails rather than dropping a check."""
+    by_name = {document.get("Name"): document for document in documents}
+    scheduler = by_name.get("scheduler")
+    if scheduler is None or "kms" not in by_name:
+        return {}
+    data = resolve_botocore_data(None)[0] if model is None or kms_model is None else None
+    if model is None:
+        model = load_model(latest_model_dir(data, "scheduler"))
+    if kms_model is None:
+        kms_model = load_model(latest_model_dir(data, "kms"))
+    caller, event = source["caller"], source["event"]
+    decrypts, context = caller["decrypts"]["action"], event["encryptionContext"]
+    if source["executionRole"]["decrypts"]["action"] != decrypts or f"kms:{event['name']}" != decrypts:
+        raise ValueError(f"the EventBridge Scheduler user guide decrypts with {decrypts} for a caller, with "
+                         f"{source['executionRole']['decrypts']['action']} for a delivery and has an event of "
+                         f"{event['name']}, not one action for all three")
+    if (event["identity"], event["issuer"], event["invokedBy"]) != ("AssumedRole", "Role", None):
+        raise ValueError(f"the EventBridge Scheduler user guide's event is of a request by {event['identity']} of "
+                         f"{event['issuer']}, invoked by {event['invokedBy']}, not of the execution role's own session")
+    if (context["service"], context["resource"]) != ("scheduler", "schedule"):
+        raise ValueError(f"the EventBridge Scheduler user guide's encryption context holds the ARN of a "
+                         f"{context['service']} {context['resource']}, not of a schedule")
+
+    def giving(which: str) -> list[str]:
+        shapes, found = model["shapes"], []
+        for name, operation in model["operations"].items():
+            members = shapes.get((operation.get(which) or {}).get("shape"), {}).get("members") or {}
+            patterns = [shapes[member["shape"]].get("pattern") or "" for member in members.values()]
+            if any(KMS_KEY_ARN_PATTERN in pattern for pattern in patterns):
+                found.append(name)
+        return sorted(found)
+
+    listed_operations = {operation.get("Name") for operation in scheduler.get("Operations") or []}
+    uses = {**{name: [caller["validates"]["action"], caller["encrypts"]["action"]] for name in giving("input")},
+            **{name: [decrypts] for name in giving("output")}}
+    if len(uses) != len(giving("input")) + len(giving("output")) or not giving("input") or not giving("output"):
+        raise ValueError(f"botocore's model of EventBridge Scheduler has the requests of {giving('input')} and the "
+                         f"answers of {giving('output')} give a key, not some operations each and none both")
+    unknown = sorted(set(uses) - listed_operations)
+    if unknown:
+        raise ValueError(f"botocore's model of EventBridge Scheduler has {unknown} give a key, which the Service "
+                         f"Reference does not list for Scheduler")
+
+    def made(action: str) -> dict:
+        listed, kinds = _action_and_types(by_name, action)
+        if listed is None or kinds != ["key"]:
+            raise ValueError(f"EventBridge Scheduler makes {action} as the caller, an action the Service Reference "
+                             f"does not give a key alone")
+        request = kms_model["shapes"][kms_model["operations"][action.split(":", 1)[1]]["input"]["shape"]]["members"]
+        return {**_forwarded_use(action, listed, kinds[0], model["metadata"]["endpointPrefix"]),
+                **({"context": {"member": "EncryptionContext", "key": context["key"], "arn": "resource"}}
+                   if "EncryptionContext" in request else {})}
+
+    return {"scheduler": {name: [made(action) for action in actions] for name, actions in sorted(uses.items())}}
+
+
+def appconfig_forwarded(documents: list[dict], source: dict, via_services: dict[str, str]
+                        ) -> dict[str, dict[str, list[dict]]]:
+    """The AWS KMS requests an AWS AppConfig operation has AppConfig make as the caller, on the customer managed key
+    configuration data is encrypted with, from the user guide (`source`, `load_appconfig_kms_permissions`):
+    CreateHostedConfigurationVersion generates a data key for the version, StartDeployment one for the deployment, and
+    the data is decrypted "either during the GetHostedConfigurationVersion or StartDeployment API operations" and by
+    GetLatestConfiguration. The guide gives the identity calling each of the operations that generate one, and
+    GetLatestConfiguration, a policy with the action, StartDeployment's as `kms:GenerateDataKey*`. It gives none for the
+    decryption of a version, which is GetLatestConfiguration's action, that of its AWS CloudTrail event: AWS's
+    evaluation suite records GetHostedConfigurationVersion refused for a caller without kms:Decrypt.
+    https://github.com/aws/aws-emulator-evaluation-suite/blob/f50b34c641b6bf6672ece25e44e6ac269475d276/behavioral/appconfig__kms/check_hosted_version_read_by_a_caller_without_decrypt_rejected.py
+
+    `source` marks the decryption StartDeployment makes: it is on the key the version it deploys is encrypted with, not
+    on the one it encrypts the deployed data with. Each carries, as `forwarded`'s do, the one resource type the Service
+    Reference gives the action, AppConfig's principal in `aws:CalledVia`, which the guide's event names, and the
+    one-pair encryption context: the version's ARN or the deployment's. The AWS KMS guide has no row for AppConfig in
+    its list of what `kms:ViaService` names a service (`via_services`, `load_via_services`), so `undocumented` names the
+    key, which leaves a condition on it undecided. A row for it, a guide saying anything else, an operation the
+    reference does not list, or an action it does not give a key alone fails rather than dropping a check."""
+    by_name = {document.get("Name"): document for document in documents}
+    appconfig = by_name.get("appconfig")
+    if appconfig is None or "kms" not in by_name:
+        return {}
+    event, version = source["event"], source["versionContext"]
+    callers = {name: said["action"] for name, said in source["callers"].items()}
+    deployment = event["encryptionContext"]
+    (creates,), (reads, deploys) = source["versionEncrypted"]["operations"], source["versionDecrypted"]["operations"]
+    generates, decrypts = callers.get(creates), f"kms:{event['name']}"
+    latest = [name for name, action in callers.items() if action == decrypts]
+    if len(latest) != 1 or source["deploymentEncrypted"]["operations"] != [deploys] \
+            or callers != {creates: generates, deploys: f"{generates}*", latest[0]: decrypts}:
+        raise ValueError(f"the AWS AppConfig user guide gives the identities calling its operations {callers}, not one "
+                         f"generating a data key to {creates} and {deploys} and {decrypts} to one more")
+    types = {resource.get("Name") for resource in appconfig.get("Resources") or []}
+    if deployment["service"] != "appconfig" or not {deployment["resource"], version["resource"]} <= types:
+        raise ValueError(f"the encryption contexts of AWS AppConfig hold the ARNs of a {deployment['service']} "
+                         f"{deployment['resource']} and a {version['resource']}, not of two of its own resources")
+    unknown = {creates, reads, deploys, *latest} - {operation.get("Name")
+                                                    for operation in appconfig.get("Operations") or []}
+    if unknown:
+        raise ValueError(f"the AWS AppConfig user guide names {sorted(unknown)}, which the Service Reference does not "
+                         f"list for AppConfig")
+    named = [name for name in via_services if "AppConfig" in name]
+    if named or not event["invokedBy"].endswith(".amazonaws.com"):
+        raise ValueError(f"the AWS KMS guide gives {named} ViaService values, and the event of the AWS AppConfig user "
+                         f"guide is invoked by {event['invokedBy']}: read the value from the guide's row")
+
+    def made(action: str, context: dict, **held) -> dict:
+        listed, kinds = _action_and_types(by_name, action)
+        if listed is None or kinds != ["key"]:
+            raise ValueError(f"AWS AppConfig makes {action} as the caller, an action the Service Reference does not "
+                             f"give a key alone")
+        use = _forwarded_use(action, listed, kinds[0], event["invokedBy"].removesuffix(".amazonaws.com"))
+        via = use.pop("viaService", None)
+        return {**use, **({"undocumented": [via]} if via else {}), "calledVia": event["invokedBy"], **held,
+                "context": {"member": "EncryptionContext", "key": context["key"], "arn": "resource"}}
+
+    return {"appconfig": {name: uses for name, uses in sorted({
+        creates: [made(generates, version)],
+        reads: [made(decrypts, version)],
+        deploys: [made(decrypts, version, source=True), made(generates, deployment)],
+        latest[0]: [made(decrypts, deployment)]}.items())}}
+
+
+CODEARTIFACT_VIA_SERVICE_NAME = "AWS CodeArtifact"
+
+
+def codeartifact_forwarded(documents: list[dict], source: dict, via_services: dict[str, str]
+                           ) -> dict[str, dict[str, list[dict]]]:
+    """The AWS KMS requests creating a CodeArtifact domain has CodeArtifact make as the caller, on the customer managed
+    key it names, from the user guide (`source`, `load_codeartifact_kms_permissions`): "CreateDomain, when providing a
+    non-default encryption key, requires both kms:DescribeKey and kms:CreateGrant on the KMS key", in that order. The
+    guide's key policy "allows AWS CodeArtifact to create grants and view key details on behalf of authorized users"
+    with the same two actions.
+
+    Each carries, as `forwarded`'s do, the one resource type the Service Reference gives the action, its `ViaService`
+    key and the endpoint the AWS KMS guide's row for CodeArtifact names (`via_services`, `load_via_services`), which the
+    guide's key policy names too. The grant is the one AWS's evaluation suite records: CodeArtifact's principal in the
+    Region as grantee and retiring principal, five operations, and an encryption context holding the domain's ARN. None
+    carries `calledVia`: no page names the principal CodeArtifact makes the request as.
+
+    A key policy of other actions or for another endpoint, a grant for another principal or on what is no resource of
+    CodeArtifact's, an operation the reference does not list, or an action it does not give a key alone, fails rather
+    than dropping a check."""
+    by_name = {document.get("Name"): document for document in documents}
+    codeartifact = by_name.get("codeartifact")
+    if codeartifact is None or "kms" not in by_name:
+        return {}
+    via = XRAY_VIA_SERVICE_RE.fullmatch(via_services.get(CODEARTIFACT_VIA_SERVICE_NAME, ""))
+    if via is None:
+        raise ValueError(f"the AWS KMS guide gives {CODEARTIFACT_VIA_SERVICE_NAME} the ViaService value "
+                         f"{via_services.get(CODEARTIFACT_VIA_SERVICE_NAME)}, not an endpoint in the Region")
+    endpoint = via.group("endpoint")
+    needed, policy, grant = source["needed"], source["keyPolicy"], source["grant"]
+    if set(policy["actions"]) != set(needed["actions"]) \
+            or re.fullmatch(rf"{endpoint}\.[a-z0-9-]+\.amazonaws\.com", policy["viaService"]) is None:
+        raise ValueError(f"the CodeArtifact user guide's key policy allows {policy['actions']} through "
+                         f"{policy['viaService']}, not {needed['actions']} through {endpoint}")
+    principal, context = f"{endpoint}.<Region>.amazonaws.com", grant["encryptionContextSubset"]
+    types = {resource.get("Name") for resource in codeartifact.get("Resources") or []}
+    if {grant["granteePrincipal"], grant["retiringPrincipal"]} != {principal} or context["resource"] not in types:
+        raise ValueError(f"the grant of a CodeArtifact domain is for {grant['granteePrincipal']}, retired by "
+                         f"{grant['retiringPrincipal']} and on a {context['resource']}, not CodeArtifact's on a "
+                         f"resource of its own")
+    name = needed["operation"]
+    if name not in {operation.get("Name") for operation in codeartifact.get("Operations") or []}:
+        raise ValueError(f"the CodeArtifact user guide gives {name} permissions on a key, which the Service Reference "
+                         f"does not list for CodeArtifact")
+    uses = []
+    for action in needed["actions"]:
+        listed, kinds = _action_and_types(by_name, action)
+        if listed is None or kinds != ["key"]:
+            raise ValueError(f"CodeArtifact makes {action} as the caller, an action the Service Reference does not "
+                             f"give a key alone")
+        use = _forwarded_use(action, listed, kinds[0], endpoint)
+        uses.append({**use, "context": {"member": "Constraints.EncryptionContextSubset", "key": context["key"],
+                                        "arn": "resource"},
+                     "request": {GRANTEE: grant["granteePrincipal"], "RetiringPrincipal": grant["retiringPrincipal"],
+                                 "Operations": grant["operations"]}} if action == CREATE_GRANT else use)
+    if CREATE_GRANT not in needed["actions"]:
+        raise ValueError(f"the CodeArtifact user guide gives {name} {needed['actions']}, without the {CREATE_GRANT} "
+                         f"its grant is made with")
+    return {"codeartifact": {name: uses}}
+
+
+RDS_VIA_SERVICE_NAME = "Amazon Relational Database Service (Amazon RDS)"
+# botocore documents the member as the "KMS key identifier" of what each of the operations taking it makes.
+RDS_KEY_MEMBER = "KmsKeyId"
+
+
+def rds_forwarded(documents: list[dict], source: dict, via_services: dict[str, str], model: dict | None = None
+                  ) -> dict[str, dict[str, list[dict]]]:
+    """The AWS KMS requests an RDS operation that names the key of what it makes has RDS make as the caller, from the
+    Amazon RDS and Amazon Aurora user guides (`source`, `load_rds_kms_permissions`), which say the same of both: "When
+    RDS uses a customer managed key in cryptographic operations, it acts on behalf of the user who is creating or
+    changing the RDS resource", who "must have permissions to call the following operations on the customer managed
+    key". The operations are those the Service Reference lists for RDS whose request has a `KmsKeyId` in botocore's
+    model of RDS (`model`, unless given); the keys a request names for other things have members of other names.
+
+    Each carries, as `forwarded`'s do, the one resource type the reference gives the action, its `ViaService` key and
+    the endpoint the AWS KMS guide's row for RDS names (`via_services`, `load_via_services`), which the guides' sentence
+    on the key names too. Neither guide says what the grant holds, its operations and its grantee included, so each of
+    those members is None, which leaves a condition on it undecided. None carries `calledVia`: neither names the
+    principal RDS makes the request as.
+
+    Guides that differ or name another endpoint, no operation taking a key, or an action the reference does not give a
+    key alone, fail rather than dropping a check."""
+    by_name = {document.get("Name"): document for document in documents}
+    rds = by_name.get("rds")
+    if rds is None or "kms" not in by_name:
+        return {}
+    via = XRAY_VIA_SERVICE_RE.fullmatch(via_services.get(RDS_VIA_SERVICE_NAME, ""))
+    if via is None:
+        raise ValueError(f"the AWS KMS guide gives {RDS_VIA_SERVICE_NAME} the ViaService value "
+                         f"{via_services.get(RDS_VIA_SERVICE_NAME)}, not an endpoint in the Region")
+    endpoint = via.group("endpoint")
+    said = [(guide["creates"]["actions"], guide["viaService"]["value"]) for guide in (source["rds"], source["aurora"])]
+    if said[0] != said[1] or said[0][1] != f"{endpoint}.<region>.amazonaws.com":
+        raise ValueError(f"the Amazon RDS and Amazon Aurora user guides give who creates a resource {said}, not the "
+                         f"same actions through {endpoint}")
+    uses = []
+    for action in said[0][0]:
+        listed, kinds = _action_and_types(by_name, action)
+        if listed is None or kinds != ["key"]:
+            raise ValueError(f"RDS makes {action} as the caller, an action the Service Reference does not give a key "
+                             f"alone")
+        use = _forwarded_use(action, listed, kinds[0], endpoint)
+        uses.append({**use, "request": dict.fromkeys((*UNDOCUMENTED_GRANT, "Operations"))}
+                    if action == CREATE_GRANT else use)
+    listed = {operation.get("Name") for operation in rds.get("Operations") or []}
+    names = sorted(listed.intersection(_operations_taking(model or _botocore_model("rds"), RDS_KEY_MEMBER)))
+    if not names:
+        raise ValueError(f"botocore's model of RDS gives no operation the Service Reference lists a {RDS_KEY_MEMBER}")
+    return {"rds": {name: [dict(use) for use in uses] for name in names}}
+
+
+NEPTUNE_VIA_SERVICE_NAME = "Amazon Neptune"
+# botocore's name of the DB cluster an operation answers with.
+NEPTUNE_CLUSTER_MEMBER = "DBCluster"
+
+
+def neptune_forwarded(documents: list[dict], source: dict, via_services: dict[str, str], model: dict | None = None
+                      ) -> dict[str, dict[str, list[dict]]]:
+    """The AWS KMS permissions an operation that makes a Neptune DB cluster needs of its caller on the cluster's key,
+    from the user guide (`source`, `load_neptune_kms_permissions`): "The IAM user or role creating a Neptune DB Cluster
+    must have at least the following permissions for the KMS key". Neptune's operations are those of `rds`, as the
+    Service Reference lists and botocore's model of Neptune (`model`, unless given) signs them, but what the guide asks
+    differs from what the RDS guides do, so they are under botocore's name of Neptune, `neptune`. They are those whose
+    request has a `KmsKeyId` and whose answer the `DBCluster` made: "The KMS key identifier is managed by the DB
+    cluster" where an instance is made.
+
+    Each carries, as `forwarded`'s do, the one resource type the reference gives the action, its `ViaService` key and
+    the endpoint the AWS KMS guide's row for Neptune names (`via_services`, `load_via_services`). The guide says nothing
+    of the requests the permissions are for: `undocumented` names the other condition keys the reference gives an
+    action, and each member of the grant is None, which leaves a condition on one undecided. None carries `calledVia`.
+
+    Another endpoint than an RDS one, no operation making a cluster, or an action the reference does not give a key
+    alone, fails rather than dropping a check."""
+    by_name = {document.get("Name"): document for document in documents}
+    rds = by_name.get("rds")
+    if rds is None or "kms" not in by_name:
+        return {}
+    model = model or _botocore_model("neptune")
+    via = XRAY_VIA_SERVICE_RE.fullmatch(via_services.get(NEPTUNE_VIA_SERVICE_NAME, ""))
+    if via is None or via.group("endpoint") != model["metadata"]["endpointPrefix"]:
+        raise ValueError(f"the AWS KMS guide gives {NEPTUNE_VIA_SERVICE_NAME} the ViaService value "
+                         f"{via_services.get(NEPTUNE_VIA_SERVICE_NAME)}, not the endpoint of its operations in the "
+                         f"Region, {model['metadata']['endpointPrefix']}")
+    uses = _undocumented_uses(by_name, source["creates"]["actions"], via.group("endpoint"),
+                              "creating a Neptune DB cluster")
+    listed = {operation.get("Name") for operation in rds.get("Operations") or []}
+    names = [name for name in sorted(listed.intersection(_operations_taking(model, RDS_KEY_MEMBER)))
+             if NEPTUNE_CLUSTER_MEMBER in _answered_members(model, name)]
+    if not names:
+        raise ValueError(f"botocore's model of Neptune gives no operation the Service Reference lists for RDS a "
+                         f"{RDS_KEY_MEMBER} and a {NEPTUNE_CLUSTER_MEMBER} it makes")
+    return {"neptune": {name: [dict(use) for use in uses] for name in names}}
+
+
+def _undocumented_uses(by_name: dict[str, dict], actions: list[str], endpoint: str, what: str,
+                       grant_context: str | None = None, holds: str = "undocumented") -> list[dict]:
+    """The AWS KMS requests a guide names by the permission alone (`actions`) and says no more of. A condition on
+    anything but the key, the caller's account and `kms:ViaService` is undecided: each member of a grant is None, and
+    `undocumented` names the other condition keys the reference gives an action. An action it does not give a key alone
+    fails, as something `what` needs, rather than dropping a check.
+
+    `grant_context` is the one key of the grant's encryption context, where the guide gives that, and `holds` what it
+    holds, as a context's `pairs` say it, where the guide gives that too. Whether the grant is constrained to it as a
+    whole or in part is unknown all the same."""
+    uses = []
+    for action in actions:
+        listed, kinds = _action_and_types(by_name, action)
+        if listed is None or kinds != ["key"]:
+            raise ValueError(f"{what} needs {action}, an action the Service Reference does not give a key alone")
+        use = _forwarded_use(action, listed, kinds[0], endpoint)
+        if action != CREATE_GRANT:
+            uses.append({**use, **_undocumented(use, listed)})
+            continue
+        members = [*UNDOCUMENTED_GRANT, "Operations"]
+        if grant_context is not None:
+            members.remove("Constraints")
+            use |= {"context": {"member": GRANT_CONTEXT_MEMBER, "pairs": {grant_context: holds}},
+                    "undocumented": [key for key in UNDOCUMENTED_CONSTRAINT
+                                     if holds == "undocumented" or key not in KMS_CONTEXT_KEYS]}
+        uses.append({**use, "request": dict.fromkeys(members)})
+    return uses
+
+
+def _undocumented(use: dict, listed: dict, sent: tuple[str, ...] = ()) -> dict:
+    """What a forwarded request (`use`) has as `undocumented`: the condition keys the reference gives its action
+    (`listed`) beside `kms:ViaService`, the caller's account and those the request is known to send (`sent`)."""
+    # A key of several parts, kms:EncryptionContext:${EncryptionContextKey}, stands for every key of its map.
+    keys = {":".join(key.split(":")[:2]) + (":*" if key.count(":") > 1 else "")
+            for key in listed.get("ActionConditionKeys") or []}
+    unsaid = sorted(keys - {use.get("viaService"), CALLER_ACCOUNT_KEY, *sent})
+    return {"undocumented": unsaid} if unsaid else {}
+
+
+def _answered_members(model: dict, operation: str) -> set[str]:
+    """The members of `operation`'s answer in botocore's `model`."""
+    output = (model["operations"][operation].get("output") or {}).get("shape")
+    return set((model["shapes"].get(output) or {}).get("members") or {})
+
+
+EFS_VIA_SERVICE_NAME = "Amazon Elastic File System (Amazon EFS)"
+# The CloudFormation type whose create handler makes a file system, and botocore's name of the key a request names.
+EFS_FILE_SYSTEM = "AWS::EFS::FileSystem"
+EFS_KEY_MEMBER = "KmsKeyId"
+# The condition keys an encryption context gives a request to AWS KMS: its pairs and their keys.
+KMS_CONTEXT_KEYS = ("kms:EncryptionContext:*", "kms:EncryptionContextKeys")
+# What the condition key of one pair of an encryption context begins with, the pair's key after it.
+KMS_CONTEXT_PAIR = "kms:EncryptionContext:"
+# Where a grant's constraint holds an encryption context, and the condition keys that stay unknown where a guide gives
+# the context's key alone: what the key holds, the source ARN beside it and the constraint's type.
+GRANT_CONTEXT_MEMBER = "Constraints.EncryptionContextSubset"
+UNDOCUMENTED_CONSTRAINT = (KMS_CONTEXT_KEYS[0], "kms:GrantConstraintSourceArn", "kms:GrantConstraintType")
+
+
+def efs_forwarded(documents: list[dict], source: dict, via_services: dict[str, str], model: dict | None = None,
+                  kms_model: dict | None = None, handlers: dict | None = None) -> dict[str, dict[str, list[dict]]]:
+    """The AWS KMS requests an EFS operation making a file system has EFS make as the caller, on the KMS key the request
+    names for it, from the user guide (`source`, `load_efs_kms_permissions`): "When a file system is created or
+    rerplicated to a file system in the same account, Amazon EFS uses a Forward Access Session (FAS) to make KMS calls
+    using the caller's credentials". The operations are those the Service Reference lists whose request names a
+    `KmsKeyId` in botocore's `model` of EFS, itself or in a member of its own: CreateFileSystem, and
+    CreateReplicationConfiguration in a destination.
+
+    The guide lists the permissions a file system needs, but not which of them making one does. AWS's create handler of
+    AWS::EFS::FileSystem does (`handlers`, the vendored CloudFormation handler permissions): it calls EFS as whom the
+    stack acts as, with kms:DescribeKey, kms:GenerateDataKeyWithoutPlaintext and kms:CreateGrant. The guide has to
+    require each. The one it requires beside them, kms:Decrypt, is for the data EFS reads later, which EFS does by the
+    grant it is given.
+
+    Each carries, as `forwarded`'s do, the one resource type the reference gives the action, its `ViaService` key and
+    the endpoint of EFS's row in the AWS KMS guide (`via_services`, `load_via_services`). A request that takes an
+    encryption context in botocore's model of AWS KMS (`kms_model`) carries the guide's, "The file system ID" under
+    its key. What the guide doesn't say is undecided: each member of the grant is None, and `undocumented` names the
+    other condition keys the reference gives an action. None carries `calledVia`.
+
+    Another endpoint than EFS's, a context of anything but the file system's ID, no such operation, or an action the
+    guide doesn't require or the reference doesn't give a key alone, fails rather than dropping a check."""
+    by_name = {document.get("Name"): document for document in documents}
+    efs = by_name.get("elasticfilesystem")
+    if efs is None or "kms" not in by_name:
+        return {}
+    model = model or _botocore_model("efs")
+    kms_model = kms_model or _botocore_model("kms")
+    if handlers is None:
+        handlers = json.loads(CFN_HANDLER_PERMISSIONS.read_text(encoding="utf-8"))["types"]
+    via = XRAY_VIA_SERVICE_RE.fullmatch(via_services.get(EFS_VIA_SERVICE_NAME, ""))
+    if via is None or via.group("endpoint") != model["metadata"]["endpointPrefix"]:
+        raise ValueError(f"the AWS KMS guide gives {EFS_VIA_SERVICE_NAME} the ViaService value "
+                         f"{via_services.get(EFS_VIA_SERVICE_NAME)}, not the endpoint of its operations in the Region, "
+                         f"{model['metadata']['endpointPrefix']}")
+    context = source["context"]
+    identified = "${" + context["value"].replace(" ", "") + "}"
+    if not any(arn.lower().endswith("/" + identified.lower())
+               for resource in efs.get("Resources") or [] for arn in resource.get("ARNFormats") or []):
+        raise ValueError(f"the encryption context of EFS is {context['value']}, which no ARN of the Service Reference "
+                         f"ends with")
+    taking = set(_operations_taking(kms_model, "EncryptionContext"))
+    needed = [action for action in handlers[EFS_FILE_SYSTEM]["handlers"]["create"] if action.startswith("kms:")]
+    uses = []
+    for action in needed:
+        listed, kinds = _action_and_types(by_name, action)
+        if action not in source["required"]["actions"] or listed is None or kinds != ["key"]:
+            raise ValueError(f"the create handler of {EFS_FILE_SYSTEM} needs {action}, an action the EFS guide does "
+                             f"not require or the Service Reference does not give a key alone")
+        use = _forwarded_use(action, listed, kinds[0], via.group("endpoint"))
+        if action == CREATE_GRANT:
+            uses.append({**use, "request": dict.fromkeys((*UNDOCUMENTED_GRANT, "Operations"))})
+        elif action.split(":")[1] in taking:
+            uses.append({**use, "context": {"member": "EncryptionContext", "pairs": {context["key"]: "name"}},
+                         **_undocumented(use, listed, KMS_CONTEXT_KEYS)})
+        else:
+            uses.append({**use, **_undocumented(use, listed)})
+    names = [operation["Name"] for operation in efs.get("Operations") or []
+             if EFS_KEY_MEMBER in _members_at_any_depth(model, operation["Name"])]
+    if not uses or not names:
+        raise ValueError(f"no operation of EFS names a {EFS_KEY_MEMBER}, or the create handler of {EFS_FILE_SYSTEM} "
+                         f"needs no AWS KMS action any more")
+    return {"elasticfilesystem": {name: [dict(use) for use in uses] for name in sorted(names)}}
+
+
+BACKUP_VIA_SERVICE_NAME = "AWS Backup"
+AIR_GAPPED_VAULT_OPERATION = "CreateLogicallyAirGappedBackupVault"
+BACKUP_KEY_MEMBER = "EncryptionKeyArn"
+# "In an AWS managed access policy such as AWSBackupFullAccess, there are Allow actions that permit AWS Backup to
+# interface with AWS KMS to create a grant on a KMS key on a customer's behalf" (developer guide, encryption.html).
+BACKUP_POLICY = "AWSBackupFullAccess"
+RETIRE_GRANT = "kms:RetireGrant"
+
+
+def backup_forwarded(documents: list[dict], source: dict, via_services: dict[str, str], policies: dict,
+                     model: dict | None = None) -> dict[str, dict[str, list[dict]]]:
+    """The AWS KMS permissions an operation that makes a vault needs of its caller on the key the vault is encrypted
+    with, from the developer guide (`source`, `load_backup_kms_permissions`): those of the row its permissions table
+    gives CreateBackupVault, and for a logically air-gapped vault those of its key policy statement "Allow use of the
+    key to create a logically air-gapped vault". The operations are the row's and the one that makes such a vault, each
+    listed by the Service Reference and naming an `EncryptionKeyArn` in botocore's model of AWS Backup (`model`, unless
+    given).
+
+    Each carries, as `forwarded`'s do, the one resource type the reference gives the action, its `ViaService` key and
+    the endpoint of AWS Backup's row in the AWS KMS guide (`via_services`, `load_via_services`), which the statement has
+    in every Region. The grant's encryption context has the key the guide's condition on it names, which the managed
+    policy that is to be applied for either vault (`BACKUP_POLICY` of `policies`, `load_managed_policy_documents`) has
+    word for word. The guide says nothing else of the requests (`_undocumented_uses`), and none carries `calledVia`.
+    The row's kms:RetireGrant is left out, as `ecr_forwarded` leaves out the one of a repository's creator: a create
+    has no grant to retire.
+
+    Another endpoint than AWS Backup's, an operation the reference or the model does not have, or an action the
+    reference does not give a key alone, fails rather than dropping a check, as does a managed policy with another
+    condition on the grant than the guide's."""
+    by_name = {document.get("Name"): document for document in documents}
+    backup = by_name.get("backup")
+    if backup is None or "kms" not in by_name:
+        return {}
+    model = model or _botocore_model("backup")
+    value = via_services.get(BACKUP_VIA_SERVICE_NAME, "")
+    via = XRAY_VIA_SERVICE_RE.fullmatch(value)
+    if (via is None or via.group("endpoint") != model["metadata"]["endpointPrefix"]
+            or value.replace("AWS_region", "*") != source["airGapped"]["viaService"]):
+        raise ValueError(f"the AWS KMS guide gives {BACKUP_VIA_SERVICE_NAME} the ViaService value {value!r}, not the "
+                         f"endpoint of its operations in the Region, {model['metadata']['endpointPrefix']}, or the AWS "
+                         f"Backup guide another, {source['airGapped']['viaService']}")
+    needed = {source["vault"]["operation"]: [action for action in source["vault"]["actions"]
+                                             if action.startswith("kms:") and action != RETIRE_GRANT],
+              AIR_GAPPED_VAULT_OPERATION: source["airGapped"]["actions"]}
+    listed = {operation.get("Name") for operation in backup.get("Operations") or []}
+    unknown = sorted(needed.keys() - listed.intersection(_operations_taking(model, BACKUP_KEY_MEMBER)))
+    if unknown or not all(needed.values()):
+        raise ValueError(f"the AWS Backup guide names an AWS KMS key for {sorted(needed)}, of which the Service "
+                         f"Reference or botocore gives {unknown} no {BACKUP_KEY_MEMBER}, or it asks nothing for one")
+    condition = source["grant"]["condition"]
+    context = condition.get("ForAnyValue:StringEquals", {}).get(KMS_CONTEXT_KEYS[1])
+    granted = [statement.get("Condition") for statement in policies.get(BACKUP_POLICY, {}).get("Statement", [])
+               if CREATE_GRANT in statement.get("Action", [])]
+    if not isinstance(context, str) or granted != [condition]:
+        raise ValueError(f"the AWS Backup guide allows the grant with {condition} and {BACKUP_POLICY} with {granted}, "
+                         f"not both with one key of its encryption context")
+    return {"backup": {name: _undocumented_uses(by_name, needed[name], via.group("endpoint"), name, context)
+                       for name in sorted(needed)}}
+
+
+def backup_vault_companions(documents: list[dict], source: dict | None) -> dict[str, dict[str, list[dict]]]:
+    """What every request that makes a vault needs beside its own action and those on the vault's key
+    (`backup_forwarded`), from the row the AWS Backup developer guide's permissions table gives CreateBackupVault
+    (`source`, `load_backup_kms_permissions`): backup-storage:MountCapsule. It is checked on `*`, as the reference gives
+    it no resource type. The guide names no such action for a logically air-gapped vault, so none is asked there.
+
+    A row without the operation's own action or with another one of AWS Backup's, an action the reference does not list,
+    or one it gives a resource type or a condition key, fails the generation, since what the request would then be
+    checked on is not read."""
+    by_name = {document.get("Name"): document for document in documents}
+    if not source or "backup" not in by_name:
+        return {}
+    page, operation = source["_source"]["pages"][0], source["vault"]["operation"]
+    named = [action for action in source["vault"]["actions"] if not action.startswith("kms:")]
+    others = sorted(action for action in named if not action.startswith("backup:"))
+    if [action for action in named if action not in others] != [f"backup:{operation}"] or not others:
+        raise ValueError(f"{page} gives {operation} {source['vault']['actions']}, not its own action and one of what "
+                         f"a vault is stored in")
+    needed = []
+    for action in others:
+        namespace = action.split(":", 1)[0]
+        listed = _listed_action(by_name.get(namespace) or {}, namespace, action, page)
+        if listed.get("Resources") or listed.get("ActionConditionKeys"):
+            raise ValueError(f"{page} names {action}, which the reference gives a resource type or a condition key the "
+                             f"page does not say the request names")
+        needed.append({"action": f"{namespace}:{listed['Name']}", "always": True, "anyResource": True, "keys": {},
+                       "callerPolicyWhenChained": False})
+    return {"backup": {operation: needed}}
+
+
+# What the CloudFormation types that make a vector bucket or an index start with, and botocore's name of the key either
+# names in its encryption configuration.
+S3VECTORS_TYPES = "AWS::S3Vectors::"
+S3VECTORS_KEY_MEMBER = "kmsKeyArn"
+# What stands for the Region in the kms:ViaService of the S3 user guide's example key policy.
+S3VECTORS_VIA_REGION = "aws-region"
+
+
+def s3vectors_forwarded(documents: list[dict], source: dict, model: dict | None = None, handlers: dict | None = None
+                        ) -> dict[str, dict[str, list[dict]]]:
+    """The AWS KMS requests an S3 Vectors operation has S3 Vectors make as the caller on the customer managed key of a
+    vector bucket or an index, from the S3 user guide (`source`, `load_s3vectors_kms_permissions`).
+
+    Each vector operation the guide's list names needs the one action it gives them all, kms:Decrypt, on the key of the
+    index. Of making something under a key the list says no more than that a vector bucket needs kms:GenerateDataKey.
+    AWS's create handlers of the two types do (`handlers`, the vendored CloudFormation handler permissions), which call
+    S3 Vectors as whom the stack acts as: a vector bucket's needs kms:GenerateDataKey, and an index's, which may name a
+    key of its own, kms:GenerateDataKey and kms:Decrypt. The operation of each is the one its handler calls whose
+    request holds a `kmsKeyArn` in botocore's `model` of S3 Vectors. An index that names no key takes its bucket's, for
+    which these requests are not made: with that key disabled AWS answers with what its own service principal lacks,
+    where it answers a named key that is disabled with AWS KMS's own message (recorded in its evaluation suite,
+    behavioral/kms__s3vectors).
+
+    Each carries, as `forwarded`'s do, the one resource type the reference gives the action, its `ViaService` key and
+    S3 Vectors' endpoint, which the statement for an application in the guide's example key policy has. Its encryption
+    context has the keys both statements hold the requests to. What either holds is not said, so its value is
+    `undocumented`, as are the other condition keys the reference gives the action (`_undocumented`). None carries
+    `calledVia`.
+
+    Another endpoint than S3 Vectors', a statement that does not allow what the list requires, statements with other
+    context keys than each other's, an operation the reference does not list, one naming a key that no handler makes,
+    or an action the reference does not give a key alone fails rather than dropping a check."""
+    by_name = {document.get("Name"): document for document in documents}
+    vectors = by_name.get("s3vectors")
+    if vectors is None or "kms" not in by_name:
+        return {}
+    model = model or _botocore_model("s3vectors")
+    if handlers is None:
+        handlers = json.loads(CFN_HANDLER_PERMISSIONS.read_text(encoding="utf-8"))["types"]
+    endpoint = model["metadata"]["endpointPrefix"]
+    application, service, indexing = source["application"], source["service"], source["indexing"]
+    if application["viaService"] != f"{endpoint}.{S3VECTORS_VIA_REGION}.amazonaws.com":
+        raise ValueError(f"the S3 guide gives S3 Vectors the ViaService value {application['viaService']}, not its "
+                         f"endpoint in the Region, {endpoint}")
+    if (service["principal"], service["contextKeys"]) != (indexing["principal"], application["contextKeys"]) \
+            or indexing["action"] not in service["actions"] \
+            or not {source["vectors"]["action"], source["bucket"]["action"]} <= set(application["actions"]):
+        raise ValueError(f"the S3 guide's example key policy does not allow {indexing['principal']} or an application "
+                         f"what the guide requires for each: {service}, {application}")
+    listed_operations = {operation.get("Name") for operation in vectors.get("Operations") or []}
+    naming = {name for name in listed_operations if S3VECTORS_KEY_MEMBER in _members_at_any_depth(model, name)}
+    needed = {name: [source["vectors"]["action"]] for name in source["vectors"]["operations"]}
+    for kind in sorted(kind for kind in handlers if kind.startswith(S3VECTORS_TYPES)):
+        calls = handlers[kind]["handlers"].get("create") or []
+        for name in sorted(naming.intersection(call.removeprefix("s3vectors:") for call in calls)):
+            needed[name] = [action for action in calls if action.startswith("kms:")]
+            if source["bucket"]["action"] not in needed[name]:
+                raise ValueError(f"the create handler of {kind} does not need {source['bucket']['action']}, which the "
+                                 f"S3 guide requires to use a key")
+    if not naming or not naming <= needed.keys() <= listed_operations:
+        raise ValueError(f"{sorted(naming)} name a {S3VECTORS_KEY_MEMBER}, and the S3 guide and the create handlers "
+                         f"give {sorted(needed)} what a key needs: one is not made by a handler or not listed")
+    context = {"member": "EncryptionContext", "pairs": dict.fromkeys(application["contextKeys"], "undocumented")}
+
+    def use(action: str) -> dict:
+        listed, kinds = _action_and_types(by_name, action)
+        if listed is None or kinds != ["key"]:
+            raise ValueError(f"S3 Vectors needs {action}, an action the Service Reference does not give a key alone")
+        made = _forwarded_use(action, listed, kinds[0], endpoint)
+        return {**made, "context": context, **_undocumented(made, listed, KMS_CONTEXT_KEYS[1:])}
+
+    return {"s3vectors": {name: [use(action) for action in needed[name]] for name in sorted(needed)}}
+
+
+FIREHOSE_VIA_SERVICE_NAME = "Amazon Data Firehose"
+# botocore's name of the key a request names for a stream, and of the error an operation answers where AWS KMS refuses
+# it.
+FIREHOSE_KEY_MEMBER = "KeyARN"
+FIREHOSE_KEY_ERROR = "InvalidKMSResourceException"
+
+
+def firehose_forwarded(documents: list[dict], source: dict, via_services: dict[str, str], model: dict | None = None
+                       ) -> dict[str, dict[str, list[dict]]]:
+    """The AWS KMS requests an Amazon Data Firehose operation has Firehose make as the caller on the customer managed
+    key of a delivery stream, from the developer guide (`source`, `load_firehose_kms_permissions`): kms:GenerateDataKey
+    and kms:Decrypt for the operations that put records, and kms:CreateGrant for the two that turn the encryption on,
+    which are the ones whose request holds a `KeyARN` in botocore's `model` of Firehose.
+
+    Each carries, as `forwarded`'s do, the one resource type the reference gives the action, its `ViaService` key and
+    the endpoint of Firehose's row in the AWS KMS guide (`via_services`, `load_via_services`). The guide gives nothing
+    of the requests, and of their encryption context that an application should assume nothing, so the rest is undecided
+    (`_undocumented_uses`). None carries `calledVia`.
+
+    Another endpoint than Firehose's, an operation the reference does not list or whose model has not the error of AWS
+    KMS's refusal, one naming a key that the guide gives nothing for, or an action the reference does not give a key
+    alone fails rather than dropping a check."""
+    by_name = {document.get("Name"): document for document in documents}
+    firehose = by_name.get("firehose")
+    if firehose is None or "kms" not in by_name:
+        return {}
+    model = model or _botocore_model("firehose")
+    via = XRAY_VIA_SERVICE_RE.fullmatch(via_services.get(FIREHOSE_VIA_SERVICE_NAME, ""))
+    if via is None or via.group("endpoint") != model["metadata"]["endpointPrefix"]:
+        raise ValueError(f"the AWS KMS guide gives {FIREHOSE_VIA_SERVICE_NAME} the ViaService value "
+                         f"{via_services.get(FIREHOSE_VIA_SERVICE_NAME)}, not the endpoint of its operations in the "
+                         f"Region, {model['metadata']['endpointPrefix']}")
+    needed = {name: each["actions"] for each in (source["records"], source["encryption"])
+              for name in each["operations"]}
+    listed = {operation.get("Name") for operation in firehose.get("Operations") or []}
+    refusing = {name for name, operation in model["operations"].items()
+                if FIREHOSE_KEY_ERROR in [error["shape"] for error in operation.get("errors") or []]}
+    naming = {name for name in listed if FIREHOSE_KEY_MEMBER in _members_at_any_depth(model, name)}
+    if naming != set(source["encryption"]["operations"]) or not needed.keys() <= listed & refusing:
+        raise ValueError(f"the Firehose guide gives {sorted(needed)} what a key needs, and the Service Reference and "
+                         f"botocore have {sorted(naming)} naming a {FIREHOSE_KEY_MEMBER} and {sorted(refusing)} "
+                         f"answering {FIREHOSE_KEY_ERROR}")
+    return {"firehose": {name: _undocumented_uses(by_name, needed[name], via.group("endpoint"), name)
+                         for name in sorted(needed)}}
+
+
+# How the AWS KMS guide's table of `kms:ViaService` values names OpenSearch Service, botocore's names of its two APIs,
+# and the member of a request that has a domain encrypted with a key, with the one that names it.
+OPENSEARCH_VIA_SERVICE_NAME = "Amazon OpenSearch Service"
+OPENSEARCH_APIS = ("opensearch", "es")
+OPENSEARCH_AT_REST = "EncryptionAtRestOptions"
+OPENSEARCH_KEY_MEMBER = "KmsKeyId"
+
+
+def opensearch_forwarded(documents: list[dict], source: dict, via_services: dict[str, str],
+                         models: list[dict] | None = None) -> dict[str, dict[str, list[dict]]]:
+    """The AWS KMS request an OpenSearch Service operation that has a domain encrypted with a customer managed key makes
+    as the caller, on the key the request names, from the developer guide (`source`,
+    `load_opensearch_kms_permissions`): "If you want to use a key other than the AWS owned key, you must also have
+    permissions to create grants for the key". The operations are those whose request holds `EncryptionAtRestOptions`
+    with a `KmsKeyId` in botocore's `models` of the two APIs: the create and the update of a domain, by its OpenSearch
+    and its Elasticsearch name. The Service Reference lists only the Elasticsearch ones among its operations, and an
+    action of the name of each.
+
+    It carries, as `forwarded`'s do, the one resource type the reference gives the action, its `ViaService` key and the
+    endpoint, which the guide's condition, the AWS KMS guide's row (`via_services`, `load_via_services`) and botocore
+    agree on. The guide says nothing of the grant but that it is for an AWS resource, so a condition on anything else of
+    it is undecided (`_undocumented_uses`). None carries `calledVia`.
+
+    Another endpoint, an action the reference doesn't list with the guide's condition keys or doesn't give a key alone,
+    an API with no such operation, or an operation without its action, fails rather than dropping a check."""
+    by_name = {document.get("Name"): document for document in documents}
+    reference = by_name.get("es")
+    if reference is None or "kms" not in by_name:
+        return {}
+    models = models or [_botocore_model(api) for api in OPENSEARCH_APIS]
+    endpoint = source["condition"]["endpoint"]
+    values = via_services.get(OPENSEARCH_VIA_SERVICE_NAME, "").split(", ")
+    if f"{endpoint}.AWS_region.amazonaws.com" not in values \
+            or {model["metadata"]["endpointPrefix"] for model in models} != {endpoint}:
+        raise ValueError(f"the OpenSearch Service guide gives the endpoint {endpoint}, the AWS KMS guide {values} and "
+                         f"botocore {[model['metadata']['endpointPrefix'] for model in models]}, not the same")
+    action = source["required"]["action"]
+    listed, _ = _action_and_types(by_name, action)
+    if action != CREATE_GRANT or not set(source["condition"]["keys"]) <= set(
+            (listed or {}).get("ActionConditionKeys") or []):
+        raise ValueError(f"the OpenSearch Service guide requires {action} under {source['condition']['keys']}, which "
+                         f"the Service Reference does not list as a grant's creation with these condition keys")
+    taking = [[name for name in _operations_taking(model, OPENSEARCH_AT_REST)
+               if OPENSEARCH_KEY_MEMBER in _member_members(model, name, OPENSEARCH_AT_REST)] for model in models]
+    names = sorted(name for each in taking for name in each)
+    if not all(taking) or not set(names) <= {each.get("Name") for each in reference.get("Actions") or []}:
+        raise ValueError(f"the operations taking {OPENSEARCH_AT_REST} with a {OPENSEARCH_KEY_MEMBER} are {taking}, not "
+                         f"some of each API that the Service Reference lists an action for")
+    return {"es": {name: _undocumented_uses(by_name, [action], endpoint, name) for name in names}}
+
+
+AGENTCORE = "bedrock-agentcore"
+AGENTCORE_MEMORY = "AWS::BedrockAgentCore::Memory"
+AGENTCORE_MEMORY_KEY_MEMBER = "encryptionKeyArn"
+REGION_VIA_RE = re.compile(r"(?P<endpoint>[a-z0-9-]+)\.[a-z0-9-]+\.amazonaws\.com")
+
+
+def agentcore_forwarded(documents: list[dict], source: dict, model: dict | None = None,
+                        handlers: dict | None = None) -> dict[str, dict[str, list[dict]]]:
+    """The AWS KMS requests a Bedrock AgentCore operation making a memory with a customer managed key makes as the
+    caller, on the key the request names, from the developer guide (`source`, `load_agentcore_kms_permissions`): the
+    policy "to the IAM user or role that you are using to setup memory", its wildcard spelled out by the Service
+    Reference. AWS's create handler of AWS::BedrockAgentCore::Memory (`handlers`, the vendored CloudFormation handler
+    permissions), which calls AgentCore as whom the stack acts as, needs the same ones. The operations are those the
+    handler calls whose request names an `encryptionKeyArn` in botocore's `model` of the control plane: CreateMemory.
+
+    Each carries, as `forwarded`'s do, the one resource type the reference gives the action, its `ViaService` key and
+    the guide's endpoint, which botocore signs the control plane's requests for. The guide says nothing of a grant or an
+    encryption context, so a condition on anything else is undecided (`_undocumented_uses`). None carries `calledVia`.
+
+    Another endpoint, other permissions of the handler than the guide's, no such operation, or an action the reference
+    doesn't give a key alone, fails rather than dropping a check."""
+    by_name = {document.get("Name"): document for document in documents}
+    if AGENTCORE not in by_name or "kms" not in by_name:
+        return {}
+    model = model or _botocore_model("bedrock-agentcore-control")
+    if handlers is None:
+        handlers = json.loads(CFN_HANDLER_PERMISSIONS.read_text(encoding="utf-8"))["types"]
+    memory = source["memory"]
+    via = REGION_VIA_RE.fullmatch(memory["viaService"])
+    if via is None or via.group("endpoint") != model["metadata"]["signingName"]:
+        raise ValueError(f"the AgentCore guide allows a memory's key through {memory['viaService']}, not through the "
+                         f"service botocore signs its requests for, {model['metadata']['signingName']}")
+    created = handlers[AGENTCORE_MEMORY]["handlers"]["create"]
+    needed = _granted_actions(by_name, memory["actions"], "the AgentCore guide's policy for a memory")
+    handled = [action for action in created if action.startswith("kms:")]
+    if sorted(needed) != sorted(handled):
+        raise ValueError(f"the AgentCore guide has who sets up a memory need {needed}, and the create handler of "
+                         f"{AGENTCORE_MEMORY} needs {handled}")
+    names = [name for name in model["operations"] if f"{AGENTCORE}:{name}" in created
+             and AGENTCORE_MEMORY_KEY_MEMBER in _members_at_any_depth(model, name)]
+    if not needed or not names:
+        raise ValueError(f"no operation of the create handler of {AGENTCORE_MEMORY} names an "
+                         f"{AGENTCORE_MEMORY_KEY_MEMBER}, or the guide names no AWS KMS action any more")
+    return {AGENTCORE: {name: _undocumented_uses(by_name, needed, via.group("endpoint"), name)
+                        for name in sorted(names)}}
+
+
+AGENTCORE_GATEWAY = "AWS::BedrockAgentCore::Gateway"
+# The request AWS names in its refusal of a gateway whose service role may make none of them, so the first it makes.
+AGENTCORE_GATEWAY_FIRST = "kms:GenerateDataKey"
+# What a grant's request gives the condition keys of beside its encryption context.
+AGENTCORE_GRANT_KEYS = ("kms:GrantConstraintType", "kms:GrantOperations")
+
+
+def agentcore_role_keys(documents: list[dict], source: dict, model: dict | None = None,
+                        handlers: dict | None = None) -> dict[str, dict[str, list[dict]]]:
+    """The AWS KMS requests Bedrock AgentCore makes as a gateway's service role on the customer managed key the gateway
+    is encrypted with, as `role_keys` gives a pipe's: the actions the developer guide has the key's policy allow that
+    role (`source`, `load_agentcore_kms_permissions`), which AWS's create handler of AWS::BedrockAgentCore::Gateway
+    (`handlers`, the vendored CloudFormation handler permissions) needs too.
+
+    Each carries, as `forwarded`'s do, the one resource type the Service Reference gives the action, its `ViaService`
+    key and the guide's endpoint, which botocore signs the control plane's requests for (`model`). Those the example key
+    policy holds to an encryption context send its pair, the gateway's ARN, a grant in the constraint the policy names,
+    with the operations it allows. The guide says nothing of the grant's principals, so a condition on one is undecided,
+    as is one on the keys `undocumented` names.
+
+    Another endpoint, other permissions of the handler than the guide's, a context of another resource's ARN than a
+    gateway's, or an action the reference doesn't give a key alone or with the condition keys the policy holds it to,
+    fails rather than dropping a check."""
+    by_name = {document.get("Name"): document for document in documents}
+    if AGENTCORE not in by_name or "kms" not in by_name:
+        return {}
+    endpoint = (model or _botocore_model("bedrock-agentcore-control"))["metadata"]["signingName"]
+    if handlers is None:
+        handlers = json.loads(CFN_HANDLER_PERMISSIONS.read_text(encoding="utf-8"))["types"]
+    gateway = source["gateway"]
+    handled = [action for action in handlers[AGENTCORE_GATEWAY]["handlers"]["create"] if action.startswith("kms:")]
+    if AGENTCORE_GATEWAY_FIRST not in handled or sorted(gateway["actions"]) != sorted(handled):
+        raise ValueError(f"the AgentCore guide has the service role of a gateway need {gateway['actions']}, and the "
+                         f"create handler of {AGENTCORE_GATEWAY} needs {handled}")
+    of = AGENTCORE_GATEWAY.rsplit("::", 1)[1].lower()
+    if of not in {resource.get("Name") for resource in by_name[AGENTCORE].get("Resources") or []}:
+        raise ValueError(f"the Service Reference gives AgentCore no resource type {of}")
+    uses = []
+    for statement in gateway["statements"]:
+        via = REGION_VIA_RE.fullmatch(statement["viaService"])
+        context, grant = statement.get("context"), statement.get("grant")
+        if via is None or via.group("endpoint") != endpoint \
+                or context is not None and (context["service"], context["resource"]) != (AGENTCORE, of):
+            raise ValueError(f"the AgentCore guide allows a gateway's key through {statement['viaService']} with "
+                             f"{context}, not through {endpoint} with a gateway's ARN")
+        for action in statement["actions"]:
+            listed, kinds = _action_and_types(by_name, action)
+            keys = {key.replace("${EncryptionContextKey}", "*") for key in
+                    (listed or {}).get("ActionConditionKeys") or []}
+            sent = (*(KMS_CONTEXT_KEYS if context else ()), *(AGENTCORE_GRANT_KEYS if grant else ()))
+            if listed is None or kinds != ["key"] or not {"kms:ViaService", *sent} <= keys \
+                    or (action == CREATE_GRANT) != (grant is not None):
+                raise ValueError(f"a gateway requires {action}, an action the Service Reference does not give a key "
+                                 f"alone or with the condition keys the guide holds it to")
+            member, request = "EncryptionContext", {}
+            if grant:
+                member = f"Constraints.{grant['constraint']}"
+                request = dict.fromkeys(each for each in UNDOCUMENTED_GRANT if each != "Constraints")
+                sent = (*sent, *(f"kms:{each}" for each in request), "kms:GrantIsForAWSResource")
+                request["Operations"] = list(grant["operations"])
+            use = _forwarded_use(action, listed, kinds[0], endpoint)
+            uses.append({**use, **({"context": {"member": member, "pairs": {context["key"]: "arn"}}}
+                                   if context else {}),
+                         **_undocumented(use, listed, sent), **({"request": request} if request else {})})
+    return {AGENTCORE: {of: sorted(uses, key=lambda use: use["action"] != AGENTCORE_GATEWAY_FIRST)}}
+
+
+# The CloudFormation types whose handlers make, change and read a guardrail and publish a version of one.
+BEDROCK_GUARDRAIL = "AWS::Bedrock::Guardrail"
+BEDROCK_GUARDRAIL_VERSION = "AWS::Bedrock::GuardrailVersion"
+# The member of a request that has a guardrail encrypted with a customer managed key, and of an answer that says which.
+BEDROCK_KEY_MEMBERS = {"input": "kmsKeyId", "output": "kmsKeyArn"}
+BEDROCK_GUARDRAIL_MEMBER = "guardrailIdentifier"
+
+
+def bedrock_forwarded(documents: list[dict], source: dict, via_services: dict[str, str], model: dict | None = None,
+                      runtime: dict | None = None, handlers: dict | None = None) -> dict[str, dict[str, list[dict]]]:
+    """The AWS KMS requests Amazon Bedrock makes as the caller on the customer managed key of a guardrail, from the user
+    guide's policies (`source`, `load_bedrock_kms_permissions`).
+
+    One is for whoever is "to create and manage guardrails". AWS's handlers of AWS::Bedrock::Guardrail and
+    AWS::Bedrock::GuardrailVersion (`handlers`, the vendored CloudFormation handler permissions), which call Bedrock as
+    whom the stack acts as, say which of its actions an operation needs: all of them to create a guardrail and to update
+    one, where the request names the key in botocore's `model`, some to publish a version of one, and kms:Decrypt to
+    read one, where the answer names it. The other is for whoever is "to use the guardrail you encrypted during model
+    inference", kms:Decrypt, which ApplyGuardrail needs: the one operation of the `runtime` whose request has to name a
+    guardrail. A Converse or an InvokeModel that names one is checked for bedrock:ApplyGuardrail on it, and applies it.
+
+    Each carries, as `forwarded`'s do, the one resource type the Service Reference gives the action, and the endpoint
+    of the control plane, which the AWS KMS guide's table of `kms:ViaService` values gives Bedrock (`via_services`,
+    `load_via_services`), if for a copy of a model. AWS's evaluation suite records CreateGuardrail refused for a key
+    whose policy denies grants through `bedrock.*.amazonaws.com`.
+    https://github.com/aws/aws-emulator-evaluation-suite/blob/f50b34c641b6bf6672ece25e44e6ac269475d276/behavioral/bedrock__kms/check_guardrail_key_denying_bedrock_grants_rejected.py
+    No source says through which endpoint ApplyGuardrail's comes, the runtime having one of its own, so its
+    `undocumented` names that key too. The guide says nothing else of the requests (`_undocumented_uses`). None carries
+    `calledVia`.
+
+    Another endpoint than botocore's, handlers that need something else than the guide's policies give, no such
+    operation, or an action the reference doesn't give a key alone, fails rather than dropping a check."""
+    by_name = {document.get("Name"): document for document in documents}
+    if "bedrock" not in by_name or "kms" not in by_name:
+        return {}
+    model, runtime = model or _botocore_model("bedrock"), runtime or _botocore_model("bedrock-runtime")
+    if handlers is None:
+        handlers = json.loads(CFN_HANDLER_PERMISSIONS.read_text(encoding="utf-8"))["types"]
+    endpoint = model["metadata"]["endpointPrefix"]
+    given = {via.group("endpoint") for via in map(XRAY_VIA_SERVICE_RE.fullmatch, via_services.values()) if via}
+    if endpoint not in given:
+        raise ValueError(f"the AWS KMS guide gives no service the ViaService value of {endpoint}, the endpoint of "
+                         f"Bedrock's operations in the Region")
+
+    def needed(kind: str, handler: str) -> list[str]:
+        return [action for action in handlers[kind]["handlers"][handler] if action.startswith("kms:")]
+
+    def called(kind: str, handler: str, side: str | None = None) -> set[str]:
+        names = {action.removeprefix("bedrock:") for action in handlers[kind]["handlers"][handler]
+                 if action.startswith("bedrock:")} & set(model["operations"])
+        return names if side is None else {name for name in names if BEDROCK_KEY_MEMBERS[side]
+                                           in _members_at_any_depth(model, name, side)}
+
+    creators, users = source["creators"]["actions"], source["users"]["actions"]
+    creating, updating, reading = (called(BEDROCK_GUARDRAIL, "create", "input"),
+                                   called(BEDROCK_GUARDRAIL, "update", "input"),
+                                   called(BEDROCK_GUARDRAIL, "read", "output"))
+    publishing = called(BEDROCK_GUARDRAIL_VERSION, "create") - reading
+    applying = {name for name in runtime["operations"] if BEDROCK_GUARDRAIL_MEMBER in _required_members(runtime, name)}
+    versioned = needed(BEDROCK_GUARDRAIL_VERSION, "create")
+    if any(len(names) != 1 for names in (creating, updating, reading, publishing, applying)) or creating == updating:
+        raise ValueError(f"the handlers of {BEDROCK_GUARDRAIL} create one with {sorted(creating)}, update it with "
+                         f"{sorted(updating)} and read it with {sorted(reading)}, {BEDROCK_GUARDRAIL_VERSION}'s make "
+                         f"one with {sorted(publishing)}, and {sorted(applying)} apply one: not an operation each")
+    if any(sorted(needed(BEDROCK_GUARDRAIL, handler)) != sorted(creators) for handler in ("create", "update")) \
+            or needed(BEDROCK_GUARDRAIL, "read") != users or not versioned or not set(versioned) <= set(creators):
+        raise ValueError(f"the Bedrock guide has whoever creates and manages guardrails need {creators} and whoever "
+                         f"uses one {users}, and the handlers of {BEDROCK_GUARDRAIL} and {BEDROCK_GUARDRAIL_VERSION} "
+                         f"need something else")
+
+    def through_either(use: dict) -> dict:
+        via = use.pop("viaService", None)
+        return {**use, **({"undocumented": sorted([*use.get("undocumented", []), via])} if via else {})}
+
+    found = {**{name: _undocumented_uses(by_name, actions, endpoint, name)
+                for names, actions in ((creating | updating, creators), (publishing, versioned), (reading, users))
+                for name in names},
+             **{name: [through_either(use) for use in _undocumented_uses(by_name, users, endpoint, name)]
+                for name in applying}}
+    return {"bedrock": dict(sorted(found.items()))}
+
+
+# How the AWS KMS guide's table of `kms:ViaService` values names Amazon Redshift and Redshift Serverless, by botocore's
+# name of each, and the CloudFormation types whose handlers name AWS KMS's actions, each with botocore's name of the key
+# in a request.
+REDSHIFT_VIA_SERVICE_NAMES = {"redshift": "Amazon Redshift", "redshift-serverless": "Amazon Redshift Serverless"}
+REDSHIFT_CLUSTER = "AWS::Redshift::Cluster"
+REDSHIFT_KEYS = {REDSHIFT_CLUSTER: "KmsKeyId", "AWS::Redshift::Integration": "KMSKeyId"}
+REDSHIFT_SERVERLESS_KEYS = {"AWS::RedshiftServerless::Namespace": "kmsKeyId"}
+
+
+def redshift_forwarded(documents: list[dict], source: dict, via_services: dict[str, str], models=None,
+                       handlers: dict | None = None) -> dict[str, dict[str, list[dict]]]:
+    """The AWS KMS requests Amazon Redshift and Redshift Serverless make as the caller on the customer managed key a
+    request gives a cluster, an integration or a namespace, for each operation of botocore's model (`models` reads one
+    by its name, `_botocore_model` unless given) that a handler of the CloudFormation type calls and whose request names
+    the key.
+
+    AWS's create and update handlers say which permissions (`handlers`, the vendored CloudFormation handler
+    permissions): they call Redshift as whom the stack acts as. The AWS KMS guide says that "The operations include
+    cluster encryption, cluster decryption, and generating data keys" (`source`, `load_redshift_kms_permissions`). The
+    handler of a namespace lists every action of its service on a key, scheduling the key's deletion among them, and no
+    page says which of them a request needs, so a namespace needs those the handler shares with a cluster's.
+
+    Each carries, as `forwarded`'s do, the one resource type the reference gives the action, its `ViaService` key and
+    the endpoint of the row the AWS KMS guide has for Redshift and for Redshift Serverless (`via_services`,
+    `load_via_services`). A cluster's cryptographic requests carry the guide's encryption context: the pair whose example
+    is the ARN of a cluster, by the reference's format, holds that, and what the other holds is unknown. The guide has no
+    context for Redshift Serverless, and no page says anything else of the requests (`_undocumented_uses`). None carries
+    `calledVia`.
+
+    Another endpoint than botocore's, a context without the cluster's ARN, handlers that need nothing of AWS KMS or
+    differ, no such operation, or an action the reference doesn't give a key alone, fails rather than dropping a
+    check."""
+    by_name = {document.get("Name"): document for document in documents}
+    if "redshift" not in by_name or "kms" not in by_name:
+        return {}
+    models = models or _botocore_model
+    if handlers is None:
+        handlers = json.loads(CFN_HANDLER_PERMISSIONS.read_text(encoding="utf-8"))["types"]
+    provisioned, kms_model = models("redshift"), models("kms")
+    formats = [arn.split(":") for resource in by_name["redshift"].get("Resources") or []
+               if resource.get("Name") == "cluster" for arn in resource.get("ARNFormats") or []]
+
+    def is_cluster(example: str) -> bool:
+        return any(len(each) == len(parts) and all(fixed.startswith("${") or fixed == part
+                                                   for fixed, part in zip(each, parts, strict=True))
+                   for parts in [example.split(":")] for each in formats)
+
+    pairs = {key: "arn" if is_cluster(example) else "undocumented"
+             for key, example in source["context"]["example"].items()}
+    if "arn" not in pairs.values():
+        raise ValueError(f"the AWS KMS guide's encryption context of Amazon Redshift, {source['context']['example']}, "
+                         f"holds no ARN of a cluster")
+
+    def through(namespace: str, model: dict) -> str:
+        name, endpoint = REDSHIFT_VIA_SERVICE_NAMES[namespace], model["metadata"]["endpointPrefix"]
+        via = XRAY_VIA_SERVICE_RE.fullmatch(via_services.get(name, ""))
+        if via is None or via.group("endpoint") != endpoint:
+            raise ValueError(f"the AWS KMS guide gives {name} the ViaService value {via_services.get(name)}, not the "
+                             f"endpoint of its operations in the Region, {endpoint}")
+        return endpoint
+
+    def needed(kind: str, handler: str) -> list[str]:
+        return [action for action in handlers[kind]["handlers"].get(handler, []) if action.startswith("kms:")]
+
+    def called(kind: str, namespace: str, model: dict, member: str) -> list[str]:
+        names = {action.removeprefix(namespace + ":") for handler in ("create", "update")
+                 for action in handlers[kind]["handlers"].get(handler, []) if action.startswith(namespace + ":")}
+        naming = sorted(name for name in names & set(model["operations"])
+                        if member in _members_at_any_depth(model, name))
+        if not naming:
+            raise ValueError(f"no operation the handlers of {kind} call names a {member} any more")
+        return naming
+
+    taking = {"kms:" + name for name in _operations_taking(kms_model, "EncryptionContext")}
+    of_cluster = needed(REDSHIFT_CLUSTER, "create")
+    if not of_cluster or sorted(of_cluster) != sorted(needed(REDSHIFT_CLUSTER, "update")):
+        raise ValueError(f"the create handler of {REDSHIFT_CLUSTER} needs {of_cluster} of AWS KMS and its update "
+                         f"handler {needed(REDSHIFT_CLUSTER, 'update')}, not the same")
+
+    def with_context(use: dict) -> dict:
+        if use["action"] not in taking:
+            return use
+        unknown = sorted([*(key for key in use.pop("undocumented", []) if key not in KMS_CONTEXT_KEYS),
+                          *(KMS_CONTEXT_PAIR + key for key, held in pairs.items() if held == "undocumented")])
+        return {**use, "context": {"member": "EncryptionContext", "pairs": dict(pairs)},
+                **({"undocumented": unknown} if unknown else {})}
+
+    found, endpoint = {"redshift": {}}, through("redshift", provisioned)
+    for kind, member in REDSHIFT_KEYS.items():
+        actions = needed(kind, "create")
+        if not actions:
+            raise ValueError(f"the create handler of {kind} needs nothing of AWS KMS any more")
+        for name in called(kind, "redshift", provisioned, member):
+            uses = _undocumented_uses(by_name, actions, endpoint, kind)
+            found["redshift"][name] = [with_context(use) for use in uses] if kind == REDSHIFT_CLUSTER else uses
+    if "redshift-serverless" in by_name:
+        serverless = models("redshift-serverless")
+        endpoint = through("redshift-serverless", serverless)
+        for kind, member in REDSHIFT_SERVERLESS_KEYS.items():
+            shared = [action for action in of_cluster
+                      if all(action in needed(kind, handler) for handler in ("create", "update"))]
+            if not shared:
+                raise ValueError(f"the handlers of {kind} share nothing of AWS KMS with {REDSHIFT_CLUSTER}'s")
+            found["redshift-serverless"] = {
+                name: _undocumented_uses(by_name, shared, endpoint, kind)
+                for name in called(kind, "redshift-serverless", serverless, member)}
+    return {namespace: dict(sorted(operations.items())) for namespace, operations in found.items()}
+
+
+# How the AWS KMS guide's table of `kms:ViaService` values names SageMaker, the Service Reference's name of a training
+# job, the request that makes an endpoint's configuration with botocore's name of the key it gives, and what botocore
+# says of that key.
+SAGEMAKER_VIA_SERVICE_NAME = "Amazon SageMaker AI"
+SAGEMAKER_JOB = "training-job"
+SAGEMAKER_CONFIG = "CreateEndpointConfig"
+SAGEMAKER_KEY_MEMBER = "KmsKeyId"
+SAGEMAKER_KEY_POLICY_RE = re.compile(r"<p>The KMS key policy must grant permission to the IAM role that you specify in "
+                                     r"your (?P<operations><code>\w+</code>(?:, <code>\w+</code>)*) requests\.")
+
+
+def sagemaker_forwarded(documents: list[dict], source: dict, via_services: dict[str, str],
+                        models=None) -> dict[str, dict[str, list[dict]]]:
+    """The AWS KMS requests Amazon SageMaker AI makes as the caller on the key a request, or the endpoint configuration
+    it names, gives a volume or a domain, for each operation of botocore's model (`models` reads one by its name,
+    `_botocore_model` unless given).
+
+    The developer guide's API permissions reference says which permissions (`source`,
+    `load_sagemaker_kms_permissions`), and spells one of them in letters of another case than the Service Reference,
+    whose name is taken: IAM compares an action's name without regard to case. It lists nothing of AWS KMS for the
+    request that gives an endpoint another configuration. Botocore's documentation of the configuration's key names that
+    request beside the one that makes an endpoint, as those whose permission the key's policy has to grant, so it needs
+    the same.
+
+    Each carries, as `forwarded`'s do, the one resource type the reference gives the action, its `ViaService` key and
+    the endpoint of SageMaker's row in the AWS KMS guide (`via_services`, `load_via_services`), which is the name its
+    requests are signed for. The grant for a training job's volume has the operations the guide lists
+    (`_sagemaker_volume_grant`); what the job's role needs in the caller's place is `sagemaker_role_keys`'s. No page
+    says anything else of the requests (`_undocumented_uses`). None carries `calledVia`.
+
+    Another endpoint than botocore's signing name, an operation botocore doesn't know, other words on the key of a
+    configuration, or an action the reference doesn't give a key alone, fails rather than dropping a check."""
+    by_name = {document.get("Name"): document for document in documents}
+    if "sagemaker" not in by_name or "kms" not in by_name:
+        return {}
+    read = models or _botocore_model
+    model = read("sagemaker")
+    signing_name = model["metadata"].get("signingName", model["metadata"]["endpointPrefix"])
+    via = XRAY_VIA_SERVICE_RE.fullmatch(via_services.get(SAGEMAKER_VIA_SERVICE_NAME, ""))
+    if via is None or via.group("endpoint") != signing_name:
+        raise ValueError(f"the AWS KMS guide gives SageMaker the ViaService value "
+                         f"{via_services.get(SAGEMAKER_VIA_SERVICE_NAME)}, not one of {signing_name}")
+    spelled = {f"kms:{action['Name']}".lower(): f"kms:{action['Name']}" for action in by_name["kms"]["Actions"]}
+    needed = {operation: [spelled.get(action.lower(), action) for action in row["actions"]]
+              for operation, row in source["operations"].items()}
+    if not needed or not set(needed) <= set(model["operations"]):
+        raise ValueError(f"the SageMaker guide gives {sorted(needed)} permissions of AWS KMS, not each an operation of "
+                         f"botocore's")
+    asked = model["shapes"][model["operations"][SAGEMAKER_CONFIG]["input"]["shape"]]["members"]
+    policy = SAGEMAKER_KEY_POLICY_RE.search(asked[SAGEMAKER_KEY_MEMBER].get("documentation", ""))
+    held = re.findall(r"<code>(\w+)</code>", policy.group("operations")) if policy else []
+    listed = [operation for operation in held if operation in needed]
+    if len(listed) != 1 or not set(held) <= set(model["operations"]):
+        raise ValueError(f"botocore says of the key of {SAGEMAKER_CONFIG} that its policy grants {held}, not one of "
+                         f"the operations the guide lists beside others of botocore's")
+    needed.update(dict.fromkeys(held, needed[listed[0]]))
+    found = {operation: _undocumented_uses(by_name, needed[operation], via.group("endpoint"),
+                                           f"SageMaker's {operation}")
+             for operation in sorted(needed)}
+    grant = _sagemaker_volume_grant(source, read("kms"))
+    found[grant["operation"]][0]["request"]["Operations"] = list(grant["allows"])
+    return {"sagemaker": found}
+
+
+def _sagemaker_volume_grant(source: dict, kms: dict) -> dict:
+    """What SageMaker's guide says of the grant for the volume of a training job (`source`), which has to be what the
+    API permissions reference requires for the operation where the job's role has no permission for it, and to allow
+    operations botocore's model of AWS KMS (`kms`) knows."""
+    grant = source["volumeGrant"]
+    row = source["operations"].get(grant["operation"], {})
+    if not row.get("orRole") or [*row["actions"], grant["action"]] != [CREATE_GRANT, CREATE_GRANT] \
+            or not set(grant["allows"]) <= set(kms["shapes"]["GrantOperation"]["enum"]):
+        raise ValueError(f"the SageMaker guide gives the volume of a training job {grant}, not a grant its operation "
+                         f"needs of the caller or the role")
+    return grant
+
+
+def sagemaker_role_keys(documents: list[dict], source: dict, models=None) -> dict[str, dict[str, list[dict]]]:
+    """The AWS KMS request Amazon SageMaker AI makes as the execution role of a training job on the key of the job's
+    volume, as `role_keys` gives a pipe's: the grant the developer guide says it creates with that role before it tries
+    the caller's credentials (`source`, `load_sagemaker_kms_permissions`).
+
+    The guide says that the request comes through no service, so it carries no `ViaService` key. The grant has the
+    operations the guide lists, and no page says anything else of it (`_undocumented_uses`).
+
+    An operation the Service Reference gives no training job, or a grant `_sagemaker_volume_grant` refuses, fails rather
+    than dropping a check."""
+    by_name = {document.get("Name"): document for document in documents}
+    if "sagemaker" not in by_name or "kms" not in by_name:
+        return {}
+    read = models or _botocore_model
+    grant, metadata = _sagemaker_volume_grant(source, read("kms")), read("sagemaker")["metadata"]
+    kinds = _action_and_types(by_name, f"sagemaker:{grant['operation']}")[1]
+    if SAGEMAKER_JOB not in kinds:
+        raise ValueError(f"the Service Reference gives {grant['operation']} the resource types {kinds}, no "
+                         f"{SAGEMAKER_JOB}")
+    uses = _undocumented_uses(by_name, [grant["action"]], metadata.get("signingName", metadata["endpointPrefix"]),
+                              f"the role of a {SAGEMAKER_JOB}")
+    for use in uses:
+        use.pop("viaService", None)
+        use["request"]["Operations"] = list(grant["allows"])
+    return {"sagemaker": {SAGEMAKER_JOB: uses}}
+
+
+# How the AWS KMS guide's table of `kms:ViaService` values names DMS, the CloudFormation type whose handlers name AWS
+# KMS's actions, and botocore's names of the key a request names and of the answer for one DMS cannot use.
+DMS_VIA_SERVICE_NAME = "AWS Database Migration Service (AWS DMS)"
+DMS_ENDPOINT = "AWS::DMS::Endpoint"
+DMS_KEY_MEMBER = "KmsKeyId"
+DMS_KEY_ERROR = "KMSKeyNotAccessibleFault"
+
+
+def dms_forwarded(documents: list[dict], source: dict, via_services: dict[str, str], model: dict | None = None,
+                  handlers: dict | None = None) -> dict[str, dict[str, list[dict]]]:
+    """The AWS KMS requests a DMS operation that has DMS encrypt with a customer managed key makes as the caller, on the
+    key the request names, from the user guide's statement for whoever uses DMS with a custom KMS key (`source`,
+    `load_dms_kms_permissions`). The operations are those the Service Reference lists whose request holds a `KmsKeyId`
+    at any depth in botocore's `model` of DMS: what they make holds the storage and the connection information the guide
+    says DMS encrypts. Each answers KMSKeyNotAccessibleFault, "DMS cannot access the KMS key".
+
+    The guide has the statement for every use of the key and does not say which operation makes which request, so each
+    operation needs all of it. An action with a wildcard stands for those of the reference it matches. One the reference
+    gives no resource type, kms:ListAliases, lists the account's aliases and is no request on the key. AWS's handlers of
+    AWS::DMS::Endpoint (`handlers`, the vendored CloudFormation handler permissions) call DMS as whom the stack acts as
+    and have to need the rest for a create and an update alike.
+
+    Each carries, as `forwarded`'s do, the one resource type the reference gives the action, its `ViaService` key and
+    the endpoint of DMS's row in the AWS KMS guide (`via_services`, `load_via_services`). The guide says nothing else of
+    the requests, so the rest is undecided (`_undocumented_uses`). None carries `calledVia`.
+
+    A row with another endpoint than botocore's, an action the reference doesn't have or doesn't give a key alone,
+    handlers that don't need it, or no operation answering that error for the key it names, fails rather than dropping a
+    check."""
+    by_name = {document.get("Name"): document for document in documents}
+    dms = by_name.get("dms")
+    if dms is None or "kms" not in by_name:
+        return {}
+    model = model or _botocore_model("dms")
+    if handlers is None:
+        handlers = json.loads(CFN_HANDLER_PERMISSIONS.read_text(encoding="utf-8"))["types"]
+    via = XRAY_VIA_SERVICE_RE.fullmatch(via_services.get(DMS_VIA_SERVICE_NAME, ""))
+    if via is None or via.group("endpoint") != model["metadata"]["endpointPrefix"]:
+        raise ValueError(f"the AWS KMS guide gives DMS the ViaService value {via_services.get(DMS_VIA_SERVICE_NAME)}, "
+                         f"not the endpoint of its operations in the Region, {model['metadata']['endpointPrefix']}")
+    actions = []
+    for given in source["required"]["actions"]:
+        name, wildcard = given.removeprefix("kms:").removesuffix("*"), given.endswith("*")
+        matching = [action for action in by_name["kms"].get("Actions") or []
+                    if (action["Name"].startswith(name) if wildcard else action["Name"] == name)]
+        if not matching:
+            raise ValueError(f"the DMS guide requires {given}, which the Service Reference does not list")
+        actions += ["kms:" + action["Name"] for action in matching if action.get("Resources")]
+    needing = [set(handlers[DMS_ENDPOINT]["handlers"].get(handler, [])) for handler in ("create", "update")]
+    if not actions or any(not set(actions) <= each for each in needing):
+        raise ValueError(f"the DMS guide requires {actions} on a key, which the create and update handlers of "
+                         f"{DMS_ENDPOINT} don't both need")
+    listed = {operation.get("Name") for operation in dms.get("Operations") or []}
+    names = sorted(name for name in listed if DMS_KEY_MEMBER in _members_at_any_depth(model, name))
+    answering = {name for name in names if DMS_KEY_ERROR in
+                 [error["shape"] for error in model["operations"][name].get("errors") or []]}
+    if not names or answering != set(names):
+        raise ValueError(f"the DMS operations naming a {DMS_KEY_MEMBER} are {names}, of which {sorted(answering)} "
+                         f"answer {DMS_KEY_ERROR}")
+    return {"dms": {name: _undocumented_uses(by_name, actions, via.group("endpoint"), name) for name in names}}
+
+
+# The services whose guide does not list what a caller who names a customer managed key needs on it, by their IAM
+# namespace, which is botocore's name of them too: how the AWS KMS guide's table of `kms:ViaService` values names the
+# service, the CloudFormation types whose create handlers name a key in a request, botocore's name of the key, and the
+# managed policy for those who manage the service.
+HANDLER_KEYS = {
+    "kafka": {"viaServiceName": "Amazon Managed Streaming for Apache Kafka (Amazon MSK)",
+              "types": ("AWS::MSK::Cluster",), "member": "DataVolumeKMSKeyId", "policy": "AmazonMSKFullAccess"},
+    "elasticache": {"viaServiceName": "Amazon ElastiCache",
+                    "types": ("AWS::ElastiCache::ReplicationGroup", "AWS::ElastiCache::ServerlessCache",
+                              "AWS::ElastiCache::ServerlessCacheSnapshot", "AWS::ElastiCache::Snapshot"),
+                    "member": "KmsKeyId", "policy": "AmazonElastiCacheFullAccess"},
+}
+# How the AWS KMS guide's table gives a service whose requests come through either of two endpoints.
+BOTH_VIA_SERVICES = "Include both ViaService names in the condition key value: "
+
+
+def handler_keys_forwarded(documents: list[dict], via_services: dict[str, str], policies: dict,
+                           guides: dict[str, dict], handlers: dict | None = None, models=None
+                           ) -> dict[str, dict[str, list[dict]]]:
+    """The AWS KMS requests a service of `HANDLER_KEYS` makes as the caller on the customer managed key a request names,
+    for each operation the Service Reference lists whose request holds the key at any depth in botocore's model
+    (`models` reads one by its name, `_botocore_model` unless given).
+
+    AWS's create handlers of the service's CloudFormation types say which (`handlers`, the vendored CloudFormation
+    handler permissions): they call the service as whom the stack acts as, and all of them need these permissions of AWS
+    KMS. A permission that only some of them need is not taken for the service's. The managed policy for those who
+    manage the service has to allow each on any key under no condition (`policies`, `load_managed_policy_documents`),
+    but for kms:CreateGrant where the service's guide says that what is encrypted takes a grant (`guides`, by the
+    namespace).
+
+    Each carries, as `forwarded`'s do, the one resource type the reference gives the action, its `ViaService` key and
+    the endpoint of the service's row in the AWS KMS guide (`via_services`, `load_via_services`), which the service's
+    guide has to agree with where it gives one. A row of two endpoints says that a condition has to include both, and
+    not which request comes through which, so each request is there for either. No page says anything else of the
+    requests, so the rest is undecided (`_undocumented_uses`). None carries `calledVia`.
+
+    A row without botocore's endpoint, create handlers that share nothing of AWS KMS, a policy that doesn't allow what
+    they need, no such operation, or an action the reference doesn't give a key alone, fails rather than dropping a
+    check, as does an update handler that needs some of it and not all."""
+    by_name = {document.get("Name"): document for document in documents}
+    if "kms" not in by_name:
+        return {}
+    if handlers is None:
+        handlers = json.loads(CFN_HANDLER_PERMISSIONS.read_text(encoding="utf-8"))["types"]
+    found = {}
+    for namespace, named in HANDLER_KEYS.items():
+        if namespace not in by_name:
+            continue
+        model, guide = (models or _botocore_model)(namespace), guides.get(namespace, {})
+        endpoints = _via_endpoints(via_services.get(named["viaServiceName"], ""))
+        if (model["metadata"]["endpointPrefix"] not in endpoints
+                or guide.get("viaService", {}).get("endpoints", endpoints) != endpoints):
+            raise ValueError(f"the AWS KMS guide gives {named['viaServiceName']} the ViaService value "
+                             f"{via_services.get(named['viaServiceName'])}, not the endpoint of its operations in the "
+                             f"Region, {model['metadata']['endpointPrefix']}, or its own guide another")
+        what = " and ".join(named["types"])
+        creates, updates = ([[action for action in handlers[each]["handlers"].get(handler, [])
+                              if action.startswith("kms:")] for each in named["types"]]
+                            for handler in ("create", "update"))
+        needed = [action for action in creates[0] if all(action in create for create in creates)]
+        if not needed or any(update and not set(needed) <= set(update) for update in updates):
+            raise ValueError(f"the create handlers of {what} need {creates} of AWS KMS and their update handlers "
+                             f"{updates}, which don't share what a key needs")
+        allowed = {action for statement in policies.get(named["policy"], {}).get("Statement", [])
+                   if statement["Effect"] == "Allow" and statement.get("Resource") == "*"
+                   and not statement.get("Condition") for action in statement.get("Action", [])}
+        allowed |= {CREATE_GRANT} if guide.get("grants") else set()
+        if not set(needed) <= allowed:
+            raise ValueError(f"the handlers of {what} need {sorted(set(needed) - allowed)}, which {named['policy']} "
+                             f"does not allow on any key")
+        listed = {operation.get("Name") for operation in by_name[namespace].get("Operations") or []}
+        names = sorted(name for name in listed if named["member"] in _members_at_any_depth(model, name))
+        if not names:
+            raise ValueError(f"no operation of {namespace} names a {named['member']} any more")
+        found[namespace] = {name: [use for endpoint in endpoints
+                                   for use in _undocumented_uses(by_name, needed, endpoint, what)] for name in names}
+    return found
+
+
+def _via_endpoints(value: str) -> list[str]:
+    """The endpoints of a row of the AWS KMS guide's table of `kms:ViaService` values that gives one name, or two that a
+    condition has to include both; none of any other row."""
+    names = value.removeprefix(BOTH_VIA_SERVICES).split(" ") if value.startswith(BOTH_VIA_SERVICES) else [value]
+    found = [XRAY_VIA_SERVICE_RE.fullmatch(name) for name in names]
+    return [match.group("endpoint") for match in found] if all(found) else []
+
+
+COGNITO = "cognito-idp"
+COGNITO_USER_POOL = "AWS::Cognito::UserPool"
+# Botocore's name of the key the custom sender triggers of a request's Lambda configuration get their codes encrypted
+# with, and of the shape of what the example of the grant's encryption context holds.
+COGNITO_SENDER_KEY_MEMBER = "KMSKeyID"
+COGNITO_USER_POOL_ID = "UserPoolIdType"
+# Botocore's name of what has a user pool encrypted at rest with a customer managed key.
+COGNITO_POOL_KEY_MEMBER = "KeyConfiguration"
+
+
+def cognito_forwarded(documents: list[dict], source: dict, model: dict | None = None, handlers: dict | None = None
+                      ) -> dict[str, dict[str, list[dict]]]:
+    """The AWS KMS request an Amazon Cognito operation giving a user pool a custom sender trigger makes as the caller,
+    on the key the request names for its codes, from the developer guide (`source`, `load_cognito_kms_permissions`):
+    "The IAM principal that creates or updates your user pool creates a one-time grant against the KMS key that Amazon
+    Cognito uses to encrypt the code. Grant this principal CreateGrant permissions for your KMS key." The operations are
+    those whose request names a `KMSKeyID` in botocore's `model`, CreateUserPool and UpdateUserPool. AWS's create and
+    update handlers of AWS::Cognito::UserPool (`handlers`, the vendored CloudFormation handler permissions), which call
+    Amazon Cognito as whom the stack acts as, need that permission too.
+
+    Each carries, as `forwarded`'s do, the one resource type the Service Reference gives the action, its `ViaService`
+    key and the guide's endpoint, botocore's, and the pair the guide's example key policy holds the grant to: the ID of
+    the user pool. The guide says nothing else of the grant, so a condition on that is undecided (`_undocumented_uses`).
+    None carries `calledVia`.
+
+    Another endpoint, a context of anything but a user pool's ID, handlers without the permission, no such operation, or
+    an action the reference doesn't give a key alone, fails rather than dropping a check."""
+    by_name = {document.get("Name"): document for document in documents}
+    reference = by_name.get(COGNITO)
+    if reference is None or "kms" not in by_name:
+        return {}
+    model = model or _botocore_model(COGNITO)
+    if handlers is None:
+        handlers = json.loads(CFN_HANDLER_PERMISSIONS.read_text(encoding="utf-8"))["types"]
+    via = REGION_VIA_RE.fullmatch(source["viaService"])
+    if via is None or via.group("endpoint") != model["metadata"]["endpointPrefix"]:
+        raise ValueError(f"the Amazon Cognito guide allows a user pool's key through {source['viaService']}, not "
+                         f"through {model['metadata']['endpointPrefix']}")
+    action, context = source["grant"]["action"], source["grant"]["context"]
+    identified = "/${" + context["key"].replace("-", "") + "}"
+    if not re.fullmatch(model["shapes"][COGNITO_USER_POOL_ID]["pattern"], context["holds"]) or not any(
+            arn.lower().endswith(identified) for resource in reference.get("Resources") or []
+            for arn in resource.get("ARNFormats") or []):
+        raise ValueError(f"the grant on a custom sender's key holds {context}, which is not a user pool's ID as "
+                         f"botocore and the ARNs of the Service Reference have it")
+    lacking = [handler for handler in ("create", "update")
+               if action not in handlers[COGNITO_USER_POOL]["handlers"][handler]]
+    if action != CREATE_GRANT or lacking:
+        raise ValueError(f"the Amazon Cognito guide requires {action} for a custom sender's key, which is not a "
+                         f"grant's creation or which the handlers {lacking} of {COGNITO_USER_POOL} do not need")
+    listed = {operation.get("Name") for operation in reference.get("Operations") or []}
+    names = sorted(name for name in model["operations"]
+                   if COGNITO_SENDER_KEY_MEMBER in _members_at_any_depth(model, name))
+    if not names or not set(names) <= listed:
+        raise ValueError(f"the operations of Amazon Cognito that name a {COGNITO_SENDER_KEY_MEMBER} are {names}, not "
+                         f"some the Service Reference lists")
+    return {COGNITO: {name: _undocumented_uses(by_name, [action], via.group("endpoint"), name, context["key"], "name")
+                      for name in names}}
+
+
+def cognito_at_rest_keys(documents: list[dict], source: dict, model: dict | None = None, kms_model: dict | None = None,
+                         handlers: dict | None = None) -> dict[str, dict[str, list[dict]]]:
+    """The AWS KMS requests an Amazon Cognito operation that has a user pool encrypted at rest with a customer managed
+    key makes as the caller, on that key. They are apart from `forwarded`'s, as the operations' other key, a custom
+    sender trigger's, takes others (`cognito_forwarded`). The operations are those whose request names a
+    `KeyConfiguration` in botocore's `model`, CreateUserPool and UpdateUserPool.
+
+    The developer guide's example key policy (`source`, `load_cognito_kms_permissions`) allows the same actions to
+    everybody in the account through Amazon Cognito as to Amazon Cognito's own service principals, which "your key must
+    trust ... to perform encryption and decryption operations on the key", so those the service needs itself are these
+    too. AWS's create and update handlers of AWS::Cognito::UserPool (`handlers`, the vendored CloudFormation handler
+    permissions), which call Amazon Cognito as whom the stack acts as, need each of them.
+
+    An action the guide gives as a pattern is every one of the Service Reference's it fits, and is read without regard
+    to case, as IAM does. Each carries, as `forwarded`'s do, the one resource type the reference gives it, its
+    `ViaService` key and the guide's endpoint, botocore's, and those of an encryption context the guide's pair, the ARN
+    of the user pool under its key, where botocore's model of AWS KMS (`kms_model`) has the request take one.
+    `undocumented` names the other condition keys the reference gives an action. None carries `calledVia`.
+
+    Another endpoint or service principal, a context of anything but a user pool's ARN, handlers without one of the
+    permissions, no such operation, or an action the reference doesn't give a key alone, fails rather than dropping a
+    check."""
+    by_name = {document.get("Name"): document for document in documents}
+    reference = by_name.get(COGNITO)
+    if reference is None or "kms" not in by_name:
+        return {}
+    model = model or _botocore_model(COGNITO)
+    kms_model = kms_model or _botocore_model("kms")
+    if handlers is None:
+        handlers = json.loads(CFN_HANDLER_PERMISSIONS.read_text(encoding="utf-8"))["types"]
+    endpoint, rest = model["metadata"]["endpointPrefix"], source["atRest"]
+    via, context = REGION_VIA_RE.fullmatch(source["viaService"]), rest["context"]
+    if via is None or via.group("endpoint") != endpoint or f"{COGNITO}.amazonaws.com" not in rest["principals"]:
+        raise ValueError(f"the Amazon Cognito guide allows a user pool's key to {rest['principals']} and through "
+                         f"{source['viaService']}, not to {COGNITO} and through {endpoint}")
+    if not any(_fits(context["holds"], arn) for resource in reference.get("Resources") or []
+               if resource.get("Name") == "userpool" for arn in resource.get("ARNFormats") or []):
+        raise ValueError(f"the encryption context of a user pool holds {context['holds']}, which is no ARN the Service "
+                         f"Reference gives one")
+    actions = [action for pattern in [*rest["describing"], *rest["using"]] for action in _kms_actions(by_name, pattern)]
+    lacking = {handler: sorted(set(actions) - set(handlers[COGNITO_USER_POOL]["handlers"][handler]))
+               for handler in ("create", "update")}
+    if any(lacking.values()):
+        raise ValueError(f"the handlers of {COGNITO_USER_POOL} do not need {lacking}, which the Amazon Cognito guide "
+                         f"allows on a user pool's key")
+    listed = {operation.get("Name") for operation in reference.get("Operations") or []}
+    names = sorted(name for name in model["operations"]
+                   if COGNITO_POOL_KEY_MEMBER in _members_at_any_depth(model, name))
+    if not names or not set(names) <= listed:
+        raise ValueError(f"the operations of Amazon Cognito that name a {COGNITO_POOL_KEY_MEMBER} are {names}, not "
+                         f"some the Service Reference lists")
+    uses = [_context_use(by_name, kms_model, action, endpoint, {"pairs": {context["key"]: "arn"}}, "a user pool")
+            for action in actions]
+    return {COGNITO: {name: [dict(use) for use in uses] for name in names}}
+
+
+S3TABLES = "s3tables"
+S3TABLES_BUCKET = "AWS::S3Tables::TableBucket"
+# Botocore's name of the structure that names the key of a table bucket or a table.
+S3TABLES_KEY_MEMBER = "encryptionConfiguration"
+# What the guide's example key policy says the encryption context of the maintenance principal's requests holds: the ARN
+# of something in a table, which is below the table's own ARN and its table bucket's.
+S3TABLES_CONTEXT = "<table-or-table-bucket-arn>/*"
+# The vendored routes of S3 Tables' Iceberg REST endpoint, whose page gives each operation its actions.
+S3TABLES_ICEBERG_ROUTES = "s3tables-iceberg-rest"
+# The vendored routes of AWS Glue's Iceberg REST endpoint, each by the Glue operation its page gives it as its action.
+GLUE_ICEBERG_ROUTES = "glue-iceberg-rest"
+# What the paths of both start with: Glue's name the catalog in one more segment than S3 Tables' the table bucket.
+ICEBERG_CATALOG_RE = re.compile(r"^/iceberg/v1/(?:catalogs/\{catalog\}/|\{prefix\}/)?")
+# The resource type of AWS Glue that each part of a request to its Iceberg REST endpoint names.
+GLUE_ICEBERG_TYPES = {"{namespace}": "database", "body.namespace": "database", "{table}": "table", "body.name": "table"}
+
+
+def s3tables_forwarded(documents: list[dict], model: dict | None = None, kms_model: dict | None = None,
+                       handlers: dict | None = None) -> dict[str, dict[str, list[dict]]]:
+    """The AWS KMS request an S3 Tables operation that gives a table bucket a customer managed key makes as the caller, on
+    that key. AWS's create and update handlers of AWS::S3Tables::TableBucket (`handlers`, the vendored CloudFormation
+    handler permissions), which call S3 Tables as whom the stack acts as, need kms:DescribeKey, and AWS's evaluation
+    suite recorded PutTableBucketEncryption's refusal of a caller without it (behavioral/s3tables). The operations are
+    those the handlers call whose request holds an `encryptionConfiguration` in botocore's `model`: CreateTableBucket and
+    PutTableBucketEncryption.
+
+    Each carries, as `forwarded`'s do, the one resource type the Service Reference gives the action, its `ViaService`
+    key and botocore's endpoint. `undocumented` names the other condition keys the reference gives it. None carries
+    `calledVia`.
+
+    Handlers that need other actions of AWS KMS than each other, or none, no such operation, or an action the reference
+    doesn't give a key alone, fails rather than dropping a check."""
+    by_name = {document.get("Name"): document for document in documents}
+    reference = by_name.get(S3TABLES)
+    if reference is None or "kms" not in by_name:
+        return {}
+    model = model or _botocore_model(S3TABLES)
+    kms_model = kms_model or _botocore_model("kms")
+    if handlers is None:
+        handlers = json.loads(CFN_HANDLER_PERMISSIONS.read_text(encoding="utf-8"))["types"]
+    calls = {handler: handlers[S3TABLES_BUCKET]["handlers"][handler] for handler in ("create", "update")}
+    needed = {handler: [action for action in actions if action.startswith("kms:")] for handler, actions in calls.items()}
+    if not needed["create"] or needed["create"] != needed["update"]:
+        raise ValueError(f"the handlers of {S3TABLES_BUCKET} need {needed} of AWS KMS, not the same for the key of a new "
+                         f"table bucket and for another one")
+    called = {action.removeprefix(f"{S3TABLES}:") for actions in calls.values() for action in actions}
+    listed = {operation.get("Name") for operation in reference.get("Operations") or []}
+    names = sorted(name for name in called.intersection(listed)
+                   if S3TABLES_KEY_MEMBER in _members_at_any_depth(model, name))
+    if not names:
+        raise ValueError(f"no operation the handlers of {S3TABLES_BUCKET} call names a {S3TABLES_KEY_MEMBER} any more")
+    return {S3TABLES: {name: [_context_use(by_name, kms_model, action, model["metadata"]["endpointPrefix"], {},
+                                           "a table bucket") for action in needed["create"]] for name in names}}
+
+
+def s3tables_principal_keys(documents: list[dict], source: dict, model: dict | None = None,
+                            kms_model: dict | None = None) -> dict[str, dict[str, list[dict]]]:
+    """The AWS KMS requests S3 Tables checks a service principal of its own for when an operation makes something under a
+    customer managed key, by the principal without its DNS suffix and the operation, from the Amazon S3 user guide
+    (`source`, `load_s3tables_kms_permissions`). "Whenever you make a request to create an SSE-KMS encrypted table, S3
+    Tables checks to make sure the maintenance.s3tables.amazonaws.com principal has access to your KMS key", and that is
+    the two actions the guide says it "needs". The key's policy alone gives them.
+
+    Each carries the one resource type the Service Reference gives the action and the pair of the encryption context the
+    guide's example key policy holds the principal's requests to. Its value is the ARN of something in the table, which
+    S3 Tables gives with the request: the guide has it below the table's ARN and below its table bucket's.
+    `undocumented` names the other condition keys the reference gives an action. `viaService` is there as in every
+    request of the table, for a caller's, and no service principal's request has it.
+
+    A principal of another form, a context of anything else, no such operation, or an action the reference doesn't give a
+    key alone, fails rather than dropping a check."""
+    by_name = {document.get("Name"): document for document in documents}
+    reference = by_name.get(S3TABLES)
+    if reference is None or "kms" not in by_name:
+        return {}
+    model = model or _botocore_model(S3TABLES)
+    kms_model = kms_model or _botocore_model("kms")
+    needs, context, called = source["maintenance"], source["context"], source["create"]["operation"]
+    principal = needs["principal"].removesuffix(".amazonaws.com")
+    if not principal.endswith(f".{S3TABLES}") or context["holds"] != S3TABLES_CONTEXT:
+        raise ValueError(f"the S3 guide has {needs['principal']} use the key of a table with an encryption context "
+                         f"holding {context['holds']}, not a principal of {S3TABLES} with {S3TABLES_CONTEXT}")
+    names = [operation.get("Name") for operation in reference.get("Operations") or []
+             if operation.get("Name", "").lower() == called.lower()]
+    if len(names) != 1 or S3TABLES_KEY_MEMBER not in _members_at_any_depth(model, names[0]):
+        raise ValueError(f"the S3 guide has {called} check a table's key, and the operations of {S3TABLES} of that name "
+                         f"are {names}, not one whose request holds a {S3TABLES_KEY_MEMBER}")
+    uses = [_context_use(by_name, kms_model, action, model["metadata"]["endpointPrefix"],
+                         {"pairs": {context["key"]: "arn"}}, "a table") for action in needs["actions"]]
+    return {principal: {names[0]: uses}}
+
+
+def held_data_actions(documents: list[dict], source: dict, authorized: dict,
+                      versioned: dict) -> dict[str, dict[str, str]]:
+    """The action of S3 Tables that a request taking an action of S3 on an object of a table's warehouse needs in its
+    place, by S3 Tables and the action of S3: the Amazon S3 user guide (`source`, `load_s3tables_data_actions`) gives
+    each S3 API of a table's objects one, in a "unique IAM namespace: s3tables". Which actions of S3 an API takes is
+    what the vendored file gives it (`authorized`, its `authorizedActions`, and `versioned`): GetObject's are
+    s3:GetObject and, for a version, s3:GetObjectVersion. An action of S3 on an object that is none of these has no
+    entry, for the guide has no action of S3 Tables permit it.
+
+    An action the Service Reference doesn't give S3 Tables or S3, or one of S3 that two APIs give different actions,
+    fails rather than dropping a check."""
+    by_name = {document.get("Name"): document for document in documents}
+    if S3TABLES not in by_name or "s3" not in by_name:
+        return {}
+    known = {name: {f"{name}:{action.get('Name')}" for action in by_name[name].get("Actions") or []}
+             for name in (S3TABLES, "s3")}
+    found: dict[str, str] = {}
+    for needed, operations in source["actions"].items():
+        for operation in operations:
+            choice = versioned.get("s3", {}).get(operation)
+            taken = [choice["without"], choice["with"]] if choice \
+                else [authorized.get("s3", {}).get(operation, f"s3:{operation}")]
+            if needed not in known[S3TABLES] or not known["s3"].issuperset(taken):
+                raise ValueError(f"the S3 guide has {operation}, which takes {taken}, need {needed} on a table's data, "
+                                 f"and the Service Reference does not list them all")
+            for action in taken:
+                if found.setdefault(action, needed) != needed:
+                    raise ValueError(f"the S3 guide has {action} need both {found[action]} and {needed} on a table's "
+                                     f"data")
+    return {S3TABLES: dict(sorted(found.items()))}
+
+
+def catalog_actions(documents: list[dict], models: dict | None, source: dict, glue_source: dict,
+                    model: dict | None = None) -> dict[str, dict[str, list[dict]]]:
+    """What a request to an Iceberg REST catalog of S3 Tables that AWS Glue serves needs its caller to be allowed, by
+    the service asking and the operation of S3 Tables the request is: each action with a resource type the Service
+    Reference gives it. `glue` has what a request signed for Glue needs of S3 Tables beside Glue's own action,
+    `lakeformation` what it needs instead where Lake Formation holds a role for the table bucket, and `athena` what one
+    Athena makes for its caller needs of S3 Tables and Glue.
+
+    The Amazon S3 user guide's table of the catalog's operations, vendored with their routes (`models`), gives each its
+    action and those it needs beside it: loadTable is s3tables:GetTableMetadataLocation with s3tables:GetTableData. So
+    does a request to Glue's endpoint that is one of them: "you need IAM permissions on both S3 Tables resources and
+    Data Catalog objects to access resources" (`glue_source`, `load_glue_s3tables_permissions`), unless Lake Formation
+    vends the credentials with a registered role: a client's policy then has a statement on Lake Formation, on no
+    resource of its own. The Amazon Athena user guide's list (`source`, `load_athena_s3tables_permissions`) holds "all s3tables permissions
+    required to perform any supported DDL or DML operation", so an action it lacks is not one Athena needs: the request
+    needs the one of the list whose operation answers everything the lacking one's does (botocore's `model`), as
+    GetTable answers a table's metadata location. An operation with none is one Athena doesn't make, and has no entry.
+
+    The same guide has the caller need "permissions on both AWS Glue Data Catalog resources and Amazon S3 Tables
+    resources", without a list of Glue's. The AWS Glue Developer Guide gives them for the same requests to its own
+    Iceberg REST endpoint, whose vendored routes are Glue's operations: loadTable is glue:GetTable. Each is needed on
+    the database and the table its route names. The guides don't agree on the catalog's own ARN, which is left out, so a
+    request that names neither needs nothing of Glue.
+
+    A list of another service, an action of S3 Tables without one resource type, two operations answering what a lacking
+    one does, an action the list lacks beside an operation's own, a request Glue's endpoint has no route for, a part of
+    one that is no resource of its action, or a statement on Lake Formation that names a resource fails rather than
+    dropping a check."""
+    by_name = {document.get("Name"): document for document in documents}
+    if S3TABLES not in by_name or not {S3TABLES_ICEBERG_ROUTES, GLUE_ICEBERG_ROUTES} <= set(models or {}):
+        return {}
+    listed = source["actions"]
+    if source["namespace"] != S3TABLES:
+        raise ValueError(f"the Athena guide lists permissions of {source['namespace']}, not of {S3TABLES}")
+    model = model or _botocore_model(S3TABLES)
+
+    def answers(operation: str) -> set[str]:
+        output = model["operations"].get(operation, {}).get("output")
+        return set(model["shapes"][output["shape"]].get("members") or {}) if output else set()
+
+    def use(action: str) -> dict:
+        kinds = _action_and_types(by_name, action)[1]
+        if len(kinds) != 1:
+            raise ValueError(f"the Service Reference gives {action} the resource types {kinds}, not one")
+        return {"action": action, "type": kinds[0]}
+
+    glue_routes = {asked: (operation, located)
+                   for operation, route in models[GLUE_ICEBERG_ROUTES]["operations"].items()
+                   for asked, located in _iceberg_requests(route)}
+
+    def glue_uses(operation: str, route: dict) -> list[dict]:
+        made = [glue_routes[asked] for asked, _ in _iceberg_requests(route) if asked in glue_routes]
+        if not made:
+            raise ValueError(f"the Iceberg REST endpoint of AWS Glue has no route for {operation} of S3 Tables")
+        uses = []
+        for name, located in made:
+            action = f"glue:{name}"
+            named = {GLUE_ICEBERG_TYPES.get(part, part) for part in located.values()} - {"{catalog}"}
+            kinds = _action_and_types(by_name, action)[1]
+            if not named <= set(kinds):
+                raise ValueError(f"a request for {action} names {sorted(named)}, and the Service Reference gives it "
+                                 f"the resource types {kinds}")
+            uses += [each for kind in sorted(named) if (each := {"action": action, "type": kind}) not in uses]
+        return uses
+
+    registered = glue_source["registered"]
+    if registered["resources"] != "*" or any(_action_and_types(by_name, action)[0] is None
+                                             or _action_and_types(by_name, action)[1]
+                                             for action in registered["actions"]):
+        raise ValueError(f"the S3 guide has a client of Glue's endpoint need {registered['actions']} on "
+                         f"{registered['resources']}, not actions the Service Reference lists on no resource")
+    found: dict[str, list[dict]] = {}
+    of_glue: dict[str, list[dict]] = {}
+    for operation, route in models[S3TABLES_ICEBERG_ROUTES]["operations"].items():
+        action = f"{S3TABLES}:{operation}"
+        beside = [companion["action"] for companion in route.get("companions") or []]
+        if any(asked in glue_routes for asked, _ in _iceberg_requests(route)):
+            of_glue[operation] = [use(each) for each in (action, *beside)]
+        if action not in listed:
+            answered = answers(operation)
+            instead = [each for each in listed if answered and answered <= answers(each.split(":", 1)[1])]
+            if not instead:
+                continue
+            if len(instead) != 1:
+                raise ValueError(f"the Athena guide's list lacks {action}, and {instead} of it all answer what it does")
+            action = instead[0]
+        if not set(beside) <= set(listed):
+            raise ValueError(f"the S3 guide has {operation} need {beside} beside its own action, and the Athena guide's "
+                             f"list doesn't hold them all")
+        found[operation] = [use(each) for each in (action, *beside)] + glue_uses(operation, route)
+    return {"athena": dict(sorted(found.items())), "glue": dict(sorted(of_glue.items())),
+            "lakeformation": {operation: [{"action": action, "type": "*"} for action in registered["actions"]]
+                              for operation in sorted(of_glue)}}
+
+
+# The resources of the Data Catalog a request to an Iceberg REST catalog can be on, by the names the AWS Lake Formation
+# Developer Guide's reference has for them.
+CATALOG_GRANT_RESOURCES = {"Data Catalog": "catalog", "DATABASE": "database", "TABLE": "table"}
+
+
+def catalog_grants(documents: list[dict], models: dict | None, source: dict) -> dict[str, dict]:
+    """The permission of AWS Lake Formation a request to an Iceberg REST catalog of S3 Tables needs where the catalog is
+    under Lake Formation's access control, and what it has to be granted on, by the operation of S3 Tables the request
+    is.
+
+    The AWS Lake Formation Developer Guide's reference (`source`, `load_lakeformation_permissions`) has each permission
+    stand beside an action of AWS Glue, DROP on a table beside glue:DeleteTable, and Glue's Iceberg REST endpoint, whose
+    vendored routes are Glue's operations, says which action a request is. An operation the reference has none beside, or
+    one beside on a resource the request doesn't name, a list or the catalog's configuration, has no entry; one with
+    several fails rather than dropping one."""
+    if S3TABLES not in {document.get("Name") for document in documents} \
+            or not {S3TABLES_ICEBERG_ROUTES, GLUE_ICEBERG_ROUTES} <= set(models or {}):
+        return {}
+    glue_routes = {asked: (f"glue:{operation}", {GLUE_ICEBERG_TYPES.get(part, part) for part in located.values()})
+                   for operation, route in models[GLUE_ICEBERG_ROUTES]["operations"].items()
+                   for asked, located in _iceberg_requests(route)}
+    found = {}
+    for operation, route in sorted(models[S3TABLES_ICEBERG_ROUTES]["operations"].items()):
+        made = [glue_routes[asked] for asked, _ in _iceberg_requests(route) if asked in glue_routes]
+        granted = [{"permission": each["permission"], "on": on}
+                   for each in source["permissions"] if (on := CATALOG_GRANT_RESOURCES.get(each["resource"]))
+                   and any(action in each["needs"] and (on == "catalog" or on in named) for action, named in made)]
+        if len(granted) > 1:
+            raise ValueError(f"the Lake Formation guide has {granted} stand beside {sorted(action for action, _ in made)},"
+                             f" not one permission")
+        if granted:
+            found[operation] = granted[0]
+    if not found and models[S3TABLES_ICEBERG_ROUTES]["operations"]:
+        raise ValueError("the Lake Formation guide has no permission stand beside an action of an Iceberg REST catalog")
+    return found
+
+
+def _iceberg_requests(route: dict) -> list[tuple[tuple[str, str], dict]]:
+    """The requests a vendored `route` of an Iceberg REST endpoint answers: each by its method and its path below the
+    catalog, with where it names what it is on."""
+    requests = [route, *({"method": route["method"], "requestUri": route["requestUri"], **other}
+                         for other in route.get("alternatives") or [])]
+    return [((each["method"], ICEBERG_CATALOG_RE.sub("", each["requestUri"])), each.get("located") or {})
+            for each in requests]
+
+
+def _kms_actions(by_name: dict[str, dict], pattern: str) -> list[str]:
+    """The actions the Service Reference gives AWS KMS that a policy's `pattern` allows, read without regard to case."""
+    found = sorted(action for action in (f"kms:{entry.get('Name')}" for entry in by_name["kms"].get("Actions") or [])
+                   if fnmatch.fnmatchcase(action.lower(), pattern.lower()))
+    if not found:
+        raise ValueError(f"{pattern} is no action the Service Reference gives AWS KMS")
+    return found
+
+
+def _context_use(by_name: dict[str, dict], kms_model: dict, action: str, endpoint: str, context: dict, holder: str
+                 ) -> dict:
+    """The request for `action` a service makes on the key of `holder`, with the encryption `context` where botocore's
+    model of AWS KMS (`kms_model`) has it take one."""
+    listed, kinds = _action_and_types(by_name, action)
+    if listed is None or kinds != ["key"]:
+        raise ValueError(f"{action} is made for {holder}, an action the Service Reference does not give a key alone")
+    made, short = _forwarded_use(action, listed, kinds[0], endpoint), action.split(":", 1)[1]
+    operation, member = KMS_CONTEXT_MEMBERS.get(short, (short, "EncryptionContext"))
+    if operation not in _operations_taking(kms_model, member):
+        return {**made, **_undocumented(made, listed)}
+    return {**made, "context": {"member": member, **context}, **_undocumented(made, listed, KMS_CONTEXT_KEYS)}
+
+
+# The IAM namespace, and the CloudFormation type whose handlers make and change a policy store.
+VERIFIEDPERMISSIONS = "verifiedpermissions"
+VERIFIEDPERMISSIONS_STORE = "AWS::VerifiedPermissions::PolicyStore"
+# The member of a request that has a policy store encrypted with a customer managed key, and the one naming the store
+# another request is on.
+VERIFIEDPERMISSIONS_KEY_MEMBER = "kmsEncryptionSettings"
+VERIFIEDPERMISSIONS_STORE_MEMBER = "policyStoreId"
+# The operations on the resources inside a policy store, by their verbs: the ones the guide's sentence on their
+# permissions names, "retrieving (Get* and List* operations), updating, and deleting child resources", and the ones it
+# says fail for a caller without access to the key, "any create calls". A policy store's own operations and its aliases'
+# are none of them.
+VERIFIEDPERMISSIONS_INSIDE_RE = re.compile(r"(?:Get|List|Update|Delete|Create|Put)(?!PolicyStore)\w+")
+VERIFIEDPERMISSIONS_UPDATE = "UpdatePolicyStore"
+
+
+def verifiedpermissions_forwarded(documents: list[dict], source: dict, model: dict | None = None,
+                                  kms_model: dict | None = None, handlers: dict | None = None
+                                  ) -> dict[str, dict[str, list[dict]]]:
+    """The AWS KMS requests a Verified Permissions operation has Verified Permissions make as the caller, on the
+    customer managed key of the policy store, from the user guide (`source`,
+    `load_verifiedpermissions_kms_permissions`).
+
+    "For creating policy stores that are encrypted by a customer managed key" its IAM policy gives the actions, which
+    are those it says Verified Permissions requires of the key itself. The operations are the ones whose request holds
+    `kmsEncryptionSettings` in botocore's `model`: CreatePolicyStore. "For updating a policy store ..., retrieving ...,
+    updating, and deleting child resources" another policy gives kms:Decrypt alone. Those are UpdatePolicyStore and the
+    operations of these verbs whose request has to name the policy store. Of one that creates a resource inside it the
+    guide says that it fails for a caller without access to the key, and not which permission that is: it takes the
+    others' as well. AWS's handlers of AWS::VerifiedPermissions::PolicyStore (`handlers`, the vendored CloudFormation
+    handler permissions) need the same ones, for the create of a store and for its update, which puts its schema too.
+
+    Each carries, as `forwarded`'s do, the one resource type the Service Reference gives the action, its `ViaService`
+    key and the guide's endpoint, botocore's. Where botocore's model of AWS KMS (`kms_model`) has the request take an
+    encryption context, it sends the guide's pair, the ARN of the policy store under its key, and beside it the pairs
+    the store was created with (`provided`): "Amazon Verified Permissions also allows for you to append custom
+    encryption context". `undocumented` names the other condition keys the reference gives an action. None carries
+    `calledVia`.
+
+    Another endpoint, a context of anything but a policy store's ARN, other permissions of Verified Permissions than of
+    whoever creates a store, or of the handlers, no such operation, or an action the reference doesn't give a key alone,
+    fails rather than dropping a check."""
+    by_name = {document.get("Name"): document for document in documents}
+    reference = by_name.get(VERIFIEDPERMISSIONS)
+    if reference is None or "kms" not in by_name:
+        return {}
+    model = model or _botocore_model(VERIFIEDPERMISSIONS)
+    kms_model = kms_model or _botocore_model("kms")
+    if handlers is None:
+        handlers = json.loads(CFN_HANDLER_PERMISSIONS.read_text(encoding="utf-8"))["types"]
+    endpoint, context = model["metadata"]["endpointPrefix"], source["context"]
+    via = REGION_VIA_RE.fullmatch(source["viaService"])
+    if via is None or via.group("endpoint") != endpoint:
+        raise ValueError(f"the Verified Permissions guide allows a policy store's key through {source['viaService']}, "
+                         f"not through {endpoint}")
+    if not any(_fits(context["holds"], arn) for resource in reference.get("Resources") or []
+               if resource.get("Name") == "policy-store" for arn in resource.get("ARNFormats") or []):
+        raise ValueError(f"the encryption context of a policy store holds {context['holds']}, which is no ARN the "
+                         f"Service Reference gives one")
+    creator, inside = source["creator"]["actions"], source["resources"]["actions"]
+    created, updated = ([action for action in handlers[VERIFIEDPERMISSIONS_STORE]["handlers"][handler]
+                         if action.startswith("kms:")] for handler in ("create", "update"))
+    if sorted(creator) != sorted(source["service"]["actions"]) or sorted(creator) != sorted(created) \
+            or sorted(inside) != sorted(updated) or not set(inside) <= set(creator):
+        raise ValueError(f"the Verified Permissions guide has whoever creates a policy store need {creator}, Verified "
+                         f"Permissions {source['service']['actions']} and whoever uses what is inside {inside}, and "
+                         f"the handlers of {VERIFIEDPERMISSIONS_STORE} need {created} and {updated}")
+
+    def use(action: str) -> dict:
+        return _context_use(by_name, kms_model, action, endpoint,
+                            {"pairs": {context["key"]: "arn"}, "provided": True}, "a policy store")
+
+    listed_operations = {operation.get("Name") for operation in reference.get("Operations") or []}
+    creating = [name for name in model["operations"]
+                if VERIFIEDPERMISSIONS_KEY_MEMBER in _members_at_any_depth(model, name)]
+    using = [name for name in model["operations"]
+             if (name == VERIFIEDPERMISSIONS_UPDATE or VERIFIEDPERMISSIONS_INSIDE_RE.fullmatch(name))
+             and VERIFIEDPERMISSIONS_STORE_MEMBER in _required_members(model, name)]
+    unlisted = sorted(set(creating + using) - listed_operations)
+    if unlisted or not creating or VERIFIEDPERMISSIONS_UPDATE not in using or len(using) < 2:
+        raise ValueError(f"the operations of Verified Permissions that encrypt a policy store are {creating} and those "
+                         f"on one or what is inside {using}, of which the Service Reference does not list {unlisted}")
+    return {VERIFIEDPERMISSIONS: dict(sorted({**{name: [use(action) for action in creator] for name in creating},
+                                              **{name: [use(action) for action in inside] for name in using}}.items()))}
+
+
+def _required_members(model: dict, operation: str) -> list[str]:
+    """The members botocore's `model` has a request of `operation` hold."""
+    shape = (model["operations"][operation].get("input") or {}).get("shape")
+    return (model["shapes"].get(shape) or {}).get("required") or []
+
+
+# The CloudFormation type whose handlers make and change a cluster, botocore's name of the key a request names, and the
+# managed policy with the permissions of someone who selects one.
+DSQL_CLUSTER = "AWS::DSQL::Cluster"
+DSQL_KEY_MEMBER = "kmsEncryptionKey"
+DSQL_POLICY = "AmazonAuroraDSQLFullAccess"
+# "dsql.*.amazonaws.com": the endpoint of a service in any Region, as a policy's kms:ViaService has it.
+ANY_REGION_VIA_RE = re.compile(r"(?P<endpoint>[a-z0-9-]+)\.\*\.amazonaws\.com")
+
+
+def dsql_forwarded(documents: list[dict], source: dict, policies: dict, model: dict | None = None,
+                   kms_model: dict | None = None, handlers: dict | None = None) -> dict[str, dict[str, list[dict]]]:
+    """The AWS KMS requests an Aurora DSQL operation that gives a cluster a customer managed key has DSQL make as the
+    caller, on the key the request names. The user guide says of the principal who selects the key (`source`,
+    `load_dsql_kms_permissions`): "That principal, a user or role, must have the permissions on the AWS KMS key that
+    Aurora DSQL requires". The operations are those the Service Reference lists whose request names a
+    `kmsEncryptionKey` in botocore's `model` of DSQL: CreateCluster and UpdateCluster.
+
+    The guide lists the permissions DSQL requires of the key, but not which of them the two operations ask for. AWS's
+    handlers of AWS::DSQL::Cluster do (`handlers`, the vendored CloudFormation handler permissions): they call DSQL as
+    whom the stack acts as, with kms:Decrypt, kms:Encrypt, kms:GenerateDataKey and kms:DescribeKey for a create and an
+    update alike. The guide has to require each. The two it requires beside them, kms:ReEncryptFrom and
+    kms:ReEncryptTo, no handler has, so a key is given without them.
+
+    Each carries, as `forwarded`'s do, the one resource type the reference gives the action and its `ViaService` key.
+    The AWS KMS guide has no row for DSQL, so its endpoint is the one AmazonAuroraDSQLFullAccess allows each of the
+    actions through (`policies`). A request that takes an encryption context in botocore's model of AWS KMS
+    (`kms_model`) carries the guide's, the cluster's identifier under its key, which that policy requires of it too.
+    `undocumented` names the other condition keys the reference gives an action. None carries `calledVia`.
+
+    Another endpoint than DSQL's, a context of anything but what the cluster's ARN ends with, a policy with another
+    condition, handlers that differ, no such operation, or an action the guide doesn't require or the reference doesn't
+    give a key alone, fails rather than dropping a check."""
+    by_name = {document.get("Name"): document for document in documents}
+    dsql = by_name.get("dsql")
+    if dsql is None or "kms" not in by_name:
+        return {}
+    model = model or _botocore_model("dsql")
+    kms_model = kms_model or _botocore_model("kms")
+    if handlers is None:
+        handlers = json.loads(CFN_HANDLER_PERMISSIONS.read_text(encoding="utf-8"))["types"]
+    context = source["context"]
+    ends = "/${" + context["value"] + "}"
+    if not any(resource.get("Name", "").lower() == context["resource"] and arn.lower().endswith(ends.lower())
+               for resource in dsql.get("Resources") or [] for arn in resource.get("ARNFormats") or []):
+        raise ValueError(f"the encryption context of Aurora DSQL is the {context['value']} of a {context['resource']}, "
+                         f"which no ARN of the Service Reference ends with")
+    needed, updated = ([action for action in handlers[DSQL_CLUSTER]["handlers"][handler] if action.startswith("kms:")]
+                       for handler in ("create", "update"))
+    if not needed or sorted(needed) != sorted(updated):
+        raise ValueError(f"the create handler of {DSQL_CLUSTER} needs {needed} of AWS KMS and its update handler "
+                         f"{updated}, not the same")
+    endpoint = model["metadata"]["endpointPrefix"]
+    taking = set(_operations_taking(kms_model, "EncryptionContext"))
+    uses = []
+    for action in needed:
+        listed, kinds = _action_and_types(by_name, action)
+        if action not in source["required"]["actions"] or listed is None or kinds != ["key"]:
+            raise ValueError(f"the handlers of {DSQL_CLUSTER} need {action}, an action the Aurora DSQL guide does not "
+                             f"require or the Service Reference does not give a key alone")
+        carries = action.split(":")[1] in taking
+        _require_dsql_policy(policies, action, endpoint, context["key"] if carries else None)
+        use = _forwarded_use(action, listed, kinds[0], endpoint)
+        uses.append({**use, "context": {"member": "EncryptionContext", "pairs": {context["key"]: "name"}},
+                     **_undocumented(use, listed, KMS_CONTEXT_KEYS)} if carries
+                    else {**use, **_undocumented(use, listed)})
+    names = [operation["Name"] for operation in dsql.get("Operations") or []
+             if DSQL_KEY_MEMBER in _members_at_any_depth(model, operation["Name"])]
+    if not names:
+        raise ValueError(f"no operation of Aurora DSQL names a {DSQL_KEY_MEMBER} any more")
+    return {"dsql": {name: [dict(use) for use in uses] for name in sorted(names)}}
+
+
+def _require_dsql_policy(policies: dict, action: str, endpoint: str, context_key: str | None) -> None:
+    """Refuses a managed policy (`policies`) that allows `action` other than through `endpoint`, and with an encryption
+    context under `context_key` where the request carries one."""
+    for statement in policies.get(DSQL_POLICY, {}).get("Statement", []):
+        condition = statement.get("Condition", {})
+        if action not in statement.get("Action", []):
+            continue
+        vias = [ANY_REGION_VIA_RE.fullmatch(via) for via in condition.get("StringLike", {}).get("kms:ViaService", [])]
+        keyed = condition.get("ForAnyValue:StringEquals", {}).get(KMS_CONTEXT_KEYS[1])
+        if [via and via.group("endpoint") for via in vias] == [endpoint] and keyed == context_key:
+            return
+    raise ValueError(f"{DSQL_POLICY} does not allow {action} through {endpoint} with an encryption context under "
+                     f"{context_key}: its condition changed")
+
+
+def _members_at_any_depth(model: dict, operation: str, side: str = "input") -> set[str]:
+    """The members of `operation`'s request in botocore's `model`, or of its answer where `side` is `output`, those its
+    structures, lists and maps hold too."""
+    names, seen = set(), set()
+    left = [((model["operations"].get(operation) or {}).get(side) or {}).get("shape")]
+    while left:
+        shape = left.pop()
+        if shape in seen or shape is None:
+            continue
+        seen.add(shape)
+        spec = model["shapes"].get(shape) or {}
+        members = spec.get("members") or {}
+        names.update(members)
+        left += [held["shape"] for held in (*members.values(), spec.get("member"), spec.get("value")) if held]
+    return names
+
+
+ECR_VIA_SERVICE_NAME = "Amazon Elastic Container Registry (Amazon ECR)"
+# How many requests the ECR user guide's sentences say it sends.
+ECR_REQUEST_COUNTS = {"one": 1, "two": 2}
+# The condition key every AWS KMS request holds, whatever its members: the caller's account.
+CALLER_ACCOUNT_KEY = "kms:CallerAccount"
+
+
+def ecr_forwarded(documents: list[dict], source: dict, via_services: dict[str, str]
+                  ) -> dict[str, dict[str, list[dict]]]:
+    """The AWS KMS requests creating and deleting an ECR repository encrypted with a KMS key has ECR make as the caller,
+    from the user guide (`source`, `load_ecr_kms_permissions`): "When creating a repository, Amazon ECR sends a
+    DescribeKey call to AWS KMS", then "two CreateGrant requests", and "When a repository is deleted, Amazon ECR sends
+    two RetireGrant requests". The operation is the one the Service Reference lists for the sentence's verb and the
+    resource its grants are for. The guide gives who creates a repository the same three permissions on a customer
+    managed key, kms:RetireGrant among them, which no request of the creation needs: it is the deletion's.
+
+    Each carries, as `forwarded`'s do, the one resource type the reference gives the action, its `ViaService` key and
+    the endpoint the AWS KMS guide's row for ECR names (`via_services`, `load_via_services`), which the guide's sentence
+    on the key names too. Each grant is the one of the guide's AWS CloudTrail event: ECR's principal in the Region as
+    grantee and retiring principal, its operations, and an encryption context holding the repository's ARN. The
+    reference gives RetireGrant condition keys on the grant it retires, whose values no page says: `undocumented` names
+    them, which leaves a condition on one undecided. None carries `calledVia`: the event names no service principal.
+
+    A guide giving other permissions or another endpoint, a grant for another principal or on what is no resource of
+    ECR's, a verb naming no one operation, or an action the reference does not give a key alone, fails rather than
+    dropping a check."""
+    by_name = {document.get("Name"): document for document in documents}
+    ecr = by_name.get("ecr")
+    if ecr is None or "kms" not in by_name:
+        return {}
+    via = XRAY_VIA_SERVICE_RE.fullmatch(via_services.get(ECR_VIA_SERVICE_NAME, ""))
+    if via is None:
+        raise ValueError(f"the AWS KMS guide gives {ECR_VIA_SERVICE_NAME} the ViaService value "
+                         f"{via_services.get(ECR_VIA_SERVICE_NAME)}, not an endpoint in the Region")
+    endpoint, grant = via.group("endpoint"), source["grant"]
+    described, granted, retired = (source[each] for each in ("described", "granted", "retired"))
+    permitted = {f"kms:{each['action']}" for each in (described, granted, retired)}
+    if set(source["customerManagedKey"]["actions"]) != permitted \
+            or source["awsManagedKey"]["actions"] != [f"kms:{retired['action']}"] \
+            or f"kms:{granted['action']}" != CREATE_GRANT \
+            or source["viaService"]["value"] != f"{endpoint}.<region>.amazonaws.com":
+        raise ValueError(f"the Amazon ECR user guide gives who creates a repository "
+                         f"{source['customerManagedKey']['actions']}, who deletes one "
+                         f"{source['awsManagedKey']['actions']}, through {source['viaService']['value']}, not its own "
+                         f"requests {sorted(permitted)} through {endpoint}")
+    principal, context = f"{endpoint}.<Region>.amazonaws.com", grant["encryptionContextSubset"]
+    types = {resource.get("Name") for resource in ecr.get("Resources") or []}
+    if {grant["granteePrincipal"], grant["retiringPrincipal"]} != {principal} or context["service"] != "ecr" \
+            or context["resource"] not in types:
+        raise ValueError(f"the grant of an ECR repository is for {grant['granteePrincipal']}, retired by "
+                         f"{grant['retiringPrincipal']} and on a {context['service']} {context['resource']}, not ECR's "
+                         f"on a resource of its own")
+
+    def operation(verb: str) -> str:
+        stem = re.sub(r"(ing|ed)$", "", verb)
+        named = [each.get("Name") for each in ecr.get("Operations") or []
+                 if re.fullmatch(rf"{stem}e?{context['resource']}", each.get("Name") or "", re.IGNORECASE)]
+        if len(named) != 1:
+            raise ValueError(f"the Amazon ECR user guide says what {verb} a {context['resource']} sends to AWS KMS, "
+                             f"which the Service Reference lists {named} for, not one operation")
+        return named[0]
+
+    def made(action: str) -> dict:
+        listed, kinds = _action_and_types(by_name, action)
+        if listed is None or kinds != ["key"]:
+            raise ValueError(f"ECR makes {action} as the caller, an action the Service Reference does not give a key "
+                             f"alone")
+        return {**_forwarded_use(action, listed, kinds[0], endpoint), "listed": listed}
+
+    counts = [ECR_REQUEST_COUNTS.get(each["count"]) for each in (granted, retired)]
+    if None in counts:
+        raise ValueError(f"the Amazon ECR user guide says ECR sends {granted['count']} {granted['action']} and "
+                         f"{retired['count']} {retired['action']} requests, not a number of {ECR_REQUEST_COUNTS}")
+    describes, grants, retires = (made(f"kms:{each['action']}") for each in (described, granted, retired))
+    of_the_grant = [re.sub(r"\$\{\w+}", "*", key) for key in retires["listed"].get("ActionConditionKeys") or []
+                    if key not in (retires.get("viaService"), CALLER_ACCOUNT_KEY)]
+    for each in (describes, grants, retires):
+        del each["listed"]
+    grants |= {"context": {"member": "Constraints.EncryptionContextSubset", "key": context["key"], "arn": "resource"},
+               "request": {GRANTEE: grant["granteePrincipal"], "RetiringPrincipal": grant["retiringPrincipal"],
+                           "Operations": grant["operations"]}}
+    if of_the_grant:
+        retires["undocumented"] = sorted(of_the_grant)
+    return {"ecr": {operation(described["verb"]): [describes] + [grants] * counts[0],
+                    operation(retired["verb"]): [retires] * counts[1]}}
 
 
 def secret_references(documents: list[dict], source: dict) -> dict[str, dict]:
@@ -7497,6 +11400,87 @@ def subscriber_delivery(documents: list[dict], source: dict, renamed: dict[str, 
         raise ValueError(f"the EventBridge user guide says the dead-letter queue needs {dead[0]}, which the Service "
                          f"Reference does not list")
     return {"targets": dict(sorted(targets.items())), "deadLetter": dead[0]}
+
+
+def _named_resource(by_name: dict[str, dict], renamed: dict[str, dict[str, str]], operation: str,
+                    member: str) -> str | None:
+    """The namespace whose `operation` acts on a resource of a type `member` names (EventBridgeEventBusParameters an
+    `event-bus`); none where no namespace has one."""
+    found = []
+    for namespace in by_name:
+        action = _call_action(by_name, renamed, f"{namespace}:{operation}")
+        kinds = _action_and_types(by_name, action)[1] if action else []
+        if any(re.sub(r"[^a-z0-9]", "", kind.lower()) in member.lower() for kind in kinds):
+            found.append(namespace)
+    if len(found) > 1:
+        raise ValueError(f"{operation} is an operation of {found} on a resource {member} names, not of one service")
+    return found[0] if found else None
+
+
+def pipe_role(documents: list[dict], source: dict, deliveries: dict, renamed: dict[str, dict[str, str]]) -> dict:
+    """What a pipe's execution role is checked for, from the vendored user guide and API reference of EventBridge
+    Pipes (`source`, `load_pipes_role_permissions`).
+
+    `sources` gives, by the namespace of the resource a pipe reads and its type, the actions the guide's list for that
+    source gives of that namespace, the one its list begins with ("For Amazon SQS, EventBridge requires the following
+    permissions to manage resources that are related to your Amazon SQS queue"), each on the resource type the
+    reference gives it. An action the reference gives no resource type, such as kinesis:ListStreams, is no action on
+    the source and is left out, as are the other namespaces' of a list, which are for logs, networks and secrets.
+
+    `targets` gives, by the service a target's ARN names, the call a pipe makes to it, by the target's InvocationType
+    and under `default` without one: the operation the reference links for the target's parameters ("REQUEST_RESPONSE
+    (default) - Invoke synchronously. For more information, see StartSyncExecution"), in the namespace whose resource
+    they name; and for a target the guide's batching page lists ("Pipes will use the batch API for the supported
+    enrichment or target even if the batch size is 1"), the call EventBridge's page on the target of that name gives
+    (`deliveries`, `load_eventbridgev2_target_permissions`), its batch API. Two calls for one target and InvocationType,
+    a target without a default call, two lists of one namespace, and an action the Service Reference does not list or
+    gives several resource types fail. A namespace the reference documents do not hold is left out."""
+    by_name = {document.get("Name"): document for document in documents}
+    sources: dict[str, dict[str, list[str]]] = {}
+    for each in source["sources"]:
+        namespace = each["actions"][0].split(":", 1)[0]
+        if namespace not in by_name:
+            continue
+        if namespace in sources:
+            raise ValueError(f"the EventBridge user guide gives two sources of {namespace}")
+        kinds: dict[str, list[str]] = {}
+        for action in each["actions"]:
+            if action.split(":", 1)[0] != namespace:
+                continue
+            listed, types = _action_and_types(by_name, action)
+            if listed is None or len(types) > 1:
+                raise ValueError(f"the EventBridge user guide says a pipe's role needs {action}, which the Service "
+                                 f"Reference gives the resource types {types}")
+            for kind in types:
+                kinds.setdefault(kind, []).append(action)
+        if not kinds:
+            raise ValueError(f"the EventBridge user guide's list for {each['title']} has no action on a resource")
+        sources[namespace] = dict(sorted(kinds.items()))
+
+    batched = {**deliveries, "targets": [page for page in deliveries["targets"]
+                                         if page["title"].removesuffix(" target") in source["batch"]["targets"]]}
+    targets = {service: {"default": call}
+               for service, call in subscriber_delivery(documents, batched, renamed)["targets"].items()}
+    for target in source["calls"]:
+        calls: dict[str, str] = {}
+        for call in target["calls"]:
+            namespace = _named_resource(by_name, renamed, call["operation"], target["parameters"])
+            if namespace is None:
+                continue
+            made = f"{namespace}:{call['operation']}"
+            for value in [call.get("invocationType"), "default" if call.get("default", True) else None]:
+                if value and calls.setdefault(value, made) != made:
+                    raise ValueError(f"the Pipes API reference links two calls for {value} of {target['parameters']}")
+        if not calls:
+            continue
+        if "default" not in calls:
+            raise ValueError(f"the Pipes API reference links no default call for {target['parameters']}")
+        service = _arn_service(by_name, _call_action(by_name, renamed, calls["default"]))
+        if targets.get(service, calls)["default"] != calls["default"]:
+            raise ValueError(f"the Pipes API reference links {calls['default']} for {service} targets, and the "
+                             f"EventBridge user guide gives {targets[service]['default']}")
+        targets[service] = dict(sorted(calls.items()))
+    return {"sources": dict(sorted(sources.items())), "targets": dict(sorted(targets.items()))}
 
 
 def schema_registry_reads(documents: list[dict], source: dict) -> dict[str, list[dict]]:
@@ -8144,6 +12128,38 @@ def request_members(namespace: str) -> dict[str, dict[str, str | None]]:
     return _members(namespace, "input")
 
 
+def bulk_companions(documents: list[dict], source: dict | None,
+                    renamed: dict[str, dict[str, str]] | None) -> dict[str, dict[str, list[dict]]]:
+    """The actions a start of DynamoDB's bulk put items needs beside the one it is checked as (`renamed`), from the
+    developer guide's table of them (`source`, the `bulk` of `DYNAMODB_REQUIRED_PERMISSIONS`): each other one the
+    reference lists for the operation, on every request, on the resource it makes of the one type the reference gives
+    the action, which the table grants it on (`bulk-operation/*`). A listed action the table does not give, or gives
+    on something else, fails the generation: the guide and the reference no longer say one thing."""
+    bulk = (source or {}).get("bulk")
+    document = next((each for each in documents if each.get("Name") == "dynamodb"), {})
+    operation = next((each for each in document.get("Operations") or []
+                      if bulk and each.get("Name") == bulk["operation"]), None)
+    if operation is None:
+        return {}
+    own = ((renamed or {}).get("dynamodb") or {}).get(operation["Name"])
+    scopes = {row["action"]: row["scope"] for row in bulk["actions"]}
+    listed = [f"{service}:{action}" for service, action in _authorized_actions("dynamodb", operation)]
+    if own not in listed or not set(listed) <= set(scopes):
+        raise ValueError(f"{bulk['page']} gives {sorted(scopes)} for bulk put items, but the reference lists {listed} "
+                         f"for {operation['Name']}, which is checked as {own}")
+    needed = []
+    for action in listed:
+        if action == own:
+            continue
+        types = [resource["Name"] for resource
+                 in _listed_action(document, "dynamodb", action, bulk["page"]).get("Resources") or []]
+        if [f"{kind}/*" for kind in types] != [scopes[action]]:
+            raise ValueError(f"{bulk['page']} grants {action} on {scopes[action]}, not on every resource of the one "
+                             f"type the reference gives it, {types}")
+        needed.append({"action": action, "always": True, "types": types, "callerPolicyWhenChained": False})
+    return {"dynamodb": {operation["Name"]: needed}} if needed else {}
+
+
 def companions(documents: list[dict], page: dict | None,
                requests: dict[str, dict[str, set[str] | dict[str, str | None]]] | None = None,
                session_tags: dict | None = None, required: dict | None = None,
@@ -8156,9 +12172,15 @@ def companions(documents: list[dict], page: dict | None,
                renamed: dict[str, dict[str, str]] | None = None,
                refusals: dict | None = None, data_api: dict | None = None,
                overrides: dict | None = None, deed: dict | None = None,
-               vended: dict | None = None, web_acls: dict | None = None, secret_keys: dict | None = None,
+               bulk: dict | None = None, vended: dict | None = None,
+               secret_keys: dict | None = None,
+               sign_in: dict | None = None,
+               exports: dict | None = None,
+               web_acls: dict | None = None,
                global_tables: dict | None = None, broker: dict | None = None,
-               cross_account: dict | None = None) -> dict[str, dict[str, list[dict]]]:
+               cross_account: dict | None = None, deployments: dict | None = None,
+               blue_green: dict | None = None, vaults: dict | None = None,
+               stack_policies: dict | None = None) -> dict[str, dict[str, list[dict]]]:
     """The actions an operation needs beside its own only when it sets a value, from the IAM user guide's page on source
     identity (`page`, `load_source_identity`): for each operation the page names the request member passing the value
     in, the action the page says setting one needs, where the reference lists it among the operation's actions, with
@@ -8188,23 +12210,32 @@ def companions(documents: list[dict], page: dict | None,
     having (`refusals`, `INSTANCE_SCHEDULER_PERMISSIONS`, `refused_companions`). And the action an SES send request
     carrying a configuration override needs (`overrides`, `SES_OVERRIDE_PERMISSIONS`, `ses_override_companions`), and
     the one a request creating a replica identity with DEED needs (`deed`, `SES_DEED_PERMISSIONS`,
-    `ses_deed_companions`). And the read of a secret botocore says a structure of the request needs, with the request to
-    AWS KMS that read makes (`secret_keys`, `SECRETSMANAGER_KMS_PERMISSIONS`, `secret_and_key_companions`).
+    `ses_deed_companions`). And the one an update giving a stack a policy needs (`stack_policies`,
+    `STACK_POLICY_PERMISSIONS`, `stack_policy_companions`). And what starting DynamoDB's bulk put items needs (`bulk`,
+    `DYNAMODB_REQUIRED_PERMISSIONS`, `bulk_companions`). And the read of a secret botocore says a structure of the
+    request needs, with the request to AWS KMS that read makes (`secret_keys`, `SECRETSMANAGER_KMS_PERMISSIONS`,
+    `secret_and_key_companions`). And what configuring a load balancer to use Amazon Cognito needs (`sign_in`,
+    `ELBV2_COGNITO_PERMISSIONS`, `load_balancer_cognito_companions`). And what making an export of some of Data
+    Exports' tables needs (`exports`, `DATA_EXPORTS_PERMISSIONS`, `data_exports_companions`), and creating a deployment
+    of CodeDeploy (`deployments`, `CODEDEPLOY_DEPLOYMENT_PERMISSIONS`, `deployment_companions`), and each operation of
+    RDS's blue/green deployments (`blue_green`, `RDS_BLUE_GREEN_PERMISSIONS`, `blue_green_companions`), and making a
+    vault of AWS Backup (`vaults`, `BACKUP_KMS_PERMISSIONS`, `backup_vault_companions`).
     And what the operations of Secrets Manager's cross-account replication need (`cross_account`,
     `SECRETSMANAGER_CROSS_ACCOUNT`, `cross_account_replication`).
     And the actions a request needs in a Region a member of it names, from botocore's documentation of the action it
     invokes there and the DynamoDB developer guide's global tables security pages (`global_tables`,
-    `DYNAMODB_GLOBAL_TABLES_PERMISSIONS`, `destination_region_companions`).
+    `DYNAMODB_GLOBAL_TABLES_PERMISSIONS`, `destination_region_companions`), and those these pages say one needs in
+    every Region its table has a replica in (`held_region_companions`).
     And the action a request publishing a message with a flag set needs (`broker`, `IOT_BROKER_PERMISSIONS`,
     `published_flag_companions`).
     And the actions botocore's documentation of an operation says it needs, for a member or on every request
     (`documented_companions`), those the operation is not itself checked as, and those a request asks for by a
-    boolean member named after them, where it sets it to true (`member_flag_companions`), and those its documentation
-    needs for the kind of thing a member's value says it acts on (`kind_companions`) and for the options of the
-    request it lists (`option_companions`), and those its documentation of a request member says a request giving the
-    member needs (`documented_member_companions`), and those it says a request doing what a member is documented as
-    doing needs on the thing where it is sent (`doing_companions`). Each request is read in botocore's model of its
-    client (`models` by client, botocore's own unless given)."""
+    boolean member named after them, where it sets it to true, or one named after their opposite, where it sets it to
+    false (`member_flag_companions`), or by naming the resource they pass (`passed_name_companions`), and those its documentation needs for the kind of thing a member's value says
+    it acts on (`kind_companions`) and for the options of the request it lists (`option_companions`), and those its
+    documentation of a request member says a request giving the member needs (`documented_member_companions`), or its
+    caller a permission for (`member_permission_companions`). Each
+    request is read in botocore's model of its client (`models` by client, botocore's own unless given)."""
     found = _session_tag_companions(documents, session_tags)
     for namespace, operations in endpoint_operations(documents, endpoints)[1].items():
         for operation, needed in operations.items():
@@ -8226,17 +12257,25 @@ def companions(documents: list[dict], page: dict | None,
                                   *vended_log_companions(documents, vended, models).items(),
                                   *web_acl_companions(documents, web_acls, models).items(),
                                   *secret_and_key_companions(documents, secret_keys, models).items(),
+                                  *load_balancer_cognito_companions(documents, sign_in, models).items(),
+                                  *deployment_companions(documents, deployments, models).items(),
+                                  *blue_green_companions(documents, blue_green, models).items(),
+                                  *backup_vault_companions(documents, vaults).items(),
                                   *cross_account_replication(documents, cross_account,
                                                              (models or {}).get("secretsmanager"),
                                                              (models or {}).get("kms"))[0].items(),
                                   *ses_override_companions(documents, overrides, models).items(),
                                   *ses_deed_companions(documents, deed, None, models).items(),
+                                  *stack_policy_companions(documents, stack_policies, models).items(),
+                                  *bulk_companions(documents, bulk, renamed).items(),
+                                  *data_exports_companions(documents, exports).items(),
                                   *destination_region_companions(documents, global_tables, models).items(),
+                                  *held_region_companions(documents, global_tables, models).items(),
                                   *published_flag_companions(documents, broker, models).items()]:
         for operation, needed in operations.items():
             found.setdefault(namespace, {}).setdefault(operation, []).extend(needed)
-    for reading in (documented_companions, member_flag_companions, kind_companions, option_companions,
-                    documented_member_companions, doing_companions):
+    for reading in (documented_companions, member_flag_companions, passed_name_companions, kind_companions,
+                    option_companions, documented_member_companions, member_permission_companions):
         for namespace, operations in reading(documents, models, found).items():
             for operation, needed in operations.items():
                 # An operation checked as another's action (CloudFront's CreateDistributionWithTags, as
@@ -8372,7 +12411,10 @@ def member_flag_companions(documents: list[dict], models: dict[str, dict] | None
     `?accessSystemProfileLogs`); one in a header is none. A flag named after the action's plural asks for it on each
     thing of the action's one type the operation's own resource holds, read from botocore's description of that
     resource in the operation's response (`_held_path`, step 3.4): RDS's DeleteDBCluster setting `DeleteDBInstances`
-    needs rds:DeleteDBInstance on each DB instance its cluster's `DBClusterMembers` name. A tagging action, a member
+    needs rds:DeleteDBInstance on each DB instance its cluster's `DBClusterMembers` name. A `Disable` action no member
+    is named after is asked for by the flag its `Enable` action would be named by, where the request sets it to false:
+    RDS's ModifyDBCluster setting `EnableInternetAccessGateway` to false needs rds:DisableInternetAccessGateway, as the
+    Aurora user guide's list of what moving a cluster into a VPC needs has it. A tagging action, a member
     some client's request holds otherwise, and an action another reading already gives the operation (`given`) give
     none."""
     found: dict[str, dict[str, list[dict]]] = {}
@@ -8383,6 +12425,12 @@ def member_flag_companions(documents: list[dict], models: dict[str, dict] | None
                 continue
             singular = {each.lower()} | ({each[len(name):].lower()} if each.startswith(name) else set())
             names = singular | {word + "s" for word in singular}
+            value = "true"
+            if each.startswith("Disable") and not any(
+                    member.lower() in names for shapes, spec in requests
+                    for member in shapes[spec["input"]["shape"]].get("members", {})):
+                singular = names = {"enable" + each[len("Disable"):].lower()}
+                value = "false"
             # Each client's request holding a member of that name holds it as such a flag (RDS's CreateDBCluster,
             # listed for the clients of Neptune and DocumentDB too, whose requests have no EnableVPCNetworking).
             # A flag in the URI's query is read as a request condition key reads one (`?name`); one in a header
@@ -8417,9 +12465,54 @@ def member_flag_companions(documents: list[dict], models: dict[str, dict] | None
             if types and not own:
                 continue
             found.setdefault(namespace, {}).setdefault(name, []).append(
-                {"action": f"{namespace}:{each}", "member": flags[0], "values": ["true"],
+                {"action": f"{namespace}:{each}", "member": flags[0], "values": [value],
                  **({"types": own} if types else {"anyResource": True, "keys": {}}),
                  "callerPolicyWhenChained": False})
+    return found
+
+
+# An action of passing a resource to a service, named after the resource's type (glue:PassConnection, "Grants permission
+# to pass glue connection name in input for APIs that require them", on a connection).
+PASSING_RE = re.compile(r"^Pass(?P<thing>[A-Z][A-Za-z]*)$")
+
+
+def passed_name_companions(documents: list[dict], models: dict[str, dict] | None = None,
+                           given: dict[str, dict[str, list[dict]]] | None = None) -> dict[str, dict[str, list[dict]]]:
+    """The actions a request asks for by naming a resource it passes: for each operation the reference lists as
+    authorized by an action of its namespace called `Pass` and the action's one resource type (`PASSING_RE`:
+    glue:PassConnection, on a connection), each string below the top level of its request that is named after the type
+    (`ConnectionName`, `glueConnectionName`, `ValidationConnection`) and that botocore's documentation calls the name
+    of one ("The name of the Glue connection used for the VPC for the table optimizer."). The action is checked on the
+    resource of that name (`named`), where the request gives one, which only a type whose ARN is told by its name
+    alone lets it (`connection/${ConnectionName}`; a QuickSight dataset's name is not in its ARN, `dataset/
+    ${ResourceId}`). An action another reading already gives the operation (`given`) gives none."""
+    formats = {(document.get("Name"), resource.get("Name")): resource.get("ARNFormats") or []
+               for document in documents for resource in document.get("Resources") or []}
+    found: dict[str, dict[str, list[dict]]] = {}
+    for namespace, actions, name, listed, requests in _extra_requests(documents, models):
+        already = {companion["action"] for companion in ((given or {}).get(namespace) or {}).get(name, [])}
+        for each in listed:
+            passing = PASSING_RE.match(each)
+            types, _ = _own_types(actions, each, name)
+            if passing is None or f"{namespace}:{each}" in already or len(types) != 1 \
+                    or types[0].lower() != passing.group("thing").lower():
+                continue
+            thing = passing.group("thing")
+            if any(set(re.findall(r"\$\{(\w+)\}", form)) - {"Partition", "Region", "Account"} != {f"{thing}Name"}
+                   for form in formats.get((namespace, types[0])) or [""]):
+                continue
+            member_re = re.compile(rf"(?:^{thing[0].lower()}|{thing[0]}){thing[1:]}(?:Name)?$")
+            words = " ".join(word.lower() for word in re.findall(r"[A-Z][a-z0-9]*", thing))
+            named_re = re.compile(rf"^The name of (?:a|an|the) (?:[A-Za-z]+ )?{words}\b")
+            paths = sorted({f"{path}.{member}" for shapes, spec in requests
+                            for path, shape in _request_structures(shapes, spec)
+                            for member, held in (shape.get("members") or {}).items()
+                            if member_re.search(member) and shapes[held["shape"]]["type"] == "string"
+                            and named_re.match(re.sub(r"<[^>]+>", "", held.get("documentation", "")).strip())})
+            for path in paths:
+                found.setdefault(namespace, {}).setdefault(name, []).append(
+                    {"action": f"{namespace}:{each}", "member": path, "on": [path], "named": True, "types": types,
+                     "callerPolicyWhenChained": False})
     return found
 
 
@@ -8431,6 +12524,18 @@ def member_flag_companions(documents: list[dict], models: dict[str, dict] | None
 REQUIRED_ENTRY_RE = re.compile(r"<dt>\s*(?P<action>[a-z0-9-]+:[A-Za-z]+)\s*</dt>\s*<dd>(?P<body>.*?)</dd>", re.S)
 MEMBER_PATH = r"[A-Za-z][A-Za-z0-9]*(?:\.[A-Za-z][A-Za-z0-9]*)*"
 WHEN_SPECIFYING_RE = re.compile(rf"^When specifying (?P<path>{MEMBER_PATH}) ?,")
+# The other forms such an entry says when in: a sentence of its own naming the member ("You need this permission when you
+# specify recoveryPeriodInDays."), and what it permits, in the words of the one member it is named after ("Permission to
+# configure multi-Region properties for a cluster.", `multiRegionProperties`). One whose resource is another thing the
+# request names, by its ID or its ARN ("Resources: exact ARN of the source cluster"), is not placed.
+NEEDED_WHEN_RE = re.compile(rf"\bYou need this permission when you specify (?P<path>{MEMBER_PATH}) ?\.")
+PERMISSION_TO_RE = re.compile(r"^Permission to [a-z]+ (?:an? |the )?(?P<words>[A-Za-z][A-Za-z -]*?)(?: for an? [a-z]+)?\.")
+ELSEWHERE_RE = re.compile(r"\bResources: exact ARN of the ")
+# And a sentence of an entry needing the action for what a list of the request no longer names ("When you list peer
+# clusters in multiRegionProperties.clusters, you need this permission for each current peer cluster that your list
+# omits.").
+OMITTED_RE = re.compile(rf"\bWhen you list [^.]+? in (?P<path>{MEMBER_PATH}) ?, you need this permission for each "
+                        r"current [a-z]+(?: [a-z]+)* that your list omits\.")
 EACH_SPECIFIED_RE = re.compile(r"exact ARN of each specified (?P<words>[a-z]+(?: [a-z]+)*)")
 # A sentence of the operation's saying the action is needed for each thing a member lists ("When you list peer
 # clusters in multiRegionProperties.clusters, you need dsql:AddPeerCluster for every peer cluster in your request."),
@@ -8445,6 +12550,13 @@ REQUIRED_TO_RE = re.compile(r"(?:^|\. )(?P<action>[A-Z][A-Za-z]+) permission is 
 REQUIRES_ALL_RE = re.compile(r"This API operation requires the following IAM permissions:\s*(?:</p>)?\s*"
                              r"<ul>(?P<list>.*?)</ul>", re.S)
 REQUIRES_ITEM_RE = re.compile(r"<li>(?P<item>.*?)</li>", re.S)
+# A sentence of the operation's saying every request of it needs one action of another name ("The Identity and Access
+# Management (IAM) permission required for this operation is GetTable.", "Before you can use this operation, your IAM
+# permissions must allow the sagemaker:InvokeEndpoint action.", "The IAM principal invoking this operation must have the
+# ecr:BatchGetImage permission.").
+REQUIRES_ONE_RE = re.compile(r"\b(?:permission required for this operation is|Before you can use this operation, your IAM "
+                             r"permissions must allow the|The IAM principal invoking this operation must have the) "
+                             r"(?P<action>(?:[a-z0-9-]+:)?[A-Z][A-Za-z0-9]+)\b")
 # botocore's documentation of a request member naming an action, with the closed list of those a principal can be
 # granted by it (`resource_policy_actions`: Signer's AddProfilePermission, "You can designate the following actions to an
 # account."), and an item of the list opening with its action.
@@ -8464,18 +12576,28 @@ OPTIONS_RE = re.compile(r"\b(?:To use (?P<used>[^.:]+?) with this operation|If y
                         r"you must have both (?:the )?(?P<first>[a-z0-9-]+:[A-Za-z]+) and "
                         r"(?P<second>[a-z0-9-]+:[A-Za-z]+) permissions\.")
 OPTION_RE = re.compile(r"^(?:an? |the )?(?P<words>[A-Za-z]+(?: [a-z]+)*?)(?P<true> set to true)?$")
-# A sentence of the operation's saying a request of it doing something needs an action beside its own on the thing
-# where the request is sent ("To use this operation to disassociate a local replica, you must have the
-# dynamodb:UpdateTable and dynamodb:DisassociateTableReplica IAM permissions on the local replica."), the doing as its
-# verb and the words naming what it is done to.
-DOING_RE = re.compile(r"\bTo use this operation to (?P<verb>[a-z]+) (?:an? |the )?(?P<words>[a-z]+(?: [a-z]+)*), you "
-                      r"must have the (?P<first>[a-z0-9-]+:[A-Za-z]+) and (?P<second>[a-z0-9-]+:[A-Za-z]+) IAM "
-                      r"permissions on the local [a-z]+(?: [a-z]+)*\.")
 # A sentence of a request member's saying a request giving it needs an action beside the operation's own ("A request
 # that specifies one or more names also requires permission for ses:GetContact on the contact list, in addition to
 # ses:ListContacts.").
 MEMBER_ALSO_RE = re.compile(r"\balso requires permission for (?P<action>[a-z0-9-]+:[A-Za-z]+) on the "
                             r"(?P<words>[a-z]+(?: [a-z]+)*), in addition to (?P<own>[a-z0-9-]+:[A-Za-z]+)\.")
+# A sentence of a request member's saying the caller needs a permission beside the operation's own, for giving the
+# member ("To specify Scope, the calling principal must have permission for the sts:SetWebIdentityTokenScope action in
+# addition to sts:GetWebIdentityToken.", "If you specify an overrideAlarmConfiguration, you need the
+# UpdateDeploymentGroup IAM permission when calling CreateDeployment.", "To use this field, you must also have the ...
+# permission on the registry."), for a value of it ("When this is true, you must have the cloudwatch:ListTagsForResource
+# permission on the alarm", "To use CERTIFICATE, you must have the acm-pca:GetCertificate permission on the private
+# CA.", "To create an EXPEDITED deployment on any deployment group, you need permission for codedeploy:StopDeployment on
+# that deployment group"), or for a value it is set to ("The fsx:CreateBackup permission is required if you set
+# SkipFinalBackup to false").
+MEMBER_NEEDS_RE = re.compile(
+    r"(?:\b(?:(?:To specify|If you specify)(?: an?)? (?P<member>[A-Za-z][A-Za-z0-9]*)|To use this field"
+    r"|When this is (?P<flag>true|false)|To (?:use|create an?) (?P<value>[A-Z][A-Z_]+)(?: [a-z]+)*), "
+    r"(?:you|the calling principal) (?:must(?: also)? have|need) (?:the |permission for (?:the )?)?"
+    r"(?P<action>(?:[a-z0-9-]+:)?[A-Z][A-Za-z]+)\b(?:(?: IAM)? permission\b| action\b)?"
+    r"(?: on (?:the|that) (?P<place>[a-z]+(?: [a-z]+)*?)(?=[,.]| to ))?"
+    r"|\bThe (?P<needed>[a-z0-9-]+:[A-Z][A-Za-z]+) permission is required if you set (?P<set>[A-Za-z][A-Za-z0-9]*) to "
+    r"(?P<to>true|false)\b)")
 # botocore's documentation of a structure of a request saying what one of its members asks for invokes an action in
 # another Region (`destination_region_companions`: DynamoDB's ReplicationGroupUpdate, "A new replica to be added to an
 # existing regional table or global table. This request invokes the CreateTableReplica action in the destination
@@ -8483,6 +12605,16 @@ MEMBER_ALSO_RE = re.compile(r"\balso requires permission for (?P<action>[a-z0-9-
 DESTINATION_REGION_RE = re.compile(r"\b(?:This|The) request invokes the (?P<action>[A-Z][A-Za-z0-9]+) action in the "
                                    r"destination Region\b")
 REGION_MEMBER_RE = re.compile(r"(?:^|[a-z])Region(?:Name)?$")
+# What the vendored global tables pages say of an action needed in every Region of the global table a request makes or
+# deletes, and of where the witness of a policy they give is (`_participating_companions`).
+PARTICIPATING_RE = re.compile(r"\bin all participating Regions\b")
+# How the same pages place what a request needs beside its own action for the one replica it names
+# (`_replica_table_companions`).
+REPLICA_TABLE_RE = re.compile(r"\bon the replica's table ARN\b")
+WITNESS_PLACED_RE = re.compile(r"\ba witness in (?P<region>[a-z]{2}(?:-[a-z]+)+-[0-9]+)\b")
+# And of an action needed in every Region that holds something of the resource a request names, by the resource's member
+# listing them (`held_region_companions`: "in all Regions containing replicas", a table's `Replicas`).
+REGIONS_CONTAINING_RE = re.compile(r"\bin all Regions containing (?P<held>[a-z]+)\b")
 
 
 def _request_structures(shapes: dict, spec: dict):
@@ -8514,30 +12646,41 @@ def destination_region_companions(documents: list[dict], source: dict | None,
     the request gives that member, the value being the Region itself (`namesRegion`), whichever Region it is, where the
     reference lists the action for the operation, its own action included (a replica's update "invokes the UpdateTable
     action in the destination Region"). Each other action of the namespace a vendored page lists beside an action so
-    invoked other than the operation's own is needed there too, where the reference lists it for the operation
-    (`source`, `DYNAMODB_GLOBAL_TABLES_PERMISSIONS`: "You must have the following permissions on the table resource in
-    the Regions for the replicas to be added: dynamodb:CreateTable, dynamodb:CreateTableReplica, dynamodb:Query, ..."):
-    the operation's own action is needed where it is called as well, and the pages list it alone for that. An action
-    the reference does not list for the operation is not checked: it lists DeleteTableReplica, which a replica's
-    deletion invokes, for none. A sentence naming no member of its structure, or more than one, or a member with no
-    one member naming a Region, fails the generation: botocore's documentation or its model changed."""
+    invoked other than the operation's own is needed there too (`source`, `DYNAMODB_GLOBAL_TABLES_PERMISSIONS`: "You
+    must have the following permissions on the table resource in the Regions for the replicas to be added:
+    dynamodb:CreateTable, dynamodb:CreateTableReplica, dynamodb:Query, ..."): the operation's own action is needed
+    where it is called as well, and the pages list it alone for that. An action neither the reference lists for the
+    operation nor a page beside the one invoked is not checked. The reference lists DeleteTableReplica, which a
+    replica's deletion invokes, for none, and the pages list it with DeleteTable ("You need the following permissions
+    on the table resource in each Region where you're removing a replica"). A sentence naming no member of its
+    structure, or more than one, or a member with no one member naming a Region, fails the generation: botocore's
+    documentation or its model changed. And the actions a page says a request needs "in all participating Regions"
+    (`_participating_companions`), and those it needs "on the replica's table ARN" (`_replica_table_companions`)."""
     requirements = [requirement for page in (source or {}).get("pages", []) for requirement in page["requirements"]]
     found: dict[str, dict[str, list[dict]]] = {}
+    placed: dict[tuple[str, str], dict[str, str]] = {}
     for namespace, actions, name, listed, invoked, member in _destination_members(documents, models):
         allowed = {*listed, name}
         needed = found.setdefault(namespace, {}).setdefault(name, [])
-        beside = [] if invoked == name else [
+        placed.setdefault((namespace, name), {})[member.split(".")[-2]] = member
+        paged = [] if invoked == name else [
             action.split(":", 1)[1] for requirement in requirements
             if f"{namespace}:{invoked}" in requirement["actions"] for action in requirement["actions"]
-            if action.split(":", 1)[0] == namespace and action != f"{namespace}:{invoked}"]
-        for action in [invoked, *beside]:
+            if action.split(":", 1)[0] == namespace]
+        for action in [invoked, *paged]:
             types = _own_types(actions, action, name)[1]
-            if action not in allowed or not types or _tagging(actions, action) \
+            if action not in {*allowed, *paged} or not types or _tagging(actions, action) \
                     or any(companion["action"] == f"{namespace}:{action}"
                            and companion["member"] == member for companion in needed):
                 continue
             needed.append({"action": f"{namespace}:{action}", "member": member, "namesRegion": True,
                            "types": types, "keys": {}, "callerPolicyWhenChained": False})
+    for namespace, actions, name, listed, requests in _extra_requests(documents, models) if placed else ():
+        if (namespace, name) in placed:
+            found[namespace][name].extend(_participating_companions(
+                namespace, name, actions, listed, requests, placed[namespace, name], source))
+            found[namespace][name].extend(_replica_table_companions(
+                namespace, name, actions, requests, placed[namespace, name], source))
     return {namespace: {name: needed for name, needed in operations.items() if needed}
             for namespace, operations in found.items() if any(operations.values())}
 
@@ -8562,13 +12705,162 @@ def _destination_members(documents: list[dict], models: dict[str, dict] | None):
                     asking = [member for member in members if invoked.startswith(member)]
                     if len(asking) != 1:
                         raise ValueError(f"{said}, by {len(asking)} members of its structure, not one")
-                    naming = [field for field, member
-                              in (shapes[members[asking[0]]["shape"]].get("members") or {}).items()
-                              if REGION_MEMBER_RE.search(field) and shapes[member["shape"]]["type"] == "string"]
+                    naming = _region_members(shapes, members[asking[0]])
                     if len(naming) != 1:
                         raise ValueError(f"{said}, by its {asking[0]}, which has {len(naming)} members naming a "
                                          f"Region, not one")
                     yield namespace, actions, name, listed, invoked, f"{path}.{asking[0]}.{naming[0]}"
+
+
+def _region_members(shapes: dict, member: dict) -> list[str]:
+    """The members naming a Region of the structure a member holds."""
+    return [field for field, each in (shapes[member["shape"]].get("members") or {}).items()
+            if REGION_MEMBER_RE.search(field) and shapes[each["shape"]]["type"] == "string"]
+
+
+def _replica_table_companions(namespace: str, name: str, actions: dict[str, dict],
+                              requests: list[tuple[dict, dict]], placed: dict[str, str], source: dict | None
+                              ) -> list[dict]:
+    """The actions the vendored pages say a request of the operation needs beside its own for the replica it names,
+    each set as code in the sentence (`source`: "To disassociate an MREC replica and keep its regional table, you need
+    both dynamodb:UpdateTable and dynamodb:DisassociateTableReplica on the replica's table ARN."). botocore says of no
+    member that its request invokes the action, so the member is the one whose name begins the action's
+    (`Disassociate`), of the structures holding the members botocore does say it of (`placed`), and the action is
+    checked on the table in the Region that member names. An action the reference gives none of the operation's own
+    types, or that no one such member naming one Region begins, fails the generation: the pages, the reference or
+    botocore's model changed."""
+    needed: list[dict] = []
+    own = f"{namespace}:{name}"
+    holding = {member.rsplit(".", 2)[0] for member in placed.values()}
+    for action in dict.fromkeys(action for page in (source or {}).get("pages", [])
+                                for requirement in page["requirements"]
+                                if REPLICA_TABLE_RE.search(requirement["text"]) and own in requirement["code"]
+                                for action in requirement["code"]
+                                if action != own and action.split(":", 1)[0] == namespace):
+        invoked = action.split(":", 1)[1]
+        members = {f"{path}.{asking}.{region}" for shapes, spec in requests
+                   for path, structure in _request_structures(shapes, spec) if path in holding
+                   for asking, member in structure["members"].items() if invoked.startswith(asking)
+                   for region in _region_members(shapes, member)}
+        types = _own_types(actions, invoked, name)[1]
+        if len(members) != 1 or not types:
+            raise ValueError(f"the global tables pages say {own} needs {action} on the replica's table, which the "
+                             f"reference gives none of its types, or {len(members)} members of its request name the "
+                             f"Region of, not one")
+        needed.append({"action": action, "member": members.pop(), "namesRegion": True, "types": types, "keys": {},
+                       "callerPolicyWhenChained": False})
+    return needed
+
+
+def _participating_companions(namespace: str, name: str, actions: dict[str, dict], listed: list[str],
+                              requests: list[tuple[dict, dict]], placed: dict[str, str], source: dict | None
+                              ) -> list[dict]:
+    """The actions the vendored pages say a request of the operation needs "in all participating Regions" for what one
+    of its members makes or deletes (`source`: "When creating a Multi-Region Strong Consistency (MRSC) global table
+    with a witness Region, you must have the following permission on the table resource in all participating Regions
+    (including both replica Regions and the witness Region): dynamodb:CreateGlobalTableWitness"). The member is the
+    one whose own name and its structure's member name together are the action's (`Create` of
+    `GlobalTableWitnessUpdates`), and the request needs the action, where it gives that member, on the operation's own
+    resources of its types, and on them in each Region it names for the replicas it asks the same for (`regionsAt`,
+    of `placed`: `ReplicaUpdates.*.Create.RegionName`). Not in the witness's own Region, whatever the sentence says:
+    the policy the page gives for a table "with replicas in us-east-1 and us-east-2 and a witness in us-west-2" allows
+    it on the tables in the first two alone, and the one for its deletion in the replicas' too. A page whose policy
+    allows such an action on a resource in the Region it says the witness is in fails the generation, as the action is
+    then to be checked there too. So does an action the reference does not list for the operation, or gives none of
+    its types, or no one member of the request is named by: the pages, the reference or botocore's model changed."""
+    needed: list[dict] = []
+    pages = (source or {}).get("pages", [])
+    for action in dict.fromkeys(action for page in pages for requirement in page["requirements"]
+                                if PARTICIPATING_RE.search(requirement["text"])
+                                for action in requirement["actions"] if action.split(":", 1)[0] == namespace):
+        said = f"the global tables pages say {namespace}:{name} needs {action} in all participating Regions"
+        for policy in (policy for page in pages for policy in page.get("policies", [])):
+            witness = WITNESS_PLACED_RE.search(policy["text"])
+            for statement in policy["policy"]["Statement"] if witness else []:
+                given, on = ([value] if isinstance(value, str) else value
+                             for value in (statement.get("Action", []), statement.get("Resource", [])))
+                if action in given and any(f":{witness['region']}:" in resource for resource in on):
+                    raise ValueError(f"{said}, and a policy of theirs now gives it in the witness's Region")
+        invoked = action.split(":", 1)[1]
+        members = {(asking, f"{path}.{asking}") for shapes, spec in requests
+                   for path, structure in _request_structures(shapes, spec) for asking in structure.get("members") or {}
+                   if invoked == asking + re.sub(r"Updates$", "", path.removesuffix(".*").rsplit(".", 1)[-1])}
+        types = _own_types(actions, invoked, name)[1]
+        if len(members) != 1 or invoked not in listed or not types:
+            raise ValueError(f"{said}, which the reference does not list for it on its own resources, or "
+                             f"{len(members)} members of its request are named by, not one")
+        asking, path = members.pop()
+        if asking not in placed:
+            raise ValueError(f"{said}, but its request names no Region of a replica it asks {asking} for")
+        member = f"{path}.{placed[asking].rsplit('.', 1)[-1]}"
+        needed.append({"action": action, "member": member, "types": types, "callerPolicyWhenChained": False})
+        needed.append({"action": action, "member": member, "namesRegion": True, "regionsAt": placed[asking],
+                       "types": types, "keys": {}, "callerPolicyWhenChained": False})
+    return needed
+
+
+def held_region_companions(documents: list[dict], source: dict | None,
+                           models: dict[str, dict] | None = None) -> dict[str, dict[str, list[dict]]]:
+    """The actions the vendored pages say an operation needs "on the table resource in all Regions containing replicas"
+    (`source`: "To update Time to Live settings with the UpdateTimeToLive API, you must have the following permission
+    ..."), which the request does not name: the record of its resource does. The operation is the one of DynamoDB's
+    reference the sentence sets as code. Each action of its own namespace is needed on its own resources of the action's types in
+    each Region (`namesRegion`) their record holds where botocore describes the resource (`held`): in the response of
+    the operation describing that type (`DescribeTable`), the resource's list named as the sentence names what the
+    Regions contain (`Replicas`) and its entries' one member naming a Region (`RegionName`). An action of another
+    namespace is not read here, as the operation's own resources are none of its types, nor is an operation the
+    reference does not list. A sentence naming several operations, or an action that shares no type with its own, or a
+    description without that one member, fails the generation: the pages, the reference or botocore's model changed."""
+    loaded: dict[str, dict | None] = {}
+    data = None if models is not None else resolve_botocore_data(None)[0]
+    namespace = "dynamodb"
+    document = next((each for each in documents if each.get("Name") == namespace), None)
+    if document is None:
+        return {}
+    actions = {reference.get("Name"): reference for reference in document.get("Actions") or []}
+    operations = {operation.get("Name"): operation for operation in document.get("Operations") or []}
+    found: dict[str, list[dict]] = {}
+    for requirement in (each for page in (source or {}).get("pages", []) for each in page["requirements"]):
+        containing = REGIONS_CONTAINING_RE.search(requirement["text"])
+        if containing is None or not requirement["actions"]:
+            continue
+        said = f"the global tables pages say {', '.join(requirement['actions'])} is needed {containing.group()}"
+        asked = [name for name in operations if name in requirement["code"]]
+        if not asked:
+            continue
+        if len(asked) != 1:
+            raise ValueError(f"{said}, by {len(asked)} operations of the reference, not one")
+        name = asked[0]
+        for action in (each for each in requirement["actions"] if each.split(":", 1)[0] == namespace):
+            types = _own_types(actions, action.split(":", 1)[1], name)[1]
+            held = {path for kind in types for path in _described_regions(
+                _client_requests(namespace, operations.get("Describe" + kind[:1].upper() + kind[1:], {}), models,
+                                 loaded, data), containing["held"])}
+            if len(held) != 1:
+                raise ValueError(f"{said}, and {name} acts on {types}, whose description names {sorted(held)}, not "
+                                 f"one member with the Regions")
+            companion = {"action": action, "held": held.pop(), "namesRegion": True, "types": types,
+                         "callerPolicyWhenChained": False}
+            needed = found.setdefault(name, [])
+            if companion not in needed:
+                needed.append(companion)
+    return {namespace: found} if found else {}
+
+
+def _described_regions(requests: list[tuple[dict, dict]], held: str) -> set[str]:
+    """Where the response of an operation describing a resource names the Region of each thing of the resource's list
+    `held` names in lower case, as `<list>.<member>` (`Replicas.RegionName`)."""
+    found = set()
+    for shapes, spec in requests:
+        described = shapes[spec["output"]["shape"]].get("members", {}) if "output" in spec else {}
+        for resource in (shapes[each["shape"]] for each in described.values()):
+            for field, member in (resource.get("members", {}) if resource["type"] == "structure" else {}).items():
+                listed = shapes[member["shape"]]
+                entry = shapes[listed["member"]["shape"]] if listed["type"] == "list" else {}
+                if field.lower() == held and entry.get("type") == "structure":
+                    found |= {f"{field}.{name}" for name, each in entry["members"].items()
+                              if REGION_MEMBER_RE.search(name) and shapes[each["shape"]]["type"] == "string"}
+    return found
 
 
 def _plain(html: str) -> str:
@@ -8589,6 +12881,27 @@ def _request_path(shapes: dict, spec: dict, path: str) -> str | None:
     if shape["type"] == "list" and shapes[shape["member"]["shape"]]["type"] not in ("structure", "list", "map"):
         return path + ".*"
     return None if shape["type"] in ("structure", "list", "map") else path
+
+
+def _request_paths(shapes: dict, spec: dict, path: str) -> tuple[str, ...]:
+    """As `_request_path`, a structure at `path` read as each scalar and each list of scalars it holds, at any depth, in
+    order: a request gives a structure by giving one of them."""
+    under = [f"{within}.{member}" for within, shape in _request_structures(shapes, spec)
+             if (within == path or within.startswith(path + ".")) and "*" not in within
+             for member in shape.get("members") or {}]
+    return tuple(sorted({read for each in under or [path]
+                         if (read := _request_path(shapes, spec, each)) is not None}))
+
+
+def _named_member(shapes: dict, spec: dict, words: str) -> str | None:
+    """The path of the one member of the operation's request, or of a structure under it, whose name is `words`, their
+    spaces, hyphens and letter case aside ("multi-Region properties": `multiRegionProperties`); None for none or
+    several."""
+    letters = re.sub(r"[^a-z]", "", words.lower())
+    structures = [("", shapes[spec["input"]["shape"]]), *_request_structures(shapes, spec)]
+    named = [f"{path}.{member}".lstrip(".") for path, shape in structures if "*" not in path
+             for member in shape.get("members") or {} if member.lower() == letters]
+    return named[0] if len(named) == 1 else None
 
 
 def _arn_entries(shapes: dict, spec: dict, path: str) -> bool:
@@ -8651,15 +12964,19 @@ def documented_companions(documents: list[dict], models: dict[str, dict] | None 
     clusters in multiRegionProperties.clusters, you need dsql:AddPeerCluster for every peer cluster in your request");
     and one needing it for what the words after its verb name, the member of the request they name as the generators'
     names go (`stem`: ElastiCache's DeleteReplicationGroup "CreateSnapshot permission is required to create a final
-    snapshot", `FinalSnapshotIdentifier`). The action is needed where the request gives the member: on the operation's
+    snapshot", `FinalSnapshotIdentifier`); and an entry needing it for each thing that a list of the request, which takes
+    the place of the one the resource holds (`held`), leaves out (UpdateCluster's dsql:RemovePeerCluster). The action is needed where the request gives the member: on the operation's
     own resources of the types the reference gives both it and the operation's own action (step 3.1), and on each ARN
     the member lists where the words name what it lists ("exact ARN of each specified peer cluster", "every peer
     cluster": step 3.2). An entry naming no member ("Permission to retrieve cluster information") says no when, and
     one placed on neither is left unread. And a sentence saying every request of the operation needs each action of
     a list ("This API operation requires the following IAM permissions:", CloudFront's CopyDistribution:
-    GetDistribution, CreateDistribution), each needed on every request, where the operation is (`always`), or on `*`
-    where the reference gives the action no type (`anyResource`), and left unread where it gives the action only types
-    the operation's own action is not given. A path the
+    GetDistribution, CreateDistribution), or one of another name ("The Identity and Access Management (IAM) permission
+    required for this operation is GetTable", Glue's GetColumnStatisticsForTable), each needed on every request, where
+    the operation is (`always`), or on `*` where the reference gives the action no type (`anyResource`), and left unread
+    where it gives the action only types the operation's own action is not given. Where the reference does not list the
+    one such a sentence names, but one other alone, that one is needed (`DeleteTable` of Glue's
+    DeleteColumnStatisticsForTable, for which the reference lists glue:UpdateTable). A path the
     request does not hold, or a list's entry naming no action, fails the generation: botocore's documentation names a
     member its model does not, or its list changed."""
     from regen_iam_request_resources import related, stem
@@ -8668,6 +12985,7 @@ def documented_companions(documents: list[dict], models: dict[str, dict] | None 
         already = {companion["action"] for companion in ((given or {}).get(namespace) or {}).get(name, [])}
         triggers: dict[str, set[tuple[str, str | None]]] = {}
         every: set[str] = set()
+        omitted: set[tuple[str, str]] = set()
         for shapes, spec in requests:
             text = spec.get("documentation") or ""
             plain = _plain(text)
@@ -8678,12 +12996,30 @@ def documented_companions(documents: list[dict], models: dict[str, dict] | None 
                         raise ValueError(f"botocore's documentation of {namespace}:{name} lists '{each}' among the "
                                          f"IAM permissions it requires, which names no action")
                     every.add(f"{namespace}:{each}")
+            for sentence in REQUIRES_ONE_RE.finditer(plain):
+                each = sentence["action"]
+                service, each = each.split(":", 1) if ":" in each else (namespace, each)
+                # The sentence says there is one, and the reference which: Glue refuses DeleteColumnStatisticsForTable
+                # for want of glue:UpdateTable to a caller that may glue:DeleteTable (aws-emulator-evaluation-suite,
+                # behavioral/glue__iam/check_delete_column_statistics_for_table_with_delete_table_only_denied_until_
+                # update_table_granted.py, and the one of ForPartition).
+                others = [other for other in listed if not _tagging(actions, other)]
+                if service == namespace and each != name and each not in listed and len(others) == 1:
+                    each = others[0]
+                every.add(f"{service}:{each}")
             for entry in REQUIRED_ENTRY_RE.finditer(text):
                 body = _plain(entry["body"])
                 when = WHEN_SPECIFYING_RE.match(body)
                 each = EACH_SPECIFIED_RE.search(body)
                 if when:
                     triggers.setdefault(entry["action"], set()).add((when["path"], each["words"] if each else None))
+                elif gone := OMITTED_RE.search(body):
+                    omitted.add((entry["action"], gone["path"]))
+                elif ELSEWHERE_RE.search(body) is None:
+                    said, permits = NEEDED_WHEN_RE.search(body), PERMISSION_TO_RE.match(body)
+                    path = said["path"] if said else permits and _named_member(shapes, spec, permits["words"])
+                    if path:
+                        triggers.setdefault(entry["action"], set()).add((path, None))
             for sentence in LISTED_RE.finditer(plain):
                 triggers.setdefault(sentence["action"], set()).add((sentence["path"], sentence["words"]))
             members = shapes[spec["input"]["shape"]].get("members", {})
@@ -8697,26 +13033,39 @@ def documented_companions(documents: list[dict], models: dict[str, dict] | None 
                 continue
             types, own = _own_types(actions, each, name)
             for path, words in sorted(paths, key=lambda pair: (pair[0], pair[1] or "")):
-                held = {_request_path(shapes, spec, path) for shapes, spec in requests} - {None}
+                held = {_request_paths(shapes, spec, path) for shapes, spec in requests} - {()}
                 if len(held) != 1:
                     raise ValueError(f"botocore's documentation of {namespace}:{name} needs {action} for {path}, which "
                                      f"its request does not hold as one member")
-                member = held.pop()
                 listing = words is not None and types and related(stem(words), stem(path.rsplit(".", 1)[-1])) \
                     and all(_arn_entries(shapes, spec, path) for shapes, spec in requests
                             if _request_path(shapes, spec, path) is not None)
                 needed = found.setdefault(namespace, {}).setdefault(name, [])
-                if own:
-                    needed.append({"action": action, "member": member, "types": own,
-                                   "callerPolicyWhenChained": False})
-                if listing:
-                    needed.append({"action": action, "member": member, "on": [member], "types": types,
-                                   "callerPolicyWhenChained": False})
+                for member in held.pop():
+                    if own:
+                        needed.append({"action": action, "member": member, "types": own,
+                                       "callerPolicyWhenChained": False})
+                    if listing:
+                        needed.append({"action": action, "member": member, "on": [member], "types": types,
+                                       "callerPolicyWhenChained": False})
                 if not needed:
                     del found[namespace][name]
+        for action, path in sorted(omitted):
+            service, each = action.split(":", 1)
+            if service != namespace or each not in listed or action in already:
+                continue
+            if not all(_request_path(shapes, spec, path) is not None and _arn_entries(shapes, spec, path)
+                       for shapes, spec in requests):
+                raise ValueError(f"botocore's documentation of {namespace}:{name} needs {action} for what {path} "
+                                 f"omits, which its request does not hold as a list of ARNs")
+            types, _ = _own_types(actions, each, name)
+            if types:
+                found.setdefault(namespace, {}).setdefault(name, []).append(
+                    {"action": action, "member": path, "held": path, "types": types,
+                     "callerPolicyWhenChained": False})
         for action in sorted(every - set(triggers)):
-            each = action.split(":", 1)[1]
-            if each not in listed or _tagging(actions, each) or action in already:
+            service, each = action.split(":", 1)
+            if service != namespace or each not in listed or _tagging(actions, each) or action in already:
                 continue
             # Checked where the operation is, on its own resources of the action's types (step 3.1), or on `*` where
             # the reference gives the action none, as `member_flag_companions` places its actions; one whose types the
@@ -8782,6 +13131,75 @@ def documented_member_companions(documents: list[dict], models: dict[str, dict] 
                     {"action": action, "member": path, "types": types, "callerPolicyWhenChained": False}
                     for (action, path), types in sorted(needed.items())]
     return found
+
+
+def member_permission_companions(documents: list[dict], models: dict[str, dict] | None = None,
+                                 given: dict[str, dict[str, list[dict]]] | None = None
+                                 ) -> dict[str, dict[str, list[dict]]]:
+    """The actions botocore's documentation of a member of an operation's request says its caller needs a permission
+    for, where the request gives the member or sets it to a value (`MEMBER_NEEDS_RE`): STS's GetWebIdentityToken with a
+    `Scope` needs sts:SetWebIdentityTokenScope, CloudWatch's PutMetricAlarm setting
+    `ActionConfiguration.AlarmTagsPropagation.Enabled` needs cloudwatch:ListTagsForResource on the alarm, and
+    CodeDeploy's CreateDeployment of `priority` EXPEDITED needs codedeploy:StopDeployment on the deployment group. Each
+    member of the request's body, and of a structure under it, is read, for each action the reference lists for the
+    operation, not tagging, which the tag-on-create table checks, nor given by another reading (`given`). A structure or
+    a list of the request's own that needs the action when it is given is read by its name alone, without `.*`, as one
+    holding nothing but a list, or nothing at all, is given too; one further down fails the generation. The action is
+    needed on the operation's own resources of the types the reference gives both it and the operation's own action
+    (step 3.1). One of no type is needed on the resource of the operation's the sentence names ("on that deployment
+    group", `deploymentgroup`), or on `*` where it names none, which is where an operation of no type is; one whose
+    types the operation's own action is given none of acts on nothing the operation names, and is left unread. A
+    sentence naming another member than the one it documents is a shared structure's and says nothing of this one, and
+    so is one naming an action the reference does not list for the operation. A value that botocore's enum of the member
+    does not have fails the generation, as the check would never be made. Read in botocore's model of each client the
+    reference lists the operation for (`models` by client, botocore's own unless given)."""
+    found: dict[str, dict[str, list[dict]]] = {}
+    for namespace, actions, name, listed, requests in _extra_requests(documents, models):
+        already = {companion["action"] for companion in ((given or {}).get(namespace) or {}).get(name, [])}
+        needed: dict[tuple[str, str], tuple[str | None, str | None]] = {}
+        for shapes, spec in requests:
+            for path, documentation in _documented_members(shapes, spec["input"]["shape"]):
+                member = path.removesuffix(".*").rsplit(".", 1)[-1]
+                for sentence in MEMBER_NEEDS_RE.finditer(_documentation_text(documentation)):
+                    action = sentence["action"] or sentence["needed"]
+                    action = action if ":" in action else f"{namespace}:{action}"
+                    named = sentence["member"] or sentence["set"] or member
+                    if action.split(":", 1)[0] != namespace or action.split(":", 1)[1] not in listed \
+                            or _tagging(actions, action.split(":", 1)[1]) or action in already \
+                            or named.lower() != member.lower():
+                        continue
+                    value = sentence["value"]
+                    if value is not None and value not in _enum_at(shapes, spec, path):
+                        raise ValueError(f"botocore's documentation of {path} of {namespace}:{name} needs {action} for "
+                                         f"{value}, which is no value of the member's enum")
+                    value = value or sentence["flag"] or sentence["to"]
+                    if value is None and path.endswith(".*"):
+                        if "." in path.removesuffix(".*"):
+                            raise ValueError(f"botocore's documentation of {path} of {namespace}:{name} needs {action} "
+                                             "for giving it, which is read of a member of the request's own only")
+                        path = member
+                    needed[action, path] = value, sentence["place"]
+        kinds = _own_types(actions, name, name)[0]
+        for (action, path), (value, place) in sorted(needed.items()):
+            types, own = _own_types(actions, action.split(":", 1)[1], name)
+            if types and not own:
+                continue
+            if not types and place is not None:
+                types = own = [kind for kind in kinds
+                               if re.findall(r"[a-z0-9]", kind.lower()) == list(place.replace(" ", ""))]
+            found.setdefault(namespace, {}).setdefault(name, []).append(
+                {"action": action, "member": path, **({"values": [value]} if value else {}),
+                 **({"types": own} if types else {"anyResource": True, "keys": {}} if kinds else {}),
+                 "callerPolicyWhenChained": False})
+    return found
+
+
+def _enum_at(shapes: dict, spec: dict, path: str) -> list[str]:
+    """The values botocore's enum of the request member at `path` has, none for a member without one."""
+    shape = shapes[spec["input"]["shape"]]
+    for step in path.removesuffix(".*").split("."):
+        shape = shapes[shape["members"][step]["shape"]]
+    return shape.get("enum", [])
 
 
 def _documented_members(shapes: dict, name: str, path: str = "", within: tuple[str, ...] = ()):
@@ -8912,71 +13330,6 @@ def option_companions(documents: list[dict], models: dict[str, dict] | None = No
     return found
 
 
-def doing_companions(documents: list[dict], models: dict[str, dict] | None = None,
-                     given: dict[str, dict[str, list[dict]]] | None = None) -> dict[str, dict[str, list[dict]]]:
-    """The actions botocore's documentation of an operation (step 2.2) says a request of it doing something needs
-    beside its own, on the thing where the request is sent: DynamoDB's UpdateTable, "To use this operation to
-    disassociate a local replica, you must have the dynamodb:UpdateTable and dynamodb:DisassociateTableReplica IAM
-    permissions on the local replica." The member doing it is the one member of the request, at any depth, whose own
-    documentation says it is for that doing, its verb as the gerund and the same words after it ("The parameters for
-    disassociating the local replica from the global table", `Disassociate` of each entry of `ReplicaUpdates`). The
-    action is needed where the request gives the member a value, a list an entry and a structure a member (`.*`), on
-    the operation's own resources of the types the reference gives both actions (step 3.1): what is local is where the
-    request is sent. A doing no member's documentation says, or more than one, and an action the reference gives none
-    of the operation's types, fail the generation, as the check would be lost. An action another reading gives the
-    operation (`given`) gives none. Read in botocore's model of each client the reference lists the operation for
-    (`models` by client, botocore's own unless given)."""
-    found: dict[str, dict[str, list[dict]]] = {}
-    loaded: dict[str, dict | None] = {}
-    data = None if models is not None else resolve_botocore_data(None)[0]
-    for document in documents:
-        namespace = document.get("Name")
-        actions = {reference.get("Name"): reference for reference in document.get("Actions") or []}
-        for operation in document.get("Operations") or []:
-            name = operation.get("Name")
-            already = {companion["action"] for companion in ((given or {}).get(namespace) or {}).get(name, [])}
-            needed: set[tuple[str, str]] = set()
-            for shapes, spec in _client_requests(namespace, operation, models, loaded, data):
-                for sentence in DOING_RE.finditer(_plain(spec.get("documentation") or "")):
-                    both = {sentence["first"], sentence["second"]}
-                    others = both - {f"{namespace}:{name}"}
-                    if len(both) != 2 or len(others) != 1:
-                        continue
-                    action = others.pop()
-                    if action.split(":", 1)[0] != namespace or _tagging(actions, action.split(":", 1)[1]) \
-                            or action in already:
-                        continue
-                    doing = re.compile(rf"\bfor {re.escape(re.sub(r'e$', '', sentence['verb']))}ing "
-                                       rf"(?:an? |the )?{re.escape(sentence['words'])}\b")
-                    members = [member for member, documentation in _members_documented(shapes, spec)
-                               if doing.search(_plain(documentation))]
-                    if len(members) != 1:
-                        raise ValueError(f"botocore's documentation of {namespace}:{name} needs {action} to "
-                                         f"{sentence['verb']} {sentence['words']}, which {len(members)} members of "
-                                         f"its request are documented as doing, not one")
-                    needed.add((members[0], action))
-            for member, action in sorted(needed):
-                _, own = _own_types(actions, action.split(":", 1)[1], name)
-                if not own:
-                    raise ValueError(f"botocore's documentation of {namespace}:{name} needs {action}, which the "
-                                     f"reference gives none of the operation's resource types")
-                found.setdefault(namespace, {}).setdefault(name, []).append(
-                    {"action": action, "member": member, "types": own, "callerPolicyWhenChained": False})
-    return found
-
-
-def _members_documented(shapes: dict, spec: dict):
-    """Each documented member of the operation's request sent in its body, at its top level and in each structure under
-    it, a list's entries `*` (`_request_structures`), as a companion's member reads it, `.*` after a structure, a list
-    or a map, with its documentation."""
-    for path, structure in [(None, shapes[spec["input"]["shape"]]), *_request_structures(shapes, spec)]:
-        for member, held in (structure.get("members") or {}).items():
-            if held.get("location") is None and held.get("documentation"):
-                at = member if path is None else f"{path}.{member}"
-                yield at + (".*" if shapes[held["shape"]]["type"] in ("structure", "list", "map") else ""), \
-                    held["documentation"]
-
-
 def vendored_companions(documents: list[dict], source_identity: dict | None, requests: dict | None,
                         session_tags: dict | None, page: dict | None,
                         renamed: dict[str, dict[str, str]]) -> dict[str, dict[str, list[dict]]]:
@@ -8997,11 +13350,14 @@ def vendored_companions(documents: list[dict], source_identity: dict | None, req
         apigateway_roles=load_apigateway_source(APIGATEWAY_ROLES), renamed=renamed,
         refusals=load_refusals(INSTANCE_SCHEDULER_PERMISSIONS),
         data_api=load_rds_data_secret_permissions(), overrides=load_ses_override_permissions(),
-        deed=load_ses_deed_permissions(), vended=load_vended_log_delivery_permissions(),
+        deed=load_ses_deed_permissions(), bulk=load_required_permissions(DYNAMODB_REQUIRED_PERMISSIONS),
+        vended=load_vended_log_delivery_permissions(), secret_keys=load_secretsmanager_kms_permissions(),
+        sign_in=load_elbv2_cognito_permissions(), exports=load_data_exports_permissions(),
         web_acls=load_wafv2_association_permissions(),
-        secret_keys=load_secretsmanager_kms_permissions(),
         global_tables=load_dynamodb_global_tables_permissions(), broker=load_iot_broker_permissions(),
-        cross_account=load_secretsmanager_cross_account())
+        cross_account=load_secretsmanager_cross_account(), deployments=load_codedeploy_deployment_permissions(),
+        blue_green=load_rds_blue_green_permissions(), vaults=load_backup_kms_permissions(),
+        stack_policies=load_stack_policy_permissions())
 
 
 def _required_permission_companions(documents: list[dict], source: dict | None,
@@ -9388,6 +13744,40 @@ def vendored_sections(documents: list[dict], page: dict | None, models: dict | N
     }
 
 
+def unmapped_operations(documents: list[dict], sections: dict) -> dict[str, dict[str, list[str]]]:
+    """The operations whose name is no action of their namespace, which the reference authorizes as other actions, and
+    for which none of `sections` (`authorizedActions`, `authorizedByMethod`, `authorizedByModel`, `versioned` and
+    `perEntry`) gives an answer, each with the actions the reference lists, sorted. Each stays checked as its own name,
+    which no least-privilege policy grants, unless the table of the resources requests name checks each of them as an
+    action of its own (KMS's ReEncrypt). An operation listed with no action, or with side permissions alone (a
+    console's, a tagging action or `iam:PassRole`), is left out: its own action is missing from the data. So is one
+    with an action of its name under another namespace, the one its requests are signed for (`opensearch` operations
+    are `es` actions)."""
+    consoles = console_namespaces(documents)
+    answered: dict[str, set[str]] = {}
+    for section in ("authorizedActions", "authorizedByMethod", "versioned", "perEntry"):
+        for namespace, operations in sections[section].items():
+            answered.setdefault(namespace, set()).update(operations)
+    for namespace, models in sections["authorizedByModel"].items():
+        answered.setdefault(namespace, set()).update(*models.values())
+    found: dict[str, dict[str, set[str]]] = {}
+    for document in documents:
+        namespace = document["Name"]
+        own = {action["Name"].lower() for action in document.get("Actions", [])}
+        for operation in document.get("Operations", []):
+            name = operation["Name"]
+            listed = _authorized_actions(namespace, operation)
+            telling = {action for service, action in listed
+                       if service not in consoles and (service, action) != ("iam", "PassRole")
+                       and (service != namespace or not TAGGING_ACTION_RE.match(action))}
+            if telling and name not in telling and name.lower() not in own \
+                    and name not in answered.get(namespace, set()):
+                found.setdefault(namespace, {}).setdefault(name, set()).update(
+                    f"{service}:{action}" for service, action in listed)
+    return {namespace: {name: sorted(listed) for name, listed in sorted(operations.items())}
+            for namespace, operations in sorted(found.items())}
+
+
 def build(documents: list[dict], provenance: str, routed: list[str],
           methods: dict[str, dict[str, list[str]]] | None = None, page: dict | None = None,
           models: dict | None = None, query: dict[str, list[str]] | None = None,
@@ -9417,7 +13807,7 @@ def build(documents: list[dict], provenance: str, routed: list[str],
     forwarded_uses = all_forwarded(documents, page, load_stepfunctions_kms_permissions(), load_ssm_kms_permissions(),
                                    load_aps_kms_permissions())
     run_requests = caller_run_requests(documents, load_dynamodb_bulk_access())
-    return {
+    document = {
         "_source": {
             "generator": "tools/aws/regen_iam_authorized_actions.py",
             "reference": provenance,
@@ -9445,6 +13835,17 @@ def build(documents: list[dict], provenance: str, routed: list[str],
         "settingHeaders": setting_headers(documents, page, load_s3_api_permissions(),
                                           conditionally_required(documents, page)),
         "forwarded": forwarded_uses,
+        "forwardedKeys": forwarded_keys(documents, load_forwarded_calls()),
+        "volumeKeys": volume_keys(documents, load_ebs_kms_permissions(), load_via_services()),
+        "jobRunKeys": job_run_keys(documents, load_emr_serverless_kms_permissions()),
+        "roleKeys": resource_role_keys(documents),
+        "atRestKeys": cognito_at_rest_keys(documents, load_cognito_kms_permissions()),
+        "principalKeys": all_principal_keys(documents),
+        "heldDataActions": held_data_actions(documents, load_s3tables_data_actions(), renamed,
+                                             sections["versioned"]),
+        "catalogActions": catalog_actions(documents, models, load_athena_s3tables_permissions(),
+                                          load_glue_s3tables_permissions()),
+        "catalogGrants": catalog_grants(documents, models, load_lakeformation_permissions()),
         "heldForwarded": held,
         "createdRoles": roles,
         "stackProperties": stack_properties(documents),
@@ -9457,7 +13858,8 @@ def build(documents: list[dict], provenance: str, routed: list[str],
         **({"postObjectTaggingField": post_tagging_field} if post_tagging_field else {}),
         **({"postObjectTaggingHeader": post_tagging_header} if post_tagging_header else {}),
         **({"aclGrants": grants} if grants else {}),
-        "serviceGrants": service_grants(documents, load_service_principal_grants()),
+        "serviceGrants": service_grants(documents, with_route53_signer(
+            with_logs_grant(load_service_principal_grants(), load_logs_kms_permissions()))),
         "serviceShapeGrants": service_shape_grants(documents, load_service_principal_grants()),
         "serviceOperationGrants": service_operation_grants(documents, load_service_principal_grants()),
         "topicKeyGrants": topic_key_grants(documents, load_service_principal_grants()),
@@ -9475,11 +13877,14 @@ def build(documents: list[dict], provenance: str, routed: list[str],
         "vectorBucketLogDelivery": vector_bucket_log_delivery(documents, load_s3vectors_server_logs()),
         "cognitoSesSenders": cognito_ses_senders(documents, load_cognito_ses_senders(), load_partitions()),
         "subscriberDelivery": subscriber_delivery(documents, load_eventbridgev2_target_permissions(), renamed),
+        "pipeRole": pipe_role(documents, load_pipes_role_permissions(), load_eventbridgev2_target_permissions(),
+                              renamed),
         "schemaRegistryReads": schema_registry_reads(documents, load_eventbridgev2_target_permissions()),
         "ruleTargets": rule_targets(documents, load_eventbridge_rule_target_permissions(),
                                     load_eventbridge_dead_letter_codes()),
         "executionRole": execution_role(documents, load_stepfunctions_kms_permissions()),
         "stepFunctionsTasks": stepfunctions_tasks(documents, load_stepfunctions_task_permissions()),
+        "samlClaims": saml_claims(load_saml_claims()),
         "webIdentityClaims": web_identity_claims(load_web_identity_claims()),
         "sharedOidcProviders": shared_oidc_providers(load_shared_oidc_providers()),
         "webIdentitySession": web_identity_session(load_web_identity_session()),
@@ -9508,21 +13913,64 @@ def build(documents: list[dict], provenance: str, routed: list[str],
         "packageEndpoints": package_endpoints(documents, load_codeartifact_permissions()),
         "scopeNamespaces": scope_namespaces(documents) if scopes is None else scopes,
     }
+    return {**document, "unmappedOperations": unmapped_operations(documents, document)}
+
+
+# The principal `aws:CalledVia` names a service by in a request it makes for its caller: `dynamodb.amazonaws.com`.
+CALLED_VIA_RE = re.compile(r"[a-z0-9-]+(?:\.[a-z0-9-]+)*\.amazonaws\.com")
+# A key of a forwarded request's encryption context, `aws:s3:arn`, `aws:events:event-bus:arn`, `PARAMETER_ARN`, Secrets
+# Manager's `SecretARN` or Amazon Cognito's `userpool-id`, and what a pair of one giving `pairs` may hold.
+CONTEXT_PAIR_VALUES = ("arn", "name", "account", "given", "givenOrNone", "undocumented")
+CONTEXT_KEY_RE = re.compile(r"[a-z0-9]+(?::[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*)+|[A-Z][A-Z0-9_]*|[A-Z][A-Za-z]+"
+                            r"|[a-z]+(?:-[a-z]+)+")
+
+
+# The context of a request sending the pairs of an operation's own configuration, and no other.
+PROVIDED_CONTEXT = {"member": "EncryptionContext", "provided": True}
 
 
 def _forwarded_context_holds(context) -> bool:
-    """Whether a forwarded request's context is the member carrying it, its pair's key, and the ARN that pair holds: the
-    resource's the operation acts on (`resource`), or S3's without an S3 Bucket Key and with one, and whether the pairs
-    the request provides go beside it."""
-    if not isinstance(context, dict) or not {"member", "key", "arn"} <= set(context) \
-            or re.fullmatch(r"[A-Z][A-Za-z]+", str(context["member"])) is None \
-            or re.fullmatch(r"[a-z0-9]+(?::[A-Za-z0-9]+)+|[A-Z][A-Za-z0-9_]*", str(context["key"])) is None:
+    """Whether a forwarded request's context is the member carrying it, its pair's key (`aws:s3:arn`, `PARAMETER_ARN`),
+    and the ARN that pair holds: the resource's the operation acts on (`resource`), or S3's without an S3 Bucket Key and
+    with one, and whether the pairs the request provides go beside it. A context of another shape gives `pairs`
+    instead, each key with what it holds (`CONTEXT_PAIR_VALUES`): the resource's whole ARN, its name or its account
+    (DynamoDB's `aws:dynamodb:tableName` and `aws:dynamodb:subscriberId`), or a value the service gives with each
+    request, as no table can (Secrets Manager's `SecretVersionId`), which `givenOrNone` lets it say there is none of
+    (Lambda's `aws:lambda:EventSourceArn`), or one no page gives (`undocumented`, `_forwarded_undocumented_holds`),
+    and whether those the resource was created with go beside them (Verified Permissions'). The member is a path where
+    the request holds the context in another (CreateGrant's `Constraints.EncryptionContextSubset`)."""
+    if not isinstance(context, dict) or not isinstance(context.get("member"), str) \
+            or re.fullmatch(r"[A-Z][A-Za-z]+(?:\.[A-Z][A-Za-z]+)*", context["member"]) is None:
+        return False
+    if "pairs" in context:
+        return set(context) - {"provided"} == {"member", "pairs"} and context.get("provided", True) is True \
+            and isinstance(context["pairs"], dict) and bool(context["pairs"]) \
+            and all(CONTEXT_KEY_RE.fullmatch(key) and held in CONTEXT_PAIR_VALUES
+                    for key, held in context["pairs"].items())
+    if not {"key", "arn"} <= set(context) or CONTEXT_KEY_RE.fullmatch(str(context["key"])) is None:
         return False
     if context["arn"] == "resource":
         return set(context) == {"member", "key", "arn"}
     return set(context) - {"provided"} == {"member", "key", "arn", "bucketKeyArn"} \
         and context["arn"] in ("object", "bucket") and context["bucketKeyArn"] in ("object", "bucket") \
         and context.get("provided", True) is True
+
+
+def _forwarded_undocumented_holds(use: dict) -> bool:
+    """Whether the keys no page gives the value of are the action's namespace's, its ViaService key among them where the
+    request has no value for that, and only then, and that of each pair of the encryption context that is
+    `undocumented`, by itself or as one of all."""
+    keys, namespace = use.get("undocumented", []), str(use["action"]).split(":", 1)[0]
+    pairs = (use.get("context") or {}).get("pairs") or {}
+    if any(held == "undocumented" and (not isinstance(keys, list)
+                                       or not {KMS_CONTEXT_KEYS[0], KMS_CONTEXT_PAIR + key} & set(map(str, keys)))
+           for key, held in pairs.items()):
+        return False
+    if "undocumented" not in use:
+        return True
+    return isinstance(keys, list) and all(isinstance(key, str) for key in keys) and bool(keys) \
+        and keys == sorted(set(keys)) and ("viaService" in use) != (f"{namespace}:ViaService" in keys) \
+        and all(UNDOCUMENTED_KEY_RE.match(key) and key.startswith(f"{namespace}:") for key in keys)
 
 
 def _forwarded_unnamed_holds(unnamed) -> bool:
@@ -9560,28 +14008,49 @@ def _held_context_holds(context) -> bool:
 def _companion_forwarded_holds(action: str, use) -> bool:
     """Whether the request a companion's `action` makes to another service as its caller is another namespace's action
     on a type, its `ViaService` key, the endpoint it comes through, the member of the record of what the companion is
-    checked on naming what it acts on (`held`), and the context it sends."""
+    checked on naming what it acts on (`held`), the principal `aws:CalledVia` names the service by, and the context it
+    sends."""
     return isinstance(use, dict) and {"action", "type", "endpoint", "held"} <= set(use) \
-        and set(use) <= {"action", "type", "viaService", "endpoint", "held", "context"} \
+        and set(use) <= {"action", "type", "viaService", "endpoint", "calledVia", "held", "context"} \
         and bool(ACTION_RE.match(str(use["action"]))) \
         and str(use["action"]).split(":", 1)[0] != action.split(":", 1)[0] \
         and bool(HEADER_NAME_RE.match(str(use["type"]))) and bool(HEADER_NAME_RE.match(str(use["endpoint"]))) \
         and bool(NAME_RE.match(str(use["held"]))) \
         and use.get("viaService", "") in ("", str(use["action"]).split(":", 1)[0] + ":ViaService") \
+        and CALLED_VIA_RE.fullmatch(str(use.get("calledVia", "none.amazonaws.com"))) is not None \
         and ("context" not in use or _forwarded_context_holds(use["context"]))
 
 
-def _forwarded_request_holds(request) -> bool:
-    """Whether the members a forwarded request sends are each a member's name with a name, a list of names, or a
-    structure whose members each hold pairs of names (a grant's encryption context constraint)."""
-    return isinstance(request, dict) and bool(request) and all(
-        NAME_RE.match(str(member)) is not None
-        and (isinstance(value, str) and value or isinstance(value, list) and value
-             and all(isinstance(each, str) and each for each in value)
-             or isinstance(value, dict) and value and all(
-                 NAME_RE.match(str(inner)) is not None and isinstance(pairs, dict) and pairs
-                 and all(isinstance(key, str) and key and isinstance(each, str) and each
-                         for key, each in pairs.items())
+# A member of a grant is None where AWS's pages say that a service creates the grant but not what it sends there.
+CREATE_GRANT = "kms:CreateGrant"
+GRANTEE = "GranteePrincipal"
+# A condition key, of one of a map's pairs or of them all: kms:EncryptionContext:*.
+UNDOCUMENTED_KEY_RE = re.compile(r"^[a-z0-9-]+:[A-Za-z]+(?::(?:\*|[A-Za-z0-9:_-]+))?$")
+
+
+def _forwarded_request_holds(action: str, request) -> bool:
+    """Whether what a forwarded request's body gives beside its context is members each holding a string, a list of
+    them, or a structure whose members each hold pairs of them (a grant's encryption context constraint). A grant's must
+    list its operations, as "If the Operations parameter is missing or has a null value, the CreateGrant request fails",
+    and give its one grantee, or None: a policy limiting either would otherwise be decided without it, and
+    `ForAllValues` holds for a request that carries no value. Any other member of a grant may be None too, and its
+    operations where every member is, a grant AWS documents nothing of. None leaves a condition on the member
+    undecided."""
+    if not isinstance(request, dict):
+        return False
+    if action == CREATE_GRANT:
+        if {GRANTEE, "Operations"} <= set(request) and not any(value is not None for value in request.values()):
+            return True
+        grantee = request.get(GRANTEE, [])
+        if not isinstance(request.get("Operations"), list) or not (grantee is None or isinstance(grantee, str)):
+            return False
+        request = {member: value for member, value in request.items() if value is not None}
+    return bool(request) and all(
+        NAME_RE.match(str(member)) is not None and bool(value)
+        and (isinstance(value, str) or isinstance(value, list) and all(isinstance(each, str) and each for each in value)
+             or isinstance(value, dict) and all(
+                 NAME_RE.match(str(inner)) is not None and isinstance(pairs, dict) and bool(pairs)
+                 and all(isinstance(key, str) and key and isinstance(each, str) and each for key, each in pairs.items())
                  for inner, pairs in value.items()))
         for member, value in request.items())
 
@@ -9705,7 +14174,7 @@ def _section_problems(document: dict, types: dict[str, frozenset[str]]) -> list[
                 # A companion a request member, a key's resource or the resource's record sets may carry no key into
                 # the session; one an identity provider sets always does.
                 carries = isinstance(companion, dict) and ("carried" in companion or not {
-                    "member", "always", "held", "keyResource"} & set(companion))
+                    "member", "always", "held", "keyResource", "actingOn"} & set(companion))
                 # One checked on `*` alone may be another namespace's: CodeArtifact's GetAuthorizationToken needs
                 # sts:GetServiceBearerToken; so may one checked on what the request names, of that namespace's types:
                 # a Data API request needs secretsmanager:GetSecretValue on the secret it names.
@@ -9780,12 +14249,36 @@ def _section_problems(document: dict, types: dict[str, frozenset[str]]) -> list[
                     or not HEADER_NAME_RE.match(str(bypass.get("header"))):
                 problems.append(f"governanceBypass {namespace}:{operation} is not an action of {namespace} and a "
                                 f"header")
-    for namespace, operations in (document.get("forwarded") or {}).items():
+    for namespace, actions in (document.get("heldDataActions") or {}).items():
+        for action, needed in (actions.items() if isinstance(actions, dict) else []):
+            if not ACTION_RE.match(action) or action.startswith(namespace + ":") or not action_of(namespace, needed):
+                problems.append(f"heldDataActions {namespace}:{action} is not another namespace's action with the one "
+                                f"of {namespace} needed in its place")
+    for service, operations in (document.get("catalogActions") or {}).items():
+        for operation, needed in (operations.items() if isinstance(operations, dict) else []):
+            if not NAME_RE.match(operation) or not isinstance(needed, list) or not needed \
+                    or not all(isinstance(each, dict) and set(each) == {"action", "type"}
+                               and ACTION_RE.match(str(each["action"]))
+                               and (each["type"] == "*" or NAME_RE.match(str(each["type"])))
+                               for each in needed):
+                problems.append(f"catalogActions {service}:{operation} is not a list of actions, each on a resource "
+                                f"type")
+    for operation, granted in (document.get("catalogGrants") or {}).items():
+        if not NAME_RE.match(operation) or not isinstance(granted, dict) or set(granted) != {"permission", "on"} \
+                or not re.fullmatch(r"[A-Z][A-Z_]+", str(granted["permission"])) \
+                or granted["on"] not in CATALOG_GRANT_RESOURCES.values():
+            problems.append(f"catalogGrants {operation} is not a permission of Lake Formation on a resource of a catalog")
+    for section, namespace, operations in [(section, *each)
+                                           for section in ("forwarded", "volumeKeys", "jobRunKeys", "roleKeys",
+                                                           "atRestKeys", "principalKeys")
+                                           for each in (document.get(section) or {}).items()]:
         for operation, uses in (operations.items() if isinstance(operations, dict) else []):
             for use in (uses if isinstance(uses, list) else [None]):
                 if not isinstance(use, dict) or not {"action", "type", "endpoint"} <= set(use) \
-                        or set(use) - {"action", "type", "viaService", "endpoint", "source", "unless", "when",
-                                       "context", "request", "named", "of", "keyManager", "unnamed"} \
+                        or set(use) - {"action", "type", "viaService", "calledVia", "endpoint", "source", "unless",
+                                       "when", "context", "request", "named", "of", "keyManager", "unnamed",
+                                       "undocumented"} \
+                        or "calledVia" in use and not CALLED_VIA_RE.fullmatch(str(use["calledVia"])) \
                         or ("named" in use) != ("of" in use) \
                         or "named" in use and not MEMBER_PATH_RE.match(str(use["named"])) \
                         or "of" in use and not HEADER_NAME_RE.match(str(use["of"])) \
@@ -9793,22 +14286,31 @@ def _section_problems(document: dict, types: dict[str, frozenset[str]]) -> list[
                                                     or not _held_key_manager_holds(use["keyManager"])) \
                         or "unnamed" in use and ("named" not in use or not _forwarded_unnamed_holds(use["unnamed"])) \
                         or "context" in use and not _forwarded_context_holds(use["context"]) \
-                        or "request" in use and not _forwarded_request_holds(use["request"]) \
+                        and not (section == "jobRunKeys" and use["context"] == PROVIDED_CONTEXT) \
                         or "unless" in use and not _forwarded_unless_holds(use["unless"]) \
                         or "when" in use and not _forwarded_when_holds(use["when"]) \
+                        or ("request" in use or use["action"] == CREATE_GRANT) \
+                        and not _forwarded_request_holds(use["action"], use.get("request")) \
                         or not ACTION_RE.match(str(use.get("action"))) \
                         or str(use.get("action")).startswith(namespace + ":") \
                         or not HEADER_NAME_RE.match(str(use.get("type"))) \
                         or not HEADER_NAME_RE.match(str(use.get("endpoint"))) \
                         or "viaService" in use \
                         and use["viaService"] != str(use["action"]).split(":", 1)[0] + ":ViaService" \
+                        or not _forwarded_undocumented_holds(use) \
                         or use.get("source", True) is not True:
-                    problems.append(f"forwarded {namespace}:{operation} is not another namespace's action, the "
-                                    f"resource type it acts on, its ViaService key, the endpoint it names, whether "
-                                    f"it acts on a copy's source, the request it is left out for or made for alone, "
-                                    f"the context it sends, the members it sends, and the member naming its resource "
+                    problems.append(f"{section} {namespace}:{operation} is not another namespace's action, the "
+                                    f"resource type it acts on, its ViaService key, with the value it has or as one "
+                                    f"no page gives the value of, the service it is called via, the "
+                                    f"endpoint it names, whether it acts on a copy's source, the request it is left "
+                                    f"out for or made for alone, what it sends, and the member naming its resource "
                                     f"with the type whose variables it sends, the manager of the keys it is made on "
                                     f"and what a request naming none takes")
+    for action, keys in (document.get("forwardedKeys") or {}).items():
+        if not ACTION_RE.match(str(action)) or not isinstance(keys, list) or not keys \
+                or any(not str(key).startswith(action.split(":", 1)[0] + ":") for key in keys):
+            problems.append(f"forwardedKeys {action} is not an action and the keys of its namespace that are true on a "
+                            f"request a service makes for its caller")
     for namespace, operations in (document.get("heldForwarded") or {}).items():
         for operation, uses in (operations.items() if isinstance(operations, dict) else []):
             for use in (uses if isinstance(uses, list) else [None]):
@@ -9874,6 +14376,13 @@ def _section_problems(document: dict, types: dict[str, frozenset[str]]) -> list[
                 or not WITHOUT_PERMISSIONS_RE.fullmatch(sentence):
             problems.append(f"withoutPermissions {action} is not an action with botocore's sentence that it needs no "
                             f"permission")
+    for namespace, operations in (document.get("unmappedOperations") or {}).items():
+        for operation, listed in (operations.items() if isinstance(operations, dict) else []):
+            if not NAME_RE.match(operation) or not isinstance(listed, list) or not listed \
+                    or listed != sorted(set(listed)) or not all(ACTION_RE.match(str(action)) for action in listed) \
+                    or operation in document["authorizedActions"].get(namespace, {}):
+                problems.append(f"unmappedOperations {namespace}:{operation} is not an operation this file maps to no "
+                                f"action, with the actions the reference lists for it")
     for service, namespaces in (document.get("serviceGrants") or {}).items():
         if not SERVICE_PRINCIPAL_RE.match(service) or not isinstance(namespaces, dict) \
                 or not all(NAMESPACE_RE.match(namespace) and isinstance(actions, list) and actions
@@ -10088,6 +14597,18 @@ def _section_problems(document: dict, types: dict[str, frozenset[str]]) -> list[
                                  or not all(re.fullmatch(r"[a-z0-9-]+", str(service)) and ACTION_RE.match(str(call))
                                             for service, call in delivery["targets"].items())):
         problems.append("subscriberDelivery is not a call by the service of a target's ARN and a dead-letter action")
+    pipe = document.get("pipeRole")
+    if pipe is not None and (
+            not isinstance(pipe, dict) or set(pipe) != {"sources", "targets"}
+            or not all(isinstance(kinds, dict) and kinds and all(
+                isinstance(actions, list) and actions
+                and all(ACTION_RE.match(str(action)) and action.startswith(f"{namespace}:") for action in actions)
+                for actions in kinds.values()) for namespace, kinds in pipe["sources"].items())
+            or not all(re.fullmatch(r"[a-z0-9-]+", str(service)) and isinstance(calls, dict) and "default" in calls
+                       and all(ACTION_RE.match(str(call)) for call in calls.values())
+                       for service, calls in pipe["targets"].items())):
+        problems.append("pipeRole is not a source's own actions by its resource type and a target's calls by "
+                        "InvocationType")
     for registry, reads in (document.get("schemaRegistryReads") or {}).items():
         if (not re.fullmatch(r"\w+", registry) or not isinstance(reads, list) or not reads
                 or not all(isinstance(read, dict) and {"action", "types"} <= set(read) <= {"action", "types", "keys"}
@@ -10131,8 +14652,12 @@ def _section_problems(document: dict, types: dict[str, frozenset[str]]) -> list[
                         "action on a resource type")
     claims = document.get("webIdentityClaims")
     if claims is not None and not _web_identity_claims_hold(claims):
-        problems.append("webIdentityClaims is not each key with the claim it is read from, and the claims a token's "
-                        "audience is read from, which one key reads")
+        problems.append("webIdentityClaims is not each key with the claim it is read from, the claims a token's "
+                        "audience is read from, which one key reads, and the keys a session keeps")
+    if not _saml_claims_hold(document.get("samlClaims")):
+        problems.append("samlClaims is not the key each attribute of an assertion is read as, the keys holding its "
+                        "other parts, those no attribute is named for, the ones of its other parts a session keeps, "
+                        "and the prefix a subject type is written without")
     shared = document.get("sharedOidcProviders")
     if shared is not None and not (isinstance(shared, dict) and shared and list(shared) == sorted(shared) and all(
             isinstance(keys, list) and keys and all(isinstance(key, str) and ISSUER_KEY_RE.match(key)
@@ -10158,7 +14683,7 @@ def _section_problems(document: dict, types: dict[str, frozenset[str]]) -> list[
                         "authorizer's policy is checked for")
     if not _event_source_mapping_role_actions_hold(document.get("eventSourceMappingRoleActions")):
         problems.append("eventSourceMappingRoleActions is not a map from each namespace an event source mapping reads "
-                        "to the actions of its own the function's execution role needs, each once")
+                        "to the actions of its own the function's execution role needs, each once, by resource type")
     if not _destination_role_actions_hold(document.get("onFailureDestinationRoleActions")):
         problems.append("onFailureDestinationRoleActions is not a map from each namespace a discarded batch is sent to "
                         "to the actions of its own the function's execution role needs, each once with its ARN "
@@ -10220,7 +14745,7 @@ def _section_problems(document: dict, types: dict[str, frozenset[str]]) -> list[
                         "one, and the global condition keys it carries by type")
     if not _bearer_tokens_hold(document.get("bearerTokens")):
         problems.append("bearerTokens is not a sorted map from each namespace to the one action of its own controlling "
-                        "the use of a bearer token, its condition key of that namespace, and the key's values for a "
+                        "the use of a bearer token, alone or with its condition key of that namespace and its values for a "
                         "short-term and a long-term key")
     if not _package_endpoints_hold(document.get("packageEndpoints")):
         problems.append("packageEndpoints is not a sorted map from each namespace to the actions of its own, sorted, a "
@@ -10254,16 +14779,17 @@ def _package_checks_hold(namespace: str, checks: object) -> bool:
 
 
 def _bearer_tokens_hold(tokens: object) -> bool:
-    """Whether the bearer token section maps each namespace, sorted, to one action and one condition key of that
-    namespace and two different values of the key, one for each kind of key."""
+    """Whether the bearer token section maps each namespace, sorted, to one action of that namespace, alone or with one
+    condition key of it and two different values of the key, one for each kind of key."""
     return isinstance(tokens, dict) and bool(tokens) and list(tokens) == sorted(tokens) and all(
         isinstance(namespace, str) and NAMESPACE_RE.match(namespace) and isinstance(entry, dict)
-        and set(entry) == {"action", "conditionKey", "longTerm", "shortTerm"}
+        and set(entry) in ({"action"}, {"action", "conditionKey", "longTerm", "shortTerm"})
         and re.match(rf"^{re.escape(namespace)}:[A-Za-z]+$", str(entry["action"]))
-        and re.match(rf"^{re.escape(namespace)}:[A-Za-z]+$", str(entry["conditionKey"]))
-        and all(isinstance(entry[kind], str) and re.match(r"^[A-Z][A-Z_]*$", entry[kind])
-                for kind in ("longTerm", "shortTerm"))
-        and entry["longTerm"] != entry["shortTerm"]
+        and (set(entry) == {"action"}
+             or re.match(rf"^{re.escape(namespace)}:[A-Za-z]+$", str(entry["conditionKey"]))
+             and all(isinstance(entry[kind], str) and re.match(r"^[A-Z][A-Z_]*$", entry[kind])
+                     for kind in ("longTerm", "shortTerm"))
+             and entry["longTerm"] != entry["shortTerm"])
         for namespace, entry in tokens.items())
 
 
@@ -10339,8 +14865,17 @@ def _execute_api_invocation_holds(invocation: object) -> bool:
 
 
 def _event_source_mapping_role_actions_hold(roles: object) -> bool:
-    """Whether the event source mapping section gives each namespace its own actions, each once: Floci refuses a table
-    without it, so the one generated where the guide is missing is refused here too."""
+    """Whether the event source mapping section gives each namespace its own actions by resource type, each once: Floci
+    refuses a table without it, so the one generated where the guide is missing is refused here too."""
+    return isinstance(roles, dict) and bool(roles) and all(
+        isinstance(kinds, dict) and bool(kinds)
+        and all(isinstance(actions, list) and actions for actions in kinds.values())
+        and _own_actions_hold({namespace: [action for actions in kinds.values() for action in actions]})
+        for namespace, kinds in roles.items())
+
+
+def _own_actions_hold(roles: object) -> bool:
+    """Whether `roles` gives each namespace, of which there is one or more, its own actions, each once."""
     return isinstance(roles, dict) and bool(roles) and all(
         isinstance(namespace, str) and isinstance(actions, list) and actions and len(actions) == len(set(actions))
         and all(isinstance(action, str) and re.match(r"^[a-z0-9-]+:[A-Za-z]+$", action)
@@ -10350,14 +14885,14 @@ def _event_source_mapping_role_actions_hold(roles: object) -> bool:
 
 def _destination_role_actions_hold(roles: object) -> bool:
     """Whether the OnFailure destination section gives each namespace its own actions, each once with the ARN formats of
-    the resources it is on, as `_event_source_mapping_role_actions_hold` reads the actions."""
+    the resources it is on, as `_own_actions_hold` reads the actions."""
     return isinstance(roles, dict) and all(
         isinstance(entries, list) and all(
             isinstance(entry, dict) and set(entry) == {"action", "arnFormats"} and isinstance(entry["action"], str)
             and isinstance(entry["arnFormats"], list) and entry["arnFormats"]
             and all(isinstance(each, str) and each.startswith("arn:${Partition}:") for each in entry["arnFormats"])
             for entry in entries)
-        for entries in roles.values()) and _event_source_mapping_role_actions_hold(
+        for entries in roles.values()) and _own_actions_hold(
         {namespace: [entry["action"] for entry in entries] for namespace, entries in roles.items()})
 
 
@@ -10671,23 +15206,53 @@ def _stepfunctions_sync_hold(sync: object) -> bool:
         for own, needs in sync.items())
 
 
+def _saml_claims_hold(claims: object) -> bool:
+    """Whether the SAML claims are keys each held one way: read from an attribute, from another part of the assertion,
+    or from an attribute no page names; those of one value are attributes' keys, and a session keeps keys of the
+    assertion's other parts alone."""
+    if not isinstance(claims, dict) or set(claims) != {"attributes", "identifiers", "claims", "unmapped", "single",
+                                                       "session", "subjectTypePrefix"}:
+        return False
+    identifiers = claims["identifiers"]
+    if not isinstance(identifiers, dict) or not all(
+            SAML_IDENTIFIER_RE.match(identifier) and not identifier.startswith("urn:") and isinstance(keys, list)
+            and keys and all(isinstance(key, str) and SAML_KEY_RE.match(key) for key in keys)
+            for identifier, keys in identifiers.items()):
+        return False
+    attributes, prefix = claims["attributes"], claims["subjectTypePrefix"]
+    if not isinstance(attributes, dict) or not attributes or not isinstance(prefix, str) \
+            or not SAML_FORMAT_RE.match(prefix) \
+            or not all(name.strip() and isinstance(key, str) and SAML_KEY_RE.match(key)
+                       for name, key in attributes.items()):
+        return False
+    lists = [claims["claims"], claims["unmapped"], claims["single"], claims["session"]]
+    if not all(isinstance(names, list) and all(isinstance(key, str) and SAML_KEY_RE.match(key) for key in names)
+               and names == sorted(set(names)) for names in lists) or not claims["claims"] or not claims["session"]:
+        return False
+    held = [key.lower() for key in {*attributes.values()}] + [key.lower() for key in claims["claims"]] \
+        + [key.lower() for key in claims["unmapped"]]
+    return len(set(held)) == len(held) and set(claims["session"]) <= set(claims["claims"]) \
+        and set(claims["single"]) <= set(attributes.values())
+
+
 def _web_identity_claims_hold(claims: object) -> bool:
-    """Whether the web identity claims are keys named once, each with the claim it is read from, the one it falls
-    back to and whether its session carries it, and the two claims a token's audience is read from, which exactly one
-    key reads in their order."""
-    if not isinstance(claims, dict) or set(claims) != {"default", "audience"}:
+    """Whether the web identity claims are keys named once, each with the claim it is read from and the one it falls
+    back to, the two claims a token's audience is read from, which exactly one key reads in their order, and the keys a
+    session keeps, which are some of them."""
+    if not isinstance(claims, dict) or set(claims) != {"default", "audience", "session"}:
         return False
     rows, audience = claims["default"], claims["audience"]
     if not isinstance(rows, list) or not rows or not isinstance(audience, list) or len(audience) != 2 \
             or not all(isinstance(claim, str) and CLAIM_RE.match(claim) for claim in audience) \
             or audience[0] == audience[1]:
         return False
-    if not all(isinstance(row, dict) and set(row) <= {"key", "claim", "otherwise", "session"}
-               and {"key", "claim"} <= set(row) and row.get("session", True) is True
-               and all(isinstance(value, str) and CLAIM_RE.match(value) for name, value in row.items()
-                       if name != "session") for row in rows):
+    if not all(isinstance(row, dict) and set(row) <= {"key", "claim", "otherwise"} and {"key", "claim"} <= set(row)
+               and all(isinstance(value, str) and CLAIM_RE.match(value) for value in row.values()) for row in rows):
         return False
     keys = [row["key"] for row in rows]
+    session = claims["session"]
+    if not isinstance(session, list) or not session or session != [key for key in keys if key in session]:
+        return False
     return len(set(keys)) == len(keys) and [[row["claim"], row.get("otherwise")] for row in rows].count(audience) == 1
 
 
@@ -10726,8 +15291,21 @@ def _companion_source_holds(namespace: str, companion: dict) -> bool:
         fields -= {"values"}
     if fields == {"always"}:
         return companion["always"] is True and "carried" not in companion
+    # Or on a resource of `types` it makes: DynamoDB's StartBulkPutItems needs dynamodb:StartBulkOperation on a
+    # bulk-operation.
+    if fields == {"always", "types"}:
+        types = companion["types"]
+        return companion["always"] is True and "carried" not in companion and isinstance(types, list) \
+            and bool(types) and all(RESOURCE_TYPE_RE.match(str(kind)) for kind in types)
     if fields == {"always", "anyResource", "keys"}:
         return companion["always"] is True and _anywhere_holds(companion)
+    # Or one that acts on one of some resources, each the resource part of its ARN: a Data Exports CreateExport of the
+    # COST_AND_USAGE_REPORT table needs cur:PutReportDefinition.
+    if fields == {"actingOn", "anyResource", "keys"}:
+        acting = companion["actingOn"]
+        return _anywhere_holds(companion) and isinstance(acting, list) and bool(acting) \
+            and all(isinstance(part, str) and ACTING_ON_RE.fullmatch(part) for part in acting) \
+            and acting == sorted(set(acting))
     # One checked on the resource a key of the namespace holds the ARN of, where the request names it (a Converse
     # applying a guardrail needs bedrock:ApplyGuardrail on it).
     if fields == {"keyResource"}:
@@ -10760,9 +15338,15 @@ def _companion_source_holds(namespace: str, companion: dict) -> bool:
             and all(isinstance(kind, str) and RESOURCE_TYPE_RE.fullmatch(kind) for kind in types) \
             and _companion_keys_hold(companion["keys"])
     # Or one whose member's value is the Region itself, whichever it is (`namesRegion`): a DynamoDB UpdateTable adding a
-    # replica needs dynamodb:CreateTableReplica on the table in the Region its replica's RegionName gives.
-    if fields == {"member", "namesRegion", "types", "keys"}:
+    # replica needs dynamodb:CreateTableReplica on the table in the Region its replica's RegionName gives. The Regions
+    # may be those another member names (`regionsAt`): one adding a witness needs dynamodb:CreateGlobalTableWitness on
+    # the table in the Regions of the replicas it adds.
+    if fields - {"regionsAt"} == {"member", "namesRegion", "types", "keys"}:
         types = companion["types"]
+        if "regionsAt" in fields and not (COMPANION_MEMBER_RE.match(str(companion["regionsAt"]))
+                                          and "." in str(companion["regionsAt"])
+                                          and companion["regionsAt"] != companion["member"]):
+            return False
         return companion["namesRegion"] is True and bool(COMPANION_MEMBER_RE.match(str(companion["member"]))) \
             and "." in str(companion["member"]) \
             and isinstance(types, list) and bool(types) and types == sorted(set(types)) \
@@ -10770,15 +15354,30 @@ def _companion_source_holds(namespace: str, companion: dict) -> bool:
             and _companion_keys_hold(companion["keys"])
     # And the action may have its own service make a request of another as the caller (`forwarded`), on what the record
     # of the resource holds: reading the secret of a subscription filter's OTLP endpoint needs kms:Decrypt on its key.
-    if fields - {"forwarded"} == {"member", "on", "types"}:
+    # Or one of its type that the operation makes from what the request names there, under a name no request gives, so on
+    # each one there may be (`makes`): an RDS CreateBlueGreenDeployment needs rds:CreateDBInstanceReadReplica on `db:*`.
+    if fields - {"forwarded"} == {"member", "on", "types"} or fields == {"member", "on", "types", "makes"}:
         on, types = companion["on"], companion["types"]
         return ("forwarded" not in fields
                 or _companion_forwarded_holds(str(companion.get("action")), companion["forwarded"])) \
+            and ("makes" not in fields or companion["makes"] is True and isinstance(types, list) and len(types) == 1) \
             and bool(COMPANION_MEMBER_RE.match(str(companion["member"]))) \
             and isinstance(on, list) and bool(on) and on == sorted(set(on)) \
             and all(isinstance(path, str) and COMPANION_MEMBER_RE.match(path) for path in on) \
             and isinstance(types, list) and bool(types) and types == sorted(set(types)) \
             and all(isinstance(kind, str) and RESOURCE_TYPE_RE.fullmatch(kind) for kind in types)
+    # Or on the resource of its one type whose name, rather than its ARN, the member gives (`named`): a Glue
+    # CreateTableOptimizer naming a connection needs glue:PassConnection on it. Any one of several actions may do
+    # (`or`): a CodeDeploy CreateDeployment needs codedeploy:GetApplicationRevision or
+    # codedeploy:RegisterApplicationRevision on its application.
+    if fields - {"or"} == {"member", "on", "named", "types"}:
+        types, others = companion["types"], companion.get("or", [namespace + ":Other"])
+        return companion["named"] is True and companion["on"] == [companion["member"]] \
+            and bool(COMPANION_MEMBER_RE.match(str(companion["member"]))) \
+            and not str(companion["member"]).startswith("/") \
+            and isinstance(types, list) and len(types) == 1 and bool(RESOURCE_TYPE_RE.fullmatch(str(types[0]))) \
+            and isinstance(others, list) and bool(others) and len({companion.get("action"), *others}) == len(others) + 1 \
+            and all(ACTION_RE.match(str(other)) and str(other).startswith(namespace + ":") for other in others)
     # One the resource the request names holds a value of, a member of its record (API Gateway's DeleteDomainName needs
     # apigateway:RemoveCertificateFromDomain where the domain name holds a truststore), checked on the resource, or
     # with `types` on what the member names of those types (a PublishPortal needs apigateway:GetPortalProduct on the
@@ -10786,18 +15385,40 @@ def _companion_source_holds(namespace: str, companion: dict) -> bool:
     # A flag of the request may call for it on what the record holds there (an RDS DeleteDBCluster setting
     # DeleteDBInstances needs rds:DeleteDBInstance on each instance its cluster's DBClusterMembers name), the held
     # member one of each of a list's entries.
+    # The values held may be Regions, the action checked on the operation's resource of `types` in each (`namesRegion`):
+    # a DynamoDB UpdateTimeToLive needs its own action on the table in the Region of each of its Replicas.
     # One attaching or removing a policy of a fixed name carries the key naming it (`keys`), as stopping a cross-account
     # replica's replication does.
-    if fields in ({"held"}, {"held", "keys"}, {"held", "types"}, {"held", "types", "member", "values"}):
+    # And what the record holds may stand in for a member the request leaves out (`without`): a CodeDeploy
+    # CreateDeployment giving no deploymentConfigName needs codedeploy:GetDeploymentConfig on its deployment group's.
+    if fields in ({"held"}, {"held", "keys"}, {"held", "types"}, {"held", "types", "namesRegion"},
+                  {"held", "types", "member", "values"}, {"held", "types", "without"}):
         types = companion.get("types", ["Held"])
         values = companion.get("values", ["true"])
         held = str(companion["held"]).split(".")
         return len(held) <= 2 and all(NAME_RE.match(part) for part in held) \
+            and companion.get("namesRegion", True) is True \
             and _companion_keys_hold(companion.get("keys", {})) \
             and ("member" not in fields or bool(NAME_RE.match(str(companion["member"])))) \
+            and ("without" not in fields or isinstance(companion["without"], str)
+                 and bool(NAME_RE.match(companion["without"]))) \
             and isinstance(values, list) and values == ["true"] \
             and isinstance(types, list) and bool(types) and types == sorted(set(types)) \
             and all(isinstance(kind, str) and RESOURCE_TYPE_RE.fullmatch(kind) for kind in types)
+    # Or the request gives the list that the record holds anew, and what it leaves out calls for it: an UpdateCluster of
+    # Aurora DSQL needs dsql:RemovePeerCluster on each peer its multiRegionProperties.clusters no longer lists.
+    if fields == {"member", "held", "types"}:
+        types = companion["types"]
+        return companion["held"] == companion["member"] and "carried" not in companion \
+            and "*" not in str(companion["member"]) and bool(COMPANION_MEMBER_RE.match(str(companion["member"]))) \
+            and isinstance(types, list) and bool(types) and types == sorted(set(types)) \
+            and all(isinstance(kind, str) and RESOURCE_TYPE_RE.fullmatch(kind) for kind in types)
+    # One a value the request gives at a path into its body calls for, by whether it is empty: an UpdateDomainName of
+    # an HTTP API's domain name giving a truststore needs apigateway:AddCertificateToDomain, one giving an empty one
+    # apigateway:RemoveCertificateFromDomain.
+    if fields == {"member", "emptied"}:
+        return isinstance(companion["emptied"], bool) and "carried" not in companion \
+            and "." in str(companion["member"]) and bool(COMPANION_MEMBER_RE.match(str(companion["member"])))
     if fields == {"member", "keys"}:
         return bool(NAME_RE.match(str(companion["member"]))) and bool(companion["keys"]) \
             and _companion_keys_hold(companion["keys"])
@@ -11039,6 +15660,13 @@ def main(argv: list[str] | None = None) -> int:
                     print(f"error: {WEB_IDENTITY_CLAIMS.relative_to(REPO_ROOT)} no longer says what the IAM user "
                           f"guide does (run tools/aws/fetch_sts_oidc_claim_keys.py)", file=sys.stderr)
                     return 1
+            saml_keys = load_saml_claims()
+            if args.source_dir is None:
+                import fetch_sts_saml_claim_keys
+                if fetch_sts_saml_claim_keys.stale(saml_keys, *fetch_sts_saml_claim_keys.fetch_all()):
+                    print(f"error: {SAML_CLAIMS.relative_to(REPO_ROOT)} no longer says what the IAM user guide and the "
+                          f"AWS STS API reference do (run tools/aws/fetch_sts_saml_claim_keys.py)", file=sys.stderr)
+                    return 1
             shared_providers = load_shared_oidc_providers()
             if args.source_dir is None:
                 import fetch_iam_shared_oidc_providers
@@ -11067,14 +15695,40 @@ def main(argv: list[str] | None = None) -> int:
             principal_grants = load_service_principal_grants()
             if args.source_dir is None:
                 import fetch_apigateway_authorization
+                import fetch_appconfig_kms_permissions
+                import fetch_backup_kms_permissions
+                import fetch_codeartifact_kms_permissions
+                import fetch_bedrock_kms_permissions
+                import fetch_redshift_kms_permissions
+                import fetch_sagemaker_kms_permissions
+                import fetch_dms_kms_permissions
+                import fetch_dsql_kms_permissions
+                import fetch_opensearch_kms_permissions
+                import fetch_pipes_kms_permissions
                 import fetch_dynamodb_global_tables_permissions
                 import fetch_dynamodb_required_permissions
+                import fetch_ecr_kms_permissions
+                import fetch_efs_kms_permissions
+                import fetch_elasticache_kms_permissions
+                import fetch_firehose_kms_permissions
+                import fetch_lambda_web_kms_permissions
+                import fetch_agentcore_kms_permissions
+                import fetch_verifiedpermissions_kms_permissions
+                import fetch_cognito_kms_permissions
+                import fetch_athena_s3tables_permissions
+                import fetch_glue_s3tables_permissions
+                import fetch_lakeformation_permissions
+                import fetch_s3tables_data_actions
+                import fetch_s3tables_kms_permissions
+                import fetch_neptune_kms_permissions
+                import fetch_rds_kms_permissions
                 import fetch_s3_api_permissions
                 import fetch_s3_encryption_context
                 import fetch_s3_object_lambda
                 import fetch_s3_post_object_permissions
                 import fetch_s3express_permissions
                 import fetch_s3tables_required_permissions
+                import fetch_s3vectors_kms_permissions
                 import fetch_service_principal_grants
                 import fetch_stepfunctions_version_permissions
 
@@ -11108,6 +15762,61 @@ def main(argv: list[str] | None = None) -> int:
                     (S3_POST_OBJECT_PERMISSIONS, post_object_permissions, fetch_s3_post_object_permissions,
                      lambda: (fetch_s3_post_object_permissions.fetch_all(),),
                      "Amazon S3 developer guide and user guide"),
+                    (APPCONFIG_KMS_PERMISSIONS, load_appconfig_kms_permissions(), fetch_appconfig_kms_permissions,
+                     fetch_appconfig_kms_permissions.fetch_all,
+                     "AWS AppConfig user guide and the AWS evaluation suite"),
+                    (CODEARTIFACT_KMS_PERMISSIONS, load_codeartifact_kms_permissions(),
+                     fetch_codeartifact_kms_permissions, fetch_codeartifact_kms_permissions.fetch_all,
+                     "CodeArtifact user guide and the AWS evaluation suite"),
+                    (ECR_KMS_PERMISSIONS, load_ecr_kms_permissions(), fetch_ecr_kms_permissions,
+                     fetch_ecr_kms_permissions.fetch_all, "Amazon ECR user guide"),
+                    (RDS_KMS_PERMISSIONS, load_rds_kms_permissions(), fetch_rds_kms_permissions,
+                     fetch_rds_kms_permissions.fetch_all, "Amazon RDS and Amazon Aurora user guides"),
+                    (NEPTUNE_KMS_PERMISSIONS, load_neptune_kms_permissions(), fetch_neptune_kms_permissions,
+                     fetch_neptune_kms_permissions.fetch_all, "Amazon Neptune user guide"),
+                    (EFS_KMS_PERMISSIONS, load_efs_kms_permissions(), fetch_efs_kms_permissions,
+                     fetch_efs_kms_permissions.fetch_all, "Amazon EFS user guide"),
+                    (BACKUP_KMS_PERMISSIONS, load_backup_kms_permissions(), fetch_backup_kms_permissions,
+                     fetch_backup_kms_permissions.fetch_all, "AWS Backup developer guide"),
+                    (S3VECTORS_KMS_PERMISSIONS, load_s3vectors_kms_permissions(), fetch_s3vectors_kms_permissions,
+                     fetch_s3vectors_kms_permissions.fetch_all, "Amazon S3 user guide"),
+                    (FIREHOSE_KMS_PERMISSIONS, load_firehose_kms_permissions(), fetch_firehose_kms_permissions,
+                     fetch_firehose_kms_permissions.fetch_all, "Amazon Data Firehose developer guide"),
+                    (LAMBDA_WEB_KMS_PERMISSIONS, load_lambda_web_kms_permissions(), fetch_lambda_web_kms_permissions,
+                     fetch_lambda_web_kms_permissions.fetch_all, "Lambda developer guide"),
+                    (AGENTCORE_KMS_PERMISSIONS, load_agentcore_kms_permissions(), fetch_agentcore_kms_permissions,
+                     fetch_agentcore_kms_permissions.fetch_all, "Bedrock AgentCore developer guide"),
+                    (COGNITO_KMS_PERMISSIONS, load_cognito_kms_permissions(), fetch_cognito_kms_permissions,
+                     fetch_cognito_kms_permissions.fetch_all, "Amazon Cognito developer guide"),
+                    (S3TABLES_KMS_PERMISSIONS, load_s3tables_kms_permissions(), fetch_s3tables_kms_permissions,
+                     fetch_s3tables_kms_permissions.fetch_all, "Amazon S3 user guide on S3 Tables' keys"),
+                    (S3TABLES_DATA_ACTIONS, load_s3tables_data_actions(), fetch_s3tables_data_actions,
+                     fetch_s3tables_data_actions.fetch_all, "Amazon S3 user guide on S3 Tables' data"),
+                    (ATHENA_S3TABLES_PERMISSIONS, load_athena_s3tables_permissions(), fetch_athena_s3tables_permissions,
+                     fetch_athena_s3tables_permissions.fetch_all, "Amazon Athena user guide on S3 Tables"),
+                    (GLUE_S3TABLES_PERMISSIONS, load_glue_s3tables_permissions(), fetch_glue_s3tables_permissions,
+                     fetch_glue_s3tables_permissions.fetch_all, "AWS Glue Developer Guide on S3 Tables"),
+                    (LAKEFORMATION_PERMISSIONS, load_lakeformation_permissions(), fetch_lakeformation_permissions,
+                     fetch_lakeformation_permissions.fetch_all, "AWS Lake Formation Developer Guide's permissions"),
+                    (VERIFIEDPERMISSIONS_KMS_PERMISSIONS, load_verifiedpermissions_kms_permissions(),
+                     fetch_verifiedpermissions_kms_permissions, fetch_verifiedpermissions_kms_permissions.fetch_all,
+                     "Amazon Verified Permissions user guide"),
+                    (DSQL_KMS_PERMISSIONS, load_dsql_kms_permissions(), fetch_dsql_kms_permissions,
+                     fetch_dsql_kms_permissions.fetch_all, "Amazon Aurora DSQL user guide"),
+                    (BEDROCK_KMS_PERMISSIONS, load_bedrock_kms_permissions(), fetch_bedrock_kms_permissions,
+                     fetch_bedrock_kms_permissions.fetch_all, "Amazon Bedrock user guide"),
+                    (REDSHIFT_KMS_PERMISSIONS, load_redshift_kms_permissions(), fetch_redshift_kms_permissions,
+                     fetch_redshift_kms_permissions.fetch_all, "AWS KMS developer guide"),
+                    (SAGEMAKER_KMS_PERMISSIONS, load_sagemaker_kms_permissions(), fetch_sagemaker_kms_permissions,
+                     fetch_sagemaker_kms_permissions.fetch_all, "Amazon SageMaker AI developer guide"),
+                    (DMS_KMS_PERMISSIONS, load_dms_kms_permissions(), fetch_dms_kms_permissions,
+                     fetch_dms_kms_permissions.fetch_all, "AWS DMS user guide"),
+                    (ELASTICACHE_KMS_PERMISSIONS, load_elasticache_kms_permissions(), fetch_elasticache_kms_permissions,
+                     fetch_elasticache_kms_permissions.fetch_all, "Amazon ElastiCache user guide"),
+                    (OPENSEARCH_KMS_PERMISSIONS, load_opensearch_kms_permissions(), fetch_opensearch_kms_permissions,
+                     fetch_opensearch_kms_permissions.fetch_all, "Amazon OpenSearch Service developer guide"),
+                    (PIPES_KMS_PERMISSIONS, load_pipes_kms_permissions(), fetch_pipes_kms_permissions,
+                     fetch_pipes_kms_permissions.fetch_all, "Amazon EventBridge user guide"),
                     (SERVICE_PRINCIPAL_GRANTS, principal_grants, fetch_service_principal_grants,
                      lambda: (fetch_service_principal_grants.fetch_all(),),
                      "IAM user guide and Amazon SES developer guide"),
@@ -11129,15 +15838,19 @@ def main(argv: list[str] | None = None) -> int:
                     return 1
             if args.source_dir is None:
                 import fetch_amplifygen3_integration_permissions
-                import fetch_dynamodb_kms_permissions
+                import fetch_codedeploy_deployment_permissions
+                import fetch_elbv2_cognito_permissions
+                import fetch_emr_serverless_kms_permissions
                 import fetch_mwaa_kms_permissions
+                import fetch_rds_blue_green_permissions
                 import fetch_rds_data_secret_permissions
                 import fetch_secretsmanager_cross_account_replication
-                import fetch_secretsmanager_kms_permissions
                 import fetch_stepfunctions_task_permissions
                 import fetch_vended_log_delivery_permissions
                 import fetch_wafv2_association_permissions
                 import fetch_kinesis_kms_permissions
+                import fetch_scheduler_kms_permissions
+                import fetch_xray_kms_permissions
                 for vendored_source, fetcher, path, authority in (
                         (load_stepfunctions_task_permissions(), fetch_stepfunctions_task_permissions,
                          STEPFUNCTIONS_TASK_PERMISSIONS, "Step Functions developer guide"),
@@ -11145,18 +15858,26 @@ def main(argv: list[str] | None = None) -> int:
                          RDS_DATA_SECRET_PERMISSIONS, "Aurora user guide"),
                         (load_vended_log_delivery_permissions(), fetch_vended_log_delivery_permissions,
                          VENDED_LOG_DELIVERY_PERMISSIONS, "CloudWatch Logs, Amazon S3 and AWS Context user guides"),
+                        (load_elbv2_cognito_permissions(), fetch_elbv2_cognito_permissions,
+                         ELBV2_COGNITO_PERMISSIONS, "Application Load Balancers guide"),
+                        (load_codedeploy_deployment_permissions(), fetch_codedeploy_deployment_permissions,
+                         CODEDEPLOY_DEPLOYMENT_PERMISSIONS, "CodeDeploy user guide"),
+                        (load_rds_blue_green_permissions(), fetch_rds_blue_green_permissions,
+                         RDS_BLUE_GREEN_PERMISSIONS, "RDS user guide"),
                         (load_wafv2_association_permissions(), fetch_wafv2_association_permissions,
                          WAFV2_ASSOCIATION_PERMISSIONS, "AWS WAF developer guide and Amplify Hosting user guide"),
                         (load_amplifygen3_integration_permissions(), fetch_amplifygen3_integration_permissions,
                          AMPLIFYGEN3_INTEGRATION_PERMISSIONS, "AWS Amplify user guide"),
-                        (load_secretsmanager_kms_permissions(), fetch_secretsmanager_kms_permissions,
-                         SECRETSMANAGER_KMS_PERMISSIONS, "Secrets Manager user guide"),
                         (load_secretsmanager_cross_account(), fetch_secretsmanager_cross_account_replication,
                          SECRETSMANAGER_CROSS_ACCOUNT, "Secrets Manager user guide"),
                         (load_mwaa_kms_permissions(), fetch_mwaa_kms_permissions, MWAA_KMS_PERMISSIONS,
                          "MWAA user guide and the AWS KMS developer guide"),
-                        (load_dynamodb_kms_permissions(), fetch_dynamodb_kms_permissions, DYNAMODB_KMS_PERMISSIONS,
-                         "DynamoDB developer guide"),
+                        (load_emr_serverless_kms_permissions(), fetch_emr_serverless_kms_permissions,
+                         EMR_SERVERLESS_KMS_PERMISSIONS, "EMR Serverless user guide"),
+                        (load_xray_kms_permissions(), fetch_xray_kms_permissions, XRAY_KMS_PERMISSIONS,
+                         "X-Ray developer guide"),
+                        (load_scheduler_kms_permissions(), fetch_scheduler_kms_permissions, SCHEDULER_KMS_PERMISSIONS,
+                         "EventBridge Scheduler user guide"),
                         (load_kinesis_kms_permissions(), fetch_kinesis_kms_permissions, KINESIS_KMS_PERMISSIONS,
                          "Kinesis Data Streams developer guide")):
                     if fetcher.stale(vendored_source, fetcher.fetch_all()):
@@ -11191,6 +15912,68 @@ def main(argv: list[str] | None = None) -> int:
                           file=sys.stderr)
                     return 1
             if args.source_dir is None:
+                import fetch_secretsmanager_kms_permissions
+                if fetch_secretsmanager_kms_permissions.stale(load_secretsmanager_kms_permissions(),
+                                                              *fetch_secretsmanager_kms_permissions.fetch_all()):
+                    print(f"error: {SECRETSMANAGER_KMS_PERMISSIONS.relative_to(REPO_ROOT)} no longer says what the "
+                          f"Secrets Manager pages do (run tools/aws/fetch_secretsmanager_kms_permissions.py)",
+                          file=sys.stderr)
+                    return 1
+            if args.source_dir is None:
+                import fetch_logs_kms_permissions
+                if fetch_logs_kms_permissions.stale(load_logs_kms_permissions(),
+                                                    fetch_logs_kms_permissions.fetch_all()):
+                    print(f"error: {LOGS_KMS_PERMISSIONS.relative_to(REPO_ROOT)} no longer says what the CloudWatch "
+                          f"Logs guides do (run tools/aws/fetch_logs_kms_permissions.py)", file=sys.stderr)
+                    return 1
+            if args.source_dir is None:
+                import fetch_dynamodb_kms_permissions
+                if fetch_dynamodb_kms_permissions.stale(load_dynamodb_kms_permissions(),
+                                                        fetch_dynamodb_kms_permissions.fetch_all()):
+                    print(f"error: {DYNAMODB_KMS_PERMISSIONS.relative_to(REPO_ROOT)} no longer says what the DynamoDB "
+                          f"guide does (run tools/aws/fetch_dynamodb_kms_permissions.py)", file=sys.stderr)
+                    return 1
+            if args.source_dir is None:
+                import fetch_ebs_kms_permissions
+                if fetch_ebs_kms_permissions.stale(load_ebs_kms_permissions(), fetch_ebs_kms_permissions.fetch_all()):
+                    print(f"error: {EBS_KMS_PERMISSIONS.relative_to(REPO_ROOT)} no longer says what the EBS, AWS KMS and "
+                          f"Amazon EC2 guides do (run tools/aws/fetch_ebs_kms_permissions.py)", file=sys.stderr)
+                    return 1
+            if args.source_dir is None:
+                import fetch_sqs_kms_permissions
+                if fetch_sqs_kms_permissions.stale(load_sqs_kms_permissions(), *fetch_sqs_kms_permissions.fetch_all()):
+                    print(f"error: {SQS_KMS_PERMISSIONS.relative_to(REPO_ROOT)} no longer says what the Amazon SQS "
+                          f"pages do (run tools/aws/fetch_sqs_kms_permissions.py)", file=sys.stderr)
+                    return 1
+            if args.source_dir is None:
+                import fetch_sns_kms_permissions
+                if fetch_sns_kms_permissions.stale(load_sns_kms_permissions(), *fetch_sns_kms_permissions.fetch_all()):
+                    print(f"error: {SNS_KMS_PERMISSIONS.relative_to(REPO_ROOT)} no longer says what the Amazon SNS "
+                          f"pages do (run tools/aws/fetch_sns_kms_permissions.py)", file=sys.stderr)
+                    return 1
+            if args.source_dir is None:
+                import fetch_lambda_kms_permissions
+                if fetch_lambda_kms_permissions.stale(load_lambda_kms_permissions(),
+                                                      *fetch_lambda_kms_permissions.fetch_all()):
+                    print(f"error: {LAMBDA_KMS_PERMISSIONS.relative_to(REPO_ROOT)} no longer says what the Lambda "
+                          f"pages do (run tools/aws/fetch_lambda_kms_permissions.py)", file=sys.stderr)
+                    return 1
+            if args.source_dir is None:
+                import fetch_kinesis_stream_key_permissions
+                if fetch_kinesis_stream_key_permissions.stale(load_kinesis_stream_key_permissions(),
+                                                              *fetch_kinesis_stream_key_permissions.fetch_all()):
+                    print(f"error: {KINESIS_STREAM_KEY_PERMISSIONS.relative_to(REPO_ROOT)} no longer says what the "
+                          f"Amazon Kinesis Data Streams pages do (run "
+                          f"tools/aws/fetch_kinesis_stream_key_permissions.py)", file=sys.stderr)
+                    return 1
+            if args.source_dir is None:
+                import fetch_eventbridge_kms_permissions
+                if fetch_eventbridge_kms_permissions.stale(load_eventbridge_kms_permissions(),
+                                                           *fetch_eventbridge_kms_permissions.fetch_all()):
+                    print(f"error: {EVENTBRIDGE_KMS_PERMISSIONS.relative_to(REPO_ROOT)} no longer says what the Amazon "
+                          f"EventBridge page does (run tools/aws/fetch_eventbridge_kms_permissions.py)", file=sys.stderr)
+                    return 1
+            if args.source_dir is None:
                 import fetch_elbv2_access_log_delivery
                 if fetch_elbv2_access_log_delivery.stale(
                         load_elbv2_access_log_delivery(),
@@ -11214,6 +15997,13 @@ def main(argv: list[str] | None = None) -> int:
                     print(f"error: {SES_OVERRIDE_PERMISSIONS.relative_to(REPO_ROOT)} no longer says what "
                           f"{fetch_ses_override_permissions.PAGE} does (run "
                           f"tools/aws/fetch_ses_override_permissions.py)", file=sys.stderr)
+                    return 1
+            if args.source_dir is None:
+                import fetch_cloudformation_stack_policy_permissions
+                if fetch_cloudformation_stack_policy_permissions.stale(load_stack_policy_permissions()):
+                    print(f"error: {STACK_POLICY_PERMISSIONS.relative_to(REPO_ROOT)} no longer says what "
+                          f"{fetch_cloudformation_stack_policy_permissions.PAGE} does (run "
+                          f"tools/aws/fetch_cloudformation_stack_policy_permissions.py)", file=sys.stderr)
                     return 1
             if args.source_dir is None:
                 import fetch_ses_deed_permissions
@@ -11251,6 +16041,12 @@ def main(argv: list[str] | None = None) -> int:
                 if fetch_eventbridgev2_target_permissions.stale(load_eventbridgev2_target_permissions()):
                     print(f"error: {EVENTBRIDGEV2_TARGET_PERMISSIONS.relative_to(REPO_ROOT)} no longer says what "
                           f"the EventBridge user guide does (run tools/aws/fetch_eventbridgev2_target_permissions.py)",
+                          file=sys.stderr)
+                    return 1
+                import fetch_pipes_role_permissions
+                if fetch_pipes_role_permissions.stale(load_pipes_role_permissions()):
+                    print(f"error: {PIPES_ROLE_PERMISSIONS.relative_to(REPO_ROOT)} no longer says what the "
+                          f"EventBridge documentation does (run tools/aws/fetch_pipes_role_permissions.py)",
                           file=sys.stderr)
                     return 1
             if args.source_dir is None:
@@ -11371,6 +16167,13 @@ def main(argv: list[str] | None = None) -> int:
                     print(f"error: {REQUIRED_TOGETHER_PERMISSIONS.relative_to(REPO_ROOT)} no longer says what the "
                           f"user guides do (run tools/aws/fetch_required_together_permissions.py)", file=sys.stderr)
                     return 1
+            if args.source_dir is None:
+                import fetch_data_exports_permissions
+                if fetch_data_exports_permissions.stale(load_data_exports_permissions()):
+                    print(f"error: {DATA_EXPORTS_PERMISSIONS.relative_to(REPO_ROOT)} no longer says what "
+                          f"{fetch_data_exports_permissions.PAGE} does (run "
+                          f"tools/aws/fetch_data_exports_permissions.py)", file=sys.stderr)
+                    return 1
             reranking_permissions = load_bedrock_permissions(BEDROCK_RERANKING_PERMISSIONS)
             scope_permissions = load_bedrock_permissions(BEDROCK_SCOPE_PERMISSIONS)
             prompt_permissions = load_bedrock_permissions(BEDROCK_PROMPT_PERMISSIONS)
@@ -11393,6 +16196,14 @@ def main(argv: list[str] | None = None) -> int:
                         print(f"error: {path.relative_to(REPO_ROOT)} no longer says what the Amazon Bedrock user "
                               f"guide and API reference do (run tools/aws/{fetcher.__name__}.py)", file=sys.stderr)
                         return 1
+            tagging_api_permissions = load_tagging_api_permissions()
+            if args.source_dir is None and tagging_api_permissions is not None:
+                if fetch_tagging_api_permissions.stale(tagging_api_permissions,
+                                                       *fetch_tagging_api_permissions.fetch_all()):
+                    print(f"error: {TAGGING_API_PERMISSIONS.relative_to(REPO_ROOT)} no longer says what the Resource "
+                          f"Groups Tagging API reference does (run tools/aws/fetch_tagging_api_permissions.py)",
+                          file=sys.stderr)
+                    return 1
             if args.source_dir is None:
                 import fetch_instance_scheduler_permissions
                 refusals = load_refusals(INSTANCE_SCHEDULER_PERMISSIONS)
@@ -11401,14 +16212,6 @@ def main(argv: list[str] | None = None) -> int:
                     print(f"error: {INSTANCE_SCHEDULER_PERMISSIONS.relative_to(REPO_ROOT)} no longer says what the "
                           f"Instance Scheduler on AWS implementation guide does (run "
                           f"tools/aws/fetch_instance_scheduler_permissions.py)", file=sys.stderr)
-                    return 1
-            tagging_api_permissions = load_tagging_api_permissions()
-            if args.source_dir is None and tagging_api_permissions is not None:
-                if fetch_tagging_api_permissions.stale(tagging_api_permissions,
-                                                       *fetch_tagging_api_permissions.fetch_all()):
-                    print(f"error: {TAGGING_API_PERMISSIONS.relative_to(REPO_ROOT)} no longer says what the Resource "
-                          f"Groups Tagging API reference does (run tools/aws/fetch_tagging_api_permissions.py)",
-                          file=sys.stderr)
                     return 1
             conditional_requests = load_s3_conditional_requests()
             if args.source_dir is None:
@@ -11470,6 +16273,17 @@ def main(argv: list[str] | None = None) -> int:
                     "settingHeaders": setting_headers(documents, page, s3_api_permissions,
                                                       conditionally_required(documents, page)),
                     "forwarded": forwarded_uses,
+                    "forwardedKeys": forwarded_keys(documents, load_forwarded_calls()),
+                    "volumeKeys": volume_keys(documents, load_ebs_kms_permissions(), load_via_services()),
+                    "jobRunKeys": job_run_keys(documents, load_emr_serverless_kms_permissions()),
+                    "roleKeys": resource_role_keys(documents),
+                    "atRestKeys": cognito_at_rest_keys(documents, load_cognito_kms_permissions()),
+                    "principalKeys": all_principal_keys(documents),
+                    "heldDataActions": held_data_actions(documents, load_s3tables_data_actions(), upstream,
+                                                         named["versioned"]),
+                    "catalogActions": catalog_actions(documents, models, load_athena_s3tables_permissions(),
+                                                      load_glue_s3tables_permissions()),
+                    "catalogGrants": catalog_grants(documents, models, load_lakeformation_permissions()),
                     "heldForwarded": held,
                     "createdRoles": roles,
                     "stackProperties": stack_properties(documents),
@@ -11482,7 +16296,8 @@ def main(argv: list[str] | None = None) -> int:
                     **({"postObjectTaggingField": post_tagging_field} if post_tagging_field else {}),
                     **({"postObjectTaggingHeader": post_tagging_header} if post_tagging_header else {}),
                     **({"aclGrants": grants} if grants else {}),
-                    "serviceGrants": service_grants(documents, load_service_principal_grants()),
+                    "serviceGrants": service_grants(documents, with_route53_signer(
+                        with_logs_grant(load_service_principal_grants(), load_logs_kms_permissions()))),
                     "serviceShapeGrants": service_shape_grants(documents, load_service_principal_grants()),
                     "serviceOperationGrants": service_operation_grants(documents, load_service_principal_grants()),
                     "topicKeyGrants": topic_key_grants(documents, load_service_principal_grants()),
@@ -11504,11 +16319,14 @@ def main(argv: list[str] | None = None) -> int:
                     "cognitoSesSenders": cognito_ses_senders(documents, load_cognito_ses_senders(), load_partitions()),
                     "subscriberDelivery": subscriber_delivery(
                         documents, load_eventbridgev2_target_permissions(), upstream),
+                    "pipeRole": pipe_role(documents, load_pipes_role_permissions(),
+                                          load_eventbridgev2_target_permissions(), upstream),
                     "schemaRegistryReads": schema_registry_reads(documents, load_eventbridgev2_target_permissions()),
                     "ruleTargets": rule_targets(documents, load_eventbridge_rule_target_permissions(),
                                                 load_eventbridge_dead_letter_codes()),
                     "executionRole": execution_role(documents, stepfunctions_permissions),
                     "stepFunctionsTasks": stepfunctions_tasks(documents, load_stepfunctions_task_permissions()),
+                    "samlClaims": saml_claims(saml_keys),
                     "webIdentityClaims": web_identity_claims(claim_keys),
                     "sharedOidcProviders": shared_oidc_providers(shared_providers),
                     "webIdentitySession": web_identity_session(web_session),
@@ -11537,6 +16355,8 @@ def main(argv: list[str] | None = None) -> int:
                     "bearerTokens": bearer_tokens(documents, bearer_token_permissions),
                     "packageEndpoints": package_endpoints(documents, codeartifact_permissions),
                     "scopeNamespaces": scopes}
+        sections["unmappedOperations"] = unmapped_operations(documents, {
+            **sections, "authorizedActions": upstream, "authorizedByMethod": upstream_by_method})
         for section, value in sections.items():
             if vendored_document.get(section, {}) != value:
                 untrue.append(f"{section} differs from what AWS gives: expected {json.dumps(value)}")
@@ -11586,4 +16406,4 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(http_fetch.run_main(main))

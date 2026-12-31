@@ -18,6 +18,8 @@ class SqsQueueTagsTest {
 
     private static final String REGION = "us-west-2";
     private static final String TOO_MANY = "Too many tags added for queue orders.";
+    private static final String KEY_LENGTH = "Tag keys must be between 1 and 128 characters in length.";
+    private static final String VALUE_LENGTH = "Tag values must be between 0 and 256 characters in length.";
     private static final String LONG_KEY = "k".repeat(129);
     private static final String LONG_VALUE = "v".repeat(257);
 
@@ -54,7 +56,7 @@ class SqsQueueTagsTest {
         sqs.tagQueue(url, again, REGION);
         assertEquals(again, sqs.listQueueTags(url, REGION));
         assertRefused("InvalidParameterValue", 400, TOO_MANY, () -> sqs.tagQueue(url, Map.of("more", "v"), REGION));
-        assertRefused("InvalidParameterValue", 400, "Tag values must be between 0 and 256 characters in length.",
+        assertRefused("InvalidParameterValue", 400, VALUE_LENGTH,
                 () -> sqs.tagQueue(url, Map.of("key0", LONG_VALUE), REGION));
 
         sqs.untagQueue(url, List.of(LONG_KEY, "long", "aws:owner", "key0"), REGION);
@@ -62,13 +64,44 @@ class SqsQueueTagsTest {
     }
 
     @Test
-    void aFullSetReplacesAnotherButOneMoreIsRefused() {
-        Map<String, String> held = numberedTags(0, 50);
-        held.put("aws:owner", "me");
+    void theTagsAwsAddsDoNotCount() {
+        Map<String, String> given = numberedTags(0, 49);
+        given.put("aws:cloudformation:stack-name", "stack");
+        given.put("aws:cloudformation:stack-id", "id");
+        String stacks = sqs.createQueue("stacks", null, given, REGION).getQueueUrl();
 
-        SqsQueueTags.checkReplacement("orders", held, numberedTags(50, 100));
-        SqsQueueTags.checkReplacement("orders", held, Map.of("aws:owner", "me"));
-        assertRefused("InvalidParameterValue", 400, TOO_MANY,
-                () -> SqsQueueTags.checkReplacement("orders", held, numberedTags(50, 101)));
+        sqs.tagQueue(stacks, Map.of("key49", "v"), REGION);
+
+        assertEquals(52, sqs.listQueueTags(stacks, REGION).size());
+    }
+
+    @Test
+    void aRollbackPutsBackTagsAQueueIsNoLongerGiven() {
+        Map<String, String> stored = numberedTags(0, 60);
+        stored.put(LONG_KEY, LONG_VALUE);
+
+        sqs.restoreQueueTags(url, stored, REGION);
+        assertEquals(stored, sqs.listQueueTags(url, REGION));
+
+        sqs.untagQueue(url, List.of(LONG_KEY), REGION);
+        assertEquals(numberedTags(0, 60), sqs.listQueueTags(url, REGION));
+    }
+
+    @Test
+    void keysAndValuesHaveALength() {
+        Map<String, String> longest = Map.of("k".repeat(128), "v".repeat(256));
+
+        for (String key : List.of("", LONG_KEY)) {
+            assertRefused("InvalidParameterValue", 400, KEY_LENGTH, () -> sqs.tagQueue(url, Map.of(key, "v"), REGION));
+            assertRefused("InvalidParameterValue", 400, KEY_LENGTH, () -> sqs.untagQueue(url, List.of(key), REGION));
+            assertRefused("InvalidParameterValue", 400, KEY_LENGTH,
+                    () -> sqs.createQueue("other", null, Map.of(key, "v"), REGION));
+        }
+        assertRefused("InvalidParameterValue", 400, VALUE_LENGTH,
+                () -> sqs.tagQueue(url, Map.of("k", LONG_VALUE), REGION));
+
+        assertEquals(Map.of(), sqs.listQueueTags(url, REGION));
+        sqs.tagQueue(url, longest, REGION);
+        assertEquals(longest, sqs.listQueueTags(url, REGION));
     }
 }

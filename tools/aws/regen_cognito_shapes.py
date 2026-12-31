@@ -44,11 +44,16 @@ QUOTED_PATTERNS = {
                       "portuguese-brazil|chinese-(simplified|traditional)|dutch)$",
 }
 
+TAG_CHOSEN_IDS = ("UserPoolIdType", "ClientIdType")
+
 
 def prepare(model: dict) -> dict:
-    """The model without its blobs, which the service decodes itself, and with the patterns AWS quotes."""
+    """The model without its blobs, which the service decodes itself, with the patterns AWS quotes, and without the
+    patterns of a user pool's and an app client's id, which Floci lets a tag choose."""
     model = request_shapes.drop_blob_and_timestamp_members(model)
     shapes = dict(model["shapes"])
+    for name in TAG_CHOSEN_IDS:
+        shapes[name] = {key: value for key, value in shapes[name].items() if key != "pattern"}
     # AWS quotes a client's ID in a violation, though the model marks it sensitive.
     shapes["ClientIdType"] = {key: value for key, value in shapes["ClientIdType"].items() if key != "sensitive"}
     for name, pattern in QUOTED_PATTERNS.items():
