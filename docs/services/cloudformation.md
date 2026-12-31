@@ -929,7 +929,8 @@ A role the template gives to a resource of another service needs
   code or a new image runs as the role too. An instance needs it only for another profile or when it is replaced, a web
   ACL only for a role it does not have or when it is replaced.
 - An unchanged resource needs none, unless the role behind it changed, such as one read from an SSM parameter. A
-  resource created before its role was checked is asked for once more on the next update.
+  resource created before its role was checked is asked for once more on the next update, a web ACL only for a role it
+  does not have.
 - A refusal comes before the resource is touched. A rollback puts a resource's earlier role back without asking.
 - A role property whose resolved value is itself a dynamic reference is refused, as it names no role. So is a role, an
   instance profile or a launch template given under a name the schema spells otherwise, or as a list where it takes one.
