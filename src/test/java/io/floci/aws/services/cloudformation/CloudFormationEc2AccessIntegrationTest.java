@@ -20,6 +20,7 @@ import software.amazon.awssdk.services.ec2.model.Address;
 import software.amazon.awssdk.services.ec2.model.Filter;
 import software.amazon.awssdk.services.ec2.model.IamInstanceProfile;
 import software.amazon.awssdk.services.ec2.model.InstanceAttributeName;
+import software.amazon.awssdk.services.ec2.model.RouteTable;
 import software.amazon.awssdk.services.ec2.model.SecurityGroupRule;
 import software.amazon.awssdk.services.ec2.model.VolumeState;
 import software.amazon.awssdk.services.elasticloadbalancingv2.ElasticLoadBalancingV2Client;
@@ -744,6 +745,79 @@ class CloudFormationEc2AccessIntegrationTest extends CloudFormationEnforcementFi
 
         deploy("UpdateStack", deployer(gatewayMoved, toSecond), template.formatted(second), "UPDATE_COMPLETE");
         assertEquals(second, tableOf(gateway));
+    }
+
+    /** To move the resource's own association is to delete it and make the new one, and another one's to replace it. */
+    @Test
+    void aSubnetGetsAnotherRouteTableOnlyByWhoMayTakeItFromTheOneItHas() {
+        String associate = "ec2:AssociateRouteTable";
+        String disassociate = "ec2:DisassociateRouteTable";
+        String replace = "ec2:ReplaceRouteTableAssociation";
+        String vpc = ec2.createVpc(request -> request.cidrBlock("10.14.0.0/16")).vpc().vpcId();
+        String subnet = subnet(vpc, "10.14.1.0/24", "us-east-1a");
+        String on = arn("subnet/" + subnet);
+        String first = routeTable(vpc);
+        String second = routeTable(vpc);
+        ec2.associateRouteTable(request -> request.subnetId(subnet).routeTableId(second));
+        String template = resource("AWS::EC2::SubnetRouteTableAssociation", "\"SubnetId\":\"" + subnet
+                + "\",\"RouteTableId\":\"%s\"");
+        assertCreateRefused(deployer(allow(associate)), template.formatted(first), replace,
+                arn("route-table/" + first));
+        deleteStack(root);
+        assertEquals(second, tableOfSubnet(subnet));
+        // A create that is kept gives nothing back when it is deleted, so that takes the delete of its own one alone.
+        cfn("CreateStack", deployer(allow(associate, replace))).formParam("DisableRollback", "true")
+                .formParam("TemplateBody", withRefusedTopic(template.formatted(first))).when().post("/").then()
+                .statusCode(200);
+        CfnStackWaits.awaitStatus(stack, "CREATE_FAILED", root.get("Authorization"));
+        assertEquals(first, tableOfSubnet(subnet));
+        deleteStack(deployer(allow(disassociate)));
+        assertEquals("", tableOfSubnet(subnet));
+        ec2.associateRouteTable(request -> request.subnetId(subnet).routeTableId(second));
+
+        deploy("CreateStack", deployer(allow(associate, replace)), template.formatted(first), "CREATE_COMPLETE");
+        assertEquals(first, tableOfSubnet(subnet));
+
+        assertUpdateRefused(template.formatted(second), disassociate, allow(associate, disassociate),
+                statement("Deny", disassociate, arn("route-table/" + first)));
+        assertEquals(first, tableOfSubnet(subnet));
+        String onSubnet = statement("Allow", associate, on) + "," + statement("Allow", disassociate, on);
+        String toSecond = statement("Allow", associate, arn("route-table/" + second));
+        String fromFirst = statement("Allow", disassociate, arn("route-table/" + first));
+        deploy("UpdateStack", deployer(onSubnet, toSecond, fromFirst), template.formatted(second), "UPDATE_COMPLETE");
+        assertEquals(second, tableOfSubnet(subnet));
+        assertThat(stackEvents(), not(containsString("DELETE_FAILED")));
+
+        String toFirst = statement("Allow", associate, arn("route-table/" + first));
+        String fromSecond = statement("Allow", disassociate, arn("route-table/" + second));
+        String moved = withRefusedTopic(template.formatted(first));
+        // By the resource, which moves its own association, and by one of another name, which takes that.
+        for (String update : List.of(moved, moved.replace("\"Resource\"", "\"Renamed\""))) {
+            deploy("UpdateStack", deployer(onSubnet, toFirst, fromSecond, fromFirst, allow(replace)), update,
+                    "UPDATE_ROLLBACK_FAILED");
+            assertThat(stackEvents(), containsString("is not authorized to perform: " + associate + " on resource: "
+                    + arn("route-table/" + second)));
+            assertEquals(first, tableOfSubnet(subnet));
+            cfn("ContinueUpdateRollback", deployer(onSubnet, toSecond, fromFirst)).when().post("/").then()
+                    .statusCode(200);
+            CfnStackWaits.awaitStatus(stack, "UPDATE_ROLLBACK_COMPLETE", root.get("Authorization"));
+            assertEquals(second, tableOfSubnet(subnet));
+        }
+
+        // Somebody moves the subnet on before the rollback goes on, which leaves it there.
+        deploy("UpdateStack", deployer(onSubnet, toFirst, fromSecond, fromFirst), moved, "UPDATE_ROLLBACK_FAILED");
+        String third = routeTable(vpc);
+        String made = ec2.describeRouteTables(request -> request.routeTableIds(first)).routeTables().getFirst()
+                .associations().getFirst().routeTableAssociationId();
+        ec2.replaceRouteTableAssociation(request -> request.associationId(made).routeTableId(third));
+        cfn("ContinueUpdateRollback", deployer(onSubnet, toSecond, fromFirst)).when().post("/").then().statusCode(200);
+        CfnStackWaits.awaitStatus(stack, "UPDATE_ROLLBACK_COMPLETE", root.get("Authorization"));
+        assertEquals(third, tableOfSubnet(subnet));
+    }
+
+    private String tableOfSubnet(String subnet) {
+        return ec2.describeRouteTables(request -> request.filters(filter("association.subnet-id", subnet)))
+                .routeTables().stream().map(RouteTable::routeTableId).collect(Collectors.joining(","));
     }
 
     /** The template names the subnet, and EC2 is asked to replace the association it has, which says whose it is. */

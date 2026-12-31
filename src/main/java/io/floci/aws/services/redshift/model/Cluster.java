@@ -1,5 +1,6 @@
 package io.floci.aws.services.redshift.model;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
@@ -159,6 +160,10 @@ public class Cluster {
     private Integer numberOfNodes;
     private String clusterVersion;
 
+    /** The cluster's latest resize; null for a cluster that was never resized. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private ResizeStatus lastResize;
+
     public static final String DEFAULT_MAINTENANCE_TRACK = "current";
     public static final String DEFAULT_CLUSTER_VERSION = "1.0";
 
@@ -190,6 +195,8 @@ public class Cluster {
         return numberOfNodes == null ? 1 : numberOfNodes;
     }
     public void setNumberOfNodes(Integer numberOfNodes) { this.numberOfNodes = numberOfNodes; }
+    public ResizeStatus getLastResize() { return lastResize; }
+    public void setLastResize(ResizeStatus lastResize) { this.lastResize = lastResize; }
     /** A cluster no request gave a version runs version 1.0, the one version Redshift offers. */
     public String getClusterVersion() {
         return clusterVersion == null ? DEFAULT_CLUSTER_VERSION : clusterVersion;

@@ -130,6 +130,7 @@ public class CloudFormationService implements ResourceProvider {
     private static final int MAX_CHANGE_SET_CREATION_ATTEMPTS = 3;
     private static final String STACK_TYPE = "AWS::CloudFormation::Stack";
     private static final String LAMBDA_RESOURCE_POLICY_TYPE = "AWS::Lambda::ResourcePolicy";
+    private static final String ROUTE_TABLE_ASSOCIATION_TYPE = "AWS::EC2::SubnetRouteTableAssociation";
     /** The policies of which a stack can have several for one target: the properties that name it, and its type. */
     private static final Map<String, Map<String, String>> POLICY_TARGETS = Map.of(
             "AWS::S3::BucketPolicy", Map.of("Bucket", "AWS::S3::Bucket"),
@@ -6835,8 +6836,9 @@ public class CloudFormationService implements ResourceProvider {
         } else if ((!undoesCreate
                 || !dispatcher.undoTakeover(resource, region, dispatcher.claimingPeers(resource, stack)))
                 && !dispatcher.isDeclaredElsewhere(resource, region, stack)) {
-            if (!undoesCreate && LAMBDA_RESOURCE_POLICY_TYPE.equals(resource.getResourceType())
-                    && keepsFailedCreates(stack, region, accountId)) {
+            if (!undoesCreate && (ROUTE_TABLE_ASSOCIATION_TYPE.equals(resource.getResourceType())
+                    || LAMBDA_RESOURCE_POLICY_TYPE.equals(resource.getResourceType())
+                    && keepsFailedCreates(stack, region, accountId))) {
                 // The delete of a create that was kept is no rollback, so the policy goes, as measured on AWS.
                 CfnRollback.commitCreate(resource);
             }

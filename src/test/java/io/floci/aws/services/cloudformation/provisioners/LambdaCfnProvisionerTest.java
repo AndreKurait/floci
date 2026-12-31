@@ -14,6 +14,8 @@ import io.floci.aws.services.lambda.model.LambdaFunction;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.testing.TestTime;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import tools.jackson.databind.JsonNode;
@@ -470,6 +472,35 @@ class LambdaCfnProvisionerTest {
         // left the zip the attempted Handler named running although the stack reported a complete rollback.
         verify(lambda).updateFunctionCode(eq(REGION), eq("my-fn"), argThat(request -> request.containsKey("ZipFile")),
                 eq(CALLER));
+    }
+
+    /** A failed update's rollback and a stack going back to its last stable state give the image as the former one. */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aStackThatGoesBackGivesTheFormerImageAsOne(boolean rollback) {
+        LambdaFunction running = stubInPlaceUpdate("my-fn", Map.of());
+        running.setPackageType("Image");
+        running.setImageUri("attempted:v2");
+        ObjectNode previous = props("my-fn").put("PackageType", "Image");
+        previous.putObject("Code").put("ImageUri", "former:v1");
+        ObjectNode attempted = props("my-fn").put("PackageType", "Image");
+        attempted.putObject("Code").put("ImageUri", "attempted:v2");
+        when(lambda.restoreFunctionImage(REGION, "my-fn", "former:v1")).thenReturn(running);
+        LambdaFunction again = lambdaFunction("my-fn");
+        when(lambda.restoreFunction(eq(REGION), anyMap(), eq(CALLER))).thenReturn(again);
+        ProvisionContext back = rollback ? restoringCtx("my-fn", attempted, previous)
+                : ProvisionContexts.goingBack("AWS::Lambda::Function", "my-fn", attempted, previous);
+
+        provisioner.provision(function("my-fn"), previous, back);
+        verify(lambda).restoreFunctionImage(REGION, "my-fn", "former:v1");
+
+        when(lambda.getFunction(REGION, "my-fn"))
+                .thenThrow(new AwsException("ResourceNotFoundException", "Function not found: my-fn", 404));
+        provisioner.provision(function("my-fn"), previous, back);
+        verify(lambda).restoreFunction(eq(REGION),
+                argThat(request -> Map.of("ImageUri", "former:v1").equals(request.get("Code"))), eq(CALLER));
+        verify(lambda, never()).updateFunctionCode(anyString(), anyString(), anyMap(), eq(CALLER));
+        verify(lambda, never()).createFunction(anyString(), anyMap(), eq(CALLER));
     }
 
     @Test

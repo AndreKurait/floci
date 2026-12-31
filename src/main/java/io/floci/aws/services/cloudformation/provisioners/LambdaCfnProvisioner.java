@@ -178,14 +178,14 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
                                 + " without a new FunctionName", 400);
             }
             ctx.requireCreate(r, props, replacement);
-            func = createFunction(region, desired.createRequest());
+            func = createFunction(region, desired.createRequest(), ctx.takesFormerValues());
             // A failed reservation or configuration still owes rollback the function we created. The one a
             // replacement displaces stays until the stack update commits.
             r.setPhysicalId(desired.functionName());
         } else {
             requireNetworkAndLayers(r, existing, desired, ctx);
             func = updateLambdaFunction(region, existing, desired, r, leavesCode(ctx, props),
-                    ctx.restoresPrevious(), codeEdited(ctx, props));
+                    ctx, codeEdited(ctx, props));
             if (!ctx.leaves(FUNCTION, props, "Tags")) {
                 reconcileTags(func.getFunctionArn(), MovedTags.dropped(templateTagKeys(r, ctx), desired.tags()),
                         ctx.givenTags(r, desired.tags()));
@@ -542,8 +542,11 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
      * or the caller of the operation, a user, a federated user or a role, with the session policies it signed with. An
      * operation that names no caller is refused where a key or an object is involved.
      */
-    private LambdaFunction createFunction(String region, Map<String, Object> request) {
-        return lambdaService.createFunction(region, request, operationCaller.caller(region));
+    private LambdaFunction createFunction(String region, Map<String, Object> request, boolean former) {
+        Caller caller = operationCaller.caller(region);
+        return former && "Image".equals(request.get("PackageType"))
+                ? lambdaService.restoreFunction(region, request, caller)
+                : lambdaService.createFunction(region, request, caller);
     }
 
     /**
@@ -584,8 +587,9 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
     private LambdaFunction updateLambdaFunction(String region,
                                                 LambdaFunction existing,
                                                 LambdaDesiredState desired,
-                                                StackResource r, boolean leavesCode, boolean restores,
+                                                StackResource r, boolean leavesCode, ProvisionContext ctx,
                                                 boolean codeEdited) {
+        boolean restores = ctx.restoresPrevious();
         LambdaFunction current = existing;
         String functionName = existing.getFunctionName();
         if (lambdaConfigurationChanged(current, desired.configRequest())) {
@@ -600,8 +604,10 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
         }
         if (!leavesCode && (lambdaCodeChanged(current, desired.code(), r.getAttributes().get(LAMBDA_CODE_IDENTITY_ATTR))
                 || ((restores || codeEdited) && lambdaCodeChanged(current, desired.code(), null)))) {
-            current = lambdaService.updateFunctionCode(region, functionName, desired.code().request(),
-                    operationCaller.caller(region));
+            Map<String, Object> code = desired.code().request();
+            current = ctx.takesFormerValues() && code.get("ImageUri") instanceof String imageUri
+                    ? lambdaService.restoreFunctionImage(region, functionName, imageUri)
+                    : lambdaService.updateFunctionCode(region, functionName, code, operationCaller.caller(region));
         }
         return current;
     }

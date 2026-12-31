@@ -25,6 +25,7 @@ final class RedshiftQueryHandlerBuilder {
     private RedshiftTableRestoreService tableRestores = mock(RedshiftTableRestoreService.class);
     private RedshiftUsageLimitService usageLimits = mock(RedshiftUsageLimitService.class);
     private RedshiftEndpointAccessService endpointAccess = mock(RedshiftEndpointAccessService.class);
+    private RedshiftKeyAccess keyAccess = mock(RedshiftKeyAccess.class);
 
     RedshiftQueryHandlerBuilder service(RedshiftService service) {
         this.service = service;
@@ -76,9 +77,14 @@ final class RedshiftQueryHandlerBuilder {
         return this;
     }
 
+    RedshiftQueryHandlerBuilder keyAccess(RedshiftKeyAccess keyAccess) {
+        this.keyAccess = keyAccess;
+        return this;
+    }
+
     RedshiftQueryHandler build() {
         return new RedshiftQueryHandler(service, credentialBroker, config, iamDbUserResolver, regionResolver,
                 zeroEtlConsumer, mock(RedshiftResourcePolicies.class), scheduledActions, tableRestores, usageLimits,
-                endpointAccess, mock(RedshiftKeyAccess.class));
+                endpointAccess, keyAccess);
     }
 }

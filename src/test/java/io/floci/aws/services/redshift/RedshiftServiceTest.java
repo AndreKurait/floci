@@ -33,6 +33,7 @@ import io.floci.aws.services.redshift.model.Endpoint;
 import io.floci.aws.services.redshift.model.EndpointAccess;
 import io.floci.aws.services.redshift.model.Integration;
 import io.floci.aws.services.redshift.model.Parameter;
+import io.floci.aws.services.redshift.model.ResizeStatus;
 import io.floci.aws.services.redshift.model.Snapshot;
 import io.floci.aws.services.redshift.model.SnapshotCopyGrant;
 import io.floci.aws.services.redshift.model.SnapshotSchedule;
@@ -62,6 +63,7 @@ import java.nio.file.Paths;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -151,6 +153,263 @@ class RedshiftServiceTest {
         cluster.setClusterStatus("available");
         assertEquals("InvalidClusterState", assertThrows(AwsException.class,
                 () -> service.resumeCluster("warehouse")).getErrorCode());
+    }
+
+    @Test
+    void resizeClusterUpdatesMetadataForElasticAndClassicResizes() {
+        Cluster cluster = lifecycleCluster("available");
+        cluster.setNumberOfNodes(2);
+
+        Cluster elastic = service.resizeCluster("warehouse", null, "ra3.4xlarge", 4, null);
+        assertSame(cluster, elastic);
+        assertEquals("available", elastic.getClusterStatus());
+        assertEquals("ra3.4xlarge", elastic.getNodeType());
+        assertEquals(4, elastic.getNumberOfNodes());
+        ResizeStatus elasticStatus = service.describeResize("warehouse");
+        assertEquals("ElasticResize", elasticStatus.getResizeType());
+        assertEquals("SUCCEEDED", elasticStatus.getStatus());
+        assertEquals("ra3.4xlarge", elasticStatus.getTargetNodeType());
+        assertEquals(4, elasticStatus.getTargetNumberOfNodes());
+        assertEquals("multi-node", elasticStatus.getTargetClusterType());
+        assertEquals(100.0, elasticStatus.getDataTransferProgressPercent());
+
+        Cluster elasticFalse = service.resizeCluster("warehouse", null, null, 3, false);
+        assertEquals(3, elasticFalse.getNumberOfNodes());
+        assertEquals("ElasticResize", service.describeResize("warehouse").getResizeType());
+
+        Cluster classic = service.resizeCluster("warehouse", "single-node", "dc2.large", null, true);
+        assertEquals("dc2.large", classic.getNodeType());
+        assertEquals(1, classic.getNumberOfNodes());
+        ResizeStatus classicStatus = service.describeResize("warehouse");
+        assertEquals("ClassicResize", classicStatus.getResizeType());
+        assertEquals("single-node", classicStatus.getTargetClusterType());
+        assertEquals(1, classicStatus.getTargetNumberOfNodes());
+
+        cluster.setNumberOfNodes(2);
+        Cluster multiNodeKeepCount = service.resizeCluster("warehouse", "multi-node", "ra3.16xlarge", null, null);
+        assertEquals("ra3.16xlarge", multiNodeKeepCount.getNodeType());
+        assertEquals(2, multiNodeKeepCount.getNumberOfNodes());
+        assertEquals("multi-node", service.describeResize("warehouse").getTargetClusterType());
+
+        verify(clusterBackend, atLeast(4)).put("warehouse", cluster);
+        verify(clusterBackend, atLeast(4)).flush();
+        verifyNoInteractions(cm, proxyManager);
+    }
+
+    @Test
+    void resizeDescribeAndCancelEnforceStateAndOptionFaults() {
+        assertEquals("ClusterNotFound", assertThrows(AwsException.class,
+                () -> service.resizeCluster("missing", null, "dc2.8xlarge", null, null)).getErrorCode());
+        assertEquals("ClusterNotFound", assertThrows(AwsException.class,
+                () -> service.describeResize("missing")).getErrorCode());
+        assertEquals("ClusterNotFound", assertThrows(AwsException.class,
+                () -> service.cancelResize("missing")).getErrorCode());
+
+        Cluster cluster = lifecycleCluster("available");
+        cluster.setNodeType("dc2.large");
+        AwsException missingDescribe = assertThrows(AwsException.class, () -> service.describeResize("warehouse"));
+        assertEquals("ResizeNotFound", missingDescribe.getErrorCode());
+        assertEquals(404, missingDescribe.getHttpStatus());
+        AwsException missingCancel = assertThrows(AwsException.class, () -> service.cancelResize("warehouse"));
+        assertEquals("ResizeNotFound", missingCancel.getErrorCode());
+        assertEquals(404, missingCancel.getHttpStatus());
+
+        assertEquals("UnsupportedOptionFault", assertThrows(AwsException.class,
+                () -> service.resizeCluster("warehouse", "bad-type", null, null, null)).getErrorCode());
+        assertEquals("UnsupportedOptionFault", assertThrows(AwsException.class,
+                () -> service.resizeCluster("warehouse", "single-node", null, 2, null)).getErrorCode());
+        assertEquals("UnsupportedOptionFault", assertThrows(AwsException.class,
+                () -> service.resizeCluster("warehouse", "multi-node", null, 1, null)).getErrorCode());
+        assertEquals("UnsupportedOptionFault", assertThrows(AwsException.class,
+                () -> service.resizeCluster("warehouse", "multi-node", null, null, null)).getErrorCode());
+        assertEquals("UnsupportedOptionFault", assertThrows(AwsException.class,
+                () -> service.resizeCluster("warehouse", null, null, 0, null)).getErrorCode());
+        assertEquals("UnsupportedOptionFault", assertThrows(AwsException.class,
+                () -> service.resizeCluster("warehouse", null, null, null, null)).getErrorCode());
+        assertEquals("UnsupportedOptionFault", assertThrows(AwsException.class,
+                () -> service.resizeCluster("warehouse", null, "dc2.large", 1, null)).getErrorCode());
+
+        cluster.setClusterStatus("paused");
+        assertEquals("InvalidClusterState", assertThrows(AwsException.class,
+                () -> service.resizeCluster("warehouse", null, "dc2.8xlarge", null, null)).getErrorCode());
+
+        cluster.setClusterStatus("available");
+        service.resizeCluster("warehouse", null, "dc2.8xlarge", null, null);
+        assertEquals("InvalidClusterState", assertThrows(AwsException.class,
+                () -> service.cancelResize("warehouse")).getErrorCode());
+
+        cluster.setAutomatedSnapshotRetentionPeriod(0);
+        assertEquals("InvalidParameterValue", assertThrows(AwsException.class,
+                () -> service.resizeCluster("warehouse", null, "ra3.4xlarge", null, null)).getErrorCode());
+        assertEquals("dc2.8xlarge", cluster.getNodeType());
+    }
+
+    @Test
+    void cancelResizeHandlesInProgressAndNonCancelableResizes() {
+        Cluster cluster = lifecycleCluster("resizing");
+        ResizeStatus nonCancelable = new ResizeStatus();
+        nonCancelable.setStatus("IN_PROGRESS");
+        nonCancelable.setResizeType("ClassicResize");
+        nonCancelable.setAllowCancelResize(false);
+        cluster.setLastResize(nonCancelable);
+
+        assertEquals("UnsupportedOperation", assertThrows(AwsException.class,
+                () -> service.cancelResize("warehouse")).getErrorCode());
+        assertEquals("resizing", cluster.getClusterStatus());
+
+        nonCancelable.setAllowCancelResize(true);
+        ResizeStatus cancelled = service.cancelResize("warehouse");
+        assertEquals("CANCELLING", cancelled.getStatus());
+        assertEquals("available", cluster.getClusterStatus());
+        assertFalse(cancelled.isAllowCancelResize());
+        verify(clusterBackend).put("warehouse", cluster);
+        verify(clusterBackend).flush();
+    }
+
+    @Test
+    void modifyClusterStoresNumberOfNodesAndRejectsNonPositive() {
+        Cluster cluster = lifecycleCluster("available");
+
+        Cluster modified = service.modifyCluster("warehouse", null, 3, null, null, null, null);
+        assertEquals(3, modified.getNumberOfNodes());
+        ResizeStatus resize = modified.getLastResize();
+        assertNotNull(resize);
+        assertEquals("SUCCEEDED", resize.getStatus());
+        assertEquals("ClassicResize", resize.getResizeType());
+        assertEquals(3, resize.getTargetNumberOfNodes());
+        assertEquals("multi-node", resize.getTargetClusterType());
+
+        assertEquals("InvalidParameterValue", assertThrows(AwsException.class,
+                () -> service.modifyCluster("warehouse", null, 0, "NewPass123", null, null, null)).getErrorCode());
+        assertEquals("Secret123", cluster.getMasterPassword());
+        verify(cm, never()).alterUserPassword(anyString(), anyString(), anyString(), anyString());
+
+        Cluster single = service.modifyCluster("warehouse", null, 1, null, null, null, null);
+        assertEquals("single-node", single.getLastResize().getTargetClusterType());
+        ResizeStatus latest = single.getLastResize();
+        // Catches: a modification that changes no nodes told as a resize.
+        assertSame(latest, service.modifyCluster("warehouse", null, 1, null, null, null, true).getLastResize());
+    }
+
+    @Test
+    void aModifiedClusterTypeIsWeighedAgainstTheNodesGivenAndThoseTheClusterHas() {
+        Cluster cluster = lifecycleCluster("available");
+        for (Object[] refused : new Object[][] {{"single-node", 2}, {"multi-node", 1}, {"multi-node", null},
+                {"dense", 2}}) {
+            assertEquals("InvalidParameterValue", assertThrows(AwsException.class,
+                    () -> service.nodesToModify("warehouse", (String) refused[0], (Integer) refused[1]),
+                    () -> Arrays.toString(refused)).getErrorCode());
+        }
+        assertEquals(1, service.nodesToModify("warehouse", "single-node", null));
+        assertEquals(3, service.nodesToModify("warehouse", "multi-node", 3));
+
+        cluster.setNumberOfNodes(4);
+        // Catches: a cluster that is multi-node already refused, or cut down, for naming its type alone.
+        assertNull(service.nodesToModify("warehouse", "multi-node", null));
+        assertEquals(1, service.nodesToModify("warehouse", "single-node", null));
+        assertEquals("ClusterNotFound", assertThrows(AwsException.class,
+                () -> service.nodesToModify("nosuch", "multi-node", 2)).getErrorCode());
+    }
+
+    @Test
+    void aRestoreTakesTheNodesTheSnapshotKeptOfItsCluster() {
+        Cluster cluster = lifecycleCluster("available");
+        cluster.setNumberOfNodes(4);
+        when(snapshotBackend.get("snap-4")).thenReturn(Optional.empty());
+        doNothing().when(cm).takeSnapshot(eq("111111111111"), eq("warehouse"), eq("admin"), any(Path.class));
+
+        Snapshot snapshot = service.createSnapshot("snap-4", "warehouse");
+        assertEquals(4, snapshot.getNumberOfNodes());
+
+        when(clusterBackend.get("restored-default")).thenReturn(Optional.empty());
+        when(clusterBackend.get("restored-older")).thenReturn(Optional.empty());
+        when(snapshotBackend.get("snap-4")).thenReturn(Optional.of(snapshot));
+        when(cm.start(eq("111111111111"), anyString(), eq("admin"), eq("Secret123")))
+                .thenReturn(new RedshiftContainerHandle("c-r", "restored", "localhost", 5432));
+
+        Cluster restoredDefault = service.restoreFromClusterSnapshot("restored-default", "snap-4");
+        assertEquals(4, restoredDefault.getNumberOfNodes());
+
+        // Catches: a copy of the snapshot that forgets the count.
+        assertEquals(4, new Snapshot(snapshot).getNumberOfNodes());
+        snapshot.setNumberOfNodes(null);
+        assertEquals(1, service.restoreFromClusterSnapshot("restored-older", "snap-4").getNumberOfNodes());
+    }
+
+    @Test
+    void clusterResizeStateRoundTripsJsonAndDefaultsLegacyNodeCount() throws Exception {
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
+        Cluster cluster = lifecycleCluster("available");
+        cluster.setNodeType("ra3.4xlarge");
+        cluster.setNumberOfNodes(4);
+        ResizeStatus resize = new ResizeStatus();
+        resize.setTargetNodeType("ra3.4xlarge");
+        resize.setTargetNumberOfNodes(4);
+        resize.setTargetClusterType("multi-node");
+        resize.setStatus("SUCCEEDED");
+        resize.setResizeType("ElasticResize");
+        resize.setMessage("Resize completed.");
+        resize.setAllowCancelResize(false);
+        resize.setDataTransferProgressPercent(100.0);
+        cluster.setLastResize(resize);
+
+        Cluster reloaded = mapper.readValue(mapper.writeValueAsString(cluster), Cluster.class);
+        assertEquals(4, reloaded.getNumberOfNodes());
+        ResizeStatus reloadedResize = reloaded.getLastResize();
+        assertNotNull(reloadedResize);
+        assertEquals("ra3.4xlarge", reloadedResize.getTargetNodeType());
+        assertEquals(4, reloadedResize.getTargetNumberOfNodes());
+        assertEquals("multi-node", reloadedResize.getTargetClusterType());
+        assertEquals("SUCCEEDED", reloadedResize.getStatus());
+        assertEquals("ElasticResize", reloadedResize.getResizeType());
+        assertEquals("Resize completed.", reloadedResize.getMessage());
+        assertFalse(reloadedResize.isAllowCancelResize());
+        assertEquals(100.0, reloadedResize.getDataTransferProgressPercent());
+
+        Cluster legacy = mapper.readValue(
+                "{\"clusterIdentifier\":\"legacy\",\"nodeType\":\"dc2.large\",\"clusterStatus\":\"available\"}",
+                Cluster.class);
+        assertEquals(1, legacy.getNumberOfNodes());
+        assertNull(legacy.getLastResize());
+    }
+
+    @Test
+    void resizeOperationsAreScopedToClusterRegion() {
+        storedCluster("analytics", "us-east-1");
+        RedshiftService west = serviceIn("eu-west-1");
+
+        assertEquals("ClusterNotFound", assertThrows(AwsException.class,
+                () -> west.resizeCluster("analytics", null, "ra3.4xlarge", 2, null)).getErrorCode());
+        assertEquals("ClusterNotFound", assertThrows(AwsException.class,
+                () -> west.describeResize("analytics")).getErrorCode());
+        assertEquals("ClusterNotFound", assertThrows(AwsException.class,
+                () -> west.cancelResize("analytics")).getErrorCode());
+    }
+
+    @Test
+    void describeClustersEmitsResizeInfoOnlyWhileResizeIsInProgress() {
+        Cluster cluster = lifecycleCluster("resizing");
+        cluster.setNodeType("dc2.large");
+        cluster.setNumberOfNodes(2);
+        ResizeStatus resize = new ResizeStatus();
+        resize.setStatus("IN_PROGRESS");
+        resize.setResizeType("ClassicResize");
+        resize.setAllowCancelResize(true);
+        cluster.setLastResize(resize);
+
+        RedshiftQueryHandler query = new RedshiftQueryHandlerBuilder()
+                .service(service).regionResolver(regionResolver).build();
+        String inProgressXml = query.handle("DescribeClusters",
+                RedshiftCalls.params("ClusterIdentifier", "warehouse")).getEntity().toString();
+        assertTrue(inProgressXml.contains("<NumberOfNodes>2</NumberOfNodes>"));
+        assertTrue(inProgressXml.contains("<ResizeInfo>"));
+        assertTrue(inProgressXml.contains("<ResizeType>ClassicResize</ResizeType>"));
+        assertTrue(inProgressXml.contains("<AllowCancelResize>true</AllowCancelResize>"));
+
+        resize.setStatus("SUCCEEDED");
+        String succeededXml = query.handle("DescribeClusters",
+                RedshiftCalls.params("ClusterIdentifier", "warehouse")).getEntity().toString();
+        assertFalse(succeededXml.contains("<ResizeInfo>"));
     }
 
     @Test

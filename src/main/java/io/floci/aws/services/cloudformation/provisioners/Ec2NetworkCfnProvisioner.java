@@ -34,6 +34,7 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -184,6 +185,22 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
         return ReplacementCleanup.complete(resource, this::delete);
     }
 
+    /** The route table association that a replacement left stays while another resource of the stack names it. */
+    @Override
+    public UpdateCleanupResult completeUpdate(StackResource resource, Collection<StackResource> peers) {
+        resource.getAttributes().remove(IN_PLACE_PRIOR_ATTR);
+        return ReplacementCleanup.complete(resource, (type, physicalId, region) -> {
+            if (!CfnWrittenPolicy.isClaimed(CfnWrittenPolicy.attributesOf(peers), physicalId)) {
+                delete(type, physicalId, region);
+            }
+        });
+    }
+
+    @Override
+    public UpdateCleanupResult completeDeleteCleanup(StackResource resource, Collection<StackResource> peers) {
+        return completeUpdate(resource, peers);
+    }
+
     @Override
     public void clearUpdate(StackResource resource) {
         resource.getAttributes().remove(IN_PLACE_PRIOR_ATTR);
@@ -215,7 +232,8 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
 
     /**
      * A replacement is undone through the cleanup record: the displaced entity was never touched,
-     * but for an Elastic IP whose instance the replacement took, which goes back from its snapshot.
+     * but for an Elastic IP whose instance the replacement took, which goes back from its snapshot, and
+     * for the subnet of a route table association, which goes back from there too.
      * A reused entity that an update changed in place (tags, a subnet's MapPublicIpOnLaunch, a
      * route's target, a prefix list's name, capacity or entries) is put back from the snapshot
      * taken before the change; the snapshot is removed only after the restore succeeds, so a
@@ -227,11 +245,34 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
      */
     @Override
     public boolean rollbackUpdate(StackResource resource) {
+        if (SUBNET_ROUTE_TABLE_ASSOCIATION.equals(resource.getResourceType())) {
+            // The replacement goes last: it is gone already where its subnet has moved back.
+            JsonNode prior = CfnRollback.updateSnapshot(resource, IN_PLACE_PRIOR_ATTR);
+            String found = prior == null ? null : undoAssociation(prior);
+            ReplacementCleanup.rollback(resource, (type, associationId, region) -> {
+                if (!associationId.equals(found)) {
+                    delete(type, associationId, region);
+                }
+            });
+            resource.getAttributes().remove(IN_PLACE_PRIOR_ATTR);
+            return true;
+        }
         if (ReplacementCleanup.rollback(resource, this::delete) && !EIP.equals(resource.getResourceType())) {
             resource.getAttributes().remove(IN_PLACE_PRIOR_ATTR);
             return true;
         }
         undoInPlace(resource);
+        return true;
+    }
+
+    /** The subnet of a route table association has the one again that the rolled back create of the resource found. */
+    @Override
+    public boolean undoTakeover(StackResource resource, String region) {
+        JsonNode prior = CfnRollback.updateSnapshot(resource, CfnRollback.CREATE_UNDO_SNAPSHOT_ATTR);
+        if (prior == null) {
+            return false;
+        }
+        undoAssociation(prior);
         return true;
     }
 
@@ -364,6 +405,16 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
         r.getAttributes().put(IN_PLACE_PRIOR_ATTR, node.toString());
     }
 
+    /** A route table association stays while another resource of the stack names it. */
+    @Override
+    public boolean isDeclaredElsewhere(StackResource resource, String region,
+                                       Supplier<Collection<StackResource>> stackResources) {
+        return SUBNET_ROUTE_TABLE_ASSOCIATION.equals(resource.getResourceType()) && stackResources.get().stream()
+                .anyMatch(other -> resource.getPhysicalId().equals(other.getPhysicalId())
+                        && !resource.getLogicalId().equals(other.getLogicalId())
+                        && !"DELETE_COMPLETE".equals(other.getStatus()));
+    }
+
     /** An EIP's Ref is its public IP, so its release needs the AllocationId recorded at create time. */
     @Override
     public void delete(StackResource resource, String region) {
@@ -459,11 +510,17 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
 
     /**
      * An address on an instance is taken off it before it is released. EC2 names a disassociation by the association,
-     * whose ID the template does not hold, so it is asked for here.
+     * whose ID the template does not hold, so it is asked for here. So is the association that {@link #undoTakeover}
+     * gives back: a delete that is no undo has no record of it.
      */
     @Override
     public Map<String, JsonNode> deleteRequests(StackResource resource, String region) {
         Map<String, String> attributes = resource.getAttributes() == null ? Map.of() : resource.getAttributes();
+        if (SUBNET_ROUTE_TABLE_ASSOCIATION.equals(resource.getResourceType())
+                && attributes.containsKey(CfnRollback.CREATE_UNDO_SNAPSHOT_ATTR)) {
+            JsonNode prior = CfnRollback.updateSnapshot(resource, CfnRollback.CREATE_UNDO_SNAPSHOT_ATTR);
+            return prior.has("made") ? Map.of("ec2:AssociateRouteTable", prior.path("found")) : Map.of();
+        }
         String allocationId = attributes.get("AllocationId");
         String named = allocationId != null ? allocationId : resource.getPhysicalId();
         if (!EIP.equals(resource.getResourceType()) || named == null
@@ -1019,15 +1076,72 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
         // Both properties are createOnly: the same pair keeps the association, anything else is a
         // new association and the prior one is removed once the update commits.
         RouteTableAssociation existing = ctx.isUpdate() ? findAssociation(ctx.priorPhysicalId(), ctx.region()) : null;
-        boolean reuse = existing != null && Objects.equals(routeTableId, existing.getRouteTableId())
-                && Objects.equals(subnetId, existing.getSubnetId());
-        if (!reuse) {
-            ctx.requireCreate(r, props, existing != null);
+        if (existing != null && Objects.equals(routeTableId, existing.getRouteTableId())
+                && Objects.equals(subnetId, existing.getSubnetId())) {
+            name(r, existing);
+            return;
         }
-        RouteTableAssociation assoc = reuse ? existing
-                : ec2Service.associateRouteTable(ctx.region(), routeTableId, subnetId);
-        r.setPhysicalId(assoc.getRouteTableAssociationId());
-        r.getAttributes().put("Id", assoc.getRouteTableAssociationId());
+        ctx.requireCreate(r, props, existing != null);
+        // A subnet has one table of its own. The resource shares the association that gives it this one already, and
+        // takes the subnet over from one with another table, whoever made that. CloudFormation deletes the resource's
+        // own first, the type's replacementStrategy. Moved at once, the subnet never has the main table in between.
+        RouteTableAssociation held = ec2Service.associationOfSubnet(ctx.region(), subnetId).orElse(null);
+        boolean own = held != null && held.getRouteTableAssociationId().equals(ctx.priorPhysicalId());
+        boolean moves = held != null && !routeTableId.equals(held.getRouteTableId());
+        if (own) {
+            ctx.requireDelete(r);
+        } else if (moves) {
+            ctx.requireUpdateCall(r, "ec2:ReplaceRouteTableAssociation", MAPPER.createObjectNode()
+                    .put("AssociationId", held.getRouteTableAssociationId()).put("RouteTableId", routeTableId));
+        }
+        // Known before it is made, for the undo to find it where the call fails once it is stored.
+        String made = Ec2Service.newRouteTableAssociationId();
+        ObjectNode prior = inPlacePrior(r, ctx.priorPhysicalId(), ctx);
+        if (held != null) {
+            prior.putObject("found").put("AssociationId", held.getRouteTableAssociationId())
+                    .put("SubnetId", held.getSubnetId()).put("RouteTableId", held.getRouteTableId());
+        }
+        if (held == null || moves) {
+            prior.put("made", made);
+        }
+        if (ctx.isUpdate() || held != null) {
+            r.getAttributes().put(ctx.isUpdate() ? IN_PLACE_PRIOR_ATTR : CfnRollback.CREATE_UNDO_SNAPSHOT_ATTR,
+                    prior.toString());
+        }
+        if (moves) {
+            ctx.undoneBy(r, "ec2:AssociateRouteTable", prior.path("found"));
+        }
+        CfnRollback.guarded(r, ctx, false, () -> { }, () -> undoAssociation(prior), () -> name(r, moves
+                ? ec2Service.replaceRouteTableAssociation(ctx.region(), held.getRouteTableAssociationId(),
+                        routeTableId, made)
+                : ec2Service.associateRouteTable(ctx.region(), routeTableId, subnetId, made)));
+    }
+
+    /** The resource also claims the association, which another resource of the stack may name too. */
+    private static void name(StackResource r, RouteTableAssociation association) {
+        String associationId = association.getRouteTableAssociationId();
+        r.setPhysicalId(associationId);
+        r.getAttributes().put("Id", associationId);
+        CfnWrittenPolicy.claim(r.getAttributes(), List.of(associationId), null);
+    }
+
+    /**
+     * Takes back the association that a create or an update made. The subnet has the one again that it had, under its
+     * former id. Where the subnet has lost what was made, or has another one since, that is not the resource's to
+     * change. Gives the id of the one the subnet had, or null for none.
+     */
+    private String undoAssociation(JsonNode prior) {
+        String region = CfnRollback.snapshotText(prior, "region");
+        String made = CfnRollback.snapshotText(prior, "made");
+        JsonNode found = prior.path("found");
+        String foundId = CfnRollback.snapshotText(found, "AssociationId");
+        if (made != null && foundId == null) {
+            delete(SUBNET_ROUTE_TABLE_ASSOCIATION, made, region);
+        } else if (made != null) {
+            CfnDeletes.safeDelete("route table association", made, () -> ec2Service.replaceRouteTableAssociation(region,
+                    made, CfnRollback.snapshotText(found, "RouteTableId"), foundId), "InvalidAssociationID.NotFound");
+        }
+        return foundId;
     }
 
     private void provisionRoute(StackResource r, JsonNode props, ProvisionContext ctx) {
@@ -1506,7 +1620,7 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
      * The first call carries everything EC2 could refuse, and the capacity the second needs is checked
      * before the first, so a change EC2 refuses leaves the list as it was; only another change to the
      * list landing between the two calls can still fail the second. Each call that changes entries
-     * makes a version.
+     * makes a version. The packet routes follow the last call alone, so they never lack the entry.
      */
     private ManagedPrefixList modifyPrefixList(String region, ManagedPrefixList list, String name, int maxEntries,
                                                EntryChanges changes) {
@@ -1526,10 +1640,11 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
         List<String> removals = new ArrayList<>(changes.remove());
         removals.addAll(changes.redescribe());
         ManagedPrefixList current = ec2Service.modifyManagedPrefixList(region, list.getPrefixListId(),
-                list.getVersion(), name, resized ? maxEntries : null, changes.add(), removals);
+                list.getVersion(), name, resized ? maxEntries : null, changes.add(), removals,
+                changes.readd().isEmpty());
         if (!changes.readd().isEmpty()) {
             current = ec2Service.modifyManagedPrefixList(region, current.getPrefixListId(), current.getVersion(),
-                    null, null, changes.readd(), List.of());
+                    null, null, changes.readd(), List.of(), true);
         }
         return current;
     }

@@ -1132,13 +1132,21 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      * namespace that is closed for refusing its routes fails the call only if it is in one of them.
      */
     private void notifyPacketTopologyChanged(Collection<String> vpcIds) {
+        notifyPacketTopologyChanged(vpcIds, vpcIds);
+    }
+
+    /**
+     * The same for a call that only the {@code own} VPCs among them fail, by a NAT gateway that can't be made ahead of
+     * the pass or by a closed namespace.
+     */
+    private void notifyPacketTopologyChanged(Collection<String> vpcIds, Collection<String> own) {
         VpcRoutingManager routing = packetRouting();
         if (routing != null && vpcIds.stream().anyMatch(vpcId -> vpcId == null || !routing.isIdle(vpcId))) {
-            routing.makeRoutedNats(vpcIds);
+            routing.makeRoutedNats(own);
             try {
                 routing.reconcile();
             } catch (VpcRoutingManager.ClosedNamespaceException closed) {
-                if (closed.isIn(vpcIds)) {
+                if (closed.isIn(own)) {
                     throw closed;
                 }
             }
@@ -4555,9 +4563,24 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     public ManagedPrefixList modifyManagedPrefixList(String region, String prefixListId, Long currentVersion,
                                                      String prefixListName, Integer maxEntries,
                                                      List<PrefixListEntry> addEntries, List<String> removeCidrs) {
+        return modifyManagedPrefixList(region, prefixListId, currentVersion, prefixListName, maxEntries, addEntries,
+                removeCidrs, true);
+    }
+
+    /**
+     * As above. Without {@code routesFollow} the routes that name the list keep to the entries it had, for a caller
+     * that has the rest of its change in a second call: an entry it takes off and adds again is never out of them.
+     */
+    public ManagedPrefixList modifyManagedPrefixList(String region, String prefixListId, Long currentVersion,
+                                                     String prefixListName, Integer maxEntries,
+                                                     List<PrefixListEntry> addEntries, List<String> removeCidrs,
+                                                     boolean routesFollow) {
+        boolean entriesChanged = (addEntries != null && !addEntries.isEmpty())
+                || (removeCidrs != null && !removeCidrs.isEmpty());
+        ManagedPrefixList list;
         synchronized (attachmentTopologyLock(region)) {
             synchronized (lockFor(key(region, prefixListId))) {
-                ManagedPrefixList list = getRequiredOwnManagedPrefixList(region, prefixListId);
+                list = getRequiredOwnManagedPrefixList(region, prefixListId);
                 requireCustomerManaged(list, "modified");
                 if (currentVersion != null && currentVersion != list.getVersion()) {
                     throw new AwsException("PrefixListVersionMismatch",
@@ -4597,8 +4620,6 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     list.setPrefixListName(prefixListName);
                 }
 
-                boolean entriesChanged = (addEntries != null && !addEntries.isEmpty())
-                        || (removeCidrs != null && !removeCidrs.isEmpty());
                 if (entriesChanged) {
                     long nextVersion = list.getVersion() + 1;
                     list.getEntriesByVersion().put(String.valueOf(nextVersion), updated);
@@ -4608,9 +4629,28 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 managedPrefixLists.put(key(region, prefixListId), list);
                 reconcileFirewallPolicies(region);
                 reconcileFirewallPoliciesOfConsumers(region, prefixListId);
-                return list;
             }
         }
+        if (entriesChanged && routesFollow) {
+            notifyRoutesToPrefixList(region, prefixListId);
+        }
+        return list;
+    }
+
+    /**
+     * One pass over the packet routes for the routes to {@code prefixListId}, in every account that names it. Another
+     * account's namespace that refuses its routes is closed without failing the owner's call.
+     */
+    private void notifyRoutesToPrefixList(String region, String prefixListId) {
+        Set<String> all = new LinkedHashSet<>();
+        Set<String> own = new LinkedHashSet<>();
+        for (AccountAwareStorageBackend.AccountEntry<RouteTable> table : routeTablesNaming(region, prefixListId)) {
+            all.add(table.value().getVpcId());
+            if (table.accountId().equals(callerAccountId())) {
+                own.add(table.value().getVpcId());
+            }
+        }
+        notifyPacketTopologyChanged(all, own);
     }
 
     public ManagedPrefixList deleteManagedPrefixList(String region, String prefixListId) {
@@ -4622,7 +4662,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     throw new AwsException("DependencyViolation",
                             "The prefix list " + prefixListId + " is referenced by a security group.", 400);
                 }
-                if (aRouteNamesPrefixList(region, prefixListId)) {
+                if (!routeTablesNaming(region, prefixListId).isEmpty()) {
                     throw new AwsException("DependencyViolation",
                             "The prefix list " + prefixListId + " is referenced by a route table.", 400);
                 }
@@ -4686,11 +4726,13 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 .map(list -> list.currentEntries().stream().map(PrefixListEntry::getCidr).toList());
     }
 
-    /** Whether a route table of any account in {@code region} has a route to {@code prefixListId}. */
-    private boolean aRouteNamesPrefixList(String region, String prefixListId) {
+    /** The route tables of every account in {@code region} that have a route to {@code prefixListId}. */
+    private List<AccountAwareStorageBackend.AccountEntry<RouteTable>> routeTablesNaming(String region,
+                                                                                        String prefixListId) {
         return entriesOnceInEveryAccount(routeTables, defaultAccountId, k -> k.startsWith(region + "::")).stream()
-                .flatMap(entry -> entry.value().getRoutes().stream())
-                .anyMatch(route -> prefixListId.equals(route.getDestinationPrefixListId()));
+                .filter(entry -> entry.value().getRoutes().stream()
+                        .anyMatch(route -> prefixListId.equals(route.getDestinationPrefixListId())))
+                .toList();
     }
 
     /** The customer-managed prefix list {@code prefixListId} in the account that stores it, whichever that is. */
@@ -25511,11 +25553,27 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
-     * As above; with {@code dryRun} the route table must exist, and the request is then answered with
-     * DryRunOperation, nothing associated.
+     * Associates a subnet with a route table. One that has that table already keeps its association, one that has
+     * another table is refused: only {@link #replaceRouteTableAssociation} moves it. With {@code dryRun} the route
+     * table must exist, and the request is then answered with DryRunOperation, nothing associated.
      */
     public RouteTableAssociation associateRouteTable(String region, String routeTableId, String subnetId,
                                                      boolean dryRun) {
+        return associateRouteTable(region, routeTableId, subnetId, dryRun, newRouteTableAssociationId());
+    }
+
+    /** As above, where the association that the call makes gets the id {@code associationId}. */
+    public RouteTableAssociation associateRouteTable(String region, String routeTableId, String subnetId,
+                                                     String associationId) {
+        return associateRouteTable(region, routeTableId, subnetId, false, associationId);
+    }
+
+    public static String newRouteTableAssociationId() {
+        return "rtbassoc-" + randomHex(17);
+    }
+
+    private RouteTableAssociation associateRouteTable(String region, String routeTableId, String subnetId,
+                                                      boolean dryRun, String associationId) {
         ensureDefaultResources(region);
         RouteTable rt = getRequiredRouteTable(region, routeTableId);
         requireNotOfNatGateway(region, routeTableId);
@@ -25530,22 +25588,39 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             throw dryRunOperation();
         }
 
-        String assocId = "rtbassoc-" + randomHex(8);
         RouteTableAssociation assoc = new RouteTableAssociation();
-        assoc.setRouteTableAssociationId(assocId);
+        assoc.setRouteTableAssociationId(associationId);
         assoc.setRouteTableId(routeTableId);
         assoc.setSubnetId(subnetId);
         assoc.setMain(false);
         assoc.setAssociationState("associated");
-        synchronized (lockFor(key(region, routeTableId))) {
-            RouteTable current = getRequiredRouteTable(region, routeTableId);
-            List<RouteTableAssociation> next = new ArrayList<>(current.getAssociations());
-            next.add(assoc);
-            current.setAssociations(next);
-            routeTables.put(key(region, routeTableId), current);
-            notifyRouteTableUpdated(region, current);
+        synchronized (attachmentTopologyLock(region)) {
+            synchronized (lockFor(key(region, routeTableId))) {
+                RouteTable current = getRequiredRouteTable(region, routeTableId);
+                Optional<RouteTableAssociation> held = associationOfSubnet(region, subnetId);
+                if (held.isPresent()) {
+                    if (routeTableId.equals(held.get().getRouteTableId())) {
+                        return held.get();
+                    }
+                    throw routeTableAlreadyAssociated(routeTableId);
+                }
+                addRouteTableAssociation(region, current, assoc);
+            }
         }
+        notifyCurrentRouteTable(region, routeTableId);
         return assoc;
+    }
+
+    /** The association that gives a subnet of the caller's a route table of its own, not the main one of its VPC. */
+    public Optional<RouteTableAssociation> associationOfSubnet(String region, String subnetId) {
+        return routeTables.scan(k -> k.startsWith(region + "::")).stream()
+                .flatMap(table -> table.getAssociations().stream())
+                .filter(association -> !association.isMain() && subnetId.equals(association.getSubnetId())).findFirst();
+    }
+
+    private static AwsException routeTableAlreadyAssociated(String routeTableId) {
+        return new AwsException("Resource.AlreadyAssociated", "the specified association for route table "
+                + routeTableId + " conflicts with an existing association", 400);
     }
 
     /**
@@ -25572,8 +25647,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             }
             if (routeTables.scan(k -> k.startsWith(region + "::")).stream()
                     .anyMatch(other -> isOfGateway(other, gatewayId))) {
-                throw new AwsException("Resource.AlreadyAssociated", "the specified association for route table "
-                        + routeTableId + " conflicts with an existing association", 400);
+                throw routeTableAlreadyAssociated(routeTableId);
             }
             requireGatewayRoutes(region, table);
             addRouteTableAssociation(region, table, association);
@@ -25612,6 +25686,17 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      */
     public RouteTableAssociation replaceRouteTableAssociation(String region, String associationId, String routeTableId,
                                                               boolean dryRun) {
+        return replaceRouteTableAssociation(region, associationId, routeTableId, dryRun, newRouteTableAssociationId());
+    }
+
+    /** As above, where the association gets the id {@code nextId}: its former one, to undo a replacement. */
+    public RouteTableAssociation replaceRouteTableAssociation(String region, String associationId, String routeTableId,
+                                                              String nextId) {
+        return replaceRouteTableAssociation(region, associationId, routeTableId, false, nextId);
+    }
+
+    private RouteTableAssociation replaceRouteTableAssociation(String region, String associationId,
+                                                               String routeTableId, boolean dryRun, String nextId) {
         ensureDefaultResources(region);
         RouteTableAssociation moved = new RouteTableAssociation();
         String sourceId;
@@ -25641,7 +25726,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     if (isSet(held.getGatewayId())) {
                         requireGatewayRoutes(region, target);
                     }
-                    moved.setRouteTableAssociationId("rtbassoc-" + randomHex(17));
+                    moved.setRouteTableAssociationId(nextId);
                     moved.setRouteTableId(routeTableId);
                     moved.setSubnetId(held.getSubnetId());
                     moved.setGatewayId(held.getGatewayId());
