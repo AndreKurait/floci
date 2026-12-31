@@ -96,13 +96,12 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.Set;
-import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
-import java.util.concurrent.RejectedExecutionHandler;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.ThreadPoolExecutor;
@@ -152,14 +151,13 @@ public class Ec2ContainerManager {
     /** Exit code the sshd install probe uses for "sshd is present but scp is not". See startSshd. */
     static final int SSH_CLIENT_MISSING_EXIT_CODE = 2;
     /**
-     * The fewest and the most launches, starts and terminations at once; between them their number follows the CPUs. With
-     * more than that they only wait for each other: the kernel moves one network interface at a time.
+     * The fewest launches and starts at once, and terminations beside them; from there to the most their number follows
+     * the CPUs. A launch mostly waits, for Docker and for its guest, so few CPUs still carry eight.
      */
-    private static final int LAUNCH_THREADS_MIN = 4;
+    private static final int LAUNCH_THREADS_MIN = 8;
+    private static final int TERMINATION_THREADS_MIN = 4;
+    /** With more than that they only wait for each other: the kernel moves one network interface at a time. */
     private static final int LAUNCH_THREADS_MAX = 16;
-    /** As many run once their queue is full. */
-    private static final int LAUNCH_THREADS_FULL_QUEUE = 8;
-    private static final int LAUNCH_QUEUE_CAPACITY = 64;
     // ponytail: a fixed cap on concurrent post-start guest setups; a start beyond it skips the setup.
     private static final int GUEST_SETUP_CONCURRENCY = 16;
     /** Real host public keys, one line per type, come to well under a kilobyte together. */
@@ -183,22 +181,6 @@ public class Ec2ContainerManager {
             "AWS_WEB_IDENTITY_TOKEN_FILE", "AWS_ROLE_ARN", "AWS_ROLE_SESSION_NAME",
             "AWS_CONTAINER_AUTHORIZATION_TOKEN", "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE",
             "AWS_IGNORE_CONFIGURED_ENDPOINT_URLS");
-    // Wait for capacity so accepted launches are not dropped, but never run launch work on callers.
-    static final RejectedExecutionHandler BLOCKING_BACKPRESSURE = (runnable, executor) -> {
-        if (executor.isShutdown()) {
-            throw new RejectedExecutionException("EC2 container manager is stopped");
-        }
-        try {
-            executor.getQueue().put(runnable);
-            if (executor.isShutdown() && executor.getQueue().remove(runnable)) {
-                throw new RejectedExecutionException("EC2 container manager is stopped");
-            }
-        }
-        catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new RejectedExecutionException("Interrupted while waiting for EC2 launch capacity", e);
-        }
-    };
 
     /**
      * Label identifying the Floci deployment that created an EC2 instance container, by its
@@ -270,9 +252,13 @@ public class Ec2ContainerManager {
     /** Null in a manager made without CDI, whose instances see the usage of the whole Docker host. */
     private Ec2OwnUsage ownUsage;
     private final ExecutorService executor;
+    /** Runs the terminations, which must not wait for launches; {@link #executor} where a test supplies that one. */
+    private ExecutorService terminationExecutor;
     private final Semaphore guestSetupSlots = new Semaphore(GUEST_SETUP_CONCURRENCY);
     private final Map<String, CompletableFuture<Void>> lifecycleOperations = new ConcurrentHashMap<>();
     private final Map<Instance, Integer> activeLaunches = new ConcurrentHashMap<>();
+    /** The launches given to {@link #executor} and not over yet, for {@link #withdrawLaunch}. */
+    private final Map<Instance, WorkerTask> launchTasks = new ConcurrentHashMap<>();
     /** The IDs of the launched instances that are reported running and whose guests are still to start. */
     private final Set<String> bootingInstances = ConcurrentHashMap.newKeySet();
     /** The launched instances not reported running yet. A stop or start of one meanwhile is left to its launch. */
@@ -587,6 +573,7 @@ public class Ec2ContainerManager {
                 createLaunchExecutor(), createServiceNetworkRetryExecutor(),
                 Duration.ofMinutes(USER_DATA_EXECUTION_TIMEOUT_MINUTES), pause, terminationRetryScheduler,
                 nanoTime, clock);
+        this.terminationExecutor = createTerminationExecutor();
         this.firewallManager = firewallManager;
     }
 
@@ -613,6 +600,7 @@ public class Ec2ContainerManager {
                 containerNetworkReachability, vpcNetworkManager, reachableEndpoint, instanceTypeCatalog,
                 createLaunchExecutor(), createServiceNetworkRetryExecutor(),
                 Duration.ofMinutes(USER_DATA_EXECUTION_TIMEOUT_MINUTES), pause);
+        this.terminationExecutor = createTerminationExecutor();
         this.firewallManager = firewallManager;
     }
 
@@ -657,6 +645,7 @@ public class Ec2ContainerManager {
                 containerNetworkReachability, vpcNetworkManager, reachableEndpoint, instanceTypeCatalog,
                 createLaunchExecutor(), createServiceNetworkRetryExecutor(),
                 Duration.ofMinutes(USER_DATA_EXECUTION_TIMEOUT_MINUTES));
+        this.terminationExecutor = createTerminationExecutor();
     }
 
     public Ec2ContainerManager(ContainerBuilder containerBuilder,
@@ -777,6 +766,7 @@ public class Ec2ContainerManager {
         this.ipv6Router = new Ec2Ipv6VpcRouter(dockerClient, containerBuilder, lifecycleManager, config, vpcNetworkManager);
         this.gpuResolver = new Ec2GpuResolver(config, this.instanceTypeCatalog);
         this.executor = executor;
+        this.terminationExecutor = executor;
         this.serviceNetworkRetryExecutor = serviceNetworkRetryExecutor;
         this.userDataExecutionTimeout = userDataExecutionTimeout;
         this.guestReboots = new Ec2GuestReboots(dockerClient, config,
@@ -866,8 +856,7 @@ public class Ec2ContainerManager {
     }
 
     /**
-     * Its own virtual threads, never {@link #createLaunchExecutor}'s: that pool blocks a full queue's
-     * submitters, and a launch worker waiting on it for a retry could stall them all.
+     * Its own virtual threads, never {@link #createLaunchExecutor}'s: a retry would wait there behind every launch.
      */
     static ExecutorService createServiceNetworkRetryExecutor() {
         return Executors.newThreadPerTaskExecutor(Thread.ofVirtual().name("ec2-service-network-retry-", 0).factory());
@@ -886,20 +875,31 @@ public class Ec2ContainerManager {
         return createLaunchExecutor(Runtime.getRuntime().availableProcessors());
     }
 
+    /**
+     * Its queue has no bound, so a launch is accepted at once, as on EC2: whoever launches may hold a lock that others
+     * wait for, as an Auto Scaling group's.
+     */
     static ThreadPoolExecutor createLaunchExecutor(int cpus) {
         int threads = Math.clamp(cpus, LAUNCH_THREADS_MIN, LAUNCH_THREADS_MAX);
-        return new ThreadPoolExecutor(
-                threads,
-                Math.max(threads, LAUNCH_THREADS_FULL_QUEUE),
-                60L,
-                TimeUnit.SECONDS,
-                new ArrayBlockingQueue<>(LAUNCH_QUEUE_CAPACITY),
-                runnable -> {
+        ThreadPoolExecutor launches = new ThreadPoolExecutor(threads, threads, 60L, TimeUnit.SECONDS,
+                new LinkedBlockingQueue<>(), runnable -> {
                     Thread thread = new Thread(runnable, "ec2-container-launcher");
                     thread.setDaemon(true);
                     return thread;
-                },
-                BLOCKING_BACKPRESSURE);
+                });
+        launches.allowCoreThreadTimeOut(true);
+        return launches;
+    }
+
+    /** Its queue has no bound: a termination is accepted at once. */
+    private static ExecutorService createTerminationExecutor() {
+        int threads = Math.clamp(Runtime.getRuntime().availableProcessors(), TERMINATION_THREADS_MIN,
+                LAUNCH_THREADS_MAX);
+        return Executors.newFixedThreadPool(threads, runnable -> {
+            Thread thread = new Thread(runnable, "ec2-container-terminator");
+            thread.setDaemon(true);
+            return thread;
+        });
     }
 
     @PreDestroy
@@ -911,7 +911,9 @@ public class Ec2ContainerManager {
         long deadline = System.nanoTime() + timeout.toNanos();
         guestReboots.close();
         closeActiveUserDataCallbacks();
-        for (Runnable discarded : executor.shutdownNow()) {
+        List<Runnable> unstarted = new ArrayList<>(executor.shutdownNow());
+        unstarted.addAll(terminationExecutor.shutdownNow());
+        for (Runnable discarded : unstarted) {
             if (discarded instanceof WorkerTask task) {
                 try {
                     task.discard();
@@ -923,6 +925,7 @@ public class Ec2ContainerManager {
         terminationRetries.stop();
         try {
             awaitShutdown(executor, deadline);
+            awaitShutdown(terminationExecutor, deadline);
             failedLaunchCleanups.values().forEach(this::submitFailedLaunchCleanup);
             pendingTerminations.values().forEach(this::submitTerminationCleanup);
             serviceNetworkRetryExecutor.shutdown();
@@ -1016,7 +1019,8 @@ public class Ec2ContainerManager {
      * to the store, as {@link #stop()} interrupts the work without waiting for it.
      */
     boolean workersStopped() {
-        return executor.isTerminated() && serviceNetworkRetryExecutor.isTerminated();
+        return executor.isTerminated() && terminationExecutor.isTerminated()
+                && serviceNetworkRetryExecutor.isTerminated();
     }
 
     /**
@@ -1086,6 +1090,7 @@ public class Ec2ContainerManager {
         AtomicBoolean completed = new AtomicBoolean();
         Runnable launchCompleted = () -> {
             if (completed.compareAndSet(false, true)) {
+                launchTasks.remove(instance);
                 bootEnded(instance);
                 synchronized (instance) {
                     pendingLaunches.remove(instance);
@@ -1180,8 +1185,13 @@ public class Ec2ContainerManager {
                 ? instance.getOwnerId() : regionResolver.getAccountId();
 
         try {
-            executor.execute(new WorkerTask(() -> RequestScopes.runAs(accountId, region, () -> {
+            WorkerTask task = new WorkerTask(() -> RequestScopes.runAs(accountId, region, () -> {
+                // For a caller that counts its time from here, see awaitsLaunchTurn.
+                synchronized (instance) {
+                    instance.notifyAll();
+                }
                 try {
+                    // Its termination may be over by now, so there is nothing left to prepare.
                     if (isLaunchCancelled(instance)) {
                         return;
                     }
@@ -1229,6 +1239,8 @@ public class Ec2ContainerManager {
                 }
 
                 returnReleasedAddress(instance);
+                // The guest may end, to reboot, between here and its watch below, too.
+                guestExits.expect(containerId, true);
                 // Published before the state flips, so a poller that sees running never sees it without the address.
                 InstanceState state = booting ? markRunning(instance)
                         : runThenBoot(instance, containerId, launched.toStart());
@@ -1326,15 +1338,31 @@ public class Ec2ContainerManager {
                 } finally {
                     launchCompleted.run();
                 }
-            }));
+            }, launchCompleted);
+            launchTasks.put(instance, task);
+            executor.execute(task);
         } catch (RejectedExecutionException e) {
-            LOG.warnv("Could not schedule EC2 instance {0} launch because the launch executor is saturated or stopping",
+            LOG.warnv("Could not schedule EC2 instance {0} launch because the launch executor is stopping",
                     instance.getInstanceId());
             try {
                 failLaunch(instance, leasedPrivateIp);
             } finally {
                 launchCompleted.run();
             }
+        }
+    }
+
+    /** Whether the instance's launch waits behind others and hasn't begun. Its monitor is notified when it begins. */
+    boolean awaitsLaunchTurn(Instance instance) {
+        WorkerTask task = launchTasks.get(instance);
+        return task != null && !task.claimed.get();
+    }
+
+    /** Takes the launch of an instance that is ending out of the queue, if it still waits there for its turn. */
+    private void withdrawLaunch(Instance instance) {
+        WorkerTask task = launchTasks.get(instance);
+        if (task != null && task.withdraw() && executor instanceof ThreadPoolExecutor launches) {
+            launches.remove(task);
         }
     }
 
@@ -1472,11 +1500,17 @@ public class Ec2ContainerManager {
     private static final class WorkerTask implements Runnable {
         private final Runnable work;
         private final Runnable discarded;
+        private final Runnable withdrawn;
         private final AtomicBoolean claimed = new AtomicBoolean();
 
         private WorkerTask(Runnable work, Runnable discarded) {
+            this(work, discarded, discarded);
+        }
+
+        private WorkerTask(Runnable work, Runnable discarded, Runnable withdrawn) {
             this.work = work;
             this.discarded = discarded;
+            this.withdrawn = withdrawn;
         }
 
         @Override
@@ -1490,6 +1524,15 @@ public class Ec2ContainerManager {
             if (claimed.compareAndSet(false, true)) {
                 discarded.run();
             }
+        }
+
+        /** False once the work has begun. */
+        private boolean withdraw() {
+            boolean waiting = claimed.compareAndSet(false, true);
+            if (waiting) {
+                withdrawn.run();
+            }
+            return waiting;
         }
     }
 
@@ -1925,9 +1968,10 @@ public class Ec2ContainerManager {
                 LaunchedContainerAwsEnv.iamEnforced(config));
         // The guest's credentials are the placeholder keys, none, or its instance profile's from the metadata
         // service, never the host's, so only its resolver decides whether it reaches AWS by name.
-        if (WorkloadEndpointEnvironment.removesEndpointVariables(config, "EC2", enforceSecurityGroups,
-                withoutFlociResolver, () -> null)) {
+        if (WorkloadEndpointEnvironment.removesEndpointVariables(config, "EC2", withoutFlociResolver, () -> null)) {
             WorkloadEndpointEnvironment.strip(environment);
+        } else if (enforceSecurityGroups) {
+            WorkloadEndpointEnvironment.warnIfUnreachable(config, "EC2");
         }
         // Image runtime keeps the image's startup contract; minimal and systemd retain their commands.
         ContainerBuilder.Builder specBuilder = containerBuilder.newContainer(image.dockerImage())
@@ -3057,6 +3101,7 @@ public class Ec2ContainerManager {
                 instance.markTerminated(clock.millis());
             }
         }
+        withdrawLaunch(instance);
         failLaunch(instance);
         return true;
     }
@@ -4162,10 +4207,8 @@ public class Ec2ContainerManager {
      * It goes ahead only while {@code running} is still the instance's state, so a stop, terminate
      * or later start makes it stand down; an exec against a container already stopped just fails.
      *
-     * <p>Not on {@link #executor}: the start runs on one of its workers, and its backpressure
-     * blocks a submitter while the queue is full, so with every worker submitting nothing would
-     * drain it. A setup waits for a free slot on its own virtual thread, holding no lifecycle worker,
-     * and stands down if the instance left {@code running} meanwhile.
+     * <p>Not on {@link #executor}, where it would wait behind every launch. A setup waits for a free slot on its own
+     * virtual thread, holding no lifecycle worker, and stands down if the instance left {@code running} meanwhile.
      */
     private void setUpGuestWhileRunning(Instance instance, String containerId, InstanceState running,
                                         boolean setUpMetadataEndpoint) {
@@ -4889,6 +4932,7 @@ public class Ec2ContainerManager {
         guestReboots.forget(instance);
         guestExits.forgetRestarts(instance);
         TerminationCleanup cleanup = terminationCleanup(instance, afterTeardown);
+        withdrawLaunch(instance);
         if (cleanup == null) {
             return;
         }
@@ -4901,7 +4945,7 @@ public class Ec2ContainerManager {
             cleanup.submitted.set(false);
         };
         try {
-            executor.execute(new WorkerTask(() -> {
+            terminationExecutor.execute(new WorkerTask(() -> {
                 try {
                     keepConsole(cleanup.instance);
                     completeTerminationCleanup(cleanup);

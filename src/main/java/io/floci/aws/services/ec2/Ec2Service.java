@@ -346,6 +346,12 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             "ecs-telemetry", "ecs-t",
             "data.iot", "",
             "dynamodb", "");
+    /**
+     * The services confirmed so far to have no endpoint on the partition's plain DNS suffix, by the
+     * token in the endpoint service name: AWS documents them on the dual-stack suffix alone, such as
+     * {@code eks-auth.<region>.api.aws}. A service missing here gets the plain suffix.
+     */
+    private static final Set<String> DUAL_STACK_ONLY_SERVICES = Set.of("dsql", "eks-auth", "s3vectors");
     // A first launch may need to pull a large AMI-backed image. Keep a finite CloudFormation
     // bound, but allow enough time for that legitimate cold-start path before cancellation.
     private static final Duration CONTAINER_LAUNCH_TIMEOUT = Duration.ofMinutes(5);
@@ -8920,6 +8926,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      * Waits for a container-backed EC2 instance to reach a terminal launch state.
      * CloudFormation uses this to avoid reporting a stack success when the asynchronous
      * Docker launch has already failed. Mock-mode instances do not launch containers.
+     * The timeout counts from the launch's own start, not while it waits behind the launches of other instances.
      * On timeout, cancellation marks the launch terminal and the container manager prevents any
      * in-flight Docker phase from later publishing a running instance.
      *
@@ -8936,9 +8943,15 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         }
 
         long deadline = launchDeadline.nanoTime() + timeout.toNanos();
+        boolean queued = false;
         while (true) {
             synchronized (instance) {
                 String state = instance.getState() != null ? instance.getState().getName() : null;
+                boolean stillQueued = containerManager.awaitsLaunchTurn(instance);
+                if (queued || stillQueued) {
+                    deadline = launchDeadline.nanoTime() + timeout.toNanos();
+                }
+                queued = stillQueued;
                 long remaining = deadline - launchDeadline.nanoTime();
                 // One whose guest is still to start may yet fail.
                 if ("running".equals(state) && (remaining <= 0 || !containerManager.isBooting(instance))) {
@@ -16186,15 +16199,22 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     /**
      * The private DNS name of the interface endpoints of an AWS service, such as
      * {@code api.ecr.<region>.amazonaws.com} for {@code com.amazonaws.<region>.ecr.api}, or null for an
-     * endpoint service ({@code vpce-svc-*}) and for the services AWS serves no private name for.
-     * DescribeVpcEndpoints reports it as the private DnsEntry and DescribeVpcEndpointServices as the
-     * service's PrivateDnsName, so both agree.
+     * endpoint service ({@code vpce-svc-*}) and for the services AWS serves no private name for. The suffix
+     * is the partition's plain one, or the dual-stack one for the services confirmed so far to be on it alone
+     * ({@link #DUAL_STACK_ONLY_SERVICES}). DescribeVpcEndpoints reports it as the private DnsEntry
+     * and DescribeVpcEndpointServices as the service's PrivateDnsName, so both agree.
      */
     static String awsServicePrivateDnsName(String serviceName, String region) {
         String serviceToken = endpointServiceToken(serviceName, region);
         String privateName = serviceToken.startsWith("vpce-svc-") ? ""
                 : PRIVATE_DNS_NAMES.getOrDefault(serviceToken, serviceToken);
-        return privateName.isEmpty() ? null : privateName + "." + region + "." + AwsRegions.dnsSuffixFor(region);
+        if (privateName.isEmpty()) {
+            return null;
+        }
+        AwsPartition partition = AwsPartitions.forRegionOrCommercial(region);
+        String dnsSuffix = DUAL_STACK_ONLY_SERVICES.contains(serviceToken)
+                ? partition.dualStackDnsSuffix() : partition.dnsSuffix();
+        return privateName + "." + region + "." + dnsSuffix;
     }
 
     private static String endpointDnsDiscriminator(String endpointId) {

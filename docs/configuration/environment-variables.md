@@ -233,7 +233,7 @@ Combine it with `FLOCI_TLS_ENABLED=true` so hardcoded `https://` endpoints work 
 
 With TLS, set `FLOCI_DNS_SPOOF_AWS_ENDPOINTS` as an environment variable (or `-Dfloci.dns.spoof-aws-endpoints=true`), because the certificate generator does not read `application.yml`; Floci logs a warning at startup if the flag is only set there.
 
-With the flag on, or with `FLOCI_NETWORK_VPC_ROUTING_PUBLIC_AWS_API` for a workload in a VPC, Floci leaves `AWS_ENDPOINT_URL`, `FLOCI_ENDPOINT` and `FLOCI_HOSTNAME` out of a Lambda function, ECS task or EC2 guest only when both hold:
+With the flag on, Floci leaves `AWS_ENDPOINT_URL`, `FLOCI_ENDPOINT` and `FLOCI_HOSTNAME` out of a Lambda function, ECS task or EC2 guest only when both of these hold, too:
 
 - the workload resolves names through Floci's own resolver: the one Floci set in its protected network namespace, or the embedded DNS server, reachable on its Docker network, with no `--dns` server or resolver file of its own;
 - it carries no host credentials: none of Floci's own `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` or `AWS_SESSION_TOKEN`, and no mounted AWS config directory.

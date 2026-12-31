@@ -5,8 +5,10 @@ import io.floci.aws.services.rds.model.DatabaseEngine;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.sql.Connection;
+import java.sql.DatabaseMetaData;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.Statement;
@@ -18,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -70,6 +73,7 @@ class RdsMysqlIamLoginsTest {
         Statement flush = mock(Statement.class);
         String settle = engine == DatabaseEngine.MARIADB
                 ? RdsMysqlIamLogins.MARIADB_SETTLE : RdsMysqlIamLogins.MYSQL_SETTLE;
+        serverVersion(master, 8, 0);
         when(master.prepareStatement(settle)).thenReturn(update);
         when(update.executeUpdate()).thenReturn(2);
         when(master.createStatement()).thenReturn(flush);
@@ -97,7 +101,8 @@ class RdsMysqlIamLoginsTest {
     void aUserAnotherLoginAlreadyGaveThePasswordIsSettledAndTheGrantTablesReloaded() throws Exception {
         RdsMysqlIamLogins logins = RdsMysqlIamLogins.inMemory();
         Connection master = mock(Connection.class);
-        PreparedStatement settled = settledQuery(master, true);
+        serverVersion(master, 5, 7);
+        PreparedStatement settled = settledQuery(master, RdsMysqlIamLogins.SETTLED, true);
         Statement flush = mock(Statement.class);
         when(master.prepareStatement(RdsMysqlIamLogins.MYSQL_SETTLE)).thenReturn(mock(PreparedStatement.class));
         when(master.createStatement()).thenReturn(flush);
@@ -114,7 +119,8 @@ class RdsMysqlIamLoginsTest {
     @Test
     void aUserWithNoAccountHoldingEitherHashIsLeftAlone() throws Exception {
         Connection master = mock(Connection.class);
-        settledQuery(master, false);
+        serverVersion(master, 8, 0);
+        settledQuery(master, RdsMysqlIamLogins.SETTLED, false);
         when(master.prepareStatement(RdsMysqlIamLogins.MYSQL_SETTLE)).thenReturn(mock(PreparedStatement.class));
 
         assertFalse(RdsMysqlIamLogins.inMemory().settle(master, DatabaseEngine.MYSQL, "reporting"));
@@ -122,11 +128,57 @@ class RdsMysqlIamLoginsTest {
         verify(master, never()).createStatement();
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void onAServerBefore57TheHashIsReadAndWrittenInThePasswordColumn(boolean settledBefore) throws Exception {
+        RdsMysqlIamLogins logins = RdsMysqlIamLogins.inMemory();
+        Connection master = mock(Connection.class);
+        serverVersion(master, 5, 6);
+        PreparedStatement update = mock(PreparedStatement.class);
+        PreparedStatement settled = settledQuery(master, RdsMysqlIamLogins.PASSWORD_COLUMN_SETTLED, settledBefore);
+        Statement flush = mock(Statement.class);
+        when(master.prepareStatement(RdsMysqlIamLogins.PASSWORD_COLUMN_SETTLE)).thenReturn(update);
+        when(master.createStatement()).thenReturn(flush);
+
+        assertEquals(settledBefore, logins.settle(master, DatabaseEngine.MYSQL, "app"));
+
+        verify(update).setString(1, RdsMysqlIamLogins.nativePasswordHash(logins.password()));
+        verify(update).setString(3, RdsMysqlIamLogins.NO_MATCHING_PASSWORD_HASH);
+        verify(settled).setString(2, RdsMysqlIamLogins.nativePasswordHash(logins.password()));
+        verify(flush, times(settledBefore ? 1 : 0)).execute("FLUSH PRIVILEGES");
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {0, 2})
+    void anIamUserWithoutAPasswordGetsTheHashItWasMadeWithAndTheGrantTablesAreReloaded(int accounts) throws Exception {
+        RdsMysqlIamLogins logins = RdsMysqlIamLogins.inMemory();
+        Connection master = mock(Connection.class);
+        PreparedStatement update = mock(PreparedStatement.class);
+        Statement flush = mock(Statement.class);
+        when(master.prepareStatement(RdsMysqlIamLogins.FILL_PASSWORD_COLUMN)).thenReturn(update);
+        when(update.executeUpdate()).thenReturn(accounts);
+        when(master.createStatement()).thenReturn(flush);
+
+        logins.fillPasswordColumn(master);
+
+        verify(update).setString(1, RdsMysqlIamLogins.NO_MATCHING_PASSWORD_HASH);
+        verify(update).setString(2, RdsMysqlIamLogins.nativePasswordHash(logins.password()));
+        // A call that changed a row may have lost its connection before it reloaded the grant tables.
+        verify(flush).execute("FLUSH PRIVILEGES");
+    }
+
+    private static void serverVersion(Connection master, int major, int minor) throws Exception {
+        DatabaseMetaData server = mock(DatabaseMetaData.class);
+        when(server.getDatabaseMajorVersion()).thenReturn(major);
+        when(server.getDatabaseMinorVersion()).thenReturn(minor);
+        when(master.getMetaData()).thenReturn(server);
+    }
+
     /** Answers the query for an account of the user with the IAM password's hash on {@code master}. */
-    private static PreparedStatement settledQuery(Connection master, boolean found) throws Exception {
+    private static PreparedStatement settledQuery(Connection master, String sql, boolean found) throws Exception {
         PreparedStatement query = mock(PreparedStatement.class);
         ResultSet rows = mock(ResultSet.class);
-        when(master.prepareStatement(RdsMysqlIamLogins.SETTLED)).thenReturn(query);
+        when(master.prepareStatement(sql)).thenReturn(query);
         when(query.executeQuery()).thenReturn(rows);
         when(rows.next()).thenReturn(found);
         return query;

@@ -87,7 +87,9 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.function.BiConsumer;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
@@ -353,6 +355,7 @@ public class AutoScalingService implements PassedRoleLookup {
     private Map<String, LaunchConfiguration> launchConfigs = new ConcurrentHashMap<>();
     Map<String, AutoScalingGroup> groups = new ConcurrentHashMap<>();
     private final Map<String, Object> groupLocks = new ConcurrentHashMap<>();
+    private final Map<String, GroupDescriptions> groupDescriptions = new ConcurrentHashMap<>();
     private AccountAwareStorageBackend<AutoScalingGroup> groupsStore;
     private Map<String, LifecycleHook> hooks = new ConcurrentHashMap<>();
     Map<String, ScalingPolicy> policies = new ConcurrentHashMap<>();
@@ -1113,12 +1116,43 @@ public class AutoScalingService implements PassedRoleLookup {
     }
 
     public void deleteAutoScalingGroup(String region, String name, boolean forceDelete) {
+        if (!deleteGroup(region, requireGroup(region, name), forceDelete)) {
+            throw new AwsException("ValidationError", groupNotFoundMessage(name), 400);
+        }
+    }
+
+    /**
+     * Deletes the group {@code name} with its instances, for a caller that only wants it gone: there may be none, or
+     * another deletion may be faster. A group made under the name after this call stays.
+     */
+    public void deleteAutoScalingGroupIfPresent(String region, String name) {
+        AutoScalingGroup asked = groups.get(asgKey(region, name));
+        if (asked == null || !deleteGroup(region, asked, true)) {
+            LOG.debugv("Auto Scaling group {0} is already absent", name);
+        }
+    }
+
+    /**
+     * Deletes {@code asked}, the group that had its name when the deletion was called for. False when it is gone by
+     * the time the deletion has its turn, as an earlier one it waited for took it. Another group made under the name
+     * since stays.
+     */
+    private boolean deleteGroup(String region, AutoScalingGroup asked, boolean forceDelete) {
         List<String> terminating = new ArrayList<>();
-        withRegionLockForEksGroup(region, name, () -> deleteGroup(region, name, forceDelete, terminating));
+        boolean deleted;
+        if (asked.isEksManaged()) {
+            // Before the group's own lock, as every change to an EKS group's members or target groups takes it.
+            synchronized (lockFor(region)) {
+                deleted = deleteGroup(region, asked, forceDelete, terminating);
+            }
+        } else {
+            deleted = deleteGroup(region, asked, forceDelete, terminating);
+        }
         if (forceDeleteAwaitsInstances && !terminating.isEmpty()) {
             // The group is gone and its lock free, so this holds up nothing but the answer.
             ec2Service.awaitFreedInterfaces(region, terminating, INSTANCES_WAIT);
         }
+        return deleted;
     }
 
     /**
@@ -1135,10 +1169,23 @@ public class AutoScalingService implements PassedRoleLookup {
     }
 
     /** Adds the instances whose termination it starts to {@code terminating}. */
-    private void deleteGroup(String region, String name, boolean forceDelete, List<String> terminating) {
+    private boolean deleteGroup(String region, AutoScalingGroup asked, boolean forceDelete, List<String> terminating) {
+        GroupDescriptions descriptions = descriptionsOf(asgKey(region, asked.getAutoScalingGroupName()));
+        // A second deletion waits here, where it holds up no description.
+        synchronized (descriptions) {
+            return descriptions.heldUpDuring(
+                    () -> deleteGroup(region, asked, forceDelete, terminating, descriptions));
+        }
+    }
+
+    private boolean deleteGroup(String region, AutoScalingGroup asg, boolean forceDelete, List<String> terminating,
+                                GroupDescriptions descriptions) {
+        String name = asg.getAutoScalingGroupName();
         String key = asgKey(region, name);
         synchronized (lockFor(key)) {
-            AutoScalingGroup asg = requireGroup(region, name);
+            if (groups.get(key) != asg) {
+                return false;
+            }
             rejectProtectedDeletion(asg, forceDelete);
             List<AsgInstance> active = asg.getInstances().stream()
                     .filter(i -> !"Terminated".equals(i.getLifecycleState()))
@@ -1170,7 +1217,8 @@ public class AutoScalingService implements PassedRoleLookup {
                 groups.put(key, asg);
                 List<AsgInstance> leaving = active.stream().filter(member -> member.getInstanceId() != null).toList();
                 if (!leaving.isEmpty()) {
-                    terminateOnGroupDeletion(asg, leaving, terminating);
+                    // Nothing changes on the group until EC2 has taken the terminations, which can take minutes.
+                    descriptions.answeredDuring(() -> terminateOnGroupDeletion(asg, leaving, terminating));
                 }
             }
             active.forEach(instance -> completeStandbyActivity(instance, "Cancelled",
@@ -1189,6 +1237,7 @@ public class AutoScalingService implements PassedRoleLookup {
             }
             warmPools.remove(warmPoolKey(region, name));
             groups.remove(key);
+            return true;
         }
     }
 
@@ -1363,10 +1412,66 @@ public class AutoScalingService implements PassedRoleLookup {
         }
     }
 
-    /** Keep a group's Query response consistent with its reconciler and API mutations. */
+    /**
+     * Keep a group's Query response consistent with its reconciler and API mutations. It waits for the change that is
+     * being made, but not for EC2 to take the terminations of a deletion of the group.
+     */
     void withGroupDescriptionLock(AutoScalingGroup asg, Runnable description) {
-        synchronized (lockFor(asgKey(asg.getRegion(), asg.getAutoScalingGroupName()))) {
-            description.run();
+        String key = asgKey(asg.getRegion(), asg.getAutoScalingGroupName());
+        descriptionsOf(key).describe(lockFor(key), description);
+    }
+
+    private GroupDescriptions descriptionsOf(String key) {
+        return groupDescriptions.computeIfAbsent(regionResolver.getAccountId() + "::" + key,
+                ignored -> new GroupDescriptions());
+    }
+
+    /**
+     * Lets a group be described while its deletion, which holds the group's lock throughout, waits for EC2 to take the
+     * terminations of the group's instances. A deletion asks for this before it takes the group's lock, so that no
+     * description is left waiting for that lock behind it.
+     */
+    private static final class GroupDescriptions {
+        /** Read by descriptions, written by a deletion except while it waits for EC2. */
+        private final ReentrantReadWriteLock deletion = new ReentrantReadWriteLock();
+        /** Whether a deletion holds the group's lock and changes nothing on the group. Guarded by {@link #deletion}. */
+        private boolean settled;
+
+        void describe(Object groupLock, Runnable description) {
+            deletion.readLock().lock();
+            try {
+                if (settled) {
+                    description.run();
+                } else {
+                    synchronized (groupLock) {
+                        description.run();
+                    }
+                }
+            } finally {
+                deletion.readLock().unlock();
+            }
+        }
+
+        boolean heldUpDuring(BooleanSupplier change) {
+            deletion.writeLock().lock();
+            try {
+                return change.getAsBoolean();
+            } finally {
+                deletion.writeLock().unlock();
+            }
+        }
+
+        /** Runs {@code termination} within {@link #heldUpDuring}. */
+        void answeredDuring(Runnable termination) {
+            settled = true;
+            deletion.writeLock().unlock();
+            try {
+                termination.run();
+            } finally {
+                // Waits for the descriptions being written, as the group changes again from here on.
+                deletion.writeLock().lock();
+                settled = false;
+            }
         }
     }
 
@@ -2898,14 +3003,13 @@ public class AutoScalingService implements PassedRoleLookup {
     /**
      * Deletes the EKS group {@code name}, if there is one, as {@link #deleteAutoScalingGroup} deletes it: its
      * instance, which EKS owns, is not terminated, and leaves the group's target groups and Classic Load Balancers
-     * except those another group holding it has attached. Does nothing when there is no EKS group of that name.
+     * except those another group holding it has attached. Does nothing when there is no EKS group of that name, or
+     * another deletion was faster.
      */
     public void deleteEksManagedGroup(String region, String name) {
-        synchronized (lockFor(region)) {
-            AutoScalingGroup asg = groups.get(asgKey(region, name));
-            if (asg != null && asg.isEksManaged()) {
-                deleteAutoScalingGroup(region, name, true);
-            }
+        AutoScalingGroup asked = groups.get(asgKey(region, name));
+        if (asked != null && asked.isEksManaged()) {
+            deleteGroup(region, asked, true);
         }
     }
 
@@ -4114,7 +4218,11 @@ public class AutoScalingService implements PassedRoleLookup {
     }
 
     AutoScalingGroup requireGroup(String region, String name) {
-        return requireGroup(region, name, "Auto Scaling group '" + name + "' not found.");
+        return requireGroup(region, name, groupNotFoundMessage(name));
+    }
+
+    private static String groupNotFoundMessage(String name) {
+        return "Auto Scaling group '" + name + "' not found.";
     }
 
     private static String lcKey(String region, String name) {

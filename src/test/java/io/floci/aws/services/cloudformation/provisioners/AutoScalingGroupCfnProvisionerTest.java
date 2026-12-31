@@ -45,7 +45,6 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyMap;
@@ -911,7 +910,7 @@ class AutoScalingGroupCfnProvisionerTest {
         verify(autoScaling).deleteLaunchConfiguration(REGION, "my-lc");
 
         provisioner.delete(GROUP, "my-asg", REGION);
-        verify(autoScaling).deleteAutoScalingGroup(REGION, "my-asg", true);
+        verify(autoScaling).deleteAutoScalingGroupIfPresent(REGION, "my-asg");
     }
 
     @Test
@@ -923,7 +922,7 @@ class AutoScalingGroupCfnProvisionerTest {
         assertThrows(IllegalStateException.class, () -> provisioner.provision(r, props, ctx));
         assertThrows(IllegalStateException.class,
                 () -> provisioner.delete("AWS::AutoScaling::ScalingPolicy", "p", REGION));
-        verify(autoScaling, never()).deleteAutoScalingGroup(anyString(), anyString(), anyBoolean());
+        verify(autoScaling, never()).deleteAutoScalingGroupIfPresent(anyString(), anyString());
     }
 
     @Test
@@ -1231,7 +1230,7 @@ class AutoScalingGroupCfnProvisionerTest {
         AwsException error = assertThrows(AwsException.class, () -> provisioner.provision(r, props, context));
 
         assertEquals("ValidationError", error.getErrorCode());
-        verify(autoScaling).deleteAutoScalingGroup(REGION, "my-asg", true);
+        verify(autoScaling).deleteAutoScalingGroupIfPresent(REGION, "my-asg");
     }
 
     @Test
@@ -1404,7 +1403,7 @@ class AutoScalingGroupCfnProvisionerTest {
         AwsException error = assertThrows(AwsException.class, () -> provisioner.provision(r, props, context));
 
         assertEquals("LimitExceeded", error.getErrorCode());
-        verify(autoScaling).deleteAutoScalingGroup(REGION, "my-asg", true);
+        verify(autoScaling).deleteAutoScalingGroupIfPresent(REGION, "my-asg");
     }
 
     // Catches: an update that changes the NotificationConfigurations and leaves the group sending as it did, or

@@ -492,7 +492,7 @@ class SamTransformProcessor {
             return null;
         }
         if (targets.size() > 1) {
-            throw new AwsException("ValidationError", "Ambiguous SAM REST API stage dependency '" + id + "'.", 400);
+            throw new AwsException("ValidationError", "Ambiguous SAM API stage dependency '" + id + "'.", 400);
         }
         return targets.getFirst();
     }
