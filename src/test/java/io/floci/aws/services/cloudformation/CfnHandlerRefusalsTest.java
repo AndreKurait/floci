@@ -48,6 +48,14 @@ class CfnHandlerRefusalsTest {
     }
 
     @Test
+    void aResourceExplorerRefusalNamesItsService() {
+        String message = refused("resource-explorer-2:CreateIndex", "*");
+        assertReason(CfnHandlerRefusals.reason(List.of("resource-explorer-2"), "CreateIndex", message),
+                quoted(message) + " \\(Service: ResourceExplorer2, Status Code: 403, Request ID: " + UUID
+                        + "\\) \\(SDK Attempt Count: 1\\)", "AccessDenied");
+    }
+
+    @Test
     void aLogGroupsRefusalCarriesTheStatusAwsWasRecordedWith() {
         String resource = "arn:aws:logs:us-east-1:123456789012:log-group:g";
         String message = refused("logs:CreateLogGroup", resource);
