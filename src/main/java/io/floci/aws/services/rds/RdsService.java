@@ -1185,6 +1185,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         if (isBlank(dbClusterIdentifier) && !mock) {
             try {
                 startStandaloneInstanceContainer(instance, instanceImage, instanceEngineParameters);
+                awaitListening(instance, instance);
                 backendHost = instance.getContainerHost();
                 backendPort = instance.getContainerPort();
             } catch (RuntimeException | Error failure) {
@@ -1403,6 +1404,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                                       String image, Map<String, String> parameters) {
         try {
             startStandaloneInstanceContainer(starting, image, parameters);
+            awaitListening(instance, starting);
             if (!discardLateInstanceStarts && instance.getStatus() == DbInstanceStatus.CREATING
                     && hasBackend(starting.getContainerHost(), starting.getContainerPort())) {
                 startCreatedInstanceProxy(starting, account, region);
@@ -1411,6 +1413,19 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         } catch (RuntimeException failure) {
             stopFailedInstanceStart(starting, failure);
         }
+    }
+
+    /**
+     * Waits for the started server, but holds up neither a deletion of the instance nor a reset, which gives running
+     * starts only 15 seconds. If another service then refuses that reset, the instance is available before its
+     * server accepts a connection.
+     */
+    private void awaitListening(DbInstance instance, DbInstance started) {
+        containerManager.awaitListening(started.getContainerId(), started.getEngine(), () -> {
+            synchronized (instanceCreationLock) {
+                return instanceStartDrain == null && instance.getStatus() == DbInstanceStatus.CREATING;
+            }
+        });
     }
 
     private void publishStandaloneInstanceStart(DbInstance instance, DbInstance starting, String account, String region) {

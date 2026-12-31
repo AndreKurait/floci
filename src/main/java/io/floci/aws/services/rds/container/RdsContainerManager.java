@@ -60,6 +60,7 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.regex.Pattern;
 
@@ -87,9 +88,9 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
             "skip_networking", "socket");
     /** RDS parameters whose server option has another name: {@code time_zone} has no option of its own. */
     private static final Map<String, String> MYSQL_OPTION_NAMES = Map.of("time_zone", "default-time-zone");
-    /** How long a server started with a parameter group's options gets to start listening. */
-    private static final int PARAMETER_GROUP_START_SECONDS = 120;
-    private static final long PARAMETER_GROUP_POLL_MILLIS = 200;
+    /** How long a server gets to start listening. */
+    private static final int SERVER_START_SECONDS = 120;
+    private static final long SERVER_START_POLL_MILLIS = 200;
     /**
      * The role RDS for PostgreSQL runs its own management tasks as ("rdsadmin – A role that's created to handle
      * many of the management tasks that the administrator with superuser privileges would perform on a
@@ -1768,16 +1769,56 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
      * starting when the wait ends is left to finish, as one started without a group is.
      */
     private void awaitServerWithParameterGroup(String containerName, String containerId, int enginePort) {
+        if (!awaitServer(containerName, containerId, enginePort, () -> true, true)) {
+            throw new ParameterGroupRefusedException(serverErrors(containerId));
+        }
+    }
+
+    /**
+     * Waits until a new MySQL or MariaDB server accepts TCP connections, because AWS reports an instance as
+     * available only once it can be connected to. While the image sets up the data directory its server listens on
+     * a socket file alone. PostgreSQL has its own wait when its roles are set up. A server still starting when the
+     * wait ends is left to finish, and one whose image has no bash for the probe is not waited for.
+     *
+     * @param wanted asked before each probe; the wait ends without an error once it says no
+     * @throws IllegalStateException when the server stopped or its container was removed instead
+     */
+    public void awaitListening(String containerId, DatabaseEngine engine, BooleanSupplier wanted) {
+        if (containerId == null || engine != DatabaseEngine.MYSQL && engine != DatabaseEngine.MARIADB) {
+            return;
+        }
+        if (!awaitServer(containerId, containerId, engine.defaultPort(), wanted, false)) {
+            throw new IllegalStateException("The database server stopped while starting: " + serverErrors(containerId));
+        }
+    }
+
+    /**
+     * False when the container stopped before its server accepted a connection.
+     *
+     * @param watchWithoutBash whether to look for the stop alone, for the whole wait, when the image has no bash for
+     *                         the probe
+     */
+    private boolean awaitServer(String containerName, String containerId, int enginePort, BooleanSupplier wanted,
+                                boolean watchWithoutBash) {
         String[] probe = {"bash", "-c", ": < /dev/tcp/127.0.0.1/" + enginePort};
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(PARAMETER_GROUP_START_SECONDS);
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(SERVER_START_SECONDS);
         String lastProbeError = null;
         do {
+            if (!wanted.getAsBoolean()) {
+                return true;
+            }
             if (hasStopped(containerId)) {
-                throw new ParameterGroupRefusedException(serverErrors(containerId));
+                return false;
             }
             try {
-                if (execInContainer(containerId, probe, 5).exitCode() == 0) {
-                    return;
+                long exitCode = execInContainer(containerId, probe, 5).exitCode();
+                if (exitCode == 0) {
+                    return true;
+                }
+                if (!watchWithoutBash && (exitCode == 126 || exitCode == 127)) {
+                    LOG.warnv("RDS container {0} has no bash to ask with whether its server accepts connections:"
+                            + " it may still be starting", containerName);
+                    return true;
                 }
             } catch (RuntimeException e) {
                 // Logged only when the reason changes: the probe repeats five times a second.
@@ -1788,22 +1829,29 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
                 }
             }
             try {
-                TimeUnit.MILLISECONDS.sleep(PARAMETER_GROUP_POLL_MILLIS);
+                TimeUnit.MILLISECONDS.sleep(SERVER_START_POLL_MILLIS);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 throw new IllegalStateException("Interrupted waiting for the server in " + containerName, e);
             }
         } while (System.nanoTime() < deadline);
         LOG.warnv("The server in RDS container {0} was still starting after {1} s", containerName,
-                PARAMETER_GROUP_START_SECONDS);
+                SERVER_START_SECONDS);
+        return true;
     }
 
-    /** Whether Docker reports the container stopped; false when Docker cannot say. */
+    /**
+     * Whether Docker reports the container stopped; false when Docker cannot say.
+     *
+     * @throws IllegalStateException when there is no such container any more
+     */
     private boolean hasStopped(String containerId) {
         try {
             InspectContainerResponse.ContainerState state =
                     lifecycleManager.getDockerClient().inspectContainerCmd(containerId).exec().getState();
             return state != null && Boolean.FALSE.equals(state.getRunning());
+        } catch (NotFoundException e) {
+            throw new IllegalStateException("The database container was removed while its server was starting", e);
         } catch (RuntimeException e) {
             LOG.debugv("Could not inspect RDS container {0}: {1}", containerId, e.getMessage());
             return false;
@@ -2079,16 +2127,17 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
      * images ship only the {@code mariadb-*} names, and list roles in {@code mysql.user} next to
      * accounts, which {@code SHOW CREATE USER} refuses, so they are recreated with {@code CREATE ROLE}.
      * A MySQL role is an account, and {@code SHOW CREATE USER} names an account's default roles, so
-     * the accounts used as roles are created first. MySQL's dump leaves out the GTID state, which a
-     * fresh server would refuse to load.
+     * the accounts used as roles are created first, by a server of version 8, whose tables of roles an
+     * older one does not have. MySQL's dump leaves out the GTID state, which a fresh server would refuse to load.
      */
     record MysqlTools(String client, String dump, String dumpFlags, String accountClause, String roleFilter) {
         static MysqlTools of(DatabaseEngine engine) {
             return engine == DatabaseEngine.MARIADB
                     ? new MysqlTools("mariadb", "mariadb-dump", "", "AND is_role = 'N'", "is_role = 'Y'")
                     : new MysqlTools("mysql", "mysqldump", "--set-gtid-purged=OFF",
-                            "ORDER BY (user, host) IN (SELECT FROM_USER, FROM_HOST FROM mysql.role_edges"
-                                    + " UNION SELECT DEFAULT_ROLE_USER, DEFAULT_ROLE_HOST FROM mysql.default_roles) DESC",
+                            "/*!80000 ORDER BY (user, host) IN (SELECT FROM_USER, FROM_HOST FROM mysql.role_edges"
+                                    + " UNION SELECT DEFAULT_ROLE_USER, DEFAULT_ROLE_HOST FROM mysql.default_roles)"
+                                    + " DESC */",
                             "FALSE");
         }
     }
@@ -2122,8 +2171,36 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
                 unesc() { R=$(printf '%b.' "$1"); R=${R%.}; }
                 # Exit 2: the server does not accept the master user over TCP yet. Past this point a
                 # failure exits 1, even mysqldump's own exit 2, so it is not retried as one.
-                SQL "SELECT 1" >/dev/null 2>&1 || exit 2
+                VERSION=$(SQL "SELECT VERSION()" 2>/dev/null) || exit 2
                 trap 'rc=$?; if [ "$rc" = 2 ]; then exit 1; fi' EXIT
+                # A server prints some texts of an account as they stand. Of one that has to be escaped no copy is
+                # made, as SQL would read it as something else. ESCAPED is true for such a text. MySQL 5.6 does not
+                # print the plugin of an account either: most would come without a password, and no server takes the
+                # hash of a sha256_password account back.
+                ESCAPED() { echo "QUOTE($1) <> CONCAT('''', $1, '''')"; }
+                OF="SELECT CONCAT(QUOTE(user),'@',QUOTE(host)) FROM mysql"
+                COLUMNS="$OF.columns_priv WHERE column_name REGEXP '[^0-9A-Za-z_$]'"
+                PROXIES="$OF.proxies_priv WHERE $(ESCAPED "CONCAT(user, host, proxied_user, proxied_host)")"
+                # Every version prints what an account requires of a certificate as it stands, MySQL 8 the quotes of
+                # its attributes too.
+                CHECK="$OF.user WHERE $(ESCAPED "CONCAT(x509_issuer, x509_subject, ssl_cipher)") \\
+                  /*!80021 OR INSTR(user_attributes->>'$.metadata', '''') */"
+                case "$VERSION" in
+                  5.6.*) CHECK="$CHECK OR $(ESCAPED "CONCAT_WS('', user, host, authentication_string)")
+                    OR plugin NOT IN ('', 'mysql_native_password', 'mysql_old_password')
+                    UNION $PROXIES UNION $COLUMNS" ;;
+                  5.7.*) CHECK="$CHECK UNION $COLUMNS" ;;
+                  *MariaDB*) CHECK="$CHECK OR $(ESCAPED authentication_string) UNION $PROXIES /*!100400 UNION
+                    $OF.global_priv WHERE $(ESCAPED "JSON_EXTRACT(priv, '\\$**.authentication_string')") */" ;;
+                esac
+                refuse() {
+                  REFUSED=$(SQL "$CHECK")
+                  if [ -n "$REFUSED" ]; then
+                    echo "Cannot copy accounts with a name, text or plugin the server cannot print as SQL: $REFUSED" >&2
+                    exit 1
+                  fi
+                }
+                refuse
                 DBS=$(NAMES "SELECT schema_name FROM information_schema.schemata WHERE schema_name NOT IN \\
                   ('mysql','sys','performance_schema','information_schema')")
                 set --
@@ -2138,21 +2215,41 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
                     --single-transaction --hex-blob --no-tablespaces $FLAGS --databases "$@"
                 fi
                 ROLES=$(NAMES "SELECT QUOTE(user) FROM mysql.user WHERE $ROLE_FILTER")
-                ACCOUNTS=$(NAMES "SELECT CONCAT(QUOTE(user),'@',QUOTE(host)) FROM mysql.user WHERE user NOT IN \\
-                  ('','root','mysql.sys','mysql.session','mysql.infoschema','mariadb.sys','healthcheck','PUBLIC') $ACCOUNT_CLAUSE")
+                OTHERS="user NOT IN \\
+                  ('','root','mysql.sys','mysql.session','mysql.infoschema','mariadb.sys','healthcheck','PUBLIC')"
+                # The grants of MySQL 5.6 do not tell that a password has expired. Read before the accounts, so that
+                # each of these is one of them.
+                EXPIRED=
+                case "$VERSION" in 5.6.*)
+                  EXPIRED=$(SQL "SELECT CONCAT('ALTER USER ', QUOTE(user), '@', QUOTE(host), ' PASSWORD EXPIRE;')
+                    FROM mysql.user WHERE $OTHERS AND password_expired = 'Y'") ;;
+                esac
+                ACCOUNTS=$(NAMES "SELECT CONCAT(QUOTE(user),'@',QUOTE(host)) FROM mysql.user WHERE $OTHERS \\
+                  $ACCOUNT_CLAUSE")
                 # Every role and account is created before any grant, which can name a role.
                 while IFS= read -r role; do
-                  if [ -n "$role" ]; then unesc "$role"; echo "CREATE ROLE IF NOT EXISTS $R;"; fi
+                  if [ -n "$role" ]; then unesc "$role"; printf 'CREATE ROLE IF NOT EXISTS %s;\\n' "$R"; fi
                 done <<EOF
                 $ROLES
                 EOF
+                # MySQL 5.6 has no SHOW CREATE USER. Its grants carry the password, and make the account, one without
+                # a password only while NO_AUTO_CREATE_USER is off, which it is not by default on MariaDB. They leave
+                # out a hash that stands in authentication_string alone, as an IAM user's may.
+                case "$VERSION" in 5.6.*)
+                  echo "SET SESSION sql_mode = '';"
+                  SQL "SELECT CONCAT('GRANT USAGE ON *.* TO ', QUOTE(user), '@', QUOTE(host),
+                    ' IDENTIFIED BY PASSWORD ', QUOTE(authentication_string), ';') FROM mysql.user
+                    WHERE $OTHERS AND plugin = 'mysql_native_password' AND password = ''
+                    AND authentication_string <> ''" ;;
+                esac
                 while IFS= read -r acct; do
                   if [ -n "$acct" ]; then
                     unesc "$acct"; acct=$R
+                    case "$VERSION" in 5.6.*) continue ;; esac
                     # MySQL prints a binary password hash as hex only when asked; MariaDB has no such setting.
                     stmt=$(SQL "SET SESSION print_identified_with_as_hex = ON; SHOW CREATE USER $acct" 2>/dev/null \\
                            || SQL "SHOW CREATE USER $acct")
-                    echo "$stmt;" | sed 's/^CREATE USER /CREATE USER IF NOT EXISTS /'
+                    printf '%s;\\n' "$stmt" | sed 's/^CREATE USER /CREATE USER IF NOT EXISTS /'
                   fi
                 done <<EOF
                 $ACCOUNTS
@@ -2160,11 +2257,17 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
                 while IFS= read -r grantee; do
                   # Batch mode without -r prints each statement on one line (a newline in a name is \\n), so one row is
                   # one statement whatever a name contains; %b undoes the escapes.
-                  if [ -n "$grantee" ]; then unesc "$grantee"; NAMES "SHOW GRANTS FOR $R" | while IFS= read -r g; do printf '%b;\\n' "$g"; done; fi
+                  if [ -n "$grantee" ]; then
+                    unesc "$grantee"; GRANTS=$(NAMES "SHOW GRANTS FOR $R")
+                    printf '%s\\n' "$GRANTS" | while IFS= read -r g; do printf '%b;\\n' "$g"; done
+                  fi
                 done <<EOF
                 $ROLES
                 $ACCOUNTS
                 EOF
+                [ -z "$EXPIRED" ] || printf '%s\\n' "$EXPIRED"
+                # An account can have been made or changed while the rows were copied.
+                refuse
                 echo "FLUSH PRIVILEGES;"
                 """;
     }
