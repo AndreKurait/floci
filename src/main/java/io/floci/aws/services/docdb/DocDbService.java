@@ -1,14 +1,20 @@
 package io.floci.aws.services.docdb;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountPurgeable;
+import io.floci.aws.core.common.ArnResourcePrefix;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.BackupWindows;
+import io.floci.aws.core.common.ContainerTeardowns;
+import io.floci.aws.core.common.RdsFamilyServerlessCapacity;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.core.common.concurrent.ResetGate;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.AccountAwareStorageBackend.AccountEntry;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.core.storage.TagCommits;
 import io.floci.aws.services.docdb.container.DocDbContainerHandle;
 import io.floci.aws.services.docdb.container.DocDbContainerManager;
 import io.floci.aws.services.docdb.model.DocDbCluster;
@@ -17,12 +23,19 @@ import io.floci.aws.services.docdb.model.DocDbClusterSnapshot;
 import io.floci.aws.services.docdb.model.DocDbInstance;
 import io.floci.aws.services.docdb.model.DocDbInstanceSettings;
 import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.services.ec2.VpcDependencyProvider;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
+import io.floci.aws.services.kms.KmsResourceType;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.kms.model.KmsKey;
+import io.floci.aws.services.kms.model.KmsKeySpec;
+import io.floci.aws.services.rds.RdsFamilyIdentifiers;
 import io.floci.aws.services.rds.RdsSecurityGroups;
 import io.floci.aws.services.rds.RdsService;
+import io.floci.aws.services.rds.RenameRollback;
 import io.floci.aws.services.rds.model.DbClusterParameterGroup;
 import io.floci.aws.services.rds.model.DbSubnetGroup;
+import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -36,6 +49,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -45,9 +59,13 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Predicate;
+import java.util.function.Supplier;
+import java.util.function.UnaryOperator;
+import java.util.stream.Collectors;
 
 @ApplicationScoped
-public class DocDbService {
+public class DocDbService implements VpcDependencyProvider, Resettable, AccountPurgeable {
 
     private static final Logger LOG = Logger.getLogger(DocDbService.class);
     private static final String ENGINE_VERSION_DEFAULT = "5.0.0";
@@ -61,6 +79,11 @@ public class DocDbService {
             "8.0.0", "docdb8.0",
             "8.0.1", "docdb8.0");
     private static final int MONGO_PORT = 27017;
+    /** The DCUs of the default serverless platform version, as DescribeServerlessV2PlatformVersions has them. */
+    private static final double LOWEST_SERVERLESS_CAPACITY = 0.5;
+    private static final double HIGHEST_SERVERLESS_CAPACITY = 256;
+    /** DocumentDB's default key is the one RDS manages. */
+    private static final String DEFAULT_KMS_KEY_ALIAS = KmsResourceType.ALIAS.resource("aws/rds");
 
     private final StorageBackend<String, DocDbCluster> clusters;
     private final StorageBackend<String, DocDbInstance> instances;
@@ -89,6 +112,8 @@ public class DocDbService {
     private final ConcurrentHashMap<String, Object> writeLocks = new ConcurrentHashMap<>();
     /** The clusters whose containers the startup restore is bringing back, by account and storage key. */
     private final Set<String> restoringClusters = ConcurrentHashMap.newKeySet();
+    // What starts, reads or removes a cluster's container is inside, so that a reset or a purge can wait for it.
+    ResetGate gate = new ResetGate("DocumentDB");
 
     /**
      * Storage key for a record: AWS scopes these identifiers per region, so the region is part of
@@ -108,7 +133,8 @@ public class DocDbService {
      *
      * <p>Such a record was created when every ARN came from the configured default region, so that
      * is the region it belongs to — the same assumption the ARN backfill makes. It is moved under
-     * its regional key on first read, so the unscoped key is not consulted again.
+     * its regional key on first read, so the unscoped key is not consulted again. An identifier with a separator can
+     * read as another record's regional key, so the record has to have the identifier asked for.
      */
     private Optional<DocDbCluster> findCluster(String region, String id) {
         Optional<DocDbCluster> scoped = clusters.get(key(region, id));
@@ -119,8 +145,9 @@ public class DocDbService {
         // so a delete landing between the two would otherwise be undone by writing the record
         // back under its new key. Monitors are reentrant, so callers already holding this one —
         // delete among them — pass straight through.
-        synchronized (lockFor("cluster:" + key(region, id))) {
-            Optional<DocDbCluster> legacy = clusters.get(id);
+        synchronized (lockFor(DocDbResourceType.CLUSTER.prefix() + key(region, id))) {
+            Optional<DocDbCluster> legacy = clusters.get(id)
+                    .filter(cluster -> isNamed(id, cluster.getDbClusterIdentifier()));
             legacy.ifPresent(cluster -> {
                 clusters.put(key(region, id), cluster);
                 clusters.delete(id);
@@ -130,13 +157,18 @@ public class DocDbService {
         }
     }
 
+    private static boolean isNamed(String id, String recorded) {
+        return !id.contains("::") || id.equals(recorded);
+    }
+
     private Optional<DocDbInstance> findInstance(String region, String id) {
         Optional<DocDbInstance> scoped = instances.get(key(region, id));
         if (scoped.isPresent() || !region.equals(regionResolver.getDefaultRegion())) {
             return scoped;
         }
         synchronized (lockFor("instance:" + key(region, id))) {
-            Optional<DocDbInstance> legacy = instances.get(id);
+            Optional<DocDbInstance> legacy = instances.get(id)
+                    .filter(instance -> isNamed(id, instance.getDbInstanceIdentifier()));
             legacy.ifPresent(instance -> {
                 instances.put(key(region, id), instance);
                 instances.delete(id);
@@ -222,12 +254,36 @@ public class DocDbService {
                                         String masterUsername, String masterPassword,
                                         boolean iamEnabled, DocDbClusterSettings settings,
                                         Map<String, String> tags) {
+        return createDbCluster(id, engineVersion, masterUsername, masterPassword, iamEnabled, settings, tags, null);
+    }
+
+    /**
+     * @param caller who uses the cluster's key, checked for the permissions on it; for null it is looked up alone
+     */
+    public DocDbCluster createDbCluster(String id, String engineVersion, String masterUsername, String masterPassword,
+                                        boolean iamEnabled, DocDbClusterSettings settings, Map<String, String> tags,
+                                        Caller caller) {
+        return newDbCluster("CreateDBCluster", id, engineVersion, masterUsername, masterPassword, iamEnabled, settings,
+                tags, caller);
+    }
+
+    private DocDbCluster newDbCluster(String operation, String id, String engineVersion, String masterUsername,
+                                      String masterPassword, boolean iamEnabled, DocDbClusterSettings settings,
+                                      Map<String, String> tags, Caller caller) {
+        return whileNoReset(() -> provisionDbCluster(operation, id, engineVersion, masterUsername, masterPassword,
+                iamEnabled, settings, tags, caller));
+    }
+
+    private DocDbCluster provisionDbCluster(String operation, String id, String engineVersion, String masterUsername,
+                                            String masterPassword, boolean iamEnabled, DocDbClusterSettings settings,
+                                            Map<String, String> tags, Caller caller) {
         String region = regionResolver.getRegion();
         settings.validate();
         String effectiveEngineVersion = requireKnownEngineVersion(engineVersion);
         // every reference checked and every default chosen before a container is started
-        DocDbClusterSettings resolved = resolveClusterSettings(settings, null, effectiveEngineVersion, region);
-        synchronized (lockFor("cluster:" + key(region, id))) {
+        DocDbClusterSettings resolved = resolveClusterSettings(settings, null, effectiveEngineVersion, region,
+                named -> storageKeyArn(operation, id, named, region, caller));
+        synchronized (lockFor(DocDbResourceType.CLUSTER.prefix() + key(region, id))) {
             if (findCluster(region, id).isPresent()) {
                 throw new AwsException("DBClusterAlreadyExistsFault",
                         "DocDB cluster " + id + " already exists.", 400);
@@ -239,7 +295,7 @@ public class DocDbService {
             cluster.setEngineVersion(effectiveEngineVersion);
             cluster.setMasterUsername(masterUsername);
             cluster.setIamDatabaseAuthenticationEnabled(iamEnabled);
-            cluster.setDbClusterArn(regionResolver.buildArn("rds", region, "cluster:" + id));
+            cluster.setDbClusterArn(regionResolver.buildArn("rds", region, DocDbResourceType.CLUSTER.prefix() + id));
             cluster.setDbClusterResourceId("cluster-" + UUID.randomUUID().toString()
                     .replace("-", "").substring(0, 24).toUpperCase());
             cluster.setCreatedAt(Instant.now());
@@ -290,7 +346,14 @@ public class DocDbService {
                 }
             }
 
-            clusters.put(key(region, id), cluster);
+            try {
+                withSecurityGroupsHeld(region, settings.vpcSecurityGroupIds(),
+                        () -> clusters.put(key(region, id), cluster));
+            } catch (RuntimeException e) {
+                // A security group was deleted while the container started, so the cluster is not created.
+                removeCluster(region, cluster, true);
+                throw e;
+            }
             LOG.infov("DocDB cluster {0} created, endpoint={1}:{2}",
                     id, cluster.getEndpoint(), String.valueOf(cluster.getPort()));
             return cluster;
@@ -304,10 +367,13 @@ public class DocDbService {
      * ({@code current} null) an omitted value takes the AWS default — the default subnet group,
      * the family's default parameter group, the VPC's default security group, one day of backups
      * and windows clear of each other; on modify it keeps the cluster's.
+     *
+     * @param keyArn the ARN of the KMS key a request names, null for none
      */
 
     private DocDbClusterSettings resolveClusterSettings(DocDbClusterSettings settings, DocDbCluster current,
-                                                        String engineVersion, String region) {
+                                                        String engineVersion, String region,
+                                                        UnaryOperator<String> keyArn) {
         boolean create = current == null;
         String subnetGroup = settings.dbSubnetGroupName();
         DbSubnetGroup namedSubnetGroup = null;
@@ -324,6 +390,18 @@ public class DocDbService {
             }
         } else if (create) {
             subnetGroup = "default";
+        }
+        if ("DUAL".equals(settings.networkType())) {
+            rdsService.requireInstanceNetworkType(settings.networkType(), null,
+                    create ? subnetGroup : current.getDbSubnetGroupName(), region);
+        }
+        if (settings.serverlessV2MinCapacity() != null || settings.serverlessV2MaxCapacity() != null) {
+            RdsFamilyServerlessCapacity.require(
+                    create || settings.serverlessV2MinCapacity() != null
+                            ? settings.serverlessV2MinCapacity() : current.getServerlessV2MinCapacity(),
+                    create || settings.serverlessV2MaxCapacity() != null
+                            ? settings.serverlessV2MaxCapacity() : current.getServerlessV2MaxCapacity(),
+                    LOWEST_SERVERLESS_CAPACITY, HIGHEST_SERVERLESS_CAPACITY);
         }
         String parameterGroup = settings.dbClusterParameterGroupName();
         if (parameterGroup != null && !parameterGroup.isBlank()) {
@@ -365,14 +443,16 @@ public class DocDbService {
         }
         List<String> zones = create
                 ? resolveAvailabilityZones(settings.availabilityZones(), namedSubnetGroup, region) : null;
-        String kmsKeyArn = resolveKmsKeyArn(settings.kmsKeyId(), region);
+        String kmsKeyArn = keyArn.apply(settings.kmsKeyId());
         String[] windows = BackupWindows.effectiveWindows(create, settings.preferredBackupWindow(),
                 settings.preferredMaintenanceWindow(),
                 create ? null : current.getPreferredBackupWindow(),
                 create ? null : current.getPreferredMaintenanceWindow());
         return new DocDbClusterSettings(subnetGroup, parameterGroup, securityGroups,
                 settings.storageEncrypted(), kmsKeyArn, settings.backupRetentionPeriod(),
-                windows[0], windows[1], settings.deletionProtection(), zones);
+                windows[0], windows[1], settings.deletionProtection(), zones, settings.copyTagsToSnapshot(),
+                settings.networkType(), settings.storageType(), settings.serverlessV2MinCapacity(),
+                settings.serverlessV2MaxCapacity());
     }
 
     /**
@@ -504,8 +584,21 @@ public class DocDbService {
     }
 
     /**
+     * The ARN of the key of the new cluster {@code id}. "For certain management features, Amazon DocumentDB uses
+     * operational technology that is shared with Amazon Relational Database Service (Amazon RDS)"
+     * (https://docs.aws.amazon.com/documentdb/latest/developerguide/UsingWithRDS.IAM.AccessControl.IdentityBased.html):
+     * the request is RDS's {@code operation}, and needs of its {@code caller} what RDS does for a cluster of its own.
+     */
+    private String storageKeyArn(String operation, String id, String kmsKeyId, String region, Caller caller) {
+        return caller == null ? resolveKmsKeyArn(kmsKeyId, region)
+                : rdsService.newClusterKeyArn(operation, id, kmsKeyId, region, caller);
+    }
+
+    /**
      * A live account takes the key as an ARN, a key id, an alias ARN or an alias name and reports
-     * the key ARN on the cluster; a key it cannot use is one fault whatever the reason.
+     * the key ARN on the cluster; a key it cannot use is one fault whatever the reason. "Amazon
+     * DocumentDB supports only symmetric encryption KMS keys"
+     * (https://docs.aws.amazon.com/documentdb/latest/developerguide/encryption-at-rest.html).
      */
     private String resolveKmsKeyArn(String kmsKeyId, String region) {
         if (kmsKeyId == null || kmsKeyId.isBlank()) {
@@ -520,7 +613,8 @@ public class DocDbService {
         } catch (AwsException e) {
             throw kmsKeyNotAccessible(kmsKeyId);
         }
-        if (!key.isEnabled() || KmsService.isPendingDeletion(key)) {
+        if (!key.isEnabled() || KmsService.isPendingDeletion(key)
+                || key.getKeySpec() != KmsKeySpec.SYMMETRIC_DEFAULT) {
             throw kmsKeyNotAccessible(kmsKeyId);
         }
         return key.getArn();
@@ -551,7 +645,7 @@ public class DocDbService {
         String id = cluster.getDbClusterIdentifier();
         boolean changed = false;
         if (cluster.getDbClusterArn() == null || cluster.getDbClusterArn().isBlank()) {
-            cluster.setDbClusterArn(legacyArn(region, "cluster:" + id));
+            cluster.setDbClusterArn(legacyArn(region, DocDbResourceType.CLUSTER.prefix() + id));
             changed = true;
         }
         if (cluster.getDbSubnetGroupName() == null) {
@@ -580,7 +674,7 @@ public class DocDbService {
             changed = true;
         }
         if (changed) {
-            persistIfStillPresent(clusters, "cluster:" + key(region, id), key(region, id), cluster);
+            persistIfStillPresent(clusters, DocDbResourceType.CLUSTER.prefix() + key(region, id), key(region, id), cluster);
         }
         return cluster;
     }
@@ -618,7 +712,7 @@ public class DocDbService {
                                               String errorCode, String message) {
         // No null allowance: a record read through getDbCluster or getDbInstance has been given
         // its ARN if it lacked one, so anything reaching here can be compared.
-        if (!requested.equalsIgnoreCase(stored)) {
+        if (!requested.equals(stored)) {
             throw new AwsException(errorCode, message, 404);
         }
     }
@@ -636,9 +730,9 @@ public class DocDbService {
             return false;
         }
         return clusters.scan(k -> true).stream()
-                        .anyMatch(c -> arn.equalsIgnoreCase(c.getDbClusterArn()))
+                        .anyMatch(c -> arn.equals(c.getDbClusterArn()))
                 || instances.scan(k -> true).stream()
-                        .anyMatch(i -> arn.equalsIgnoreCase(i.getDbInstanceArn()));
+                        .anyMatch(i -> arn.equals(i.getDbInstanceArn()));
     }
 
     public boolean hasInstance(String id) {
@@ -662,7 +756,7 @@ public class DocDbService {
             if (AwsArnUtils.looksLikeArn(filterId)) {
                 return inRegion(clusters, region, DocDbCluster::getDbClusterIdentifier).stream()
                         .map(c -> filled(c, region))
-                        .filter(c -> filterId.equalsIgnoreCase(c.getDbClusterArn()))
+                        .filter(c -> filterId.equals(c.getDbClusterArn()))
                         .toList();
             }
             return findCluster(region, filterId).map(c -> List.of(filled(c, region))).orElseGet(List::of);
@@ -678,28 +772,261 @@ public class DocDbService {
 
     public DocDbCluster modifyDbCluster(String id, String engineVersion, Boolean iamEnabled,
                                         DocDbClusterSettings settings) {
+        return whileNoReset(() -> changeDbCluster(id, engineVersion, iamEnabled, settings));
+    }
+
+    private DocDbCluster changeDbCluster(String id, String engineVersion, Boolean iamEnabled,
+                                         DocDbClusterSettings settings) {
         String region = regionResolver.getRegion();
         settings.validate();
-        synchronized (lockFor("cluster:" + key(region, id))) {
+        synchronized (lockFor(DocDbResourceType.CLUSTER.prefix() + key(region, id))) {
             DocDbCluster cluster = getDbCluster(id);
             // every check before any change: the store hands out its own object
             String effectiveEngineVersion = engineVersion != null && !engineVersion.isBlank()
                     ? requireKnownEngineVersion(engineVersion) : cluster.getEngineVersion();
-            DocDbClusterSettings resolved = resolveClusterSettings(settings, cluster, effectiveEngineVersion, region);
-            cluster.setEngineVersion(effectiveEngineVersion);
-            if (iamEnabled != null) {
-                cluster.setIamDatabaseAuthenticationEnabled(iamEnabled);
-            }
-            resolved.applyTo(cluster);
-            clusters.put(key(region, id), cluster);
+            DocDbClusterSettings resolved = resolveClusterSettings(settings, cluster, effectiveEngineVersion, region,
+                    named -> resolveKmsKeyArn(named, region));
+            withSecurityGroupsHeld(region, settings.vpcSecurityGroupIds(), () -> {
+                cluster.setEngineVersion(effectiveEngineVersion);
+                if (iamEnabled != null) {
+                    cluster.setIamDatabaseAuthenticationEnabled(iamEnabled);
+                }
+                resolved.applyTo(cluster);
+                clusters.put(key(region, id), cluster);
+            });
             LOG.infov("DocDB cluster {0} modified", id);
             return cluster;
         }
     }
 
-    public void deleteDbCluster(String id) {
+    /**
+     * Stores a cluster with the security groups its request names, which are looked up again under the lock
+     * DeleteSecurityGroup holds, so none of them is deleted between that check and the write. A request that names
+     * none needs no lock: the default security group cannot be deleted.
+     */
+    private void withSecurityGroupsHeld(String region, List<String> groupIds, Runnable store) {
+        if (groupIds == null || groupIds.isEmpty()) {
+            store.run();
+            return;
+        }
+        ec2Service.runWithSubnetReferencesHeld(region, () -> {
+            RdsSecurityGroups.requireInVpc(ec2Service, region, groupIds, null);
+            store.run();
+        });
+    }
+
+    /** False: a cluster names a DB subnet group, and which of its subnets the cluster is in is not kept. */
+    @Override
+    public boolean hasSubnetDependency(String region, String subnetId) {
+        return false;
+    }
+
+    /** False, as for a subnet. */
+    @Override
+    public boolean hasVpcDependency(String region, String vpcId) {
+        return false;
+    }
+
+    /**
+     * By a cluster, as AWS assigns it a network interface with its security groups. One being deleted does not count:
+     * its delete has been answered, though after a restart it goes only once its container has started again.
+     */
+    @Override
+    public boolean hasSecurityGroupDependency(String region, String groupId) {
+        return inRegion(clusters, region, DocDbCluster::getDbClusterIdentifier).stream()
+                .anyMatch(cluster -> !"deleting".equals(cluster.getStatus())
+                        && cluster.getVpcSecurityGroupIds() != null
+                        && cluster.getVpcSecurityGroupIds().contains(groupId));
+    }
+
+    /** Takes the serverless capacity range away from a cluster, which no ModifyDBCluster request can do. */
+    public void removeServerlessCapacity(String id) {
         String region = regionResolver.getRegion();
-        synchronized (lockFor("cluster:" + key(region, id))) {
+        synchronized (lockFor(DocDbResourceType.CLUSTER.prefix() + key(region, id))) {
+            DocDbCluster cluster = getDbCluster(id);
+            cluster.setServerlessV2MinCapacity(null);
+            cluster.setServerlessV2MaxCapacity(null);
+            clusters.put(key(region, id), cluster);
+        }
+    }
+
+    /** Refuses a rename of the cluster {@code id} that cannot be made now. */
+    public void requireRenamableCluster(String id) {
+        String status = getDbCluster(id).getStatus();
+        if (status != null && !"available".equals(status)) {
+            throw new AwsException("InvalidDBClusterStateFault",
+                    "DB cluster " + id + " is not in available state.", 400);
+        }
+    }
+
+    /**
+     * Gives a cluster the identifier {@code newId}, kept in lower case, as ModifyDBCluster does with
+     * NewDBClusterIdentifier: its ARN changes with it and its instances and tags follow, while its resource ID, its
+     * data, its snapshots and its endpoint, which holds no name in Floci, stay. Its database keeps running. A rename
+     * that fails leaves the cluster under the name it had. The caller checks the name against the services that share
+     * it ({@link RdsFamilyIdentifiers}).
+     */
+    public DocDbCluster renameDbCluster(String id, String newId) {
+        return whileNoReset(() -> moveDbCluster(id, newId.toLowerCase(Locale.ROOT)));
+    }
+
+    private DocDbCluster moveDbCluster(String id, String name) {
+        String region = regionResolver.getRegion();
+        while (true) {
+            List<String> members = List.copyOf(getDbCluster(id).getDbClusterMembers());
+            DocDbCluster renamed = RenameRollback.holding(instanceMonitors(region, members),
+                    () -> RenameRollback.holding(clusterMonitors(region, List.of(id, name)), () -> {
+                        DocDbCluster cluster = getDbCluster(id);
+                        if (!members.equals(cluster.getDbClusterMembers())) {
+                            return null;
+                        }
+                        if (!name.equals(id)) {
+                            moveClusterTo(cluster, name, region);
+                        }
+                        return cluster;
+                    }));
+            if (renamed != null) {
+                return renamed;
+            }
+        }
+    }
+
+    private void moveClusterTo(DocDbCluster cluster, String name, String region) {
+        String oldId = cluster.getDbClusterIdentifier();
+        String oldArn = cluster.getDbClusterArn();
+        String newArn = regionResolver.buildArn("rds", region, DocDbResourceType.CLUSTER.resource(name));
+        requireRenamableCluster(oldId);
+        if (findCluster(region, name).isPresent()) {
+            throw RdsFamilyIdentifiers.clusterExists(name);
+        }
+        if (cluster.getRenamedFrom() != null) {
+            finishRename(cluster);
+        }
+        rdsService.dropLeftoverTags(region, newArn);
+        RenameRollback.run(rollback -> {
+            rollback.onFailure(() -> {
+                cluster.setDbClusterIdentifier(oldId);
+                cluster.setDbClusterArn(oldArn);
+                cluster.setRenamedFrom(null);
+                moveRecord(clusters, region, name, oldId, cluster);
+            });
+            cluster.setDbClusterIdentifier(name);
+            cluster.setDbClusterArn(newArn);
+            cluster.setRenamedFrom(oldId);
+            moveRecord(clusters, region, oldId, name, cluster);
+            renameReferences(rollback, cluster, oldId, region);
+            cluster.setRenamedFrom(null);
+            clusters.put(key(region, name), cluster);
+        });
+        LOG.infov("DocDB cluster {0} renamed to {1}", oldId, name);
+    }
+
+    /** Lets the instances, the tags and the container of a renamed cluster follow it from {@code oldId}. */
+    private void renameReferences(RenameRollback rollback, DocDbCluster cluster, String oldId, String region) {
+        String name = cluster.getDbClusterIdentifier();
+        for (String member : cluster.getDbClusterMembers()) {
+            findInstance(region, member).ifPresent(instance -> rollback.change(
+                    instance::setDbClusterIdentifier, oldId, name,
+                    () -> instances.put(key(region, member), instance)));
+        }
+        rdsService.renameTags(rollback, region,
+                regionResolver.buildArn("rds", region, DocDbResourceType.CLUSTER.resource(oldId)),
+                cluster.getDbClusterArn());
+        String containerId = cluster.getContainerId();
+        if (containerId != null) {
+            rollback.onFailure(() -> containerManager.renameCluster(containerId, region, oldId));
+            containerManager.renameCluster(containerId, region, name);
+        }
+    }
+
+    /**
+     * At a start, finishes the renames that a stop of Floci cut short. A cluster's container that still has the old
+     * name takes the new one, by which the restore finds and replaces it.
+     */
+    private void finishRenames() {
+        if (clusters instanceof AccountAwareStorageBackend<DocDbCluster> aware) {
+            for (AccountEntry<DocDbCluster> entry : aware.scanAllAccountEntries(storedKey -> true)) {
+                DocDbCluster cluster = entry.value();
+                if (cluster.getRenamedFrom() != null) {
+                    RenameRollback.finishAtStart(cluster.getDbClusterArn(), () -> finishRename(cluster));
+                }
+            }
+        }
+        if (instances instanceof AccountAwareStorageBackend<DocDbInstance> aware) {
+            for (AccountEntry<DocDbInstance> entry : aware.scanAllAccountEntries(storedKey -> true)) {
+                DocDbInstance instance = entry.value();
+                if (instance.getRenamedFrom() != null) {
+                    RenameRollback.finishAtStart(instance.getDbInstanceArn(), () -> finishRename(instance));
+                }
+            }
+        }
+    }
+
+    private void finishRename(DocDbCluster cluster) {
+        String region = regionResolver.regionOf(cluster.getDbClusterArn());
+        String oldId = cluster.getRenamedFrom();
+        // What names a cluster that has taken the former name since is that cluster's.
+        if (findCluster(region, oldId).isEmpty()) {
+            RenameRollback.finish(rest -> renameReferences(rest, cluster, oldId, region));
+        }
+        cluster.setRenamedFrom(null);
+        clusters.put(key(region, cluster.getDbClusterIdentifier()), cluster);
+        LOG.infov("Finished the rename of DocDB cluster {0} to {1}", oldId, cluster.getDbClusterIdentifier());
+    }
+
+    private void finishRename(DocDbInstance instance) {
+        String region = regionResolver.regionOf(instance.getDbInstanceArn());
+        String oldId = instance.getRenamedFrom();
+        if (findInstance(region, oldId).isEmpty()) {
+            RenameRollback.finish(rest -> renameReferences(rest, instance, oldId, region));
+        }
+        instance.setRenamedFrom(null);
+        instances.put(key(region, instance.getDbInstanceIdentifier()), instance);
+        LOG.infov("Finished the rename of DocDB instance {0} to {1}", oldId, instance.getDbInstanceIdentifier());
+    }
+
+    private <T> void moveRecord(StorageBackend<String, T> store, String region, String from, String to, T record) {
+        AccountAwareStorageBackend.moveInAccount(store, regionResolver.getAccountId(), key(region, from),
+                key(region, to), record);
+    }
+
+    private Map<String, Object> instanceMonitors(String region, List<String> ids) {
+        return ids.stream().distinct().collect(Collectors.toMap(id -> id,
+                id -> lockFor("instance:" + key(region, id))));
+    }
+
+    private Map<String, Object> clusterMonitors(String region, List<String> ids) {
+        return ids.stream().distinct().collect(Collectors.toMap(id -> id,
+                id -> lockFor(DocDbResourceType.CLUSTER.prefix() + key(region, id))));
+    }
+
+    public void deleteDbCluster(String id) {
+        deleteDbCluster(id, null);
+    }
+
+    /** Deletes a cluster, after a snapshot {@code finalSnapshotId} of it unless that is null. */
+    public void deleteDbCluster(String id, String finalSnapshotId) {
+        whileNoReset(() -> {
+            deleteDbClusterLocked(id, finalSnapshotId);
+            return null;
+        });
+    }
+
+    /**
+     * Whether a delete that failed after it had taken this final snapshot left the cluster deleting. Another cluster
+     * may have a snapshot of the name since, if this one's was deleted.
+     */
+    private boolean tookFinalSnapshot(DocDbCluster cluster, String snapshotId, String region) {
+        return "deleting".equals(cluster.getStatus()) && snapshotId.equals(cluster.getFinalSnapshotTaken())
+                && snapshots.get(key(region, snapshotId))
+                .filter(taken -> cluster.getDbClusterIdentifier().equals(taken.getDbClusterIdentifier())
+                        && Objects.equals(cluster.getCreatedAt(), taken.getClusterCreateTime()))
+                .isPresent();
+    }
+
+    private void deleteDbClusterLocked(String id, String finalSnapshotId) {
+        String region = regionResolver.getRegion();
+        synchronized (lockFor(DocDbResourceType.CLUSTER.prefix() + key(region, id))) {
             DocDbCluster cluster = findCluster(region, id).orElseThrow(() ->
                     new AwsException("DBClusterNotFoundFault",
                             "DocDB cluster " + id + " not found.", 404));
@@ -711,6 +1038,11 @@ public class DocDbService {
             if (cluster.getDbClusterMembers() != null && !cluster.getDbClusterMembers().isEmpty()) {
                 throw new AwsException("InvalidDBClusterStateFault",
                         "Cannot delete DocDB cluster " + id + " — it still has DB instances.", 400);
+            }
+            // Before the cluster changes, so one that cannot be taken leaves it as it was.
+            if (finalSnapshotId != null && !tookFinalSnapshot(cluster, finalSnapshotId, region)) {
+                takeDbClusterSnapshot(finalSnapshotId, id, null);
+                cluster.setFinalSnapshotTaken(finalSnapshotId);
             }
             if (restoringClusters.contains(regionResolver.getAccountId() + "/" + key(region, id))) {
                 // Its container is starting again after a restart: the restore removes the cluster once it has.
@@ -746,7 +1078,7 @@ public class DocDbService {
         }
 
         clusters.delete(key(region, id));
-        writeLocks.remove("cluster:" + key(region, id));
+        writeLocks.remove(DocDbResourceType.CLUSTER.prefix() + key(region, id));
         LOG.infov("DocDB cluster {0} deleted", id);
     }
 
@@ -770,19 +1102,20 @@ public class DocDbService {
      * clusters not started yet as they are, for the next start.
      */
     public CompletableFuture<Void> restorePersistedRuntime() {
+        finishRenames();
         if (config.services().docdb().mock()
                 || !(clusters instanceof AccountAwareStorageBackend<DocDbCluster> aware)) {
             return CompletableFuture.completedFuture(null);
         }
         Map<String, RestoringCluster> stored = new LinkedHashMap<>();
         for (AccountEntry<DocDbCluster> entry : aware.scanAllAccountEntries(storedKey -> true)) {
-            String region = entry.key().contains("::")
-                    ? entry.key().substring(0, entry.key().indexOf("::")) : regionResolver.getDefaultRegion();
+            String region = regionOf(entry);
             String id = entry.value().getDbClusterIdentifier();
             stored.putIfAbsent(entry.accountId() + "/" + key(region, id),
                     new RestoringCluster(entry.accountId(), region, id, null, false));
         }
-        List<RestoringCluster> pending = new ArrayList<>();
+        // Each is let in at once, so that a reset waits for the clusters not reached yet too.
+        Map<RestoringCluster, ResetGate.Pass> pending = new LinkedHashMap<>();
         List<RuntimeException> prepareFailures = new ArrayList<>();
         // Marking is quick and calls no Docker, so it runs before startup goes on; Docker work is all in the background.
         for (RestoringCluster candidate : stored.values()) {
@@ -790,7 +1123,7 @@ public class DocDbService {
                 RestoringCluster restoring = RequestScopes.callAs(candidate.accountId(), candidate.region(),
                         () -> prepareRestore(candidate));
                 if (restoring != null) {
-                    pending.add(restoring);
+                    pending.put(restoring, gate.enter(restoring.accountId()));
                 }
             } catch (RuntimeException e) {
                 prepareFailures.add(restoreFailure(candidate, e));
@@ -798,20 +1131,24 @@ public class DocDbService {
         }
         return CompletableFuture.runAsync(() -> {
             List<RuntimeException> failures = new ArrayList<>(prepareFailures);
-            for (RestoringCluster restoring : pending) {
+            for (Map.Entry<RestoringCluster, ResetGate.Pass> entry : pending.entrySet()) {
+                RestoringCluster restoring = entry.getKey();
                 if (containerManager.isShuttingDown()) {
                     // Clusters not reached yet stay as they are, which the next start restores; a delete meanwhile
                     // removes one at once, as no container of it is starting.
-                    pending.forEach(left -> restoringClusters.remove(left.restoringKey()));
+                    pending.keySet().forEach(left -> restoringClusters.remove(left.restoringKey()));
                     break;
                 }
-                try {
-                    RequestScopes.runAs(restoring.accountId(), restoring.region(), () -> {
-                        if (restoring.deleting()) {
-                            finishDelete(restoring);
-                        } else {
-                            restoreCluster(restoring);
-                        }
+                try (ResetGate.Pass pass = entry.getValue()) {
+                    pass.call(() -> {
+                        RequestScopes.runAs(restoring.accountId(), restoring.region(), () -> {
+                            if (restoring.deleting()) {
+                                finishDelete(restoring);
+                            } else {
+                                restoreCluster(restoring);
+                            }
+                        });
+                        return null;
                     });
                 } catch (RuntimeException e) {
                     failures.add(restoreFailure(restoring, e));
@@ -840,11 +1177,15 @@ public class DocDbService {
         String key = key(region, candidate.id());
         RestoringCluster restoring;
         List<String> members;
-        synchronized (lockFor("cluster:" + key)) {
+        synchronized (lockFor(DocDbResourceType.CLUSTER.prefix() + key)) {
             // Read as DescribeDBClusters reads it, which moves a record stored under a legacy key onto its key.
             DocDbCluster cluster = findCluster(region, candidate.id()).orElse(null);
             if (cluster == null) {
                 return null;
+            }
+            if (cluster.getRenamedFrom() != null) {
+                // Its container may still run under the former name, and two must not open one volume.
+                throw new IllegalStateException("its rename from " + cluster.getRenamedFrom() + " is unfinished");
             }
             boolean deleting = "deleting".equals(cluster.getStatus());
             restoring = new RestoringCluster(candidate.accountId(), region, candidate.id(),
@@ -868,7 +1209,7 @@ public class DocDbService {
 
     /** Removes a cluster a delete Floci did not live to finish left behind, its container and volume with it. */
     private void finishDelete(RestoringCluster restoring) {
-        synchronized (lockFor("cluster:" + key(restoring.region(), restoring.id()))) {
+        synchronized (lockFor(DocDbResourceType.CLUSTER.prefix() + key(restoring.region(), restoring.id()))) {
             DocDbCluster cluster = restoreTarget(restoring);
             if (cluster != null) {
                 removeCluster(restoring.region(), cluster, false);
@@ -930,7 +1271,7 @@ public class DocDbService {
         String key = key(region, restoring.id());
         DocDbCluster cluster;
         List<String> members;
-        synchronized (lockFor("cluster:" + key)) {
+        synchronized (lockFor(DocDbResourceType.CLUSTER.prefix() + key)) {
             // The restore ends here: from now on a delete removes the cluster itself.
             restoringClusters.remove(restoring.restoringKey());
             cluster = restoreTarget(restoring);
@@ -964,7 +1305,7 @@ public class DocDbService {
     /** Puts the master password read from a container left behind into the cluster's record. */
     private void keepPassword(RestoringCluster restoring, String password) {
         String key = key(restoring.region(), restoring.id());
-        synchronized (lockFor("cluster:" + key)) {
+        synchronized (lockFor(DocDbResourceType.CLUSTER.prefix() + key)) {
             DocDbCluster cluster = restoreTarget(restoring);
             if (cluster != null) {
                 cluster.setMasterPassword(password);
@@ -979,7 +1320,7 @@ public class DocDbService {
         String key = key(region, restoring.id());
         DocDbCluster cluster;
         List<String> members;
-        synchronized (lockFor("cluster:" + key)) {
+        synchronized (lockFor(DocDbResourceType.CLUSTER.prefix() + key)) {
             restoringClusters.remove(restoring.restoringKey());
             cluster = restoreTarget(restoring);
             if (cluster == null) {
@@ -1049,6 +1390,76 @@ public class DocDbService {
         }
     }
 
+    // ── Reset and account closing ─────────────────────────────────────────────
+
+    /** Does what a request changes on a cluster's container, which no request does during a reset. */
+    private <T> T whileNoReset(Supplier<T> change) {
+        return gate.call(regionResolver.getAccountId(), change);
+    }
+
+    @Override
+    public void checkReset() {
+        gate.close();
+    }
+
+    @Override
+    public void cancelResetCheck() {
+        gate.open();
+    }
+
+    /**
+     * Removes every account's containers, and their volumes as a delete does, while the clusters still name them. A
+     * cluster one of them stays of is kept and fails the reset, which can then run again.
+     */
+    @Override
+    public void beforeReset() {
+        if (config.services().docdb().mock()) {
+            return;
+        }
+        ContainerTeardowns.stopForReset(storedClusters(accountId -> true), entry -> {
+            DocDbCluster cluster = entry.value();
+            String region = regionOf(entry);
+            containerManager.removeClusterForReset(entry.accountId(), region, cluster);
+            for (String member : cluster.getDbClusterMembers()) {
+                AccountAwareStorageBackend.deleteInRecordAccount(instances, entry.accountId(), key(region, member));
+            }
+            AccountAwareStorageBackend.deleteInRecordAccount(clusters, entry.accountId(), entry.key());
+        });
+        containerManager.removeContainersForReset();
+    }
+
+    @Override
+    public void clear() {
+        gate.openAccounts();
+    }
+
+    @Override
+    public void afterReset() {
+        gate.open();
+    }
+
+    /** Removes the containers of the account's clusters, and their volumes as a delete does. */
+    @Override
+    public void purgeAccount(String accountId) {
+        if (config.services().docdb().mock()) {
+            return;
+        }
+        gate.closeAccount(accountId);
+        AccountPurgeable.purgeEach(storedClusters(accountId::equals),
+                entry -> containerManager.removeCluster(accountId, regionOf(entry), entry.value()));
+    }
+
+    private List<AccountEntry<DocDbCluster>> storedClusters(Predicate<String> ofAccount) {
+        return AccountAwareStorageBackend.entriesInEveryAccount(clusters, regionResolver.getDefaultAccountId(),
+                storedKey -> true).stream().filter(entry -> ofAccount.test(entry.accountId())).toList();
+    }
+
+    /** The Region a stored cluster is in: the default one for a record from before Regions were part of the key. */
+    private String regionOf(AccountEntry<DocDbCluster> entry) {
+        int end = entry.key().indexOf("::");
+        return end < 0 ? regionResolver.getDefaultRegion() : entry.key().substring(0, end);
+    }
+
     // ── Cluster snapshots ─────────────────────────────────────────────────────
 
     /** What a snapshot or a point-in-time restore takes from a cluster: its data and master password. */
@@ -1060,6 +1471,11 @@ public class DocDbService {
      */
     public DocDbClusterSnapshot createDbClusterSnapshot(String snapshotId, String clusterId,
                                                         Map<String, String> tags) {
+        return whileNoReset(() -> takeDbClusterSnapshot(snapshotId, clusterId, tags));
+    }
+
+    private DocDbClusterSnapshot takeDbClusterSnapshot(String snapshotId, String clusterId,
+                                                       Map<String, String> tags) {
         String region = regionResolver.getRegion();
         requireIdentifier(snapshotId, "DBClusterSnapshotIdentifier");
         DocDbCluster cluster = getDbCluster(clusterId, region);
@@ -1073,7 +1489,7 @@ public class DocDbService {
             DocDbClusterSnapshot snapshot = new DocDbClusterSnapshot();
             snapshot.setDbClusterSnapshotIdentifier(snapshotId);
             snapshot.setDbClusterIdentifier(clusterId);
-            snapshot.setDbClusterSnapshotArn(regionResolver.buildArn("rds", region, "cluster-snapshot:" + snapshotId));
+            snapshot.setDbClusterSnapshotArn(regionResolver.buildArn("rds", region, DocDbResourceType.CLUSTER_SNAPSHOT.prefix() + snapshotId));
             snapshot.setStatus("available");
             snapshot.setSnapshotType("manual");
             snapshot.setEngineVersion(cluster.getEngineVersion());
@@ -1087,8 +1503,15 @@ public class DocDbService {
             snapshot.setClusterCreateTime(cluster.getCreatedAt());
             snapshot.setSizeBytes(archive.data().length() * 3L / 4L);
             snapshot.setMetadataOnly(config.services().docdb().mock());
-            if (tags != null && !tags.isEmpty()) {
-                snapshot.setTags(new LinkedHashMap<>(tags));
+            Map<String, String> snapshotTags = new LinkedHashMap<>();
+            if (cluster.isCopyTagsToSnapshot()) {
+                snapshotTags.putAll(cluster.getTags());
+            }
+            if (tags != null) {
+                snapshotTags.putAll(tags);
+            }
+            if (!snapshotTags.isEmpty()) {
+                snapshot.setTags(snapshotTags);
             }
             snapshotData.put(key(region, snapshotId), archive.data());
             snapshots.put(key(region, snapshotId), snapshot);
@@ -1147,7 +1570,7 @@ public class DocDbService {
     private static String snapshotIdInArn(String arn) {
         try {
             AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
-            String prefix = "cluster-snapshot:";
+            String prefix = DocDbResourceType.CLUSTER_SNAPSHOT.prefix();
             return "rds".equals(parsed.service()) && parsed.resource().startsWith(prefix)
                     ? parsed.resource().substring(prefix.length()) : null;
         } catch (IllegalArgumentException malformed) {
@@ -1192,6 +1615,10 @@ public class DocDbService {
     }
 
     public DocDbClusterSnapshot deleteDbClusterSnapshot(String snapshotIdOrArn) {
+        return whileNoReset(() -> removeDbClusterSnapshot(snapshotIdOrArn));
+    }
+
+    private DocDbClusterSnapshot removeDbClusterSnapshot(String snapshotIdOrArn) {
         String region = regionResolver.getRegion();
         String snapshotId = getDbClusterSnapshot(snapshotIdOrArn).getDbClusterSnapshotIdentifier();
         synchronized (lockFor("snapshot:" + key(region, snapshotId))) {
@@ -1210,6 +1637,22 @@ public class DocDbService {
      */
     public DocDbCluster restoreDbClusterFromSnapshot(String clusterId, String snapshotIdOrArn, String engineVersion,
                                                      DocDbClusterSettings settings, Map<String, String> tags) {
+        return restoreDbClusterFromSnapshot(clusterId, snapshotIdOrArn, engineVersion, settings, tags, null);
+    }
+
+    /**
+     * @param caller who uses the new cluster's key, the one the request names or its snapshot's, checked for the
+     *               permissions on it; for null it is looked up alone
+     */
+    public DocDbCluster restoreDbClusterFromSnapshot(String clusterId, String snapshotIdOrArn, String engineVersion,
+                                                     DocDbClusterSettings settings, Map<String, String> tags,
+                                                     Caller caller) {
+        return whileNoReset(() -> restoreFromSnapshot(clusterId, snapshotIdOrArn, engineVersion, settings, tags,
+                caller));
+    }
+
+    private DocDbCluster restoreFromSnapshot(String clusterId, String snapshotIdOrArn, String engineVersion,
+                                             DocDbClusterSettings settings, Map<String, String> tags, Caller caller) {
         String region = regionResolver.getRegion();
         String snapshotId = getDbClusterSnapshot(snapshotIdOrArn).getDbClusterSnapshotIdentifier();
         DocDbClusterSnapshot snapshot;
@@ -1232,8 +1675,9 @@ public class DocDbService {
                 : UUID.randomUUID().toString();
         String version = engineVersion != null && !engineVersion.isBlank()
                 ? engineVersion : snapshot.getEngineVersion();
-        DocDbCluster cluster = createDbCluster(clusterId, version, snapshot.getMasterUsername(), password, false,
-                restoredFrom(settings, snapshot.isStorageEncrypted(), snapshot.getKmsKeyId(), true), tags);
+        DocDbCluster cluster = newDbCluster("RestoreDBClusterFromSnapshot", clusterId, version,
+                snapshot.getMasterUsername(), password, false,
+                restoredFrom(settings, snapshot.isStorageEncrypted(), snapshot.getKmsKeyId(), true), tags, caller);
         loadInto(cluster, snapshot.isMetadataOnly() ? "" : data);
         return cluster;
     }
@@ -1244,12 +1688,28 @@ public class DocDbService {
      */
     public DocDbCluster restoreDbClusterToPointInTime(String clusterId, String sourceClusterId,
                                                       DocDbClusterSettings settings, Map<String, String> tags) {
+        return restoreDbClusterToPointInTime(clusterId, sourceClusterId, settings, tags, null);
+    }
+
+    /**
+     * @param caller who uses the new cluster's key, the one the request names or its source's, checked for the
+     *               permissions on it; for null it is looked up alone
+     */
+    public DocDbCluster restoreDbClusterToPointInTime(String clusterId, String sourceClusterId,
+                                                      DocDbClusterSettings settings, Map<String, String> tags,
+                                                      Caller caller) {
+        return whileNoReset(() -> restoreToPointInTime(clusterId, sourceClusterId, settings, tags, caller));
+    }
+
+    private DocDbCluster restoreToPointInTime(String clusterId, String sourceClusterId, DocDbClusterSettings settings,
+                                              Map<String, String> tags, Caller caller) {
         DocDbCluster source = getDbCluster(sourceClusterId);
         ClusterArchive archive = archiveOf(source);
         String password = archive.masterPassword() != null ? archive.masterPassword()
                 : UUID.randomUUID().toString();
-        DocDbCluster cluster = createDbCluster(clusterId, source.getEngineVersion(), source.getMasterUsername(),
-                password, false, restoredFrom(settings, source.isStorageEncrypted(), source.getKmsKeyId(), false), tags);
+        DocDbCluster cluster = newDbCluster("RestoreDBClusterToPointInTime", clusterId, source.getEngineVersion(),
+                source.getMasterUsername(), password, false,
+                restoredFrom(settings, source.isStorageEncrypted(), source.getKmsKeyId(), false), tags, caller);
         loadInto(cluster, archive.data());
         return cluster;
     }
@@ -1266,10 +1726,7 @@ public class DocDbService {
         boolean keyNamed = requested.kmsKeyId() != null && !requested.kmsKeyId().isBlank();
         String kmsKeyId = keyNamed ? requested.kmsKeyId() : (sourceEncrypted ? sourceKmsKeyId : null);
         boolean encrypted = sourceEncrypted || (keyNamed && keyMayEncrypt);
-        return new DocDbClusterSettings(requested.dbSubnetGroupName(), requested.dbClusterParameterGroupName(),
-                requested.vpcSecurityGroupIds(), encrypted, kmsKeyId, requested.backupRetentionPeriod(),
-                requested.preferredBackupWindow(), requested.preferredMaintenanceWindow(),
-                requested.deletionProtection(), requested.availabilityZones());
+        return requested.encrypted(encrypted, kmsKeyId);
     }
 
     private void loadInto(DocDbCluster cluster, String data) {
@@ -1302,7 +1759,7 @@ public class DocDbService {
     private void discardRestoredCluster(DocDbCluster restored) {
         String id = restored.getDbClusterIdentifier();
         String region = regionResolver.getRegion();
-        synchronized (lockFor("cluster:" + key(region, id))) {
+        synchronized (lockFor(DocDbResourceType.CLUSTER.resource(key(region, id)))) {
             findCluster(region, id)
                     .filter(cluster -> Objects.equals(cluster.getDbClusterResourceId(), restored.getDbClusterResourceId()))
                     .ifPresent(cluster -> removeCluster(region, cluster, true));
@@ -1336,11 +1793,19 @@ public class DocDbService {
                                           String dbInstanceClass, String engineVersion,
                                           boolean iamEnabled, String availabilityZone,
                                           DocDbInstanceSettings settings, Map<String, String> tags) {
+        return whileNoReset(() -> addDbInstance(id, dbClusterIdentifier, dbInstanceClass, engineVersion, iamEnabled,
+                availabilityZone, settings, tags));
+    }
+
+    private DocDbInstance addDbInstance(String id, String dbClusterIdentifier, String dbInstanceClass,
+                                        String engineVersion, boolean iamEnabled, String availabilityZone,
+                                        DocDbInstanceSettings settings, Map<String, String> tags) {
         String region = regionResolver.getRegion();
         settings.validate();
+        DocDbInstanceSettings resolved = resolveInstanceSettings(settings, null, region);
         // Instance monitor before cluster monitor, the one order every path that holds both uses.
         synchronized (lockFor("instance:" + key(region, id))) {
-            synchronized (lockFor("cluster:" + key(region, dbClusterIdentifier))) {
+            synchronized (lockFor(DocDbResourceType.CLUSTER.prefix() + key(region, dbClusterIdentifier))) {
                 if (findInstance(region, id).isPresent()) {
                     throw new AwsException("DBInstanceAlreadyExists",
                             "DocDB instance " + id + " already exists.", 400);
@@ -1364,13 +1829,13 @@ public class DocDbService {
                 instance.setEndpoint(cluster.getEndpoint());
                 instance.setPort(cluster.getPort());
                 instance.setIamDatabaseAuthenticationEnabled(iamEnabled);
-                instance.setDbInstanceArn(regionResolver.buildArn("rds", region, "db:" + id));
+                instance.setDbInstanceArn(regionResolver.buildArn("rds", region, DocDbResourceType.DB_INSTANCE.prefix() + id));
                 instance.setDbiResourceId("db-" + UUID.randomUUID().toString()
                         .replace("-", "").substring(0, 24).toUpperCase());
                 instance.setCreatedAt(Instant.now());
                 instance.setPreferredMaintenanceWindow(cluster.getPreferredMaintenanceWindow() != null
                         ? cluster.getPreferredMaintenanceWindow() : BackupWindows.DEFAULT_MAINTENANCE_WINDOW);
-                settings.applyTo(instance);
+                resolved.applyTo(instance);
                 if (tags != null && !tags.isEmpty()) {
                     instance.setTags(new LinkedHashMap<>(tags));
                 }
@@ -1383,6 +1848,32 @@ public class DocDbService {
                         return instance;
             }
         }
+    }
+
+    /**
+     * The settings with the certificate authority and the Performance Insights key they stand for. A new instance
+     * ({@code current} null) without a certificate authority takes the account's default. Performance Insights turned
+     * on without a key uses, as the API reference has it, the account's default key.
+     */
+    private DocDbInstanceSettings resolveInstanceSettings(DocDbInstanceSettings settings, DocDbInstance current,
+                                                          String region) {
+        String requested = settings.caCertificateIdentifier();
+        String certificate = null;
+        if (rdsService != null && (current == null || (requested != null && !requested.isBlank()))) {
+            certificate = rdsService.resolveCaCertificate(requested, region);
+        }
+        String insightsKey = resolveKmsKeyArn(settings.performanceInsightsKmsKeyId(), region);
+        if (insightsKey == null && Boolean.TRUE.equals(settings.performanceInsightsEnabled()) && kmsService != null
+                && (current == null || current.getPerformanceInsightsKmsKeyId() == null)) {
+            insightsKey = resolveKmsKeyArn(DEFAULT_KMS_KEY_ALIAS, region);
+        }
+        return settings.with(certificate, insightsKey);
+    }
+
+    /** The certificate authority an instance reports, with the end of its validity. */
+    public RdsService.InstanceCertificate certificateOf(DocDbInstance instance) {
+        return rdsService.instanceCertificate(instance.getCaCertificateIdentifier(),
+                regionResolver.regionOf(instance.getDbInstanceArn()));
     }
 
     /** The zone must be one of the cluster's and have a subnet in the cluster's subnet group. */
@@ -1431,7 +1922,7 @@ public class DocDbService {
         String id = instance.getDbInstanceIdentifier();
         boolean changed = false;
         if (instance.getDbInstanceArn() == null || instance.getDbInstanceArn().isBlank()) {
-            instance.setDbInstanceArn(legacyArn(region, "db:" + id));
+            instance.setDbInstanceArn(legacyArn(region, DocDbResourceType.DB_INSTANCE.prefix() + id));
             changed = true;
         }
         if (instance.getPreferredMaintenanceWindow() == null) {
@@ -1460,7 +1951,7 @@ public class DocDbService {
             if (AwsArnUtils.looksLikeArn(filterId)) {
                 return inRegion(instances, region, DocDbInstance::getDbInstanceIdentifier).stream()
                         .map(i -> filled(i, region))
-                        .filter(i -> filterId.equalsIgnoreCase(i.getDbInstanceArn()))
+                        .filter(i -> filterId.equals(i.getDbInstanceArn()))
                         .toList();
             }
             return findInstance(region, filterId).map(i -> List.of(filled(i, region))).orElseGet(List::of);
@@ -1476,24 +1967,110 @@ public class DocDbService {
 
     public DocDbInstance modifyDbInstance(String id, String dbInstanceClass, Boolean iamEnabled,
                                           DocDbInstanceSettings settings) {
+        return whileNoReset(() -> changeDbInstance(id, dbInstanceClass, iamEnabled, settings));
+    }
+
+    private DocDbInstance changeDbInstance(String id, String dbInstanceClass, Boolean iamEnabled,
+                                           DocDbInstanceSettings settings) {
         String region = regionResolver.getRegion();
         settings.validate();
         synchronized (lockFor("instance:" + key(region, id))) {
             DocDbInstance instance = getDbInstance(id);
+            // every check before any change: the store hands out its own object
+            DocDbInstanceSettings resolved = resolveInstanceSettings(settings, instance, region);
             if (dbInstanceClass != null && !dbInstanceClass.isBlank()) {
                 instance.setDbInstanceClass(dbInstanceClass);
             }
             if (iamEnabled != null) {
                 instance.setIamDatabaseAuthenticationEnabled(iamEnabled);
             }
-            settings.applyTo(instance);
+            resolved.applyTo(instance);
             instances.put(key(region, id), instance);
             LOG.infov("DocDB instance {0} modified", id);
             return instance;
         }
     }
 
+    /** Refuses a rename of the instance {@code id} that cannot be made now. */
+    public void requireRenamableInstance(String id) {
+        String status = getDbInstance(id).getStatus();
+        if (status != null && !"available".equals(status)) {
+            throw new AwsException("InvalidDBInstanceState", "DB instance " + id + " is not in available state.", 400);
+        }
+    }
+
+    /**
+     * As {@link #renameDbCluster} for an instance, as ModifyDBInstance does with NewDBInstanceIdentifier: its cluster's
+     * members name it by the new identifier. AWS restarts it; in Floci it is served by its cluster's database, which
+     * keeps running.
+     */
+    public DocDbInstance renameDbInstance(String id, String newId) {
+        return whileNoReset(() -> moveDbInstance(id, newId.toLowerCase(Locale.ROOT)));
+    }
+
+    private DocDbInstance moveDbInstance(String id, String name) {
+        String region = regionResolver.getRegion();
+        return RenameRollback.holding(instanceMonitors(region, List.of(id, name)), () -> {
+            DocDbInstance instance = getDbInstance(id);
+            if (!name.equals(id)) {
+                synchronized (lockFor(DocDbResourceType.CLUSTER.prefix()
+                        + key(region, instance.getDbClusterIdentifier()))) {
+                    moveInstanceTo(instance, name, region);
+                }
+            }
+            return instance;
+        });
+    }
+
+    private void moveInstanceTo(DocDbInstance instance, String name, String region) {
+        String oldId = instance.getDbInstanceIdentifier();
+        String oldArn = instance.getDbInstanceArn();
+        String newArn = regionResolver.buildArn("rds", region, DocDbResourceType.DB_INSTANCE.resource(name));
+        requireRenamableInstance(oldId);
+        if (findInstance(region, name).isPresent()) {
+            throw RdsFamilyIdentifiers.instanceExists();
+        }
+        if (instance.getRenamedFrom() != null) {
+            finishRename(instance);
+        }
+        rdsService.dropLeftoverTags(region, newArn);
+        RenameRollback.run(rollback -> {
+            rollback.onFailure(() -> {
+                instance.setDbInstanceIdentifier(oldId);
+                instance.setDbInstanceArn(oldArn);
+                instance.setRenamedFrom(null);
+                moveRecord(instances, region, name, oldId, instance);
+            });
+            instance.setDbInstanceIdentifier(name);
+            instance.setDbInstanceArn(newArn);
+            instance.setRenamedFrom(oldId);
+            moveRecord(instances, region, oldId, name, instance);
+            renameReferences(rollback, instance, oldId, region);
+            instance.setRenamedFrom(null);
+            instances.put(key(region, name), instance);
+        });
+        LOG.infov("DocDB instance {0} renamed to {1}", oldId, name);
+    }
+
+    /** Lets the cluster and the tags of a renamed instance follow it from {@code oldId}. */
+    private void renameReferences(RenameRollback rollback, DocDbInstance instance, String oldId, String region) {
+        findCluster(region, instance.getDbClusterIdentifier()).ifPresent(cluster -> rollback.change(
+                cluster::setDbClusterMembers, cluster.getDbClusterMembers(),
+                RenameRollback.replaced(cluster.getDbClusterMembers(), oldId, instance.getDbInstanceIdentifier()),
+                () -> clusters.put(key(region, cluster.getDbClusterIdentifier()), cluster)));
+        rdsService.renameTags(rollback, region,
+                regionResolver.buildArn("rds", region, DocDbResourceType.DB_INSTANCE.resource(oldId)),
+                instance.getDbInstanceArn());
+    }
+
     public void deleteDbInstance(String id) {
+        whileNoReset(() -> {
+            removeDbInstance(id);
+            return null;
+        });
+    }
+
+    private void removeDbInstance(String id) {
         String region = regionResolver.getRegion();
         synchronized (lockFor("instance:" + key(region, id))) {
             DocDbInstance instance = findInstance(region, id).orElseThrow(() ->
@@ -1501,7 +2078,7 @@ public class DocDbService {
                             "DocDB instance " + id + " not found.", 404));
 
             String clusterId = instance.getDbClusterIdentifier();
-            synchronized (lockFor("cluster:" + key(region, clusterId))) {
+            synchronized (lockFor(DocDbResourceType.CLUSTER.prefix() + key(region, clusterId))) {
                 DocDbCluster cluster = findCluster(region, clusterId).orElse(null);
                 if (cluster != null) {
                     cluster.getDbClusterMembers().remove(id);
@@ -1525,7 +2102,7 @@ public class DocDbService {
 
     /** A resolved tag target: the record's key, its tags, and a sink that persists an update. */
     private record TagTarget(String lockKey, Map<String, String> tags,
-                             Consumer<Map<String, String>> save) {}
+                             Consumer<Map<String, String>> save, Consumer<Map<String, String>> restore) {}
 
     /** Exact stored tags for IAM, without legacy-record migration or resource creation. */
     public Optional<Map<String, String>> storedResourceTags(String resourceArn) {
@@ -1543,19 +2120,19 @@ public class DocDbService {
 
     /** The DB instance {@code instanceArn} names, read by exact ARN without creating or migrating a record. */
     public Optional<DocDbInstance> storedInstance(String instanceArn) {
-        return readTagResource(instances, instanceArn, AwsArnUtils.parse(instanceArn).resourceId(),
+        return readTagResource(instances, instanceArn, AwsArnUtils.parse(instanceArn).resourceAfterType(),
                 DocDbInstance::getDbInstanceArn);
     }
 
     /** The DB cluster {@code clusterArn} names, read by exact ARN without creating or migrating a record. */
     public Optional<DocDbCluster> storedCluster(String clusterArn) {
-        return readTagResource(clusters, clusterArn, AwsArnUtils.parse(clusterArn).resourceId(),
+        return readTagResource(clusters, clusterArn, AwsArnUtils.parse(clusterArn).resourceAfterType(),
                 DocDbCluster::getDbClusterArn);
     }
 
     /** The DB cluster snapshot {@code snapshotArn} names, read by exact ARN without creating or migrating a record. */
     public Optional<DocDbClusterSnapshot> storedClusterSnapshot(String snapshotArn) {
-        return readTagResource(snapshots, snapshotArn, AwsArnUtils.parse(snapshotArn).resourceId(),
+        return readTagResource(snapshots, snapshotArn, AwsArnUtils.parse(snapshotArn).resourceAfterType(),
                 DocDbClusterSnapshot::getDbClusterSnapshotArn);
     }
 
@@ -1563,7 +2140,7 @@ public class DocDbService {
     public boolean storageEncrypted(DocDbInstance instance) {
         AwsArnUtils.Arn arn = AwsArnUtils.parse(instance.getDbInstanceArn());
         String clusterArn = new AwsArnUtils.Arn(arn.partition(), arn.service(), arn.region(), arn.accountId(),
-                "cluster:" + instance.getDbClusterIdentifier()).toString();
+                DocDbResourceType.CLUSTER.prefix() + instance.getDbClusterIdentifier()).toString();
         return storedCluster(clusterArn).map(DocDbCluster::isStorageEncrypted).orElse(false);
     }
 
@@ -1590,12 +2167,19 @@ public class DocDbService {
     }
 
     public void addTagsToResource(String resourceName, Map<String, String> tags) {
-        updateTags(resourceName, current -> current.putAll(tags));
+        changeTags(resourceName, current -> current.putAll(tags));
     }
 
     public void removeTagsFromResource(String resourceName, Collection<String> tagKeys) {
         // A key that is not present is not an error on a live account; the ones that are get removed.
-        updateTags(resourceName, current -> tagKeys.forEach(current::remove));
+        changeTags(resourceName, current -> tagKeys.forEach(current::remove));
+    }
+
+    private void changeTags(String resourceName, Consumer<Map<String, String>> change) {
+        whileNoReset(() -> {
+            updateTags(resourceName, change);
+            return null;
+        });
     }
 
     private void updateTags(String resourceName, Consumer<Map<String, String>> change) {
@@ -1605,9 +2189,11 @@ public class DocDbService {
         String lockKey = resolveTagTarget(resourceName).lockKey();
         synchronized (lockFor(lockKey)) {
             TagTarget target = resolveTagTarget(resourceName);
-            Map<String, String> updated = new LinkedHashMap<>(target.tags());
+            Map<String, String> previous = target.tags();
+            Map<String, String> updated = new LinkedHashMap<>(previous);
             change.accept(updated);
-            target.save().accept(updated);
+            // The new tags are set on the resource and stored; a store that refuses the write gets the old ones back.
+            TagCommits.commit(() -> target.save().accept(updated), previous, target.restore());
         }
     }
 
@@ -1659,8 +2245,8 @@ public class DocDbService {
         // stored record would otherwise be answered — and mutated — from another region's
         // resource. Reachable on the docdb credential scope, which dispatches here directly
         // rather than through the routing that matches the whole ARN.
-        return switch (type) {
-            case "cluster" -> {
+        return switch (ArnResourcePrefix.forStem(DocDbResourceType.values(), type)) {
+            case CLUSTER -> {
                 DocDbCluster cluster = readTagResource(clusters, resourceName, id, DocDbCluster::getDbClusterArn)
                         .orElseGet(() -> storedOnly ? null : getDbCluster(id));
                 if (cluster == null) {
@@ -1668,12 +2254,12 @@ public class DocDbService {
                 }
                 requireArnNamesRecord(resourceName, cluster.getDbClusterArn(),
                         "DBClusterNotFoundFault", "DocDB cluster " + id + " not found.");
-                yield new TagTarget("cluster:" + key(id), cluster.getTags(), updated -> {
+                yield new TagTarget(DocDbResourceType.CLUSTER.prefix() + key(id), cluster.getTags(), updated -> {
                     cluster.setTags(updated);
                     clusters.put(key(id), cluster);
-                });
+                }, cluster::setTags);
             }
-            case "db" -> {
+            case DB_INSTANCE -> {
                 DocDbInstance instance = readTagResource(instances, resourceName, id, DocDbInstance::getDbInstanceArn)
                         .orElseGet(() -> storedOnly ? null : getDbInstance(id));
                 if (instance == null) {
@@ -1684,20 +2270,24 @@ public class DocDbService {
                 yield new TagTarget("instance:" + key(id), instance.getTags(), updated -> {
                     instance.setTags(updated);
                     instances.put(key(id), instance);
-                });
+                }, instance::setTags);
             }
-            case "cluster-snapshot" -> {
-                if (!storedOnly) {
-                    throw new AwsException("InvalidParameterValue",
-                            "Tagging for resource type '" + type + "' is not yet implemented by Floci: " + resourceName, 400);
+            case CLUSTER_SNAPSHOT -> {
+                DocDbClusterSnapshot snapshot = readTagResource(snapshots, resourceName, id,
+                        DocDbClusterSnapshot::getDbClusterSnapshotArn).orElse(null);
+                if (snapshot == null) {
+                    if (storedOnly) {
+                        yield null;
+                    }
+                    throw new AwsException("DBClusterSnapshotNotFoundFault",
+                            "DBClusterSnapshot " + id + " not found.", 404);
                 }
-                yield readTagResource(snapshots, resourceName, id, DocDbClusterSnapshot::getDbClusterSnapshotArn)
-                        .map(snapshot -> new TagTarget("snapshot:" + key(arn.region(), id), snapshot.getTags(), updated -> {
-                            snapshot.setTags(updated);
-                            snapshots.put(key(arn.region(), id), snapshot);
-                        })).orElse(null);
+                yield new TagTarget("snapshot:" + key(arn.region(), id), snapshot.getTags(), updated -> {
+                    snapshot.setTags(updated);
+                    snapshots.put(key(arn.region(), id), snapshot);
+                }, snapshot::setTags);
             }
-            default -> {
+            case null, default -> {
                 if (storedOnly) {
                     yield null;
                 }
