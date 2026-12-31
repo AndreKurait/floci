@@ -490,8 +490,9 @@ class PostgresProtocolHandlerTest {
         assertEquals(expected, PostgresProtocolHandler.resolveEffectiveDbName(clientDatabase, instanceDatabase));
     }
 
-    @Test
-    void forwardsClientDatabaseToBackendStartup() throws Exception {
+    @ParameterizedTest
+    @ValueSource(strings = {"auth_db", " "})
+    void forwardsClientDatabaseToBackendStartup(String database) throws Exception {
         AtomicReference<String> backendDatabase = new AtomicReference<>();
 
         try (ServerSocket backendServer = loopbackServerSocket();
@@ -518,7 +519,7 @@ class PostgresProtocolHandlerTest {
                 DataOutputStream clientOut = new DataOutputStream(ourClient.getOutputStream());
                 DataInputStream clientIn = new DataInputStream(ourClient.getInputStream());
 
-                writeStartup(clientOut, "dbadmin", "auth_db");
+                writeStartup(clientOut, "dbadmin", database);
                 readCleartextPasswordChallenge(clientIn);
                 writePassword(clientOut, "adminpass");
                 readAuthenticationOk(clientIn);
@@ -533,7 +534,7 @@ class PostgresProtocolHandlerTest {
 
             }
 
-            assertEquals("auth_db", backendDatabase.get());
+            assertEquals(database, backendDatabase.get());
         }
     }
 

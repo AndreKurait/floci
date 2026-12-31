@@ -85,6 +85,20 @@ class EksStandingClusterTest {
         assertNothingRemoved(docker);
     }
 
+    /** One created while no Docker answered may be on record as ACTIVE, without certificate data. */
+    @Test
+    void anActiveClusterWithoutCertificateDataTakesNoVolumeThatAnotherStateDirectoryKeeps() {
+        DockerClient docker = SharedDaemon.holding("another-container", Map.of());
+        addVolume(docker, labels(OTHER_STATE));
+        cluster.setStatus(ClusterStatus.ACTIVE);
+        cluster.setFinalizePending(true);
+
+        assertEquals("The volume " + NAME + " has the data of another cluster" + REST.formatted("docker rm -f -v "
+                + NAME + "; docker volume rm " + NAME), assertThrows(IllegalStateException.class,
+                () -> manager(docker).restoreCluster(cluster)).getMessage());
+        assertNothingRemoved(docker);
+    }
+
     // Catches: a cluster of a copied or moved state directory that no longer comes back on its own data.
     @Test
     void aClusterThatWasReadyIsRestoredOnItsVolumeWhateverDirectoryMadeIt() {

@@ -35,8 +35,6 @@ public class DnsFirewallCfnProvisioner extends InPlaceCfnLifecycle {
     private static final String ASSOCIATION = "AWS::Route53Resolver::FirewallRuleGroupAssociation";
     private static final String CONFIG = "AWS::Route53Resolver::FirewallConfig";
     private static final String GONE = "ResourceNotFoundException";
-    /** UpdateFirewallDomains: "There is a limit of 1000 domains per request." */
-    private static final int DOMAINS_PER_REQUEST = 1000;
 
     private final Route53ResolverService resolver;
     private final DnsFirewallService firewall;
@@ -156,17 +154,10 @@ public class DnsFirewallCfnProvisioner extends InPlaceCfnLifecycle {
             return;
         }
         access.require("route53resolver:UpdateFirewallDomains", named("FirewallDomainListId", id), region);
-        if (url == null) {
-            firewall.setDomains(id, wanted, region);
-            return;
+        if (url != null) {
+            wanted.addAll(firewall.domainsOf(id));
         }
-        List<String> added = List.copyOf(wanted);
-        for (int from = 0; from < added.size(); from += DOMAINS_PER_REQUEST) {
-            ObjectNode request = named("FirewallDomainListId", id).put("Operation", "ADD");
-            ArrayNode batch = request.putArray("Domains");
-            added.subList(from, Math.min(added.size(), from + DOMAINS_PER_REQUEST)).forEach(batch::add);
-            firewall.updateDomains(request, region);
-        }
+        firewall.setDomains(id, wanted, region);
     }
 
     private ObjectNode domainList(String id, String region) {

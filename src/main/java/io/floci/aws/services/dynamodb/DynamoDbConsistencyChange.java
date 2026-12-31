@@ -95,8 +95,7 @@ public record DynamoDbConsistencyChange(String mode, String witnessAdded, String
     /** Refuses {@code feature} on a table whose global table has multi-Region strong consistency. */
     static void requireSupported(TableDefinition table, String feature) {
         if (strong(table)) {
-            throw refused(feature + " is not supported on table " + table.getTableName()
-                    + ", a global table with multi-Region strong consistency");
+            throw DynamoDbUpdateTableChecks.unsupportedWithStrongConsistency(feature);
         }
     }
 

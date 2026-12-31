@@ -1775,10 +1775,10 @@ public class EksClusterManager
      * as they were. A survivor whose node capacity changed, or that is not on the Docker network
      * Floci now uses, is replaced on the same volume. When the container is gone, the cluster is
      * recreated via {@link #startCluster}, on the API server port its endpoint names if that port is
-     * still free; the named k3s data volume is reused if it survived. A cluster that was never ready, such as one
+     * still free; the named k3s data volume is reused if it survived. A cluster without certificate data, such as one
      * created while no Docker answered, takes neither from another state directory, as {@link #tryStartCluster} says.
-     * Callers should put the cluster back into CREATING so the readiness poller re-verifies the API
-     * server and re-extracts the certificate authority before marking it ACTIVE again.
+     * Callers should put the cluster back into CREATING, or for {@link #mayHaveDataWithoutCertificate} mark it as to be
+     * finalized, so the readiness poller re-verifies the API server and re-extracts the certificate authority.
      */
     public void restoreCluster(Cluster cluster) {
         String endpointHost = endpointHost();
@@ -1786,7 +1786,7 @@ public class EksClusterManager
             cluster.setDockerName(resolveRestoredDockerName(cluster));
         }
         String containerName = cluster.getDockerName();
-        if (cluster.getContainerId() == null && neverReady(cluster)) {
+        if (cluster.getContainerId() == null && (neverReady(cluster) || cluster.isFinalizePending())) {
             requireNotKeptByAnotherState(containerName);
         }
         Optional<Container> existing = lifecycleManager.findByName(containerName);
@@ -2320,25 +2320,18 @@ public class EksClusterManager
     }
 
     /**
-     * Extracts the kubeconfig from the running k3s container, rewrites the server URL,
-     * and sets the certificate authority data on the cluster.
+     * Sets the certificate authority data of the running node's kubeconfig on the cluster, and prepares its nodes.
+     *
+     * @return whether that data was read. A cluster whose data wasn't isn't ready yet: the readiness poller finalizes
+     *     it again.
      */
-    public void finalizeCluster(Cluster cluster) {
+    public boolean finalizeCluster(Cluster cluster) {
         String containerId = cluster.getContainerId();
-        if (containerId == null) {
-            return;
+        if (containerId == null || !readCertificateData(cluster, containerId)) {
+            return false;
         }
 
         try {
-            String kubeconfigYaml = execInContainer(containerId,
-                    new String[]{"cat", "/etc/rancher/k3s/k3s.yaml"});
-
-            // Extract CA data
-            String caData = extractYamlField(kubeconfigYaml, "certificate-authority-data");
-            if (caData != null) {
-                cluster.setCertificateAuthority(new CertificateAuthority(caData.trim()));
-            }
-
             pruneLegacyClusterNodes(cluster, containerId);
 
             registerAllJoinedNodes(cluster, containerId);
@@ -2348,10 +2341,26 @@ public class EksClusterManager
             applyControlPlaneTaint(cluster, containerId);
 
             LOG.infov("Finalized EKS cluster {0} with CA data extracted", cluster.getName());
+        } catch (RuntimeException e) {
+            LOG.warnv("Could not prepare the nodes of EKS cluster {0}: {1}", cluster.getName(), e.getMessage());
+        }
+        return true;
+    }
+
+    private boolean readCertificateData(Cluster cluster, String containerId) {
+        try {
+            String caData = extractYamlField(execInContainer(containerId,
+                    new String[]{"cat", "/etc/rancher/k3s/k3s.yaml"}), "certificate-authority-data");
+            if (caData != null && !caData.isBlank()) {
+                cluster.setCertificateAuthority(new CertificateAuthority(caData));
+                return true;
+            }
+            LOG.warnv("The kubeconfig of EKS cluster {0} has no certificate data yet", cluster.getName());
         } catch (Exception e) {
             LOG.warnv("Could not extract kubeconfig for cluster {0}: {1}",
                     cluster.getName(), e.getMessage());
         }
+        return false;
     }
 
     private void pruneLegacyClusterNodes(Cluster cluster, String containerId) {
@@ -2855,6 +2864,23 @@ public class EksClusterManager
         String qualified = defaultAccount ? cluster.getName() : accountId + "." + cluster.getName();
         String region = cluster.getDockerNameRegion();
         return region == null || region.isBlank() ? qualified : region + "." + qualified;
+    }
+
+    /**
+     * Whether {@code cluster}, read from its record, is ACTIVE without certificate data but may have been ready, as an
+     * earlier version of Floci left one whose kubeconfig it could not read: its data volume stands, or Docker doesn't
+     * say. It stays ACTIVE while its node starts, so an exit before the data is read doesn't take it for a cluster that
+     * was {@link #neverReady}, whose node is made again on fresh data. Without a volume there is no data to keep: a
+     * cluster created while no Docker answered is ACTIVE without certificate data too.
+     */
+    boolean mayHaveDataWithoutCertificate(Cluster cluster) {
+        if (cluster.getStatus() != ClusterStatus.ACTIVE || hasCertificateData(cluster)) {
+            return false;
+        }
+        if (cluster.getDockerName() == null) {
+            cluster.setDockerName(resolveRestoredDockerName(cluster));
+        }
+        return !Optional.of(false).equals(lifecycleManager.tryVolumePresent(cluster.getDockerName()));
     }
 
     /**
@@ -5319,9 +5345,12 @@ public class EksClusterManager
      * restored after a restart is {@code CREATING} too, but keeps the certificate authority it was finalized with.
      */
     static boolean neverReady(Cluster cluster) {
+        return cluster.getStatus() == ClusterStatus.CREATING && !hasCertificateData(cluster);
+    }
+
+    private static boolean hasCertificateData(Cluster cluster) {
         CertificateAuthority authority = cluster.getCertificateAuthority();
-        return cluster.getStatus() == ClusterStatus.CREATING
-                && (authority == null || authority.getData() == null || authority.getData().isBlank());
+        return authority != null && authority.getData() != null && !authority.getData().isBlank();
     }
 
     /**

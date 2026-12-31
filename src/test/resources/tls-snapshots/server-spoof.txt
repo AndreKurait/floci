@@ -1017,3 +1017,4 @@ san=2:*.s3-website-us-west-2.amazonaws.com
 san=2:oidc.eks.us-west-2.amazonaws.com
 san=2:*.us-west-2.es.amazonaws.com
 san=2:*.auth.us-west-2.amazoncognito.com
+san=2:api.ecr.us-east-1.amazonaws.com

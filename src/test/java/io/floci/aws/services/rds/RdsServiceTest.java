@@ -145,6 +145,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.logging.LogRecord;
@@ -343,6 +344,87 @@ class RdsServiceTest {
             release.countDown();
             rdsService.checkReset();
         }
+    }
+
+    @Test
+    void anInstanceIsAvailableOnlyOnceItsServerListens() throws Exception {
+        when(rdsConfig.mock()).thenReturn(false);
+        CountDownLatch waiting = new CountDownLatch(1);
+        CountDownLatch listening = new CountDownLatch(1);
+        doAnswer(call -> {
+            waiting.countDown();
+            listening.await(10, TimeUnit.SECONDS);
+            return null;
+        }).when(containerManager).awaitListening(eq("cont-id"), eq(DatabaseEngine.POSTGRES), any());
+        try {
+            beginStandaloneCreate("not-listening");
+            assertTrue(waiting.await(5, TimeUnit.SECONDS));
+            assertEquals(DbInstanceStatus.CREATING, rdsService.getDbInstance("not-listening").getStatus());
+            listening.countDown();
+            await().atMost(Duration.ofSeconds(5)).until(() ->
+                    rdsService.getDbInstance("not-listening").getStatus() == DbInstanceStatus.AVAILABLE);
+        } finally {
+            listening.countDown();
+            rdsService.checkReset();
+        }
+    }
+
+    @Test
+    void anInstanceWhoseServerStopsWhileStartingFails() {
+        when(rdsConfig.mock()).thenReturn(false);
+        doThrow(new IllegalStateException("stopped")).when(containerManager).awaitListening(any(), any(), any());
+        try {
+            beginStandaloneCreate("stopped-server");
+            await().atMost(Duration.ofSeconds(5)).until(() ->
+                    rdsService.getDbInstance("stopped-server").getStatus() == DbInstanceStatus.FAILED);
+        } finally {
+            rdsService.checkReset();
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aResetOrADeletionDoesNotWaitForTheServer(boolean reset) throws Exception {
+        when(rdsConfig.mock()).thenReturn(false);
+        CountDownLatch waiting = new CountDownLatch(1);
+        CountDownLatch end = new CountDownLatch(1);
+        doAnswer(call -> {
+            BooleanSupplier wanted = call.getArgument(2);
+            while (wanted.getAsBoolean() && !end.await(20, TimeUnit.MILLISECONDS)) {
+                waiting.countDown();
+            }
+            return null;
+        }).when(containerManager).awaitListening(any(), any(), any());
+        try {
+            beginStandaloneCreate("never-listening");
+            assertTrue(waiting.await(5, TimeUnit.SECONDS));
+            if (reset) {
+                assertTimeoutPreemptively(Duration.ofSeconds(5), rdsService::checkReset);
+                assertEquals(DbInstanceStatus.AVAILABLE, rdsService.getDbInstance("never-listening").getStatus());
+            } else {
+                rdsService.deleteDbInstance("never-listening");
+                await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> assertEquals("DBInstanceNotFound",
+                        assertThrows(AwsException.class,
+                                () -> rdsService.getDbInstance("never-listening")).getErrorCode()));
+            }
+        } finally {
+            end.countDown();
+            rdsService.checkReset();
+        }
+    }
+
+    @Test
+    void aCreateThatReturnsAnAvailableInstanceWaitsForItsServer() {
+        when(rdsConfig.mock()).thenReturn(false);
+        doThrow(new IllegalStateException("stopped")).when(containerManager)
+                .awaitListening(eq("cont-id"), eq(DatabaseEngine.MYSQL), any());
+
+        assertEquals("stopped", assertThrows(IllegalStateException.class, () -> rdsService.createDbInstance(
+                "of-a-stack", "mysql", "8.0", "admin", "secret", "app", "db.t3.micro", 20, false, null, null, null))
+                .getMessage());
+
+        assertEquals("DBInstanceNotFound", assertThrows(AwsException.class,
+                () -> rdsService.getDbInstance("of-a-stack")).getErrorCode());
     }
 
     @ParameterizedTest
