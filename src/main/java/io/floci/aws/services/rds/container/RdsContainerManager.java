@@ -2526,16 +2526,17 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
      * images ship only the {@code mariadb-*} names, and list roles in {@code mysql.user} next to
      * accounts, which {@code SHOW CREATE USER} refuses, so they are recreated with {@code CREATE ROLE}.
      * A MySQL role is an account, and {@code SHOW CREATE USER} names an account's default roles, so
-     * the accounts used as roles are created first. MySQL's dump leaves out the GTID state, which a
-     * fresh server would refuse to load.
+     * the accounts used as roles are created first, by a server of version 8, whose tables of roles an
+     * older one does not have. MySQL's dump leaves out the GTID state, which a fresh server would refuse to load.
      */
     record MysqlTools(String client, String dump, String dumpFlags, String accountClause, String roleFilter) {
         static MysqlTools of(DatabaseEngine engine) {
             return engine == DatabaseEngine.MARIADB
                     ? new MysqlTools("mariadb", "mariadb-dump", "", "AND is_role = 'N'", "is_role = 'Y'")
                     : new MysqlTools("mysql", "mysqldump", "--set-gtid-purged=OFF",
-                            "ORDER BY (user, host) IN (SELECT FROM_USER, FROM_HOST FROM mysql.role_edges"
-                                    + " UNION SELECT DEFAULT_ROLE_USER, DEFAULT_ROLE_HOST FROM mysql.default_roles) DESC",
+                            "/*!80000 ORDER BY (user, host) IN (SELECT FROM_USER, FROM_HOST FROM mysql.role_edges"
+                                    + " UNION SELECT DEFAULT_ROLE_USER, DEFAULT_ROLE_HOST FROM mysql.default_roles)"
+                                    + " DESC */",
                             "FALSE");
         }
     }
@@ -2569,7 +2570,7 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
                 unesc() { R=$(printf '%b.' "$1"); R=${R%.}; }
                 # Exit 2: the server does not accept the master user over TCP yet. Past this point a
                 # failure exits 1, even mysqldump's own exit 2, so it is not retried as one.
-                SQL "SELECT 1" >/dev/null 2>&1 || exit 2
+                VERSION=$(SQL "SELECT VERSION()" 2>/dev/null) || exit 2
                 trap 'rc=$?; if [ "$rc" = 2 ]; then exit 1; fi' EXIT
                 DBS=$(NAMES "SELECT schema_name FROM information_schema.schemata WHERE schema_name NOT IN \\
                   ('mysql','sys','performance_schema','information_schema')")
@@ -2596,6 +2597,8 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
                 while IFS= read -r acct; do
                   if [ -n "$acct" ]; then
                     unesc "$acct"; acct=$R
+                    # MySQL 5.6 has no SHOW CREATE USER. Its grants carry the password, and make the account.
+                    case "$VERSION" in 5.6.*) continue ;; esac
                     # MySQL prints a binary password hash as hex only when asked; MariaDB has no such setting.
                     stmt=$(SQL "SET SESSION print_identified_with_as_hex = ON; SHOW CREATE USER $acct" 2>/dev/null \\
                            || SQL "SHOW CREATE USER $acct")

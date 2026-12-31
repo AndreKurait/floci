@@ -10,6 +10,8 @@ import io.restassured.response.Response;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
+import software.amazon.awssdk.http.SdkHttpResponse;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.kms.KmsClient;
 import software.amazon.awssdk.services.secretsmanager.SecretsManagerClient;
@@ -28,16 +30,17 @@ class AwsJsonContentTypeIntegrationTest {
     private static final String JSON_1_1 = "application/x-amz-json-1.1";
     private static final String ACCOUNT = "000000000256";
 
-    @Test
-    void aSuccessWithoutABodyHasTheProtocolsType() {
-        Response created = call(JSON_1_1, "TrentService.CreateKey", "{}");
+    @ParameterizedTest
+    @ValueSource(strings = {JSON_1_0, JSON_1_1})
+    void aSuccessWithoutABodyHasTheProtocolsType(String type) {
+        Response created = call(type, "TrentService.CreateKey", "{}");
         created.then().statusCode(200);
         String key = JsonPath.from(created.asString()).getString("KeyMetadata.KeyId");
 
-        Response disabled = call(JSON_1_1, "TrentService.DisableKey", "{\"KeyId\":\"" + key + "\"}");
+        Response disabled = call(type, "TrentService.DisableKey", "{\"KeyId\":\"" + key + "\"}");
 
         disabled.then().statusCode(200).body(emptyString());
-        assertEquals(JSON_1_1, disabled.header("Content-Type"));
+        assertEquals(type, disabled.header("Content-Type"));
     }
 
     @ParameterizedTest
@@ -60,7 +63,9 @@ class AwsJsonContentTypeIntegrationTest {
              SecretsManagerClient secrets = AwsTestClients.create(SecretsManagerClient.builder(), ACCOUNT,
                      Region.US_EAST_1)) {
             String key = kms.createKey().keyMetadata().keyId();
-            assertEquals(200, kms.disableKey(request -> request.keyId(key)).sdkHttpResponse().statusCode());
+            SdkHttpResponse disabled = kms.disableKey(request -> request.keyId(key)).sdkHttpResponse();
+            assertEquals(200, disabled.statusCode());
+            assertEquals(JSON_1_1, disabled.firstMatchingHeader("Content-Type").orElse(""));
             AwsSdkErrors.assertAwsError("InvalidParameterException", 400,
                     () -> secrets.createSecret(request -> request.name("typed-sdk").secretString("s")
                             .tags(Tag.builder().key("aws:a").value("b").build())));

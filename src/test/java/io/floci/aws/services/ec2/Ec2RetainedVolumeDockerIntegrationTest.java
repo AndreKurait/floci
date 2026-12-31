@@ -164,6 +164,8 @@ class Ec2RetainedVolumeDockerIntegrationTest {
                 launched.add(firstId);
                 Instance first = ec2Service.describeInstances("us-east-1", List.of(firstId), Map.of())
                         .getFirst().getInstances().getFirst();
+                // An instance is running before its guest has started.
+                ec2Service.awaitContainerLaunch(first);
                 await().atMost(Duration.ofSeconds(60)).untilAsserted(() -> {
                     assertEquals("running", first.getState().getName());
                     assertEquals("mounted", successfulOutput(first, "cat /data/first-boot"));

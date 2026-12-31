@@ -363,6 +363,33 @@ class RdsArchiveRetryTest {
                 + "SET DEFAULT ROLE r FOR 'u\nser'@'%';\n"), output);
     }
 
+    /**
+     * A server before MySQL 8 has no tables of roles, and one before 5.7 no {@code SHOW CREATE USER}, so there the
+     * account comes with its grants. A versioned comment is run by a server of that version and later.
+     */
+    @ParameterizedTest
+    @CsvSource({"5.6.51, false", "5.7.44, true", "8.0.36, true"})
+    void mysqlDumpScriptCopiesTheAccountsOfEveryVersion(String version, boolean creates, @TempDir Path dir)
+            throws Exception {
+        String client = """
+                #!/bin/sh
+                for last; do :; done
+                case "$SERVER" in 5.*) last=$(printf '%s' "$last" | sed 's,/[*]!80000 .*[*]/,,') ;; esac
+                case "$SERVER $last" in
+                  5.*mysql.role_edges*|5.*print_identified_with_as_hex*|5.6.*"SHOW CREATE USER"*) exit 1 ;;
+                  *"SELECT VERSION()") echo "$SERVER" ;;
+                  *CONCAT*QUOTE*) echo "'reader'@'%'" ;;
+                  *"SHOW CREATE USER"*) echo "CREATE USER 'reader'@'%' IDENTIFIED WITH 'native' AS '*F'" ;;
+                  *"SHOW GRANTS"*) echo "GRANT USAGE ON *.* TO 'reader'@'%'" ;;
+                esac
+                """;
+
+        String output = runMysqlDumpScript(dir, client, "#!/bin/sh\nexit 0\n", Map.of("SERVER", version));
+
+        assertEquals((creates ? "CREATE USER IF NOT EXISTS 'reader'@'%' IDENTIFIED WITH 'native' AS '*F';\n" : "")
+                + "GRANT USAGE ON *.* TO 'reader'@'%';\nFLUSH PRIVILEGES;\n", output);
+    }
+
     @Test
     void restoreRemovesTheDumpEvenWhenItsExecDiesBeforeTheScriptCanClean() {
         failingUploads(0, 0);
@@ -412,8 +439,9 @@ class RdsArchiveRetryTest {
         Path dump = writeStub(dir, "dump", dumpStub);
         Path script = dir.resolve("dump.sh");
         Files.writeString(script, RdsContainerManager.mysqlDumpScript());
+        RdsContainerManager.MysqlTools tools = RdsContainerManager.MysqlTools.of(DatabaseEngine.MYSQL);
         ProcessBuilder pb = new ProcessBuilder("sh", script.toString(), client.toString(), dump.toString(), "admin",
-                "", "", "FALSE").redirectErrorStream(true);
+                tools.dumpFlags(), tools.accountClause(), tools.roleFilter()).redirectErrorStream(true);
         pb.environment().putAll(environment);
         Process process = pb.start();
         String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);

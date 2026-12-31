@@ -262,7 +262,7 @@ public final class ReservedTagKeys {
                     .orElse(message);
         }
         return Optional.of(new Refusal(code, status,
-                message.replace("{key}", key).replace("{index}", Integer.toString(index))));
+                message.replace("{key}", XmlBuilder.cleaned(key)).replace("{index}", Integer.toString(index))));
     }
 
     /** What an operation does with its tags, by its name: {@code UntagResource}, {@code RemoveTags} or the like. */

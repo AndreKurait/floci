@@ -5,7 +5,6 @@ import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.FileTrees;
 import io.floci.aws.core.common.docker.OwnMounts;
 import io.floci.aws.core.storage.MemoryRunDirectory;
-import io.floci.core.storage.StorageSettings;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.annotation.Priority;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -127,8 +126,7 @@ public class CodeStore implements AccountPurgeable {
 
     /** Whether the records of functions and layers are in memory. */
     public static boolean inMemory(EmulatorConfig config) {
-        return StorageSettings.MEMORY.equals(config.storage().services().lambda().mode()
-                .orElseGet(() -> config.storage().mode()));
+        return MemoryRunDirectory.inMemory(config, config.storage().services().lambda().mode());
     }
 
     public CodeStore(Path baseDir) {

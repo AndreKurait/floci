@@ -168,7 +168,7 @@ class CognitoIdentityStateTest {
         when(factory.create(anyString(), anyString(), any())).thenAnswer(call ->
                 store(account, call.getArgument(1), call.getArgument(2)));
         return new CognitoIdentityService(factory, new RegionResolver(REGION, account), JacksonConfig.jsonMapper(),
-                null, clock);
+                null, null, clock);
     }
 
     private <T> StorageBackend<String, T> store(String account, String filename, TypeReference<Map<String, T>> type) {

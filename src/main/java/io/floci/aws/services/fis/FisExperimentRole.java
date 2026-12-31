@@ -71,7 +71,7 @@ public class FisExperimentRole {
         String actionId = JsonNodes.asText(action.path("actionId"));
         JsonNode parameters = action.path("parameters");
         List<String> percentage = List.of(String.valueOf(FisService.percentage(parameters)));
-        if (FisStreamFault.ACTION_ID.equals(actionId)) {
+        if (FisStreamFault.isStreamAction(actionId)) {
             return new Permission("kinesis:InjectApiError", "*", null, Map.of(
                     "kinesis:FisActionId", List.of(actionId),
                     "kinesis:FisInjectPercentage", percentage,

@@ -104,12 +104,6 @@ public class RdsStoredResourceArns implements StoredResourceArns {
         }).filter(held -> !held.isBlank());
     }
 
-    /** A restore makes an instance of its source's engine, also for a request that asks for another. */
-    @Override
-    public boolean sourceDecides(String member) {
-        return "Engine".equals(member);
-    }
-
     @Override
     public Map<String, List<String>> recordedValues(String arn, Collection<String> members) {
         // The DB instances a cluster holds, as DeleteDBCluster's response describes it.

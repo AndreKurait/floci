@@ -2,7 +2,6 @@ package io.floci.aws.services.cognito;
 
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.RestAssuredJsonUtils;
-import io.floci.aws.testutil.SesMailbox;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.BeforeAll;
@@ -13,7 +12,6 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
-import tools.jackson.databind.node.ArrayNode;
 
 import java.util.List;
 import java.util.Map;
@@ -51,7 +49,7 @@ class CognitoClientSecretsIntegrationTest {
     void createTheClient() {
         pool = createPool("\"AutoVerifiedAttributes\":[\"email\"]");
         createTheClientOfThePool();
-        createUser(USER);
+        createConfirmedUser(USER);
     }
 
     /** A pool with the members {@code settings} of its request, deleted after the test. */
@@ -82,7 +80,7 @@ class CognitoClientSecretsIntegrationTest {
     }
 
     /** A user who can sign in with {@link #PASSWORD}; returns the username in the user's tokens. */
-    private String createUser(String signInName) {
+    private String createConfirmedUser(String signInName) {
         String username = send("AdminCreateUser", """
                 {"UserPoolId":"%s","Username":"%s","MessageAction":"SUPPRESS"}""".formatted(pool, signInName))
                 .statusCode(200).extract().path("User.Username");
@@ -199,7 +197,7 @@ class CognitoClientSecretsIntegrationTest {
         pool = createPool("\"UsernameAttributes\":[\"email\"]");
         String email = "carol@" + client + ".example";
         createTheClientOfThePool();
-        String sub = createUser(email);
+        String sub = createConfirmedUser(email);
         String refreshToken = signIn(email, PASSWORD, secretHash(client, first, email)).statusCode(200)
                 .extract().path("AuthenticationResult.RefreshToken");
 
@@ -325,20 +323,16 @@ class CognitoClientSecretsIntegrationTest {
         send("SignUp", about(user, hash, ",\"Password\":\"" + PASSWORD
                 + "\",\"UserAttributes\":[{\"Name\":\"email\",\"Value\":\"" + user + "\"}]")).statusCode(200);
         send("ResendConfirmationCode", about(user, hash, "")).statusCode(200);
-        String confirmation = ",\"ConfirmationCode\":\"" + lastCodeTo(user) + "\"";
+        String confirmation = ",\"ConfirmationCode\":\"" + CognitoCodes.latestMailedCode(user) + "\"";
         hashMissing(send("ConfirmSignUp", about(user, null, confirmation)));
         send("ConfirmSignUp", about(user, hash, confirmation)).statusCode(200);
 
         send("ForgotPassword", about(user, hash, "")).statusCode(200);
-        String reset = ",\"ConfirmationCode\":\"" + lastCodeTo(user) + "\",\"Password\":\"Changed1234!\"";
+        String reset = ",\"ConfirmationCode\":\"" + CognitoCodes.latestMailedCode(user)
+                + "\",\"Password\":\"Changed1234!\"";
         hashMissing(send("ConfirmForgotPassword", about(user, null, reset)));
         send("ConfirmForgotPassword", about(user, hash, reset)).statusCode(200);
         signIn(user, "Changed1234!", hash).statusCode(200);
-    }
-
-    private static String lastCodeTo(String address) {
-        ArrayNode messages = SesMailbox.messagesTo(address);
-        return CognitoCodes.sixDigitCode(messages.get(messages.size() - 1).path("Body").path("text_part").asString());
     }
 
     private String about(String username, String hash, String more) {

@@ -186,7 +186,7 @@ emulator restart. Query retained samples through the [Performance Insights API](
 | `DeleteDBSnapshot` | Delete an available manual DB snapshot and its saved data |
 | `CopyDBSnapshot` | Copy an available DB snapshot, optionally copying tags or overriding the option group and [KMS key](#kms-keys) |
 | `ModifyDBSnapshot` | Change the engine version or option group of an available manual DB snapshot |
-| `RestoreDBInstanceFromDBSnapshot` | Create a new DB instance from the snapshot of an instance, or of a Multi-AZ DB cluster (`DBClusterSnapshotIdentifier`), under the snapshot's [KMS key](#kms-keys) or one of its own; an Aurora cluster's snapshot is refused, and so is an `Engine` that is not compatible with the snapshot's |
+| `RestoreDBInstanceFromDBSnapshot` | Create a new DB instance from the snapshot of an instance, or of a Multi-AZ DB cluster (`DBClusterSnapshotIdentifier`), under the snapshot's [KMS key](#kms-keys) or one of its own; an Aurora cluster's snapshot is refused. `Engine` must be the snapshot's, or MariaDB for a MySQL 5.6 or 5.7 snapshot |
 | `RestoreDBInstanceToPointInTime` | Create a new DB instance from a source instance at a time in its restorable window; see [Point in time restore](#point-in-time-restore) |
 | `DescribeDBInstanceAutomatedBackups` | List the Region's instance automated backups: `active` for live instances, `retained` and `replicating` ones; see [Automated backups](#automated-backups) |
 | `DeleteDBInstanceAutomatedBackup` | Delete a retained instance automated backup by `DbiResourceId` or `DBInstanceAutomatedBackupsArn` |
@@ -356,7 +356,7 @@ Performance Insights is enabled.
     `RestoreDBInstanceFromDBSnapshot` loads it into the new instance. PostgreSQL uses `pg_dumpall`.
     MySQL and MariaDB use `mysqldump` (`mariadb-dump`) of every user schema, with routines,
     triggers and events, run as the master user, followed by every account other than `root` and
-    the image's system accounts, recreated from `SHOW CREATE USER` and `SHOW GRANTS` so they keep
+    the image's system accounts, recreated from `SHOW CREATE USER` (MySQL 5.7 and later) and `SHOW GRANTS` so they keep
     their passwords. Roles are copied too, and created before any grant names them. The `mysql`
     system schema itself is not copied. The restore waits until the new server accepts the master
     user over TCP before loading the copy. SQL Server instances are refused with
@@ -364,12 +364,11 @@ Performance Insights is enabled.
     one moment; as with `mysqldump --single-transaction` elsewhere, a MyISAM or other
     non-transactional table written to during the snapshot may not be.
 
-    A restore makes an instance of its source's engine; Floci converts none. A snapshot restore asking for an `Engine`
-    that is not compatible with the snapshot's is refused with `InvalidParameterCombination`, "Requested DBSnapshot and
-    Engine are incompatible.", as AWS refuses a MySQL snapshot restored as PostgreSQL. MariaDB for a MySQL snapshot,
-    which [AWS](https://docs.aws.amazon.com/AmazonRDS/latest/APIReference/API_RestoreDBInstanceFromDBSnapshot.html)
-    allows for some versions, gives a MySQL instance here. A point in time restore ignores an `Engine` other than its
-    source's: AWS documents that it must be compatible, and not how it refuses one that is not.
+    A restore makes an instance of its source's engine and version, or MariaDB, at the version Floci defaults to, where
+    the request asks for it from MySQL 5.6 or 5.7, as the
+    [RDS user guide](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_Migrate_MariaDB.html) documents. Any
+    other `Engine` is refused with `InvalidParameterCombination`, "Requested DBSnapshot and Engine are incompatible.",
+    as AWS refuses a MySQL snapshot restored as PostgreSQL.
 
 ## Renaming
 
@@ -1626,7 +1625,11 @@ or ARN) or `SourceDbClusterResourceId`. A resource ID or backups ARN can also na
 through the automated backup it kept; see [Automated backups](#automated-backups). A restored instance takes the source's engine, version,
 and credentials, and its encryption with the [KMS key](#kms-keys), database name,
 [storage](#modifying-a-db-instance) and instance class unless the request names them; everything else is the request's or
-the default a new instance gets. A restored cluster takes
+the default a new instance gets. An `Engine` the request
+names must be compatible with the source's ("Must be compatible with the engine of the source"):
+the source's own, or MariaDB from a MySQL 5.6 or 5.7 source, the one such restore the RDS user guide
+documents, at the MariaDB version Floci defaults to. Any other engine is refused with
+`InvalidParameterCombination`, an Aurora engine among them, as on a snapshot restore. A restored cluster takes
 the source's engine, version, credentials, database name and encryption, and has no instances until
 they are added with `CreateDBInstance`, as on AWS.
 

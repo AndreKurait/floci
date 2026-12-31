@@ -113,7 +113,8 @@ and a member takes over the identities that hold the other logins presented with
 refused with `InvalidParameterException` in a pool with `AllowClassicFlow` set to false or with role mappings; a pool
 that leaves `AllowClassicFlow` out allows it. A pool that an earlier version created without `AllowClassicFlow` has
 false stored and needs an `UpdateIdentityPool`. It is refused with `InvalidIdentityPoolConfigurationException`, which
-AWS does not do, in a pool with principal tag attribute mappings.
+AWS does not do, in a pool with principal tag attribute mappings. `AssumeRoleWithWebIdentity` verifies these tokens
+and checks them against the role's trust policy ([STS](sts.md#web-identity-validation-irsa)).
 
 `GetId` returns the identity the logins resolve to, linking any login presented with it
 that no identity holds yet, or mints a `{region}:{uuid}` identity holding them all. With no
@@ -137,8 +138,21 @@ AWS makes those token checks whatever `ServerSideTokenCheck` says. A user pool p
 with it set also asks the user pool about the token on every call, and a token whose user has
 been signed out globally since it was issued, or disabled, or deleted, is refused with
 `NotAuthorizedException` (`Token is inactive`). The keys of an OpenID Connect provider are on
-that provider's servers, which Floci does not ask, so its tokens' signatures go unchecked. A login
-of a social provider in `SupportedLoginProviders` is not checked at all.
+that provider's servers, which Floci asks only when IAM enforcement is on. Otherwise its tokens'
+signatures go unchecked, and a login of a social provider in `SupportedLoginProviders` is not checked
+at all: `GetId` takes either, and `GetOpenIdToken` issues no token for it.
+
+With `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true`, `GetId`, `GetOpenIdToken` and `UnlinkIdentity` hold a login to
+its provider and answer `NotAuthorizedException`:
+
+- a login of an OpenID Connect provider needs the provider registered in IAM with the token's
+  `azp`, or its `aud` where it sets no `azp`, among its client IDs (`Incorrect token audience`), and a
+  signature of the keys the issuer publishes;
+- a social login that is an OpenID Connect token, such as Google's, needs the issuer its provider name
+  says, with or without `https://`, the app id the pool has for it as its `aud`, and a signature of the issuer's keys;
+- any other login, such as a Facebook access token or a SAML assertion, still resolves to its identity
+  in `GetId`, and `GetOpenIdToken` issues no token for it, as Floci cannot confirm whose it is. No verified
+  login shares that identity, and such a login that was linked with enforcement off does not lead to its old one.
 
 A user pool's login may be keyed by the provider name AWS documents,
 `cognito-idp.<region>.amazonaws.com/<user pool id>`, or by the `iss` of a Floci token without
@@ -206,11 +220,12 @@ Tag conditions are evaluated before a session is registered.
 
 ## Limitations
 
-`GetOpenIdToken` accepts the logins of user pools, and the enhanced flow, `GetCredentialsForIdentity`,
-these and locally signed developer identity tokens. An identity returned for another external
-provider by `GetId` does not by itself authorize credential issuance: Floci cannot check the tokens of
-these providers, so neither flow accepts them (`NotAuthorizedException`). The external-provider signature
-and opaque-token limitations described above still apply to `GetId` resolution.
+`GetOpenIdToken` accepts the logins of user pools and, with IAM enforcement on, those of other providers that
+Floci verified as described above. The enhanced flow, `GetCredentialsForIdentity`, accepts the logins of user
+pools and locally signed developer identity tokens. An identity returned for another external provider by
+`GetId` does not by itself authorize credential issuance: a login that Floci did not verify gets no token and no
+credentials (`NotAuthorizedException`). The external-provider signature and opaque-token limitations described
+above still apply to `GetId` resolution.
 
 Credential requests with active role mappings, principal-tag attribute mappings, or
 `CustomRoleArn` are refused instead of silently selecting a default role. These attribute

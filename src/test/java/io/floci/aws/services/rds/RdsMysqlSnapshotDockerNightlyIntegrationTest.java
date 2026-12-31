@@ -31,7 +31,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  * account created on the source logs in to the restored instance with its own password and reads
  * through the role it was granted. A snapshot requested straight after CreateDBInstance waits for
  * the image to finish initializing the instance. An Aurora MySQL cluster's snapshot carries its rows
- * into a restored cluster the same way. Skipped without Docker.
+ * into a restored cluster the same way, and a MySQL 5.6 or 5.7 instance's into one of MariaDB. Skipped without Docker.
  */
 @QuarkusTest
 @Tag("docker")
@@ -79,12 +79,7 @@ class RdsMysqlSnapshotDockerNightlyIntegrationTest {
                     .formParam("DBInstanceIdentifier", sourceId)
                     .formParam("DBSnapshotIdentifier", snapshotId)
             .when().post("/").then().statusCode(200);
-            int restoredPort = rds("RestoreDBInstanceFromDBSnapshot")
-                    .formParam("DBInstanceIdentifier", restoredId)
-                    .formParam("DBSnapshotIdentifier", snapshotId)
-            .when().post("/").then().statusCode(200).extract().xmlPath()
-                    .getInt("RestoreDBInstanceFromDBSnapshotResponse.RestoreDBInstanceFromDBSnapshotResult"
-                            + ".DBInstance.Endpoint.Port");
+            int restoredPort = restore(restoredId, snapshotId, engine);
 
             assertEquals("kept", query(restoredPort, MASTER_USER, MASTER_PASSWORD,
                     "SELECT body FROM appdb.notes WHERE id = 1"));
@@ -100,6 +95,48 @@ class RdsMysqlSnapshotDockerNightlyIntegrationTest {
                 .when().post("/");
             }
         }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"5.7, mysql", "5.7, mariadb", "5.6, mariadb"})
+    void aSnapshotOfAnOlderMysqlHoldsTheSourcesRowsAndAccounts(String version, String restoredEngine) {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String sourceId = "old-snap-src-" + suffix;
+        String restoredId = "old-snap-dst-" + suffix;
+        String snapshotId = "old-snap-" + suffix;
+        try {
+            int sourcePort = createMysqlInstance(sourceId, "mysql", version, MASTER_USER, MASTER_PASSWORD);
+            execute(sourcePort, MASTER_USER, MASTER_PASSWORD,
+                    "CREATE TABLE appdb.notes (id INT PRIMARY KEY, body VARCHAR(32))",
+                    "INSERT INTO appdb.notes VALUES (1, 'kept')",
+                    "CREATE USER 'reader'@'%' IDENTIFIED BY 'R3aderPass'",
+                    "GRANT SELECT ON appdb.* TO 'reader'@'%'");
+            rds("CreateDBSnapshot").formParam("DBInstanceIdentifier", sourceId)
+                    .formParam("DBSnapshotIdentifier", snapshotId).post("/").then().statusCode(200);
+
+            int restoredPort = restore(restoredId, snapshotId, restoredEngine);
+
+            assertEquals("mariadb".equals(restoredEngine), query(restoredPort, MASTER_USER, MASTER_PASSWORD,
+                    "SELECT VERSION()").contains("MariaDB"));
+            assertEquals("kept", query(restoredPort, MASTER_USER, MASTER_PASSWORD,
+                    "SELECT body FROM appdb.notes WHERE id = 1"));
+            assertEquals("1", query(restoredPort, "reader", "R3aderPass", "SELECT COUNT(*) FROM appdb.notes"));
+        } finally {
+            deleteInstance(restoredId);
+            deleteInstance(sourceId);
+            rds("DeleteDBSnapshot").formParam("DBSnapshotIdentifier", snapshotId).post("/");
+        }
+    }
+
+    /** Restores the snapshot to a new instance of {@code engine} and gives its port. */
+    private static int restore(String instanceId, String snapshotId, String engine) {
+        return rds("RestoreDBInstanceFromDBSnapshot")
+                .formParam("DBInstanceIdentifier", instanceId)
+                .formParam("DBSnapshotIdentifier", snapshotId)
+                .formParam("Engine", engine)
+        .when().post("/").then().statusCode(200).extract().xmlPath()
+                .getInt("RestoreDBInstanceFromDBSnapshotResponse.RestoreDBInstanceFromDBSnapshotResult"
+                        + ".DBInstance.Endpoint.Port");
     }
 
     @Test

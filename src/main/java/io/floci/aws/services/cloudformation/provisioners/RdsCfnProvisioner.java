@@ -1654,7 +1654,8 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                 options.processorFeatures(), options.useDefaultProcessorFeatures(),
                 options.additionalStorageVolumes(), options.masterUserAuthenticationType()));
 
-        // AWS's handler sends the template's KmsKeyId for a read replica alone.
+        // AWS's handler sends the template's KmsKeyId for a read replica alone, and its Engine for the restores.
+        String engineName = resolveOptional(props, "Engine", engine);
         Caller keyCaller = operationCaller.caller(region);
         boolean pointInTime = restoreTime != null || Boolean.TRUE.equals(latestTime) || sourceBackups != null
                 || sourceResourceId != null;
@@ -1664,8 +1665,8 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                     sourceBackups, restoreTime, latestTime, instanceClass, port, availabilityZone, multiAz, null,
                     blankToNull(resolveOptional(props, "DBName", engine)), null, null, publiclyAccessible, subnetGroup,
                     groups, null, iamAuthentication, null, null, null, tags, storage.storageType(), null,
-                    allocatedStorage, storage.iops(), storage.storageThroughput(), storage.dedicatedLogVolume()),
-                    region, null, keyCaller);
+                    allocatedStorage, storage.iops(), storage.storageThroughput(), storage.dedicatedLogVolume(),
+                    engineName), region, null, keyCaller);
         } else if (source != null || sourceCluster != null) {
             copy = rdsService.createDbInstanceReadReplica(new ReadReplicaRequest(id, source, instanceClass,
                     availabilityZone, multiAz, null, null, null, publiclyAccessible, subnetGroup, groups, null,
@@ -1677,16 +1678,14 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             String snapshot = blankToNull(resolveOptional(props, "DBSnapshotIdentifier", engine));
             String clusterSnapshot = blankToNull(resolveOptional(props, "DBClusterSnapshotIdentifier", engine));
             RdsService.requireOneSnapshot(snapshot, clusterSnapshot);
-            rdsService.requireSnapshotEngine(resolveOptional(props, "Engine", engine), snapshot, clusterSnapshot,
-                    region);
             if (clusterSnapshot != null) {
                 copy = rdsService.restoreDbInstanceFromDbClusterSnapshot(id, clusterSnapshot, instanceClass,
                         availabilityZone, Boolean.TRUE.equals(multiAz), subnetGroup, vpcSecurityGroups, tags, region,
-                        port, iamAuthentication, storage, null, publiclyAccessible, null, keyCaller);
+                        port, iamAuthentication, storage, null, publiclyAccessible, null, keyCaller, engineName);
             } else {
                 copy = rdsService.restoreDbInstanceFromDbSnapshot(id, snapshot, instanceClass,
                         availabilityZone, Boolean.TRUE.equals(multiAz), subnetGroup, vpcSecurityGroups, tags, region,
-                        port, iamAuthentication, storage, null, publiclyAccessible, null, keyCaller);
+                        port, iamAuthentication, storage, null, publiclyAccessible, null, keyCaller, engineName);
             }
         }
         // A replica has the windows of its source. A restored instance has the default ones, so where the template gives

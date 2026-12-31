@@ -116,9 +116,9 @@ A `ReceiveMessage` that names a `ReceiveRequestAttemptId` can be sent again with
 
 ## Queue Attributes
 
-`GetQueueAttributes` with `--attribute-names All` returns the set AWS returns for a standard queue: `QueueArn`, `CreatedTimestamp`, `LastModifiedTimestamp`, `ApproximateNumberOfMessages`, `ApproximateNumberOfMessagesNotVisible`, `ApproximateNumberOfMessagesDelayed`, `VisibilityTimeout`, `MaximumMessageSize`, `MessageRetentionPeriod`, `DelaySeconds`, `ReceiveMessageWaitTimeSeconds` and `SqsManagedSseEnabled`. `Policy`, `RedrivePolicy` and `KmsMasterKeyId` appear only once set, and FIFO queues also report `FifoQueue`, `ContentBasedDeduplication`, `DeduplicationScope` (`queue`) and `FifoThroughputLimit` (`perQueue`).
+`GetQueueAttributes` with `--attribute-names All` returns the set AWS returns for a standard queue: `QueueArn`, `CreatedTimestamp`, `LastModifiedTimestamp`, `ApproximateNumberOfMessages`, `ApproximateNumberOfMessagesNotVisible`, `ApproximateNumberOfMessagesDelayed`, `VisibilityTimeout`, `MaximumMessageSize`, `MessageRetentionPeriod`, `DelaySeconds`, `ReceiveMessageWaitTimeSeconds` and `SqsManagedSseEnabled`. `Policy`, `RedrivePolicy` and `KmsMasterKeyId` appear only once set, and FIFO queues also report `FifoQueue`, `ContentBasedDeduplication`, `DeduplicationScope` (`queue` until you set it) and `FifoThroughputLimit` (`perQueue` until you set it).
 
-A standard queue has no `FifoQueue` attribute: `CreateQueue` refuses one, even `FifoQueue=false`, with `InvalidAttributeName` (`Unknown Attribute FifoQueue.`), as AWS does. An `AWS::SQS::Queue` declaring `FifoQueue: false` fails its stack the same way; leave the property out for a standard queue.
+A standard queue has no `FifoQueue` attribute: `CreateQueue` refuses one, even `FifoQueue=false`, with `InvalidAttributeName` (`Unknown Attribute FifoQueue.`), as AWS does. An `AWS::SQS::Queue` declaring `FifoQueue: false` fails its stack the same way; leave the property out for a standard queue. The same goes for `ContentBasedDeduplication`, also in `SetQueueAttributes`.
 
 `SetQueueAttributes` cannot change a queue's type. On a FIFO queue, any `FifoQueue` value other than `true` fails with `InvalidAttributeValue` (`Invalid value for the parameter FifoQueue. Reason: Modifying queue type is not supported.`), and `FifoQueue=true` is accepted. On a standard queue, `FifoQueue` fails with `InvalidAttributeName` (`Unknown Attribute FifoQueue.`) whatever its value. The other attributes in a refused call are not stored either. Earlier Floci versions stored the value: a FIFO queue saved with `FifoQueue=false` still works as a FIFO queue and keeps reporting `false` until you set `FifoQueue=true` on it.
 
@@ -196,7 +196,7 @@ A message a redrive policy moved carries `DeadLetterQueueSourceArn`, the ARN of 
 
 A message moved from a FIFO queue to its dead-letter queue gets its `MessageId` as its `MessageDeduplicationId`, in place of the ID it was sent with, and keeps its `MessageId` and `MessageGroupId`. The move is not checked against the dead-letter queue's deduplication interval, so messages sent under one deduplication ID more than five minutes apart all arrive. `StartMessageMoveTask` gives the message a new `MessageId` and leaves its `MessageDeduplicationId` as it is. A message an earlier Floci version moved keeps the ID it was sent with.
 
-`SqsManagedSseEnabled` is `true` for a queue with no `KmsMasterKeyId`, matching AWS, and `false` once a KMS key is set. It is derived on read rather than stored, so clearing `KmsMasterKeyId` returns the queue to `true`, unless you set `SqsManagedSseEnabled` yourself, in which case your value stands. AWS does not document the cleared-key case crisply, so that behaviour is Floci's choice rather than a copied one. `CreateQueue` on an existing name compares requested attributes against these reported values, so asking for `SqsManagedSseEnabled=false` on a queue that reports `true` fails with `QueueAlreadyExists` (`QueueNameExists` over JSON).
+`SqsManagedSseEnabled` is `true` for a queue with no `KmsMasterKeyId`, matching AWS, and `false` once a KMS key is set. It is derived on read rather than stored, so clearing `KmsMasterKeyId` returns the queue to `true`, unless you set `SqsManagedSseEnabled` yourself, in which case your value stands. AWS does not document the cleared-key case crisply, so that behaviour is Floci's choice rather than a copied one. `CreateQueue` on an existing name compares requested attributes against these reported values, so asking for `SqsManagedSseEnabled=false` on a queue that reports `true` fails with `QueueAlreadyExists` (`QueueNameExists` over JSON), naming the attribute. Tags that differ from the queue's fail the same way, while a request without tags returns the queue.
 
 `AWS::SQS::QueuePolicy` installs its resolved `PolicyDocument` on every URL in `Queues`.
 Updates keep the resource's `Ref` and `Fn::GetAtt Id`, apply the new document, and remove the policy
@@ -205,6 +205,12 @@ them](cloudformation.md#several-policies-for-one-queue-topic-or-principal). A fa
 stack-update failure restores the previous policies and target list. Deleting the policy resource
 detaches its policies, with the same exception, without deleting the queues; an already-deleted queue
 is tolerated, while other cleanup errors fail deletion.
+
+## Queue tags
+
+A queue has up to 50 tags. A key holds 1 to 128 characters and does not start with `aws:` in any letter case, and a value holds up to 256. `CreateQueue` and `TagQueue` refuse other tags with `InvalidParameterValue` and store none of the request's, and `TagQueue` without tags fails with `MissingParameter`. `UntagQueue` refuses an empty key and one over 128 characters with `InvalidParameterValue`, and removes nothing then. A stack whose `Tags` the queue refuses fails.
+
+A queue saved with other tags by an earlier Floci version keeps them, and you can still remove them. A standard queue saved with `ContentBasedDeduplication` keeps it too, and a stack that declares it unchanged can still be updated.
 
 ## Message Retention
 

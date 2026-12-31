@@ -126,8 +126,12 @@ class Ec2QueryHandlerSdkBoundaryTest {
         assertEquals(vpc, client.describeVpcs(request -> request.vpcIds(vpc)).vpcs().getFirst().vpcId());
         client.deleteVpc(request -> request.vpcId(vpc));
         Ec2Exception missing = assertThrows(Ec2Exception.class,
-                () -> client.deleteVpc(request -> request.vpcId(vpc).dryRun(true)));
+                () -> client.deleteVpc(request -> request.vpcId(vpc)));
         assertEquals("InvalidVpcID.NotFound", missing.awsErrorDetails().errorCode());
+        // AWS answers a well-formed id's dry run before it looks the VPC up (measured in us-east-1).
+        Ec2Exception missingDryRun = assertThrows(Ec2Exception.class,
+                () -> client.deleteVpc(request -> request.vpcId(vpc).dryRun(true)));
+        assertEquals("DryRunOperation", missingDryRun.awsErrorDetails().errorCode());
     }
 
     private String dualStackSubnet() {
