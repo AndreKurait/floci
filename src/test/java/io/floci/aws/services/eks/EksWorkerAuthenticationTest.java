@@ -213,6 +213,16 @@ class EksWorkerAuthenticationTest {
         assertTrue(authenticate().isEmpty());
     }
 
+    /** The nodes stay in their cluster while its version is updated, whose API server asks for them again. */
+    @Test
+    void aWorkerSignsInAsBeforeWhileItsClusterIsUpdating() {
+        Map<String, Object> node = authenticate().orElseThrow();
+
+        cluster.setStatus(ClusterStatus.UPDATING);
+
+        assertEquals(node, authenticate().orElseThrow());
+    }
+
     @Test
     void revokedSessionDoesNotFallBackToAdministrator() {
         when(iam.findEksSessionIdentity(KEY)).thenReturn(Optional.empty());

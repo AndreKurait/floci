@@ -44,7 +44,7 @@ or list operations. Resource tags are not retained for post-deletion policy cond
 | `DescribeCluster` | Describe a cluster by name |
 | `UpdateClusterConfig` | Update a cluster's endpoint access, subnets and security groups, control plane egress mode, logging, authentication mode, upgrade policy, deletion protection, zonal shift, hybrid node networks, control plane tier, Kubernetes control plane settings or EKS Auto Mode |
 | `AssociateEncryptionConfig` | Give a cluster that has no KMS encryption configuration one |
-| `UpdateClusterVersion` | Change the Kubernetes version a cluster reports, up or back by one minor version |
+| `UpdateClusterVersion` | Change a cluster's Kubernetes version, up or back by one minor version |
 | `ListClusters` | List cluster names with pagination (`maxResults` 1-100 and `nextToken`) |
 | `DeleteCluster` | Delete a cluster |
 | `CreateAccessEntry` | Create STANDARD, EC2_LINUX or EC2 (EKS Auto Mode) access-entry metadata |
@@ -1621,14 +1621,39 @@ Each mapped image, `FLOCI_SERVICES_EKS_DEFAULT_IMAGE` and the two storage images
 
 #### Updating a cluster's version
 
-`UpdateClusterVersion` changes the version the cluster reports. The k3s the cluster runs is not changed: it keeps the
-image the cluster was created with, also when its container is made again after a restart. `kubectl version` and the
-features of the Kubernetes API therefore stay those of the first version, and so do the images of EKS Auto Mode's
-nodes. New node groups and the default add-on versions follow the version the cluster reports.
+`UpdateClusterVersion` moves a cluster to the next Kubernetes minor version. It answers with an update that is
+`InProgress`, and the cluster is `UPDATING` meanwhile: Floci pulls the k3s image of the new version and replaces the
+cluster's container with one of it on the same data volume, so the cluster's objects stay. Once the new API server
+answers, the cluster is `ACTIVE` on the new version and the update is `Successful`. The API server does not answer during
+the swap, unlike on AWS, and the pods on the cluster's own node start again.
 
-The update is `Successful` at once, and `ListUpdates` and `DescribeUpdate` return it with the type `VersionUpdate`, or
-`VersionRollback` for a way back. A repeat of the request with the same `clientRequestToken` returns the first one's
-update.
+- While the cluster is `UPDATING`, its worker nodes and pods keep their access, and its add-ons, access entries and pod
+  identity associations can be read. They can be changed once the update has ended. EKS Auto Mode keeps its nodes, and
+  launches and removes nodes again from then on.
+- When the image cannot be pulled, or the new container cannot be started, the old one is kept: the update is `Failed`,
+  and the cluster stays on its version.
+- Kubernetes cannot go back on data that a newer version has written, so no older k3s is started on the data volume
+  once the new one ran. When the new node fails after that, or is not ready after 15 minutes, the update is `Failed`
+  and the cluster is `FAILED` with the reason in its `health.issues`. Its data volume is kept, and each start of Floci
+  tries the new version's node on it again: the update is `InProgress` meanwhile, and ends in the same way.
+- When Floci stops while it replaces the container or waits for the new one, its next start goes on with the new version
+  and ends the update. When it stops during the pull, the update is `Failed` and the cluster stays on its version.
+
+Some updates change the version the cluster reports alone, at once, and leave the k3s it runs:
+
+- a way back, for the reason above,
+- an update of a cluster whose k3s is not the version it reports, as k3s must not skip a minor version: one created
+  without a version, one that went back, or one that an earlier version of Floci updated,
+- an update with an `image-template` without `%s`, which names one image for all versions,
+- an update of a cluster that Floci read from a state directory's files while it keeps its state in memory
+  (`FLOCI_STORAGE_MEMORY_LOAD_ON_START`): the next Floci on that directory would start the older k3s on its data volume,
+- an update of a cluster without a container, in mock mode or without a Docker daemon.
+
+`kubectl version`, the features of the Kubernetes API and the images of EKS Auto Mode's nodes are those of the k3s the
+cluster runs. New node groups and the default add-on versions follow the version the cluster reports.
+
+`ListUpdates` and `DescribeUpdate` return the update with the type `VersionUpdate`, or `VersionRollback` for a way back.
+A repeat of the request with the same `clientRequestToken` returns the first one's update.
 
 - **Up** goes by one minor version, with every managed node group on the cluster's present version. `force` does not
   pass over a node group that is behind.
@@ -1640,9 +1665,9 @@ update.
 - Floci has no cluster insights, so an upgrade is never refused for one.
 
 `AWS::EKS::Cluster` changes `Version` in the same way, with the template's `Force` and `RollbackConfig`; a change to
-one of these two alone does nothing. A `Version` the template drops stays as it is. A stack update that fails later
-leaves the cluster on the new version, as on AWS: a stack rollback does not roll a cluster's version back. To go back,
-update the stack with the lower version.
+one of these two alone does nothing. The stack waits until the update has ended, and fails when the update fails. A
+`Version` the template drops stays as it is. A stack update that fails later leaves the cluster on the new version, as
+on AWS: a stack rollback does not roll a cluster's version back. To go back, update the stack with the lower version.
 
 `DescribeClusterVersions` lists the versions with a pinned image above, newest first, with the dates of the Amazon EKS
 release calendar and the support status they give today.

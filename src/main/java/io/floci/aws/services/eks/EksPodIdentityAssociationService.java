@@ -182,7 +182,7 @@ public class EksPodIdentityAssociationService {
     }
 
     public synchronized PodIdentityAssociation describe(Cluster cluster, String associationId) {
-        requireActiveCluster(cluster);
+        requireServingCluster(cluster);
         if (associationId == null || associationId.isBlank()) {
             throw invalid("associationId is required");
         }
@@ -287,6 +287,7 @@ public class EksPodIdentityAssociationService {
     }
 
     public synchronized PodIdentityAssociation delete(Cluster cluster, String associationId) {
+        requireActiveCluster(cluster);
         PodIdentityAssociation existing = describe(cluster, associationId);
         associations.delete(prefix(cluster) + associationId);
         return existing;
@@ -294,7 +295,7 @@ public class EksPodIdentityAssociationService {
 
     public synchronized Page list(Cluster cluster, String namespace, String serviceAccount,
                                   Integer maxResults, String nextToken) {
-        requireActiveCluster(cluster);
+        requireServingCluster(cluster);
         int limit = Pagination.validatePageSize(maxResults, 100, 100, "InvalidParameterException");
         String prefix = prefix(cluster);
         String after = "";
@@ -340,10 +341,11 @@ public class EksPodIdentityAssociationService {
         }
     }
 
+    /** The association of a pod's service account, also while the cluster is UPDATING: its pods keep their roles. */
     public synchronized Optional<PodIdentityAssociation> findAssociation(Cluster cluster,
                                                                          String namespace,
                                                                          String serviceAccount) {
-        if (cluster == null || cluster.getStatus() != ClusterStatus.ACTIVE) {
+        if (cluster == null || !cluster.serving()) {
             return Optional.empty();
         }
         String prefix = prefix(cluster);
@@ -393,6 +395,13 @@ public class EksPodIdentityAssociationService {
     private static String prefix(Cluster cluster) {
         String base = cluster.getArn() != null ? cluster.getArn() : cluster.getName();
         return base + "/" + Objects.toString(cluster.getCreatedAt()) + "/";
+    }
+
+    /** For what reads alone: an association is described while its cluster is UPDATING, too. */
+    private static void requireServingCluster(Cluster cluster) {
+        if (cluster == null || !cluster.serving()) {
+            requireActiveCluster(cluster);
+        }
     }
 
     private static void requireActiveCluster(Cluster cluster) {

@@ -147,6 +147,7 @@ class EksAutoModeComputeTest {
         when(ec2.describeInstances(eq(REGION), anyList(), any())).thenReturn(List.of());
         when(eksService.runningClusters()).thenReturn(List.of(new AccountAwareStorageBackend.AccountEntry<>(
                 "000000000000", "prod", cluster("prod"))));
+        when(eksService.servingClusters()).thenReturn(List.of(cluster("prod")));
         when(ec2.describeSubnets(eq(REGION), anyList(), any())).thenReturn(List.of(subnet("subnet-a", "us-east-1a"),
                 subnet("subnet-b", "us-east-1b")));
         CatalogInstanceType large = new CatalogInstanceType();
@@ -1064,8 +1065,7 @@ class EksAutoModeComputeTest {
     @Test
     void aLaunchWhoseClusterWasDeletedMeanwhileIsUndone() {
         // Running when the launch starts, gone once the instance is up.
-        when(eksService.runningClusters()).thenReturn(List.of(new AccountAwareStorageBackend.AccountEntry<>(
-                "000000000000", "prod", cluster("prod"))), List.of());
+        when(eksService.isDeleted(any(Cluster.class))).thenReturn(true);
         Instance launched = new Instance();
         launched.setInstanceId("i-1");
         Reservation reservation = new Reservation();
@@ -1075,6 +1075,21 @@ class EksAutoModeComputeTest {
         compute.reconcile(cluster("prod"), REGION);
 
         verify(ec2).terminateInstances(REGION, List.of("i-1"));
+    }
+
+    /** A version update that begins during a launch takes the cluster from the running ones, and no node from it. */
+    @Test
+    void aLaunchWhoseClusterIsUpdatingMeanwhileKeepsEveryNode() {
+        when(eksService.runningClusters()).thenReturn(List.of(new AccountAwareStorageBackend.AccountEntry<>(
+                "000000000000", "prod", cluster("prod"))), List.of());
+
+        compute.reconcile(cluster("prod"), REGION);
+
+        verifyInstanceLaunched();
+        verify(ec2, never()).terminateInstances(anyString(), anyList());
+        verify(iam, never()).deleteInstanceProfile(anyString());
+        verify(clusterManager).execInContainerForResult(eq("k3s-1"), argThat(cmd -> String.join(" ", cmd)
+                .contains("\"kind\":\"NodeClaim\"")), anyInt());
     }
 
     @Test
@@ -2462,8 +2477,7 @@ class EksAutoModeComputeTest {
     void aClusterWithoutAK3sContainerSaysSo() {
         Cluster containerless = cluster("prod");
         containerless.setContainerId(null);
-        when(eksService.runningClusters()).thenReturn(List.of(new AccountAwareStorageBackend.AccountEntry<>(
-                "000000000000", "prod", containerless)));
+        when(eksService.servingClusters()).thenReturn(List.of(containerless));
         when(clusterManager.autoModeNodesServeClusterDns(any(Cluster.class))).thenReturn(true);
 
         GuestVmFileSource.Unavailable failed = assertThrows(GuestVmFileSource.Unavailable.class,
