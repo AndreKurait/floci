@@ -46,8 +46,8 @@ import io.floci.aws.services.ec2.net.VpcRoutingManager;
 import io.floci.core.docker.ContainerDetector;
 import io.floci.core.docker.ContainerExec;
 import io.floci.core.docker.ContainerTeardown;
+import io.floci.core.docker.DockerRetry;
 import io.floci.core.docker.LabelAliases;
-import io.floci.core.docker.RetryingTarCopier;
 import io.floci.core.lifecycle.Resettable;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.annotation.PostConstruct;
@@ -58,11 +58,14 @@ import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.net.InetAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Base64;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -102,6 +105,7 @@ import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
+import java.util.zip.GZIPOutputStream;
 
 /** Owns the protected namespace and the Floci-only nftables table for each managed ENI. */
 @ApplicationScoped
@@ -120,6 +124,13 @@ public class SecurityGroupFirewallManager
     private static final String SHARED_HELPER_PREFIX = "netns";
     private final DockerClient dockerClient;
     private final PolicyWriterJournal policyWriters;
+    private static final String POLICY_WRITER =
+            "f=/tmp/floci-sg.nft; printf %s \"$@\" | base64 -d | gunzip >$f && exec nft -f $f";
+    /** Linux takes at most 128 KiB in one argument of a command, and 2 MiB in all of them. */
+    private static final int MAX_ARGUMENT = 100_000;
+    static final int MAX_PACKED_POLICY = 1_900_000;
+    private static final int SEND_ATTEMPTS = 6;
+    private static final long SEND_BACKOFF_MS = 500;
     /** Never reuse a namespace whose remote policy writer has no proven terminal result. */
     private final Set<String> uncertainPolicyWriters = ConcurrentHashMap.newKeySet();
     /** The helpers in which the last failed write of the pass that runs now failed. Used with the monitor held. */
@@ -3464,14 +3475,39 @@ public class SecurityGroupFirewallManager
         }
     }
 
+    /**
+     * The command that installs the policy {@code script}, which it carries in its arguments. A file copied into the
+     * helper first would do, too, but Docker takes longer for that the more mounts its host has. And a command that
+     * reads its standard input can, rarely, wait for it many seconds long. nft starts only when gunzip has confirmed the
+     * policy's length and checksum.
+     */
+    static String[] policyWriter(String script) {
+        ByteArrayOutputStream packed = new ByteArrayOutputStream();
+        try (GZIPOutputStream gzip = new GZIPOutputStream(packed)) {
+            gzip.write(script.getBytes(StandardCharsets.UTF_8));
+        } catch (IOException impossible) {
+            throw new UncheckedIOException(impossible);
+        }
+        String text = Base64.getEncoder().encodeToString(packed.toByteArray());
+        if (text.length() > MAX_PACKED_POLICY) {
+            throw new IllegalStateException("The security-group policy is too large to install: compressed it has "
+                    + text.length() + " bytes, and a command can carry " + MAX_PACKED_POLICY);
+        }
+        List<String> command = new ArrayList<>(List.of("sh", "-c", POLICY_WRITER, "floci-policy"));
+        for (int start = 0; start < text.length(); start += MAX_ARGUMENT) {
+            command.add(text.substring(start, Math.min(text.length(), start + MAX_ARGUMENT)));
+        }
+        return command.toArray(String[]::new);
+    }
+
     private void applyOwned(String helperId, String script, PolicyWriterJournal.Lease lease) {
+        String[] command = policyWriter(script);
         for (int attempt = 0; attempt < 120; attempt++) {
             try {
-                RetryingTarCopier.copyBytes(dockerClient, helperId, "/tmp", "floci-sg.nft",
-                        script.getBytes(StandardCharsets.UTF_8), 0644);
-                String execId = dockerClient.execCreateCmd(helperId)
-                        .withAttachStdout(true).withAttachStderr(true)
-                        .withCmd("nft", "-f", "/tmp/floci-sg.nft").exec().getId();
+                // Sent again after a broken connection: one more command that never starts does nothing.
+                String execId = DockerRetry.call(SEND_ATTEMPTS, SEND_BACKOFF_MS,
+                        () -> dockerClient.execCreateCmd(helperId).withAttachStdout(true).withAttachStderr(true)
+                                .withCmd(command).exec().getId());
                 // This must be durable before exec-start can make the policy writer live.
                 lease.started(execId);
                 StringBuilder output = new StringBuilder();

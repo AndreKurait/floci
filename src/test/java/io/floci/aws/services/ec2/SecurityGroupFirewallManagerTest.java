@@ -2,7 +2,7 @@ package io.floci.aws.services.ec2;
 
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.async.ResultCallback;
-import com.github.dockerjava.api.command.CopyArchiveToContainerCmd;
+import com.github.dockerjava.api.command.ExecCreateCmd;
 import com.github.dockerjava.api.command.ExecStartCmd;
 import com.github.dockerjava.api.command.InspectImageResponse;
 import com.github.dockerjava.api.command.ListContainersCmd;
@@ -30,8 +30,6 @@ import io.floci.aws.services.ec2.net.VpcNetworkManager;
 import io.floci.aws.services.ec2.net.VpcRoutingManager;
 import io.floci.core.docker.DockerHostResolver;
 import jakarta.enterprise.inject.Instance;
-import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
-import org.apache.commons.compress.archivers.tar.TarArchiveInputStream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -39,13 +37,11 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 
-import java.io.ByteArrayInputStream;
 import java.io.IOException;
-import java.io.InputStream;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -372,7 +368,7 @@ class SecurityGroupFirewallManagerTest {
         SecurityGroupFirewallManager manager = dnsManager(dockerClient, lifecycle);
         registerOrigin(manager, "eni-a", "helper-a", "172.18.0.2", "vpc-a");
         doAnswer(ignored -> {
-            verify(dockerClient).copyArchiveToContainerCmd("helper-a");
+            verify(dockerClient).execCreateCmd("helper-a");
             throw new IllegalStateException("peer failure");
         }).when(manager).refreshSurvivors();
 
@@ -948,10 +944,9 @@ class SecurityGroupFirewallManagerTest {
         verify(lifecycleManager, never()).removeIfExists("disagreeing");
     }
 
-    // Catches: the helper's ruleset upload calling copyArchive directly, so a connection dropped
-    // mid-upload failed the namespace instead of being retried with a fresh tar stream.
+    // Catches: a connection that breaks while a ruleset is sent failing the namespace.
     @Test
-    void aRulesetUploadThatLosesItsConnectionIsRetriedWithTheWholeArchive() throws Exception {
+    void aRulesetThatLosesItsConnectionIsSentAgain() throws Exception {
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.storage().persistentPath()).thenReturn(writerDirectory.toString());
         when(config.network().securityGroupEnforcement().enabled()).thenReturn(true);
@@ -972,16 +967,18 @@ class SecurityGroupFirewallManagerTest {
         when(dockerClient.inspectContainerCmd("helper-1").exec().getNetworkSettings().getNetworks())
                 .thenReturn(Map.of("floci-net", network));
 
-        List<byte[]> uploads = new CopyOnWriteArrayList<>();
-        CopyArchiveToContainerCmd copy = mock(CopyArchiveToContainerCmd.class, RETURNS_SELF);
-        when(dockerClient.copyArchiveToContainerCmd("helper-1")).thenReturn(copy);
-        doAnswer(invocation -> {
-            uploads.add(invocation.<InputStream>getArgument(0).readAllBytes());
-            return copy;
-        }).when(copy).withTarInputStream(any());
-        doThrow(new RuntimeException(new IOException("Broken pipe"))).doNothing().when(copy).exec();
-
         nftExitsWith(dockerClient, 0);
+        List<String> sent = new CopyOnWriteArrayList<>();
+        ExecCreateCmd create = dockerClient.execCreateCmd("helper-1").withAttachStdout(true).withAttachStderr(true);
+        ExecCreateCmd policy = create.withCmd("any");
+        when(create.withCmd(any(String[].class))).thenAnswer(invocation -> {
+            sent.add(SecurityGroupFirewallPeerFixture.policyIn(
+                    Arrays.stream(invocation.getArguments()).toArray(String[]::new)));
+            if (sent.size() == 1) {
+                throw new RuntimeException(new IOException("Broken pipe"));
+            }
+            return policy;
+        });
 
         DockerHostResolver dockerHostResolver = mock(DockerHostResolver.class);
         when(dockerHostResolver.isLinuxHost()).thenReturn(true);
@@ -998,16 +995,8 @@ class SecurityGroupFirewallManagerTest {
                 "000000000000", "us-east-1", Optional.of("floci-net"), Map.of(), Map.of(), "127.0.0.1", List.of());
 
         assertEquals("172.18.0.5", namespace.transportAddress());
-        verify(copy, times(2)).exec();
-        verify(copy, times(2)).withRemotePath("/tmp");
-        assertEquals(2, uploads.size());
-        try (TarArchiveInputStream tar = new TarArchiveInputStream(new ByteArrayInputStream(uploads.get(1)))) {
-            TarArchiveEntry entry = tar.getNextEntry();
-            assertEquals("floci-sg.nft", entry.getName());
-            assertEquals(SecurityGroupNftCompiler.initialRuleset(),
-                    new String(tar.readAllBytes(), StandardCharsets.UTF_8),
-                    "the retry should upload the whole ruleset, not a drained stream");
-        }
+        String whole = SecurityGroupNftCompiler.initialRuleset();
+        assertEquals(List.of(whole, whole), sent);
         verify(lifecycleManager, never()).removeIfExists("helper-1");
     }
 
@@ -1021,7 +1010,6 @@ class SecurityGroupFirewallManagerTest {
 
         InOrder order = inOrder(dockerClient);
         order.verify(dockerClient).startContainerCmd("helper-1");
-        order.verify(dockerClient).copyArchiveToContainerCmd("helper-1");
         order.verify(dockerClient).execCreateCmd("helper-1");
         verify(dockerClient, never()).stopContainerCmd(anyString());
     }
@@ -1074,7 +1062,7 @@ class SecurityGroupFirewallManagerTest {
             return callback;
         });
         when(dockerClient.execCreateCmd("helper-1").withAttachStdout(true).withAttachStderr(true)
-                .withCmd("nft", "-f", "/tmp/floci-sg.nft").exec().getId()).thenReturn("policy-exec-1");
+                .withCmd(any(String[].class)).exec().getId()).thenReturn("policy-exec-1");
         when(dockerClient.inspectExecCmd("policy-exec-1").exec().getId()).thenReturn("policy-exec-1");
         when(dockerClient.inspectExecCmd("policy-exec-1").exec().getContainerID()).thenReturn("helper-1");
         when(dockerClient.inspectExecCmd("policy-exec-1").exec().isRunning()).thenReturn(false);

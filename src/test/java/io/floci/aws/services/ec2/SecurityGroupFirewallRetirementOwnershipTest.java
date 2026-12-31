@@ -1,7 +1,8 @@
 package io.floci.aws.services.ec2;
 
 import com.github.dockerjava.api.DockerClient;
-import com.github.dockerjava.api.command.CopyArchiveToContainerCmd;
+import com.github.dockerjava.api.async.ResultCallback;
+import com.github.dockerjava.api.command.ExecStartCmd;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.core.common.docker.ContainerBuilder;
@@ -43,6 +44,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doNothing;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -302,12 +304,15 @@ class SecurityGroupFirewallRetirementOwnershipTest {
             assertTrue(finishRemoval.await(10, TimeUnit.SECONDS));
             return null;
         }).when(lifecycle).removeIfExistsStrict("helper-old");
-        CopyArchiveToContainerCmd copy = docker.copyArchiveToContainerCmd("helper-old");
-        doAnswer(ignored -> {
+        ExecStartCmd write = mock(ExecStartCmd.class);
+        doAnswer(invocation -> {
             writing.countDown();
             assertTrue(finishWriting.await(10, TimeUnit.SECONDS));
-            return null;
-        }).when(copy).exec();
+            ResultCallback.Adapter<?> callback = invocation.getArgument(0);
+            callback.onComplete();
+            return callback;
+        }).when(write).exec(any());
+        doReturn(write).when(docker).execStartCmd("dns-policy-helper-old");
         AtomicReference<Throwable> removalFailure = new AtomicReference<>();
         AtomicReference<Throwable> writerFailure = new AtomicReference<>();
         Thread removal = runAndCapture(() -> manager.removeNamespaceStrict("eni-a"), removalFailure);

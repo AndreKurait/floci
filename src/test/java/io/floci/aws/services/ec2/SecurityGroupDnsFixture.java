@@ -2,7 +2,6 @@ package io.floci.aws.services.ec2;
 
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.async.ResultCallback;
-import com.github.dockerjava.api.command.CopyArchiveToContainerCmd;
 import com.github.dockerjava.api.command.ExecCreateCmd;
 import com.github.dockerjava.api.command.ExecCreateCmdResponse;
 import com.github.dockerjava.api.command.ExecStartCmd;
@@ -65,8 +64,6 @@ public final class SecurityGroupDnsFixture {
 
     /** DNS-only spies still execute quarantine; model a confirmed successful nft command. */
     static DockerClient policyDocker(DockerClient dockerClient) {
-        CopyArchiveToContainerCmd copy = mock(CopyArchiveToContainerCmd.class, RETURNS_SELF);
-        when(dockerClient.copyArchiveToContainerCmd(anyString())).thenReturn(copy);
         when(dockerClient.execCreateCmd(anyString())).thenAnswer(invocation -> {
             String helper = invocation.getArgument(0);
             ExecCreateCmd create = mock(ExecCreateCmd.class, RETURNS_SELF);

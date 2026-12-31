@@ -2,7 +2,6 @@ package io.floci.aws.services.ec2;
 
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.async.ResultCallback;
-import com.github.dockerjava.api.command.CopyArchiveToContainerCmd;
 import com.github.dockerjava.api.command.ExecCreateCmd;
 import com.github.dockerjava.api.command.ExecCreateCmdResponse;
 import com.github.dockerjava.api.command.ExecStartCmd;
@@ -30,22 +29,21 @@ import io.floci.aws.services.ec2.model.IpPermission;
 import io.floci.aws.services.ec2.model.IpRange;
 import io.floci.aws.services.ec2.model.SecurityGroup;
 import io.floci.aws.services.ec2.model.UserIdGroupPair;
-import org.apache.commons.compress.archivers.tar.TarArchiveInputStream;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
-import java.io.InputStream;
+import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Base64;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -59,20 +57,18 @@ import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.zip.GZIPInputStream;
 
-import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.RETURNS_SELF;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
-/** A real firewall manager whose Docker copy and nft exec calls are recorded and checked. */
+/** A real firewall manager whose nft exec calls are recorded and checked. */
 class SecurityGroupFirewallPeerFixture {
 
     @TempDir
@@ -193,29 +189,24 @@ class SecurityGroupFirewallPeerFixture {
 
     DockerClient docker() {
         DockerClient docker = mock(DockerClient.class);
-        when(docker.copyArchiveToContainerCmd(anyString())).thenAnswer(invocation -> {
-            String helper = invocation.getArgument(0);
-            CopyArchiveToContainerCmd copy = mock(CopyArchiveToContainerCmd.class, RETURNS_SELF);
-            AtomicReference<InputStream> tar = new AtomicReference<>();
-            when(copy.withTarInputStream(any())).thenAnswer(call -> {
-                tar.set(call.getArgument(0));
-                return copy;
-            });
-            when(copy.exec()).thenAnswer(call -> {
-                record(helper, read(tar.get()));
-                return null;
-            });
-            return copy;
-        });
         when(docker.execCreateCmd(anyString())).thenAnswer(invocation -> {
             ExecCreateCmd create = mock(ExecCreateCmd.class, RETURNS_SELF);
+            AtomicReference<String[]> sent = new AtomicReference<>();
             when(create.withCmd(any(String[].class))).thenAnswer(call -> {
-                lastExec.put(invocation.getArgument(0), Arrays.deepToString(call.getArguments()));
+                String[] command = Arrays.stream(call.getArguments()).toArray(String[]::new);
+                lastExec.put(invocation.getArgument(0), Arrays.toString(command));
+                sent.set(command);
                 return create;
             });
             ExecCreateCmdResponse response = mock(ExecCreateCmdResponse.class);
             when(response.getId()).thenReturn("exec-" + invocation.<String>getArgument(0));
-            when(create.exec()).thenReturn(response);
+            when(create.exec()).thenAnswer(call -> {
+                String policy = policyIn(sent.get());
+                if (policy != null) {
+                    record(invocation.getArgument(0), policy);
+                }
+                return response;
+            });
             return create;
         });
         Map<String, ExecStartCmd> execStarts = new ConcurrentHashMap<>();
@@ -366,10 +357,16 @@ class SecurityGroupFirewallPeerFixture {
         installed.put(helper, script);
     }
 
-    private static String read(InputStream input) throws IOException {
-        try (TarArchiveInputStream tar = new TarArchiveInputStream(input)) {
-            tar.getNextEntry();
-            return new String(tar.readAllBytes(), StandardCharsets.UTF_8);
+    /** The policy that {@code command} installs, or null for any other command. */
+    static String policyIn(String... command) {
+        if (command == null || command.length < 5 || !"floci-policy".equals(command[3])) {
+            return null;
+        }
+        byte[] packed = Base64.getDecoder().decode(String.join("", Arrays.copyOfRange(command, 4, command.length)));
+        try (GZIPInputStream policy = new GZIPInputStream(new ByteArrayInputStream(packed))) {
+            return new String(policy.readAllBytes(), StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
         }
     }
 
