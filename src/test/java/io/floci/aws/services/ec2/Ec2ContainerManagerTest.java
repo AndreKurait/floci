@@ -5564,6 +5564,91 @@ class Ec2ContainerManagerTest {
         assertEquals(ContainerLiveness.NOT_RUNNING, ec2.instanceContainerLiveness("i-slow"));
     }
 
+    // Catches: an Auto Scaling group that replaces an instance whose guest reboots before the launch has its watch.
+    @Test
+    void aGuestThatEndsBeforeItsLaunchIsOverMayBeRebooting() throws Exception {
+        LaunchHarness harness = launchHarness();
+        AtomicBoolean running = new AtomicBoolean(true);
+        when(harness.lifecycleManager.isContainerRunning(TEST_CONTAINER_ID)).thenAnswer(invocation -> running.get());
+        AccountAwareStorageBackend<Instance> instances = AccountAwareStorageBackend.inMemory("000000000000");
+        Ec2Service ec2 = serviceOver(harness.manager, instances);
+        Instance instance = instance("i-reboots-early");
+        instance.setRegion("us-east-1");
+        instances.putForAccount("000000000000", "us-east-1::i-reboots-early", instance);
+        AtomicReference<ContainerLiveness> seen = new AtomicReference<>();
+        CountDownLatch looked = new CountDownLatch(1);
+
+        harness.manager.launch(instance, new ResolvedAmiImage("example/image:1", "image", false, null),
+                null, "us-east-1", Ec2PortForwardManager.DesiredPorts.NONE, List.of(), Map.of(), List::of, null, () -> {
+                    running.set(false);
+                    seen.set(ec2.instanceContainerLiveness("i-reboots-early"));
+                    looked.countDown();
+                });
+
+        assertTrue(looked.await(5, TimeUnit.SECONDS));
+        assertEquals(ContainerLiveness.UNKNOWN, seen.get());
+    }
+
+    // Catches: a guest that ended for good in that moment, and counts as rebooting ever after.
+    @Test
+    void aGuestThatEndsForGoodBeforeItsLaunchIsOverHasShutDown() throws Exception {
+        LaunchHarness harness = launchHarness();
+        AccountAwareStorageBackend<Instance> instances = AccountAwareStorageBackend.inMemory("000000000000");
+        Ec2Service ec2 = serviceOver(harness.manager, instances);
+        RestartableGuest guest = new RestartableGuest(harness);
+        Instance instance = instance("i-ends-early");
+        instance.setRegion("us-east-1");
+        instances.putForAccount("000000000000", "us-east-1::i-ends-early", instance);
+
+        harness.manager.launch(instance, new ResolvedAmiImage("example/image:1", "image", false, null),
+                null, "us-east-1", Ec2PortForwardManager.DesiredPorts.NONE, List.of(), Map.of(), List::of, null,
+                () -> guest.exitCode.set(0));
+
+        awaitUntil(() -> !guest.shutDown.isEmpty(), Duration.ofSeconds(5));
+        assertEquals(List.of(instance), guest.shutDown);
+        awaitUntil(() -> ec2.instanceContainerLiveness("i-ends-early") == ContainerLiveness.NOT_RUNNING,
+                Duration.ofSeconds(5));
+        assertEquals(0, guest.starts.get());
+    }
+
+    // Catches: a launch that ends without a watch and leaves its instance as perhaps rebooting.
+    @ParameterizedTest
+    @ValueSource(strings = {"cannot start", "stopped", "terminated"})
+    void aLaunchThatEndsWithoutAWatchLeavesNoGuestThatMayBeRebooting(String end) throws Exception {
+        LaunchHarness harness = launchHarness();
+        AtomicBoolean running = new AtomicBoolean(true);
+        when(harness.lifecycleManager.isContainerRunning(TEST_CONTAINER_ID)).thenAnswer(invocation -> running.get());
+        when(harness.dockerClient.stopContainerCmd(anyString())).thenReturn(mock(StopContainerCmd.class, RETURNS_SELF));
+        when(harness.dockerClient.removeContainerCmd(anyString()))
+                .thenReturn(mock(RemoveContainerCmd.class, RETURNS_SELF));
+        if ("cannot start".equals(end)) {
+            when(harness.lifecycleManager.startCreated(eq(TEST_CONTAINER_ID), any()))
+                    .thenThrow(new IllegalStateException("no such device"));
+        }
+        AccountAwareStorageBackend<Instance> instances = AccountAwareStorageBackend.inMemory("000000000000");
+        Ec2Service ec2 = serviceOver(harness.manager, instances);
+        Instance instance = instance("i-no-watch");
+        instance.setRegion("us-east-1");
+        instances.putForAccount("000000000000", "us-east-1::i-no-watch", instance);
+
+        harness.manager.launch(instance, new ResolvedAmiImage("example/image:1", "image", false, null),
+                null, "us-east-1", Ec2PortForwardManager.DesiredPorts.NONE, List.of(), Map.of(), List::of,
+                () -> {
+                    if ("stopped".equals(end)) {
+                        harness.manager.stop(instance);
+                    }
+                }, () -> {
+                    if ("terminated".equals(end)) {
+                        harness.manager.terminate(instance);
+                    }
+                });
+
+        String last = "stopped".equals(end) ? "stopped" : "terminated";
+        awaitUntil(() -> last.equals(instance.getState().getName()), Duration.ofSeconds(5));
+        running.set(false);
+        assertEquals(ContainerLiveness.NOT_RUNNING, ec2.instanceContainerLiveness("i-no-watch"));
+    }
+
     @Test
     void whoeverWaitsForALaunchWaitsForItsGuestToStart() throws Exception {
         LaunchHarness harness = launchHarness();

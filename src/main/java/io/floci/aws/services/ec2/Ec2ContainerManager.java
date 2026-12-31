@@ -1229,6 +1229,8 @@ public class Ec2ContainerManager {
                 }
 
                 returnReleasedAddress(instance);
+                // The guest may end, to reboot, between here and its watch below, too.
+                guestExits.expect(containerId, true);
                 // Published before the state flips, so a poller that sees running never sees it without the address.
                 InstanceState state = booting ? markRunning(instance)
                         : runThenBoot(instance, containerId, launched.toStart());
