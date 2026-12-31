@@ -11,11 +11,17 @@ Set `floci.services.rds.proxy-bind-address` (`FLOCI_SERVICES_RDS_PROXY_BIND_ADDR
 A database that gets its data from another one is `creating` until it has all of it: a restored snapshot or point in
 time, a read replica, a secondary cluster of a global database, the green side of a blue/green deployment. If Floci stops
 before that, the database is `failed` from the next start on. It then has only a part of its data, so it can only be
-deleted, a cluster with deletion protection too, and the log names what it was filled from.
+deleted, with deletion protection too, and the log names what it was filled from.
 
-An instance that a stack creates is `creating` until its database has started. If Floci stops before that, the next start
-starts the instance again. The stack had no ID for it yet, so its rollback leaves the instance: delete it before you
-create another one of that name.
+An instance that a stack creates empty is `creating` until its database has started. If Floci stops before that, the
+next start starts the instance again. The stack had no ID for it yet, so its rollback leaves the instance: delete it
+before you create another one of that name.
+
+If Floci stops while a new MySQL, MariaDB or PostgreSQL instance sets up its volume, the next start sets the instance up
+on a new volume. The former volume may be unfinished. Unless an earlier version of Floci has run since, no client has
+reached it. Floci does not remove it, also not with `FLOCI_STORAGE_PRUNE_VOLUMES_ON_DELETE=true`: the log names it, so
+that you can remove it with `docker volume rm`. An instance whose first start fails is set up again in the same way when
+Floci starts next. If that fails too, the instance stays `failed` and can only be deleted, with deletion protection too.
 
 A state reset waits up to 15 seconds for instance startup. If startup is still running, reset returns
 HTTP 503 before stopping any managed containers or clearing stored data. A create refused during
@@ -23,7 +29,8 @@ reset leaves its identifier free. Retry the create with the same name once the r
 
 If you keep a PostgreSQL automated backup, Floci saves it before removing the volume, even if the
 delete arrives before the database starts. If Docker is unavailable after a restart, the instance
-stays `deleting`. Retry the delete or restart Floci once Docker is available.
+stays `deleting`. Retry the delete or restart Floci once Docker is available. An instance whose first start failed, or
+was cut off by a stop of Floci, has no data yet and leaves no backup.
 
 ### Recoverable backend startup failures
 

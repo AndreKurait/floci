@@ -12,6 +12,7 @@ import io.quarkus.test.junit.TestProfile;
 import io.restassured.path.json.JsonPath;
 import io.restassured.path.xml.XmlPath;
 import io.restassured.specification.RequestSpecification;
+import org.hamcrest.Matcher;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -25,6 +26,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 import static io.floci.aws.testing.CfnStackWaits.refusalOf;
@@ -37,6 +39,7 @@ import static org.hamcrest.Matchers.allOf;
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.greaterThan;
+import static org.hamcrest.Matchers.matchesPattern;
 import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.startsWith;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -752,13 +755,13 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
         skipTheUndo(type, before, left, undo);
         String request = named(read).replace("PHYSICAL",
                 CfnRequests.physicalId(stack, "Resource", root.get("Authorization")));
-        assertThat(read(request), containsString("red"));
+        assertThat(read(request), word("red"));
         String next = resource(type, before + ", " + named(more));
         String mayNotWrite = statement("Deny", refused, "*");
 
         deploy("UpdateStack", caller(ALL, mayNotWrite, mayNotUndo), next, "UPDATE_ROLLBACK_COMPLETE");
 
-        assertThat(read(request), containsString("red"));
+        assertThat(read(request), word("red"));
         String reason = CfnStackWaits.awaitTerminal(stack, root.get("Authorization")).reason();
         assertThat(reason,
                 startsWith("The following resource(s) are still as an earlier update left them: [Resource]."));
@@ -766,7 +769,7 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
 
         deploy("UpdateStack", caller(ALL, mayNotWrite), next, "UPDATE_ROLLBACK_COMPLETE");
 
-        assertThat(read(request), not(containsString("red")));
+        assertThat(read(request), not(word("red")));
         assertEquals("", CfnStackWaits.awaitTerminal(stack, root.get("Authorization")).reason());
     }
 
@@ -782,13 +785,13 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
         skipTheUndo(type, before, left, undo);
         String request = named(read).replace("PHYSICAL",
                 CfnRequests.physicalId(stack, "Resource", root.get("Authorization")));
-        assertThat(read(request), containsString("red"));
+        assertThat(read(request), word("red"));
         String next = resource(type, before + ", " + named(more));
         Map<String, String> mayNotWrite = caller(ALL, statement("Deny", refused, "*"));
 
         for (int attempt = 0; attempt < 2; attempt++) {
             deploy("UpdateStack", mayNotWrite, next, "UPDATE_ROLLBACK_COMPLETE");
-            assertThat(read(request), containsString("red"));
+            assertThat(read(request), word("red"));
             assertEquals("The following resource(s) are still as an earlier update left them: [Resource]. "
                     + "Only an update of Resource can undo it.",
                     CfnStackWaits.awaitTerminal(stack, root.get("Authorization")).reason());
@@ -849,16 +852,16 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
 
         String request = named(read).replace("PHYSICAL",
                 CfnRequests.physicalId(stack, "Resource", root.get("Authorization")));
-        assertThat(read(request), containsString(mark));
+        assertThat(read(request), word(mark));
 
         String last = resource(type, next + ", " + then);
         deploy("UpdateStack", caller(ALL, statement("Deny", taking, "*")), last, "UPDATE_ROLLBACK_COMPLETE");
 
-        assertThat(read(request), containsString(mark));
+        assertThat(read(request), word(mark));
 
         deploy("UpdateStack", root, last, "UPDATE_COMPLETE");
 
-        assertThat(read(request), not(containsString(mark)));
+        assertThat(read(request), not(word(mark)));
     }
 
     /** The instance that the skipped undo would have deleted is not made anew, and nobody asks for the right to. */
@@ -953,11 +956,11 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
         deploy("UpdateStack", caller(ALL, statement("Deny", undo, "*")), resource(type, before + ", " + more),
                 "UPDATE_COMPLETE");
 
-        assertThat(read(request), containsString(named(mark)));
+        assertThat(read(request), word(named(mark)));
 
         deploy("UpdateStack", root, resource(type, before + ", " + more + ", " + named(then)), "UPDATE_COMPLETE");
 
-        assertThat(read(request), not(containsString(named(mark))));
+        assertThat(read(request), not(word(named(mark))));
         deleteStack(root);
     }
 
@@ -991,7 +994,7 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
 
         deploy("UpdateStack", root, next, "UPDATE_COMPLETE");
 
-        assertThat(read(request), containsString("red"));
+        assertThat(read(request), word("red"));
         deleteStack(root);
     }
 
@@ -1007,12 +1010,12 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
         CfnStackWaits.continueUpdateRollback(stack, root.get("Authorization"), "Resource");
         CfnStackWaits.awaitStatus(stack, "UPDATE_ROLLBACK_COMPLETE", root.get("Authorization"));
         String set = "ses /v2/email/configuration-sets/" + stack;
-        assertThat(read(set), containsString("red"));
+        assertThat(read(set), word("red"));
 
         deploy("UpdateStack", root, resource(type, before + ", \"SendingOptions\": {\"SendingEnabled\": false}"),
                 "UPDATE_COMPLETE");
 
-        assertThat(read(set), not(containsString("red")));
+        assertThat(read(set), not(word("red")));
         deleteStack(root);
     }
 
@@ -1101,11 +1104,11 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
         CfnStackWaits.awaitStatus(stack, "UPDATE_ROLLBACK_COMPLETE", root.get("Authorization"));
         String baseline = "ssm AmazonSSM.GetPatchBaseline {\"BaselineId\": \""
                 + CfnRequests.physicalId(stack, "Resource", root.get("Authorization")) + "\"}";
-        assertThat(read(baseline), containsString("red"));
+        assertThat(read(baseline), word("red"));
 
         deploy("UpdateStack", root, resource(type, before + ", \"Description\": \"b\""), "UPDATE_COMPLETE");
 
-        assertThat(read(baseline), not(containsString("red")));
+        assertThat(read(baseline), not(word("red")));
         deleteStack(root);
     }
 
@@ -1166,7 +1169,7 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
         skipTheUndo(type, before, left, undo);
         String request = named(read).replace("PHYSICAL",
                 CfnRequests.physicalId(stack, "Resource", root.get("Authorization")));
-        assertThat(read(request), containsString("red"));
+        assertThat(read(request), word("red"));
 
         send("UpdateStack", caller(ALL, NO_TOPIC, statement("Deny", undo, "*")),
                 failingAfter("Resource", resource(type, before + ", " + more)), null);
@@ -1174,7 +1177,12 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
         assertThat(terminal(), startsWith("UPDATE_ROLLBACK_"));
         assertThat(CfnStackWaits.failedResourceReason(stack, root.get("Authorization")),
                 containsString("is not authorized to perform: "));
-        assertThat(read(request), containsString("red"));
+        assertThat(read(request), word("red"));
+    }
+
+    /** Finds the mark only where it stands alone: the random name of the stack may hold the letters of a short one. */
+    private static Matcher<String> word(String mark) {
+        return matchesPattern("(?s).*(?<!\\w)" + Pattern.quote(mark) + "(?!\\w).*");
     }
 
     private String named(String text) {
@@ -1347,10 +1355,10 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
 
         assertThat(stackEvents(), containsString("is not authorized to perform: logs:UntagResource"));
         String list = target + "ListTagsForResource " + arn + "}";
-        assertThat(read(list), allOf(containsString("outside"), containsString("red")));
+        assertThat(read(list), allOf(containsString("outside"), word("red")));
         deploy("UpdateStack", caller(ALL, NO_TOPIC), failingAfter("Resource", template.formatted("blue")),
                 "UPDATE_ROLLBACK_COMPLETE");
-        assertThat(read(list), allOf(containsString("outside"), containsString("red")));
+        assertThat(read(list), allOf(containsString("outside"), word("red")));
         deploy("UpdateStack", root, template.formatted("blue"), "UPDATE_COMPLETE");
         assertThat(read(list), allOf(not(containsString("outside")), containsString("blue")));
         deleteStack(root);

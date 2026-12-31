@@ -24,7 +24,8 @@ import java.util.Map;
  *   {@code ScpEnforcementLeaveOrganizationIntegrationTest},
  *   {@code ScpEnforcementOrganizationContextIntegrationTest},
  *   {@code DynamoDbTransactionPolicyBoundaryIntegrationTest},
- *   {@code ResourceGroupsTaggingEnforcementIntegrationTest} and
+ *   {@code ResourceGroupsTaggingEnforcementIntegrationTest},
+ *   {@code StsAssumeRootEnforcementIntegrationTest} and
  *   {@code CloudFormationOrganizationsAccountMoveScpIntegrationTest} rely on it: each creates an
  *   organization, enables SCPs on its root and attaches a deny that reaches a member account.</li>
  *   <li>{@code floci.partitions.allow-unknown-regions=true} gives a region label no partition
@@ -55,7 +56,7 @@ import java.util.Map;
  *
  * <p>SCP enforcement is inert for every other class. An SCP only applies to a member account of an
  * organization whose root has SCPs enabled, and the management account is exempt, as in AWS. The
- * five classes above, and {@code CloudFormationIamResourceEnforcementIntegrationTest} and
+ * six classes above, and {@code CloudFormationIamResourceEnforcementIntegrationTest} and
  * {@code ResourcePolicyPrincipalIdsIntegrationTest}, which enable none, are the only ones here that create
  * an organization, each under a management
  * account of its own and removing it as it ends, so the SCP lookup finds no ceiling for any account
