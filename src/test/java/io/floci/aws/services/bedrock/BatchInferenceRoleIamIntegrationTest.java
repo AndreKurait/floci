@@ -43,7 +43,7 @@ class BatchInferenceRoleIamIntegrationTest {
 
     private static final String ACCOUNT = "000000000000";
     private static final String OTHER_ACCOUNT = "111122223333";
-    private static final String MODEL = "anthropic.claude-3-haiku-20240307-v1:0";
+    private static final String MODEL = "amazon.nova-micro-v1:0";
     private static final String PROFILE = "us." + MODEL;
     private static final String PROFILE_ARN = "arn:aws:bedrock:us-east-1:" + ACCOUNT + ":inference-profile/" + PROFILE;
     private static final String BEDROCK = "bedrock.amazonaws.com";
