@@ -653,7 +653,8 @@ class RedshiftDataSessionServiceTest {
                 }
                 ObjectNode second = fixture.mapper.createObjectNode().put("Id", id + ":2");
                 assertEquals(1, fixture.service.getStatementResult(second).path("Records").size());
-                assertEquals(1, fixture.service.getStatementResultV2(second).path("Records").size());
+                assertEquals("ValidationException", assertThrows(AwsException.class,
+                        () -> fixture.service.getStatementResultV2(second)).getErrorCode());
             }
             assertEquals(List.of(), listed(fixture, own));
 
