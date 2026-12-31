@@ -784,11 +784,13 @@ final class RequestResourceMembers {
      * holds the value of the parameter it gives for the action where the request sends one
      * ({@code ec2:MetadataHttpTokens}, the {@code HttpTokens} a ModifyInstanceMetadataOptions asks for); one with no
      * {@code member}, null, holds nothing else ({@code ec2:NewInstanceProfile}, the {@code IamInstanceProfile} an
-     * AssociateIamInstanceProfile gives).
+     * AssociateIamInstanceProfile gives). A key with an {@code of} is the member of the resource of that other type
+     * the resource lies in, whose format the resource's ARN fills ({@code sso:PrimaryRegion} of an IAM Identity Center
+     * application, its instance's {@code PrimaryRegion}).
      */
     record ResourceKey(String member, String alias, String arn, Map<String, String> fill,
                        boolean identityPoliciesOnly, Set<String> partitions, String unset, boolean requestFirst,
-                       Map<String, String> asked) {
+                       Map<String, String> asked, TagParent of) {
 
         /** Whether the key is read on a resource of {@code partition}. */
         boolean readIn(String partition) {
@@ -2570,7 +2572,10 @@ final class RequestResourceMembers {
                     JsonNode unset = key.getValue().path("unset");
                     JsonNode requestFirst = key.getValue().path("requestFirst");
                     JsonNode asked = key.getValue().path("asked");
+                    TagParent of = keyHolder(key.getValue().path("of"), type.getKey(), known);
                     if (!key.getKey().startsWith(namespace.getKey() + ":") || member.isEmpty() && asked.isMissingNode()
+                            || of != null && (member.isEmpty() || !alias.isMissingNode() || !arn.isMissingNode()
+                                    || !key.getValue().path("fill").isMissingNode())
                             || !alias.isMissingNode() && (!alias.isTextual() || alias.asText().isEmpty()
                                     || !arn.isMissingNode())
                             || !arn.isMissingNode() && !known.containsKey(JsonNodes.asText(arn, ""))
@@ -2590,13 +2595,31 @@ final class RequestResourceMembers {
                             arn.isMissingNode() ? null : JsonNodes.asText(arn), fill, identityOnly.asBoolean(false),
                             names(partitions), unset.isMissingNode() ? null : unset.asText(),
                             requestFirst.asBoolean(false), asked.propertyStream().collect(Collectors
-                                    .toUnmodifiableMap(Map.Entry::getKey, value -> value.getValue().asText()))));
+                                    .toUnmodifiableMap(Map.Entry::getKey, value -> value.getValue().asText())), of));
                 });
                 types.put(type.getKey(), Map.copyOf(keys));
             });
             result.put(namespace.getKey(), Map.copyOf(types));
         });
         return Map.copyOf(result);
+    }
+
+    /**
+     * A resource key's {@code of}: another type of the namespace than {@code type} and that type's format, which the
+     * key is read from the resource of; null where the key has none, refused where it names no other type of
+     * {@code known} by its format.
+     */
+    private static TagParent keyHolder(JsonNode of, String type, Map<String, ArnFormat> known) {
+        if (of.isMissingNode()) {
+            return null;
+        }
+        String holder = JsonNodes.asText(of.path("type"), "");
+        String format = JsonNodes.asText(of.path("arn"), "");
+        if (!of.isObject() || of.size() != 2 || holder.equals(type) || !known.containsKey(holder)
+                || !known.get(holder).format().equals(format)) {
+            throw new IllegalStateException(RESOURCE_NAME + " has malformed resource keys");
+        }
+        return new TagParent(holder, format);
     }
 
     /**

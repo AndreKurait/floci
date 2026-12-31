@@ -7,6 +7,7 @@ import io.floci.aws.testing.EventStreamMessages;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testing.RunnableFile;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.condition.DisabledOnOs;
 import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
@@ -904,20 +905,16 @@ class CliBackendTest {
     }
 
     @Test
+    @Timeout(30)
     void invokeModelWithResponseStream_sendsModelTimeoutExceptionAtTheDeadlineAndStopsTheProcessTree() throws Exception {
         Path pidFile = dir.resolve("child.pid");
         CliBackend backend = backend("echo '{\"contentBlockDelta\":{\"delta\":{\"text\":\"partial\"}}}'\n"
                 + "sleep 60 &\necho $! > '" + pidFile + "'\nwait\n", DEADLINE, () -> false);
-        // Returns with the first content read: a deadline that passes before that fails the call instead.
         Consumer<OutputStream> stream = backend.invokeModelWithResponseStream(ANTHROPIC_MODEL_ID, utf8(ANTHROPIC_BODY));
-        ByteArrayOutputStream out = new ByteArrayOutputStream();
-        CompletableFuture<Void> writing = CompletableFuture.runAsync(() -> stream.accept(out), virtualThreads());
-        awaitPid(pidFile);
 
-        advanceClock(DEADLINE);
-        writing.get(30, TimeUnit.SECONDS);
+        byte[] response = finishStreamAtDeadline(stream, pidFile);
 
-        List<InvokeModelStreamEvents.Event> events = InvokeModelStreamEvents.decode(out.toByteArray());
+        List<InvokeModelStreamEvents.Event> events = InvokeModelStreamEvents.decode(response);
         assertEquals("modelTimeoutException", events.get(events.size() - 1).type());
         assertProcessGone(pidFile);
     }
@@ -1497,20 +1494,16 @@ class CliBackendTest {
     }
 
     @Test
+    @Timeout(30)
     void converseStream_sendsAStreamExceptionOnTimeoutAfterTheFirstContent() throws Exception {
         Path pidFile = dir.resolve("child.pid");
         CliBackend backend = backend("echo '{\"contentBlockDelta\":{\"delta\":{\"text\":\"partial\"}}}'\n"
                 + "sleep 60 &\necho $! > '" + pidFile + "'\nwait\n", DEADLINE, () -> false);
-        // Returns with the first content read: a deadline that passes before that fails the call instead.
         Consumer<OutputStream> stream = backend.converseStream(MODEL_ID, request());
-        ByteArrayOutputStream out = new ByteArrayOutputStream();
-        CompletableFuture<Void> writing = CompletableFuture.runAsync(() -> stream.accept(out), virtualThreads());
-        awaitPid(pidFile);
 
-        advanceClock(DEADLINE);
-        writing.get(30, TimeUnit.SECONDS);
+        byte[] response = finishStreamAtDeadline(stream, pidFile);
 
-        List<Frame> frames = decode(out.toByteArray());
+        List<Frame> frames = decode(response);
         assertEquals("modelStreamErrorException", frames.get(frames.size() - 1).type());
         assertProcessGone(pidFile);
     }
@@ -1814,6 +1807,15 @@ class CliBackendTest {
         ObjectNode request = MAPPER.createObjectNode();
         request.putArray("messages").addObject().put("role", "user").putArray("content").addObject().put("text", "hi");
         return request;
+    }
+
+    private byte[] finishStreamAtDeadline(Consumer<OutputStream> stream, Path pidFile) throws Exception {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        CompletableFuture<Void> writing = CompletableFuture.runAsync(() -> stream.accept(out), virtualThreads());
+        awaitPid(pidFile);
+        advanceClock(DEADLINE);
+        writing.get(30, TimeUnit.SECONDS);
+        return out.toByteArray();
     }
 
     private static List<Frame> stream(CliBackend backend) {

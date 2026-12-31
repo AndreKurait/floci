@@ -76,10 +76,12 @@ class OperationsCheckedOnEveryResourceTest {
      * The types an action requires that no row of its operation reads, by the operation. Glue's list what a catalog or
      * a database holds. AWS's policy for Athena allows {@code glue:GetDatabases} on one database alone
      * (<a href="https://docs.aws.amazon.com/athena/latest/ug/fine-grained-access-to-glue-resources.html">Athena User
-     * Guide</a>), so a check on every one could refuse what AWS allows. Bedrock's lists the tags of the resource its
-     * ARN gives, and Floci keeps none of the types left out.
+     * Guide</a>), so a check on every one could refuse what AWS allows. Bedrock's list the tags of the resource its
+     * ARN gives, and start a batch inference job with the model {@code modelId} names, and Floci keeps none of the
+     * types left out.
      */
     private static final Map<String, String> PARTLY_READ = Map.of(
+            "bedrock:CreateModelInvocationJob", "custom-model",
             "bedrock:ListTagsForResource", "advanced-prompt-optimization-job, model-copy-job, smart-router",
             "glue:GetConnections", "connection",
             "glue:GetDatabases", "database",

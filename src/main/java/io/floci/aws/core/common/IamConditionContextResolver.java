@@ -484,7 +484,9 @@ public class IamConditionContextResolver {
      * The condition keys the tables read from the record of the resource {@code resource} names for
      * {@code action}: what the service holding that resource keeps in the member a table asks for, by key, the IAM
      * condition key table's for the action ({@link StoredResourceArns#recorded}) and the request-resource table's for
-     * the resource's type, each value of a list ({@link StoredResourceArns#recordedValues}), and the request condition
+     * the resource's type, each value of a list ({@link StoredResourceArns#recordedValues}), one with an {@code of}
+     * from the record of the resource of that type it lies in ({@link #holderArn}: an IAM Identity Center application's
+     * {@code sso:PrimaryRegion}, its instance's {@code PrimaryRegion}), and the request condition
      * key table's keys holding the time since a date of the record, of the resource's namespace
      * ({@link ElapsedConditionKeys}), those holding the ARN of what the resource is associated with
      * ({@link RequestConditionKeys#associatedKeys}: the function of an event source mapping) or what it has where the
@@ -504,8 +506,14 @@ public class IamConditionContextResolver {
         Map<String, IamConditionKeys.Resource> keys = IamConditionKeys.resources(action);
         Map<String, String> recordKeys = new LinkedHashMap<>();
         Map<String, String> unset = new HashMap<>();
+        Map<String, Map<String, String>> holderKeys = new LinkedHashMap<>();
         recordKeys(action, namespace, resource).forEach((key, spec) -> {
-            recordKeys.put(key, spec.member());
+            if (spec.of() == null) {
+                recordKeys.put(key, spec.member());
+            } else {
+                inArnScope(resource, () -> holderArn(namespace, resource, key, spec.of())).ifPresent(holder ->
+                        holderKeys.computeIfAbsent(holder, ignored -> new LinkedHashMap<>()).put(key, spec.member()));
+            }
             if (spec.unset() != null) {
                 unset.put(key, spec.unset());
             }
@@ -530,14 +538,48 @@ public class IamConditionContextResolver {
                     .findFirst()
                     .ifPresent(each -> recordKeys.put(key, each.member())));
         }
-        List<StoredResourceArns> stored = keys.isEmpty() && recordKeys.isEmpty() && elapsed.isEmpty()
-                ? List.of() : storedResourceArns(namespace);
+        List<StoredResourceArns> stored = keys.isEmpty() && recordKeys.isEmpty() && holderKeys.isEmpty()
+                && elapsed.isEmpty() ? List.of() : storedResourceArns(namespace);
         Map<String, List<String>> recorded = stored.isEmpty() ? null
                 : inArnScope(resource, () -> recordConditions(resource, keys, recordKeys, unset, elapsed, stored));
         if (recorded != null) {
             own.putAll(recorded);
         }
+        if (!stored.isEmpty()) {
+            holderKeys.forEach((holder, members) -> {
+                Map<String, List<String>> held = inArnScope(resource, () -> inArnScope(holder,
+                        () -> recordConditions(holder, Map.of(), members, unset, List.of(), stored)));
+                if (held != null) {
+                    own.putAll(held);
+                }
+            });
+        }
         return own.isEmpty() ? null : own;
+    }
+
+    /**
+     * The ARN of the resource of {@code of}'s type that {@code resource} lies in, which {@code key} is read from: that
+     * type's format filled with the values the ARN gives its variables, read by the format of each type of the
+     * namespace the table gives the key through that type and the ARN fits ({@link #settled}). Empty where no one ARN
+     * is left, or the ARN leaves a variable open ({@code *}).
+     */
+    private Optional<String> holderArn(String namespace, String resource, String key,
+                                       RequestResourceMembers.TagParent of) {
+        RequestResourceMembers.Table table = RequestResourceMembers.table();
+        Map<String, RequestResourceMembers.ArnFormat> formats = table.formats().getOrDefault(namespace, Map.of());
+        Set<String> wanted = RequestResourceMembers.variableNames(of.arn());
+        Set<String> found = new LinkedHashSet<>();
+        table.resourceKeys().getOrDefault(namespace, Map.of()).forEach((type, typeKeys) -> {
+            RequestResourceMembers.ResourceKey spec = typeKeys.get(key);
+            RequestResourceMembers.ArnFormat format = formats.get(type);
+            if (spec != null && of.equals(spec.of()) && format != null
+                    && format.pattern().matcher(resource).matches()) {
+                settled(type, format.format(), resource, wanted, of.type())
+                        .filter(values -> !values.containsValue("*"))
+                        .ifPresent(values -> found.add(RequestResourceMembers.filled(of.arn(), values)));
+            }
+        });
+        return found.size() == 1 ? Optional.of(found.iterator().next()) : Optional.empty();
     }
 
     private static boolean isOfType(String namespace, String type, String resource) {

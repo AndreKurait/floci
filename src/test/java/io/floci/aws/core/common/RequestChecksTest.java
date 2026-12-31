@@ -87,6 +87,61 @@ class RequestChecksTest {
                 + table("aaa").replace("us-east-1", "us-west-2")));
     }
 
+    /**
+     * A request naming an inference profile is checked on the models it routes to as well, each with the profile's ARN
+     * and called in its own Region, and on the default project as {@code bedrock:InvokeModel} where its route says so.
+     */
+    @Test
+    void theModelsAnInferenceProfileRoutesToAreCheckedToo() throws Exception {
+        String prefix = "arn:aws:bedrock:us-east-1:000000000000:";
+        String profile = prefix + "inference-profile/us.amazon.nova-micro-v1:0";
+        String east = "arn:aws:bedrock:us-east-1::foundation-model/amazon.nova-micro-v1:0";
+        String west = "arn:aws:bedrock:us-west-2::foundation-model/amazon.nova-micro-v1:0";
+        StoredResourceArns bedrock = new StoredResourceArns() {
+            @Override
+            public String namespace() {
+                return "bedrock";
+            }
+
+            @Override
+            public Optional<String> find(String type, List<String> names, String region) {
+                return Optional.empty();
+            }
+
+            @Override
+            public List<String> through(String member, String value, String region) {
+                return List.of(value);
+            }
+
+            @Override
+            public Map<String, List<String>> recordedValues(String arn, Collection<String> members) {
+                return profile.equals(arn) ? Map.of("models.modelArn", List.of(east, west)) : Map.of();
+            }
+        };
+
+        assertEquals(List.of("bedrock:InvokeModel " + profile + " us-east-1 null",
+                        "bedrock:InvokeModel " + east + " us-east-1 [" + profile + "]",
+                        "bedrock:InvokeModel " + west + " us-west-2 [" + profile + "]"),
+                calledIn("bedrock:InvokeModel", profile, bedrock));
+        assertEquals(List.of("bedrock:InvokeModel " + east + " us-east-1 null"),
+                calledIn("bedrock:InvokeModel", east, bedrock));
+        String needsProject = prefix + "inference-profile/us.openai.gpt-5.5";
+        assertEquals(List.of("bedrock:InvokeModelWithResponseStream " + needsProject + " us-east-1 null",
+                        "bedrock:InvokeModel " + prefix + "project/default us-east-1 null"),
+                calledIn("bedrock:ConverseStream", needsProject, bedrock));
+    }
+
+    /** Each check of a request naming {@code modelId}: its action, its resource, the Region called, the profile. */
+    private static List<String> calledIn(String operation, String modelId, StoredResourceArns bedrock) {
+        return RequestChecks.of(operation, JsonNodeFactory.instance.objectNode().put("modelId", modelId), "aws",
+                "us-east-1", "000000000000", bedrock, new PassedRoleLookups(null, List.of())).stream().map(check -> {
+            Map<String, List<String>> keys = IamConditionContextResolver.withGlobalContext(check.context(),
+                    check.resource(), "us-east-1", "000000000000", "000000000000", check.action());
+            return check.action() + " " + check.resource() + " " + keys.get("aws:RequestedRegion").getFirst() + " "
+                    + keys.get("bedrock:InferenceProfileArn");
+        }).toList();
+    }
+
     /** What a stored resource holds calls for an action as it does of the same request made directly. */
     @Test
     void whatAStoredResourceHoldsIsCheckedToo() throws Exception {
