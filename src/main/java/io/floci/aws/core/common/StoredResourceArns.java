@@ -307,6 +307,15 @@ public interface StoredResourceArns {
     }
 
     /**
+     * Whether the service holds the resource {@code arn} names, in the account and Region the ARN names, whatever
+     * {@link #recordedValues} gives of the members a reader asks for: a DocumentDB cluster snapshot is held though it
+     * records no Provisioned IOPS. By default whether {@link #heldRecord} holds a record of it.
+     */
+    default boolean held(String arn) {
+        return heldRecord(arn).isPresent();
+    }
+
+    /**
      * As {@link #recordedValues}, for the resource at {@code arn} this service found of {@code type} by the values
      * {@code names} a request gives in {@code members} ({@link #findByMembers}): what the one it found records, where
      * the ARN it answered with may name another as well (a DB instance found by its resource ID and kept only by the
