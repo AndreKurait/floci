@@ -129,6 +129,7 @@ public class EksAccessEntryService {
 
     public synchronized AssociatedAccessPolicy associate(Cluster cluster, String principal,
                                                          AssociateAccessPolicyRequest request) {
+        requireApiAccess(cluster);
         StoredEntry stored = storedEntry(cluster, principal);
         if (request == null || request.policyArn() == null) {
             throw invalid("policyArn is required");
@@ -164,6 +165,7 @@ public class EksAccessEntryService {
     }
 
     public synchronized void disassociate(Cluster cluster, String principal, String policyArn) {
+        requireApiAccess(cluster);
         StoredEntry stored = storedEntry(cluster, principal);
         requireAccessPolicyArn(cluster, policyArn);
         List<AssociatedAccessPolicy> policies = stored.accessPolicies().stream()
@@ -176,7 +178,7 @@ public class EksAccessEntryService {
     }
 
     private StoredEntry storedEntry(Cluster cluster, String principal) {
-        requireApiAccess(cluster);
+        requireApiRead(cluster);
         return entries.get(prefix(cluster) + principal)
                 .orElseThrow(() -> new AwsException("ResourceNotFoundException", "Access entry not found", 404));
     }
@@ -597,8 +599,9 @@ public class EksAccessEntryService {
                 : Optional.empty();
     }
 
+    /** The entry a worker node signs in with, also while the cluster is UPDATING: its nodes stay in it. */
     synchronized Optional<AccessEntry> workerEntry(Cluster cluster, String accountId, String principal, String roleId) {
-        requireApiAccess(cluster);
+        requireApiRead(cluster);
         String key = prefix(cluster) + principal;
         Optional<StoredEntry> stored = entries instanceof AccountAwareStorageBackend<StoredEntry> aware
                 ? aware.getForAccount(accountId, key) : entries.get(key);
@@ -692,6 +695,7 @@ public class EksAccessEntryService {
 
 
     public synchronized void delete(Cluster cluster, String principal) {
+        requireApiAccess(cluster);
         describe(cluster, principal);
         entries.delete(prefix(cluster) + principal);
     }
@@ -706,7 +710,7 @@ public class EksAccessEntryService {
     }
 
     public synchronized Page list(Cluster cluster, Integer maxResults, String nextToken, String associatedPolicyArn) {
-        requireApiAccess(cluster);
+        requireApiRead(cluster);
         String prefix = prefix(cluster);
         List<String> principals = entries.scan(key -> key.startsWith(prefix)).stream()
                 .filter(stored -> associatedPolicyArn == null || stored.accessPolicies().stream()
@@ -787,10 +791,18 @@ public class EksAccessEntryService {
     }
 
     private static void requireApiAccess(Cluster cluster) {
+        requireApiRead(cluster);
+        if (cluster.getStatus() != ClusterStatus.ACTIVE) {
+            throw new AwsException("InvalidRequestException", "Cluster must be ACTIVE", 400);
+        }
+    }
+
+    /** For what reads alone: an access entry is read while its cluster is UPDATING, too. */
+    private static void requireApiRead(Cluster cluster) {
         if (cluster.getAccessConfig() == null || "CONFIG_MAP".equals(cluster.getAccessConfig().authenticationMode())) {
             throw new AwsException("InvalidRequestException", "Cluster authentication mode must be API or API_AND_CONFIG_MAP", 400);
         }
-        if (cluster.getStatus() != ClusterStatus.ACTIVE) {
+        if (!cluster.serving()) {
             throw new AwsException("InvalidRequestException", "Cluster must be ACTIVE", 400);
         }
     }

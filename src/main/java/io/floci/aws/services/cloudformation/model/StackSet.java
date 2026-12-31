@@ -29,6 +29,12 @@ public class StackSet {
     private String administrationRoleArn;
     /** The execution role name the stack set was given; kept and returned, never applied. */
     private String executionRoleName;
+    /**
+     * The permissions boundary the delegation of whoever made or last changed the stack set puts on the roles its
+     * instances make, or null.
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String delegatedRoleBoundaryArn;
     /** The ClientRequestToken of the request that made the stack set, by which one sent again is known. */
     @JsonInclude(JsonInclude.Include.NON_NULL)
     private String clientRequestToken;
@@ -64,6 +70,10 @@ public class StackSet {
     public void setAdministrationRoleArn(String administrationRoleArn) { this.administrationRoleArn = administrationRoleArn; }
     public String getExecutionRoleName() { return executionRoleName; }
     public void setExecutionRoleName(String executionRoleName) { this.executionRoleName = executionRoleName; }
+    public String getDelegatedRoleBoundaryArn() { return delegatedRoleBoundaryArn; }
+    public void setDelegatedRoleBoundaryArn(String delegatedRoleBoundaryArn) {
+        this.delegatedRoleBoundaryArn = delegatedRoleBoundaryArn;
+    }
     public String getClientRequestToken() { return clientRequestToken; }
     public void setClientRequestToken(String clientRequestToken) { this.clientRequestToken = clientRequestToken; }
     public String getRequestDigest() { return requestDigest; }

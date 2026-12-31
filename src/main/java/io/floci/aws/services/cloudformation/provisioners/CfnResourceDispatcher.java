@@ -805,16 +805,16 @@ public class CfnResourceDispatcher {
      * Provisions a single resource with no enclosing CloudFormation stack, the Cloud Control
      * {@code CreateResource} path. Cloud Control DesiredState carries resolved values (no
      * intrinsics), so a minimal template engine suffices; any type a stack can create, Cloud
-     * Control can too.
+     * Control can too. A role carries {@code delegatedRoleBoundaryArn} unless it is null, as in a stack.
      */
     public StackResource provisionStandalone(String resourceType, JsonNode properties, String region,
-                                             String accountId) {
+                                             String accountId, String delegatedRoleBoundaryArn) {
         CloudFormationTemplateEngine engine = CloudFormationTemplateEngine.standalone(accountId, region,
                 STANDALONE_STACK, objectMapper,
                 value -> dynamicReferences.resolveDynamicReferences(value, region, false));
         requireNoReservedDesiredTags(resourceType, properties, engine);
         StackResource resource = provision(STANDALONE_RESOURCE, resourceType, properties, engine, region, accountId,
-                STANDALONE_STACK, null, Map.of(), event -> {}, null, null, null, null, false);
+                STANDALONE_STACK, null, Map.of(), event -> {}, null, null, delegatedRoleBoundaryArn, null, false);
         // No stack wraps a Cloud Control create, so it commits here; its attributes are kept for the
         // DeleteResource that follows, which must delete rather than undo the create.
         if (resource != null && !"CREATE_FAILED".equals(resource.getStatus())) {
@@ -834,7 +834,7 @@ public class CfnResourceDispatcher {
      */
     public StackResource updateStandalone(String resourceType, JsonNode properties, JsonNode priorProperties,
                                           String region, String accountId, String physicalId,
-                                          Map<String, String> attributes) {
+                                          Map<String, String> attributes, String delegatedRoleBoundaryArn) {
         CloudFormationTemplateEngine engine = CloudFormationTemplateEngine.standalone(accountId, region,
                 STANDALONE_STACK, objectMapper,
                 value -> dynamicReferences.resolveDynamicReferences(value, region, false));
@@ -848,7 +848,7 @@ public class CfnResourceDispatcher {
         StackResource updated = provision(STANDALONE_RESOURCE, resourceType, properties, engine, region, accountId,
                 STANDALONE_STACK, physicalId, attributes, event -> {}, priorProperties,
                 requiresUpdateRecovery(former) ? changes.rewritingUnchanged() : changes,
-                null, null, null, null, null, true, false, false);
+                delegatedRoleBoundaryArn, null, null, null, null, true, false, false);
         if ("CREATE_FAILED".equals(updated.getStatus())) {
             if (CfnExceptions.REPLACEMENT_REFUSED.equals(updated.getStatusReason())) {
                 updated.setStatusReason("The change needs a new resource, which UpdateResource does not make.");

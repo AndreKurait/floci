@@ -101,7 +101,7 @@ class CloudControlRequestTrackingTest {
             resource.setStatus(status);
             resource.setAttributes(Map.of(CfnRollback.ROLLBACK_OWNED_ATTR, "true"));
             return resource;
-        }).when(provisioner).provisionStandalone(anyString(), any(), anyString(), anyString());
+        }).when(provisioner).provisionStandalone(anyString(), any(), anyString(), anyString(), any());
     }
 
     /** The test's clock, running {@code onRead} before each reading. */
@@ -275,7 +275,7 @@ class CloudControlRequestTrackingTest {
 
         awaitEnd(service, ACCOUNT, running);
         assertEquals("SUCCESS", awaitEnd(service, ACCOUNT, last).operationStatus());
-        verify(provisioner, never()).provisionStandalone(eq("AWS::SNS::Topic"), any(), anyString(), anyString());
+        verify(provisioner, never()).provisionStandalone(eq("AWS::SNS::Topic"), any(), anyString(), anyString(), any());
         assertEquals(cancelled, service.cancelRequest(REGION, ACCOUNT, waiting));
     }
 
@@ -352,7 +352,7 @@ class CloudControlRequestTrackingTest {
         assertEquals("CANCEL_COMPLETE", service.requestStatus(ACCOUNT, "token").operationStatus());
         assertEquals("CANCEL_COMPLETE",
                 requests.getForAccount(ACCOUNT, "token").orElseThrow().event().operationStatus());
-        verify(provisioner, never()).provisionStandalone(anyString(), any(), anyString(), anyString());
+        verify(provisioner, never()).provisionStandalone(anyString(), any(), anyString(), anyString(), any());
         verify(provisioner, never()).deleteStandalone(anyString(), anyString(), anyString(), anyMap());
         service.deleteResource(REGION, ACCOUNT, TYPE, "queue");
         verify(provisioner).deleteStandalone(TYPE, "queue", REGION, Map.of(CfnRollback.ROLLBACK_OWNED_ATTR, "true"));
@@ -373,13 +373,13 @@ class CloudControlRequestTrackingTest {
             resource.setAttributes(Map.of("Updated", status));
             return resource;
         }).when(provisioner).updateStandalone(anyString(), any(), any(), anyString(), anyString(), anyString(),
-                anyMap());
+                anyMap(), any());
     }
 
     private static ProgressEvent delay(CloudControlService service, int seconds) {
         return service.updateResource(REGION, ACCOUNT, TYPE, "queue",
                 "[{\"op\":\"add\",\"path\":\"/DelaySeconds\",\"value\":" + seconds + "}]",
-                READS, ALLOWED, UnaryOperator.identity());
+                READS, ALLOWED, UnaryOperator.identity(), null);
     }
 
     private String persistedState() {
@@ -404,7 +404,7 @@ class CloudControlRequestTrackingTest {
         assertNull(ended.resourceModel());
         verify(provisioner).updateStandalone(TYPE, JacksonConfig.jsonMapper().readTree("{\"DelaySeconds\":5}"),
                 JacksonConfig.jsonMapper().readTree("{}"), REGION, ACCOUNT, "queue",
-                Map.of(CfnRollback.ROLLBACK_OWNED_ATTR, "true"));
+                Map.of(CfnRollback.ROLLBACK_OWNED_ATTR, "true"), null);
         assertEquals("{\"DelaySeconds\":5}", persistedState());
         assertTrue(service.getResource(REGION, ACCOUNT, TYPE, "queue").properties().contains("\"DelaySeconds\":5"));
 
@@ -428,7 +428,7 @@ class CloudControlRequestTrackingTest {
         for (String patch : List.of("[]", "[{\"op\":\"test\",\"path\":\"/DelaySeconds\",\"value\":4}]",
                 "[{\"op\":\"add\",\"path\":\"/DelaySeconds\",\"value\":6}]")) {
             AwsException refused = assertThrows(AwsException.class, () -> service.updateResource(REGION, ACCOUNT, TYPE,
-                    "queue", patch, model -> Optional.of(unread), ALLOWED, UnaryOperator.identity()));
+                    "queue", patch, model -> Optional.of(unread), ALLOWED, UnaryOperator.identity(), null));
             assertEquals("AccessDeniedException", refused.getErrorCode());
             assertTrue(refused.getMessage().contains("sqs:GetQueueAttributes"), refused.getMessage());
         }
@@ -551,11 +551,12 @@ class CloudControlRequestTrackingTest {
                 + "'AWS::SQS::Queue' with identifier 'queue' was not found. (HandlerErrorCode: NotFound, "),
                 unknown.getMessage());
         assertEquals("UnsupportedActionException", assertThrows(AwsException.class, () -> restarted.updateResource(
-                REGION, ACCOUNT, TYPE, "old", "[]", READS, ALLOWED, UnaryOperator.identity())).getErrorCode());
+                REGION, ACCOUNT, TYPE, "old", "[]", READS, ALLOWED, UnaryOperator.identity(), null)).getErrorCode());
         AwsException noHandler = assertThrows(AwsException.class, () -> service.updateResource(REGION, ACCOUNT,
-                "AWS::EC2::VPCGatewayAttachment", "a", "[]", READS, ALLOWED, UnaryOperator.identity()));
+                "AWS::EC2::VPCGatewayAttachment", "a", "[]", READS, ALLOWED, UnaryOperator.identity(), null));
         assertEquals("UnsupportedActionException", noHandler.getErrorCode());
         assertEquals("TypeNotFoundException", assertThrows(AwsException.class, () -> service.updateResource(REGION,
-                ACCOUNT, "AWS::Nope::Nothing", "a", "[]", READS, ALLOWED, UnaryOperator.identity())).getErrorCode());
+                ACCOUNT, "AWS::Nope::Nothing", "a", "[]", READS, ALLOWED, UnaryOperator.identity(),
+                        null)).getErrorCode());
     }
 }

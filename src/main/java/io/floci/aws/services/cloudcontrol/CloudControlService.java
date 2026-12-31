@@ -235,10 +235,11 @@ public class CloudControlService {
                     normalized = normalized.cancelled("CANCEL_COMPLETE");
                 }
                 persistRequest(new PersistedRequest(normalized, persisted.region(), persisted.desiredStateJson(),
-                        persisted.createdAt()));
+                        persisted.createdAt(), null, persisted.roleBoundaryArn()));
             }
             requests.put(normalized.requestToken(), new PersistedRequest(normalized, persisted.region(),
-                    persisted.desiredStateJson(), persisted.createdAt(), persisted.deleteAttributes()));
+                    persisted.desiredStateJson(), persisted.createdAt(), persisted.deleteAttributes(),
+                    persisted.roleBoundaryArn()));
             requestOrder.add(normalized.requestToken());
             if ("CANCEL_IN_PROGRESS".equals(normalized.operationStatus())) {
                 record(normalized.cancelled("CANCEL_COMPLETE"), attributesOf(persisted));
@@ -260,10 +261,11 @@ public class CloudControlService {
                         claims.put(createdKey(accountId, persisted.region(), normalized.typeName(),
                                 normalized.identifier()), requestToken);
                     }
-                    submitUpdate(persisted.region(), normalized, props, true, UnaryOperator.identity());
+                    submitUpdate(persisted.region(), normalized, props, true, UnaryOperator.identity(),
+                            persisted.roleBoundaryArn());
                 } else {
                     submitCreate(persisted.region(), normalized, props, persisted.deleteAttributes(), true,
-                            UnaryOperator.identity());
+                            UnaryOperator.identity(), persisted.roleBoundaryArn());
                 }
             }
         }
@@ -314,9 +316,19 @@ public class CloudControlService {
         }
     }
 
+    /**
+     * @param roleBoundaryArn the permissions boundary each role the request makes or changes carries, also where a
+     *                        restart carries it out ({@link CfnOperationCaller#delegatedRoleBoundary}), or null
+     */
     @RegisterForReflection
     record PersistedRequest(ProgressEvent event, String region, String desiredStateJson, long createdAt,
-                            Map<String, String> deleteAttributes) {
+                            Map<String, String> deleteAttributes,
+                            @JsonInclude(JsonInclude.Include.NON_NULL) String roleBoundaryArn) {
+        PersistedRequest(ProgressEvent event, String region, String desiredStateJson, long createdAt,
+                         Map<String, String> deleteAttributes) {
+            this(event, region, desiredStateJson, createdAt, deleteAttributes, null);
+        }
+
         PersistedRequest(ProgressEvent event, String region, String desiredStateJson, long createdAt) {
             this(event, region, desiredStateJson, createdAt, null);
         }
@@ -470,17 +482,19 @@ public class CloudControlService {
 
     public ProgressEvent createResource(String region, String accountId, String typeName, String desiredStateJson) {
         return createResource(region, accountId, typeName, desiredStateJson, desiredState -> Optional.empty(),
-                UnaryOperator.identity());
+                UnaryOperator.identity(), null);
     }
 
     /**
      * {@link #createResource(String, String, String, String)}, with {@code authorization} deciding the call the
-     * type's create handler makes for the desired state, and {@code asRequested} having the provisioning run as the
-     * identity the request is made for. A refused create is accepted as any other, ends FAILED and makes nothing,
-     * since the handler is what the service it calls refuses.
+     * type's create handler makes for the desired state, {@code asRequested} having the provisioning run as the
+     * identity the request is made for, and a role carrying {@code roleBoundaryArn} unless it is null. A refused
+     * create is accepted as any other, ends FAILED and makes nothing, since the handler is what the service it calls
+     * refuses.
      */
     ProgressEvent createResource(String region, String accountId, String typeName, String desiredStateJson,
-                                 CreateAuthorization authorization, UnaryOperator<Runnable> asRequested) {
+                                 CreateAuthorization authorization, UnaryOperator<Runnable> asRequested,
+                                 String roleBoundaryArn) {
         // DesiredState is a required member of CreateResourceInput. Defaulting an absent one to an
         // empty object provisioned a resource the caller never described.
         if (desiredStateJson == null || desiredStateJson.isBlank()) {
@@ -503,19 +517,20 @@ public class CloudControlService {
                             refusal.get().request().client(), refusal.get().message())));
             return pending;
         }
-        PersistedRequest request = new PersistedRequest(pending, region, named.toString(), nextOrderStamp());
+        PersistedRequest request = new PersistedRequest(pending, region, named.toString(), nextOrderStamp(), null,
+                roleBoundaryArn);
         // Held until a worker's queue takes the create, so none is cancelled that a full queue then refuses.
         synchronized (requestLock) {
             persistRequest(request);
             remember(request);
-            submitCreate(region, pending, named, null, false, asRequested);
+            submitCreate(region, pending, named, null, false, asRequested, roleBoundaryArn);
         }
         return pending;
     }
 
     private void submitCreate(String region, ProgressEvent pending, JsonNode props,
                               Map<String, String> interruptedAttributes, boolean replay,
-                              UnaryOperator<Runnable> asRequested) {
+                              UnaryOperator<Runnable> asRequested, String roleBoundaryArn) {
         String accountId = pending.accountId();
         String token = pending.requestToken();
         Runnable task = asRequested.apply(() -> RequestScopes.runAs(accountId, region, () -> {
@@ -537,7 +552,7 @@ public class CloudControlService {
                 }
             }
             if (!executor.isShutdown()) {
-                provisionCreate(region, attempt, props);
+                provisionCreate(region, attempt, props, roleBoundaryArn);
             }
         }));
         submit(pending, task, replay);
@@ -589,10 +604,13 @@ public class CloudControlService {
      *                      retrieves the current state of the resource", and the answer and the patch tell of it
      * @param authorization decides the call the type's update handler makes for the resource
      * @param asRequested   has the update run as the identity the request is made for
+     * @param roleBoundaryArn the permissions boundary a role carries from the update on whatever the patch names, or
+     *                      null
      */
     ProgressEvent updateResource(String region, String accountId, String typeName, String identifier,
                                  String patchDocument, Function<JsonNode, Optional<Refusal>> reads,
-                                 UpdateAuthorization authorization, UnaryOperator<Runnable> asRequested) {
+                                 UpdateAuthorization authorization, UnaryOperator<Runnable> asRequested,
+                                 String roleBoundaryArn) {
         requireUpdatable(typeName);
         CloudControlPatch patch = CloudControlPatch.parse(patchDocument);
         String key = createdKey(accountId, region, typeName, identifier);
@@ -620,10 +638,10 @@ public class CloudControlService {
                             CloudControlHandlerRefusals.failedCall(refusal.get().request().call())));
                 } else {
                     PersistedRequest request = new PersistedRequest(pending, region, after.toString(),
-                            nextOrderStamp());
+                            nextOrderStamp(), null, roleBoundaryArn);
                     persistRequest(request);
                     remember(request);
-                    submitUpdate(region, pending, after, false, asRequested);
+                    submitUpdate(region, pending, after, false, asRequested, roleBoundaryArn);
                 }
                 accepted = true;
             } finally {
@@ -703,15 +721,16 @@ public class CloudControlService {
     }
 
     private void submitUpdate(String region, ProgressEvent pending, JsonNode desiredState, boolean replay,
-                              UnaryOperator<Runnable> asRequested) {
+                              UnaryOperator<Runnable> asRequested, String roleBoundaryArn) {
         submit(pending, asRequested.apply(() -> RequestScopes.runAs(pending.accountId(), region, () -> {
             if (begin(pending.requestToken()) && !executor.isShutdown()) {
-                provisionUpdate(region, pending, desiredState);
+                provisionUpdate(region, pending, desiredState, roleBoundaryArn);
             }
         })), replay);
     }
 
-    private void provisionUpdate(String region, ProgressEvent pending, JsonNode desiredState) {
+    private void provisionUpdate(String region, ProgressEvent pending, JsonNode desiredState,
+                                 String roleBoundaryArn) {
         String typeName = pending.typeName();
         String accountId = pending.accountId();
         String key = createdKey(accountId, region, typeName, pending.identifier());
@@ -726,7 +745,7 @@ public class CloudControlService {
             String identifier = pending.identifier();
             if (!before.equals(desiredState)) {
                 StackResource resource = provisioner.updateStandalone(typeName, desiredState, before, region, accountId,
-                        state.physicalId(), state.attributes());
+                        state.physicalId(), state.attributes(), roleBoundaryArn);
                 Map<String, String> attributes = Map.copyOf(resource.getAttributes());
                 if ("CREATE_FAILED".equals(resource.getStatus())) {
                     keep(region, typeName, identifier, state.withAttributes(attributes));
@@ -796,11 +815,12 @@ public class CloudControlService {
         return request == null ? null : request.event().operationStatus();
     }
 
-    private void provisionCreate(String region, ProgressEvent pending, JsonNode props) {
+    private void provisionCreate(String region, ProgressEvent pending, JsonNode props, String roleBoundaryArn) {
         String typeName = pending.typeName();
         String accountId = pending.accountId();
         try {
-            StackResource resource = provisioner.provisionStandalone(typeName, props, region, accountId);
+            StackResource resource = provisioner.provisionStandalone(typeName, props, region, accountId,
+                    roleBoundaryArn);
             if (resource != null && "CREATE_FAILED".equals(resource.getStatus())) {
                 recordProvisioningFailure(pending, resource, props);
             } else if (resource == null || resource.getPhysicalId() == null) {
@@ -1530,11 +1550,12 @@ public class CloudControlService {
         String region = previous == null ? requestRegion : previous.region();
         String desiredState = previous == null ? null : previous.desiredStateJson();
         long createdAt = previous == null ? nextOrderStamp() : previous.createdAt();
+        String roleBoundaryArn = previous == null ? null : previous.roleBoundaryArn();
         ProgressEvent event = latest.at(previous == null ? clock.millis() : madeAt(previous));
         PersistedRequest next;
         if (deleteAttributes.isEmpty() || event.unfinished()) {
             next = new PersistedRequest(event, region, desiredState, createdAt,
-                    deleteAttributes.isEmpty() ? null : deleteAttributes);
+                    deleteAttributes.isEmpty() ? null : deleteAttributes, roleBoundaryArn);
             persistRequest(next);
         } else {
             next = new PersistedRequest(event, region, desiredState, createdAt);

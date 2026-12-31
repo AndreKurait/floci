@@ -236,7 +236,7 @@ class CfnResourceDispatcherTest {
         })));
 
         StackResource resource = dispatcher.provisionStandalone(TYPE, mapper.createObjectNode(),
-                "us-east-1", "000000000000");
+                "us-east-1", "000000000000", null);
 
         assertEquals("resolved", seen.get());
         assertEquals("thing-1", resource.getPhysicalId());
@@ -253,7 +253,7 @@ class CfnResourceDispatcherTest {
 
         StackResource updated = dispatcher.updateStandalone(TYPE, mapper.createObjectNode().put("Size", 2),
                 mapper.createObjectNode().put("Size", 1), "us-east-1", "000000000000", "thing-1",
-                Map.of("Arn", "arn-1"));
+                Map.of("Arn", "arn-1"), null);
 
         assertEquals("thing-1", seen.get().priorPhysicalId());
         assertEquals("thing-1", updated.getPhysicalId());
@@ -271,7 +271,7 @@ class CfnResourceDispatcherTest {
 
         StackResource updated = dispatcher.updateStandalone(TYPE, mapper.createObjectNode().put("Size", 2),
                 mapper.createObjectNode().put("Size", 1), "us-east-1", "000000000000", "thing-1",
-                Map.of("Arn", "arn-1"));
+                Map.of("Arn", "arn-1"), null);
 
         assertEquals("CREATE_FAILED", updated.getStatus());
         assertEquals("refused", updated.getStatusReason());
@@ -288,7 +288,7 @@ class CfnResourceDispatcherTest {
 
         StackResource updated = dispatcher.updateStandalone(TYPE, mapper.createObjectNode().put("Size", 2),
                 mapper.createObjectNode().put("Size", 1), "us-east-1", "000000000000", "thing-1",
-                Map.of("Arn", "arn-1"));
+                Map.of("Arn", "arn-1"), null);
 
         assertEquals("CREATE_FAILED", updated.getStatus());
         assertEquals("The change needs a new resource, which UpdateResource does not make.",
@@ -311,11 +311,11 @@ class CfnResourceDispatcherTest {
         JsonNode after = mapper.createObjectNode().put("DisplayName", "b").put("KmsMasterKeyId", "key");
 
         StackResource failed = dispatcher.updateStandalone(REPLAYED, after, before, "us-east-1", "000000000000",
-                "topic", Map.of());
+                "topic", Map.of(), null);
         StackResource updated = dispatcher.updateStandalone(REPLAYED, after, before, "us-east-1", "000000000000",
-                "topic", failed.getAttributes());
+                "topic", failed.getAttributes(), null);
         dispatcher.updateStandalone(REPLAYED, before, after, "us-east-1", "000000000000", "topic",
-                updated.getAttributes());
+                updated.getAttributes(), null);
 
         assertEquals("CREATE_FAILED", failed.getStatus());
         assertEquals("CREATE_COMPLETE", updated.getStatus(), updated.getStatusReason());
@@ -340,7 +340,7 @@ class CfnResourceDispatcherTest {
 
         StackResource refused = enforcing.updateStandalone(pipe, mapper.createObjectNode().put("Name", "pipe")
                 .put("RoleArn", "arn:aws:iam::000000000000:role/other"), before, "us-east-1", "000000000000", "pipe",
-                Map.of());
+                Map.of(), null);
 
         assertEquals("CREATE_FAILED", refused.getStatus());
         assertTrue(refused.getStatusReason().contains("iam:PassRole on resource: arn:aws:iam::000000000000:role/other"),
@@ -348,7 +348,7 @@ class CfnResourceDispatcherTest {
         assertNull(given.get());
         StackResource updated = enforcing.updateStandalone(pipe, mapper.createObjectNode().put("Name", "pipe")
                 .put("RoleArn", "arn:aws:iam::000000000000:role/allowed"), before, "us-east-1", "000000000000", "pipe",
-                Map.of());
+                Map.of(), null);
         assertEquals("CREATE_COMPLETE", updated.getStatus(), updated.getStatusReason());
         assertEquals("pipe", given.get());
     }
@@ -367,7 +367,7 @@ class CfnResourceDispatcherTest {
                     CfnResourceAccesses.enforcing("""
                             {"Statement":{"Effect":"Allow","Action":"%s","Resource":"*"}}""".formatted(action)));
             StackResource updated = enforcing.updateStandalone(REPLAYED, tagged, mapper.createObjectNode(),
-                    "us-east-1", "000000000000", topic, Map.of());
+                    "us-east-1", "000000000000", topic, Map.of(), null);
             answers.add(updated.getStatus() + " " + given.get());
         }
 
@@ -381,10 +381,10 @@ class CfnResourceDispatcherTest {
         JsonNode reserved = mapper.readTree("{\"Tags\":[{\"Key\":\"aws:x\",\"Value\":\"v\"}]}");
 
         assertThrows(AwsException.class, () -> dispatcher.updateStandalone(REPLAYED, reserved, none, "us-east-1",
-                "000000000000", "topic", Map.of()));
+                "000000000000", "topic", Map.of(), null));
 
         assertEquals("CREATE_COMPLETE", dispatcher.updateStandalone(REPLAYED, reserved, reserved, "us-east-1",
-                "000000000000", "topic", Map.of()).getStatus());
+                "000000000000", "topic", Map.of(), null).getStatus());
     }
 
     @Test

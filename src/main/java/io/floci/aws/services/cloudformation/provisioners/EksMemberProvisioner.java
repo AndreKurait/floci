@@ -121,7 +121,7 @@ abstract class EksMemberProvisioner implements CfnResourceProvisioner {
      */
     static <T> T active(String type, String id, T made, Supplier<T> read, Function<T, Object> status,
                         Function<T, Object> health) {
-        T done = settled(type.substring(type.lastIndexOf(':') + 1) + " " + id, made, read,
+        T done = settled(type.substring(type.lastIndexOf(':') + 1) + " " + id, TIMEOUT, made, read,
                 state -> "CREATING".equals(String.valueOf(status.apply(state))));
         String reached = String.valueOf(status.apply(done));
         if (!"ACTIVE".equals(reached)) {
@@ -141,11 +141,16 @@ abstract class EksMemberProvisioner implements CfnResourceProvisioner {
 
     /** What {@code read} answers for {@code what} once {@code changing} no longer holds of it. */
     static <T> T settled(String what, Supplier<T> read, Predicate<T> changing) {
-        return settled(what, read.get(), read, changing);
+        return settled(what, TIMEOUT, read, changing);
     }
 
-    private static <T> T settled(String what, T first, Supplier<T> read, Predicate<T> changing) {
-        Instant deadline = Instant.now().plus(TIMEOUT);
+    /** As above, for a change that takes up to {@code timeout}. */
+    static <T> T settled(String what, Duration timeout, Supplier<T> read, Predicate<T> changing) {
+        return settled(what, timeout, read.get(), read, changing);
+    }
+
+    private static <T> T settled(String what, Duration timeout, T first, Supplier<T> read, Predicate<T> changing) {
+        Instant deadline = Instant.now().plus(timeout);
         T state = first;
         while (true) {
             if (!changing.test(state)) {
@@ -153,7 +158,7 @@ abstract class EksMemberProvisioner implements CfnResourceProvisioner {
             }
             if (Instant.now().isAfter(deadline)) {
                 throw new AwsException("NotStabilized", "The EKS " + what + " did not become ready in "
-                        + TIMEOUT.toMinutes() + " minutes.", 400);
+                        + timeout.toMinutes() + " minutes.", 400);
             }
             try {
                 Thread.sleep(200);

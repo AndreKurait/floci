@@ -24,6 +24,8 @@ final class EksClusterVersions {
     static final String ROLLBACK = "VersionRollback";
 
     private static final Duration ROLLBACK_WINDOW = Duration.ofDays(7);
+    /** More digits than any minor version has, and few enough for an int. */
+    private static final int MAX_MINOR_DIGITS = 3;
 
     private EksClusterVersions() {
     }
@@ -31,7 +33,8 @@ final class EksClusterVersions {
     /** The minor version of a Kubernetes version EKS names, such as 31 for 1.31; -1 for anything else. */
     static int minor(String version) {
         Matcher matcher = EksService.K8S_VERSION_PATTERN.matcher(version == null ? "" : version);
-        return matcher.matches() ? Integer.parseInt(matcher.group(1)) : -1;
+        return matcher.matches() && matcher.group(1).length() <= MAX_MINOR_DIGITS
+                ? Integer.parseInt(matcher.group(1)) : -1;
     }
 
     /**

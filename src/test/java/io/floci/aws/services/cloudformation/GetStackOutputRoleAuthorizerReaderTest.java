@@ -20,6 +20,8 @@ import io.floci.aws.testing.AwsRefusals;
 import jakarta.enterprise.context.ContextNotActiveException;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.Answers;
 
 import java.util.List;
@@ -225,7 +227,7 @@ class GetStackOutputRoleAuthorizerReaderTest {
 
     private static StackSetRoles roles(String administrationRoleArn, String executionRoleName) {
         return new StackSetRoles("arn:aws:cloudformation:us-east-1:" + ACCOUNT + ":stackset/set:id", false,
-                administrationRoleArn, executionRoleName);
+                administrationRoleArn, executionRoleName, null);
     }
 
     private static String untrusted(String executionRole, String administrationRole) {
@@ -340,6 +342,20 @@ class GetStackOutputRoleAuthorizerReaderTest {
         CloudFormationExecutionScope.run(instance, () -> assertTrue(authorizer.reader(TARGET, "aws").isEmpty()));
     }
 
+    /** A role the instance makes carries the cap of the delegation that deploys it, else of who made the set. */
+    @ParameterizedTest
+    @CsvSource(nullValues = "none", value = {"first, second, first", "none, second, second", "none, none, none"})
+    void aStackSetInstanceCarriesTheBoundaryOfItsAdministratorElseOfItsStackSet(String administrator, String stackSet,
+                                                                                String expected) {
+        executionRoleInTheTargetAccount(TrustDecision.ALLOW_ACCOUNT);
+        ExecutionIdentity caller = identity(true).withRoleBoundary(administrator);
+
+        for (boolean serviceManaged : List.of(true, false)) {
+            assertEquals(expected, authorizer.stackSetInstanceIdentity(TARGET, "aws", "us-east-1", caller,
+                    new StackSetRoles(null, serviceManaged, null, null, stackSet)).roleBoundaryArn());
+        }
+    }
+
     /** The role StackSets makes in a target account has administrator permissions, whoever set the deployment off. */
     @Test
     void anInstanceWithServiceManagedPermissionsIsAnAdministratorWithinTheAccountsServiceControlPolicies() {
@@ -349,7 +365,7 @@ class GetStackOutputRoleAuthorizerReaderTest {
 
         for (ExecutionIdentity administrator : List.of(identity(true), authorizer.captureCaller(ACCOUNT, "aws"))) {
             ExecutionIdentity instance = authorizer.stackSetInstanceIdentity(
-                    TARGET, "aws", "us-east-1", administrator, new StackSetRoles(null, true, null, "named"));
+                    TARGET, "aws", "us-east-1", administrator, new StackSetRoles(null, true, null, "named", null));
 
             assertEquals(GetStackOutputRoleAuthorizer.Basis.EXECUTION_ROLE, instance.basis());
             assertEquals(administrator.signatureVerified(), instance.signatureVerified());

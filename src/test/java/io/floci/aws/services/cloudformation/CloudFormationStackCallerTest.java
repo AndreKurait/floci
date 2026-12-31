@@ -13,11 +13,13 @@ import io.floci.aws.services.iam.IamService.CallerArns;
 import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.S3Object;
+import io.floci.aws.testing.AwsRefusals;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.nio.charset.StandardCharsets;
@@ -152,7 +154,7 @@ class CloudFormationStackCallerTest {
 
         AwsException refused = assertThrows(AwsException.class, () -> {
             if ("UPDATE_FAILED".equals(status)) {
-                service.rollbackStack("ended", false, REGION, EXECUTION_ROLE, "token", null);
+                service.rollbackStack("ended", false, REGION, EXECUTION_ROLE, "token");
             } else {
                 service.continueUpdateRollback("ended", List.of(), false, REGION, EXECUTION_ROLE, "token");
             }
@@ -163,6 +165,55 @@ class CloudFormationStackCallerTest {
         assertNull(stack.getRoleArn());
         assertEquals(events, stack.getEvents().size());
         assertEquals(operations, stack.getOperations().size());
+    }
+
+    // Catches: a role of a stack made without the boundary of the delegation that made or runs its change set.
+    @ParameterizedTest
+    @CsvSource(nullValues = "none", value = {"maker, none, maker", "none, executor, executor",
+            "maker, executor, executor", "none, none, none"})
+    void aStackCarriesTheRoleBoundaryOfWhoRunsItsChangeSetElseOfWhoMadeIt(String maker, String executor,
+                                                                         String expected) throws Exception {
+        startedBy(identity(DEPLOYER).withRoleBoundary(maker));
+        service.createChangeSet("capped", "create", "CREATE", CLUSTER.formatted("one"), null, Map.of(),
+                List.of(), Map.of(), REGION);
+        startedBy(identity(DEPLOYER).withRoleBoundary(executor));
+        execute("capped");
+        Stack stack = service.describeStacks("capped", REGION).getFirst();
+        assertEquals(expected, stack.getDelegatedRoleBoundaryArn());
+
+        startedBy(identity(DEPLOYER));
+        service.createChangeSet("capped", "update", "UPDATE", CLUSTER.formatted("one")
+                + "  Second: {Type: 'AWS::EKS::Cluster', Properties: {Name: two, RoleArn: '" + EXECUTION_ROLE + "'}}\n",
+                null, Map.of(), List.of(), Map.of(), REGION);
+        service.executeChangeSet("capped", "update", REGION).get(10, TimeUnit.SECONDS);
+        assertEquals("UPDATE_COMPLETE", stack.getStatus(), stack.getStatusReason());
+        assertEquals(expected, stack.getDelegatedRoleBoundaryArn(), "another caller's update leaves it");
+    }
+
+    @Test
+    void anExecutionThatIsRefusedLeavesTheRoleBoundaryAsItWas() throws Exception {
+        startedBy(identity(DEPLOYER).withRoleBoundary("first"));
+        create("refused", CLUSTER.formatted("refused"));
+        startedBy(identity(DEPLOYER).withRoleBoundary("second"));
+
+        Stack stack = service.describeStacks("refused", REGION).getFirst();
+        AwsRefusals.assertRefused("InvalidChangeSetStatus", "ChangeSet ["
+                + stack.getChangeSets().get("create").getChangeSetId()
+                + "] cannot be executed in its current execution status of [EXECUTE_COMPLETE]", () ->
+                service.executeChangeSetForRequest("refused", "create", REGION));
+
+        assertEquals("first", stack.getDelegatedRoleBoundaryArn());
+    }
+
+    @Test
+    void aChangeSetWhoseMakersSessionHasEndedMakesNoStack() {
+        when(identities.captureCaller(any(), any()))
+                .thenThrow(new AwsException("ExpiredTokenException", "expired", 403));
+
+        AwsRefusals.assertRefused("ExpiredTokenException", 403, "expired", () -> service.createChangeSet("unmade",
+                "create", "CREATE", CLUSTER.formatted("unmade"), null, Map.of(), List.of(), Map.of(), REGION));
+
+        assertNull(service.stackStatus("unmade", REGION, ACCOUNT));
     }
 
     private void startedBy(ExecutionIdentity caller) {

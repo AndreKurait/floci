@@ -7904,7 +7904,8 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
      * several and a role carries one, so the first is the one applied, which this emulator's own
      * reading documents. Only a boundary still registered is applied: a request stored before the
      * registration changed names an ARN with no document, and a role bounded by a document nobody
-     * can read would be a role nothing can use.
+     * can read would be a role nothing can use. The request is kept with the session, so a caller
+     * whose session has ended is refused rather than read as one without a boundary.
      */
     public Optional<String> delegatedRoleBoundaryArn(String callerAccessKeyId) {
         if (callerAccessKeyId == null) {
@@ -7913,8 +7914,11 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         // The session was minted in the partner's namespace and the request it bounds runs in the
         // customer's, so this is one of the lookups that has to span accounts, as
         // findSessionAnyAccount describes: an account-scoped get would miss it.
-        return findSessionAnyAccount(callerAccessKeyId)
-                .map(SessionCredential::getDelegatedRoleBoundaryArns)
+        Optional<SessionCredential> session = findSessionAnyAccount(callerAccessKeyId);
+        if (session.isEmpty()) {
+            refuseEndedSession(callerAccessKeyId);
+        }
+        return session.map(SessionCredential::getDelegatedRoleBoundaryArns)
                 .flatMap(arns -> arns.stream().filter(partnerPermissionBoundaries::containsKey).findFirst());
     }
 

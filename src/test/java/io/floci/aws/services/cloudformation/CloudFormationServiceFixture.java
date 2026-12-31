@@ -142,7 +142,7 @@ public final class CloudFormationServiceFixture {
 
     /** Runs RollbackStack for a stack whose update failed without a rollback, and waits until it ends. */
     public static void rollBack(CloudFormationService service, String stackName) throws Exception {
-        service.rollbackStack(stackName, false, REGION, null, null, null).done().get(30, TimeUnit.SECONDS);
+        service.rollbackStack(stackName, false, REGION, null, null).done().get(30, TimeUnit.SECONDS);
     }
 
     public static Stack stack(CloudFormationService service, String stackName) {
@@ -173,7 +173,7 @@ public final class CloudFormationServiceFixture {
 
     /** What the Query handler answers {@code action} with. */
     static Response query(CloudFormationService service, String action, Map<String, String> params, String region) {
-        return new CloudFormationQueryHandler(service, null, null, null, null)
+        return new CloudFormationQueryHandler(service, null)
                 .handle(action, new MultivaluedHashMap<>(params), region);
     }
 

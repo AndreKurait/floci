@@ -670,7 +670,7 @@ class CloudFormationBucketPolicyPutBackFailureTest {
     }
 
     private void rollbackStack() throws Exception {
-        cfn.rollbackStack("stack", false, REGION, null, null, null).done().get(30, TimeUnit.SECONDS);
+        cfn.rollbackStack("stack", false, REGION, null, null).done().get(30, TimeUnit.SECONDS);
     }
 
     // Catches: a new resource that could not be undone and is tried again taken for one whose write stands, so that the

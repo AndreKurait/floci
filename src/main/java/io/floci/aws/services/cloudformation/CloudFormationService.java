@@ -802,6 +802,31 @@ public class CloudFormationService implements ResourceProvider {
                 .orElseGet(() -> stackOutputRoles.captureCaller(accountId, partition));
     }
 
+    /**
+     * The permissions boundary the delegation of whoever an operation is made for puts on the roles it makes or
+     * changes, the partner guide limiting roles "created or managed through temporary access"; null for any other
+     * caller.
+     */
+    String delegatedRoleBoundary(String region) {
+        return roleBoundary(operationCaller(currentAccount(), region));
+    }
+
+    private static String roleBoundary(ExecutionIdentity caller) {
+        return caller == null ? null : caller.roleBoundaryArn();
+    }
+
+    /**
+     * Has {@code stack} carry {@code boundaryArn}, for the operation just claimed and those after it, or what it
+     * carries already where that is null, and returns {@code identity} with it. Provisioning runs after the request, so
+     * a role has the boundary from the stack, and one of a stack set the operation makes from the identity.
+     */
+    private static ExecutionIdentity capRoles(Stack stack, String boundaryArn, ExecutionIdentity identity) {
+        if (boundaryArn != null) {
+            stack.setDelegatedRoleBoundaryArn(boundaryArn);
+        }
+        return identity == null ? null : identity.withRoleBoundary(stack.getDelegatedRoleBoundaryArn());
+    }
+
     private ChangeSet createChangeSet(String stackName, String changeSetName, String changeSetType,
                                       String templateBody, String templateUrl,
                                       Map<String, String> parameters, List<String> capabilities,
@@ -1199,6 +1224,8 @@ public class CloudFormationService implements ResourceProvider {
                 : createdStackId != null ? createdStackId : "";
         stackOutputRoles.validateExecutionRole(roleArn, accountId, preflightStackId,
                 AwsRegions.partitionFor(region));
+        // Kept with the change set, which another caller may execute.
+        String roleBoundaryArn = roleBoundary(operationCaller(accountId, region));
 
         // Read here with the parameters given, for the change set of a create or an update too: what is prepared below
         // and deployed later is the snippet that the request names.
@@ -1352,6 +1379,7 @@ public class CloudFormationService implements ResourceProvider {
             cs.setTemplateBody(resolvedTemplate);
             cs.setProcessedTemplateBody(preparedTemplate.body());
             cs.setRoleArn(roleArn);
+            cs.setDelegatedRoleBoundaryArn(roleBoundaryArn);
             cs.setIncludedTemplateBody(includes.body());
             cs.setParameters(parameters);
             cs.setCapabilities(capabilities);
@@ -3141,24 +3169,6 @@ public class CloudFormationService implements ResourceProvider {
      * The execute {@code CreateStack} and {@code UpdateStack} run, as
      * {@link #executeChangeSet(String, String, String)}, for a request that carries a token.
      */
-    /**
-     * Records the permissions boundary a delegation registered for the caller asking for this
-     * deployment, so a role the stack provisions carries it. Provisioning runs after the request
-     * returns, so the cap cannot be read from the caller then and travels with the stack instead.
-     * Null leaves the stack as it was, which is every stack an ordinary caller deploys.
-     */
-    public void recordDelegatedRoleBoundary(String stackNameOrId, String region, String boundaryArn) {
-        if (boundaryArn == null) {
-            return;
-        }
-        Stack stack = resolveStackForDescribe(stackNameOrId, region);
-        if (stack == null) {
-            return;
-        }
-        stack.setDelegatedRoleBoundaryArn(boundaryArn);
-        persistStack(stack);
-    }
-
     public Future<?> executeChangeSetWithToken(String stackName, String changeSetName, String region,
                                                String clientRequestToken) {
         return executeChangeSetWithToken(stackName, changeSetName, region, false, clientRequestToken);
@@ -3247,8 +3257,7 @@ public class CloudFormationService implements ResourceProvider {
         String canonicalStackName = getStackForChangeSet(stackNameOrArn, changeSetName, region,
                 accountId).getStackName();
         String partition = AwsRegions.partitionFor(region);
-        ExecutionIdentity caller = CloudFormationExecutionScope.checked()
-                .orElseGet(() -> stackOutputRoles.captureCaller(accountId, partition));
+        ExecutionIdentity caller = operationCaller(accountId, region);
 
         ClaimedExecution[] claimed = new ClaimedExecution[1];
         StackMutationSnapshot[] snapshot = new StackMutationSnapshot[1];
@@ -3289,6 +3298,8 @@ public class CloudFormationService implements ResourceProvider {
                 requireDisableRollbackWhenPaused(existing, onFailure == OnFailure.DO_NOTHING);
             }
             snapshot[0] = snapshot(existing);
+            ExecutionIdentity capped = capRoles(existing,
+                    roleBoundary(caller) != null ? roleBoundary(caller) : cs.getDelegatedRoleBoundaryArn(), identity);
             if (!isImport) {
                 existing.setDisableRollback(onFailure == OnFailure.DO_NOTHING);
                 existing.setDeploymentMode(deployment == null || DeploymentConfig.STANDARD.equals(deployment.mode())
@@ -3353,7 +3364,7 @@ public class CloudFormationService implements ResourceProvider {
             cs.setExecutionOperationId(existing.getOperations().getLast().getOperationId());
             CompletableFuture<Void> done = new CompletableFuture<>();
             runningExecutions.put(existing.getStackId(), done);
-            claimed[0] = new ClaimedExecution(cs, isCreate, start, identity, done);
+            claimed[0] = new ClaimedExecution(cs, isCreate, start, capped, done);
             return existing;
         });
         try {
@@ -3901,7 +3912,7 @@ public class CloudFormationService implements ResourceProvider {
             throw new AwsException("ValidationError", FORCE_WITH_SKIPS, 400);
         }
         List<String> skips = List.copyOf(resourcesToSkip);
-        return claimRollback(stackNameOrArn, region, roleArn, null, clientRequestToken, existing -> {
+        return claimRollback(stackNameOrArn, region, roleArn, clientRequestToken, existing -> {
             if (!"UPDATE_ROLLBACK_FAILED".equals(existing.getStatus())) {
                 throw new AwsException("ValidationError", CONTINUE_ROLLBACK_REFUSED, 400);
             }
@@ -3916,14 +3927,11 @@ public class CloudFormationService implements ResourceProvider {
      * (https://docs.aws.amazon.com/AWSCloudFormation/latest/APIReference/API_RollbackStack.html). With
      * {@code retainExceptOnCreate} the resources created since that state are deleted even where their
      * {@code DeletionPolicy} is {@code Retain}.
-     *
-     * @param roleBoundaryArn the permissions boundary the caller's delegation registers, or {@code null}: the rollback
-     *                        may make a role again that is gone, so the stack keeps it as it does an update's
      */
     ClaimedRollback rollbackStack(String stackNameOrArn, boolean retainExceptOnCreate, String region, String roleArn,
-                                  String clientRequestToken, String roleBoundaryArn) {
+                                  String clientRequestToken) {
         validateStackName(stackNameOrArn);
-        return claimRollback(stackNameOrArn, region, roleArn, roleBoundaryArn, clientRequestToken, existing -> {
+        return claimRollback(stackNameOrArn, region, roleArn, clientRequestToken, existing -> {
             if (!Set.of("CREATE_FAILED", "UPDATE_FAILED").contains(existing.getStatus())) {
                 throw new AwsException("ValidationError",
                         ROLLBACK_REFUSED.formatted(existing.getStackId(), reportedStackStatus(existing)), 400);
@@ -3949,9 +3957,10 @@ public class CloudFormationService implements ResourceProvider {
 
     /**
      * Moves the stack to the status {@code claim} answers for it, unless that refuses, and runs {@code rollback} on the
-     * operation executor. A stack whose delete waits is refused, with {@code refusal} where the action has its own.
+     * operation executor. A stack whose delete waits is refused, with {@code refusal} where the action has its own. The
+     * rollback may make a role again that is gone, so the stack carries the caller's boundary as from an update.
      */
-    private ClaimedRollback claimRollback(String stackNameOrArn, String region, String roleArn, String roleBoundaryArn,
+    private ClaimedRollback claimRollback(String stackNameOrArn, String region, String roleArn,
                                           String clientRequestToken, Function<Stack, String> claim, String refusal,
                                           BiConsumer<Stack, ExecutionIdentity> rollback) {
         String accountId = currentAccount();
@@ -3980,13 +3989,11 @@ public class CloudFormationService implements ResourceProvider {
                         : ROLLBACK_REFUSED.formatted(existing.getStackId(), reportedStackStatus(existing)), 400);
             }
             String selectedRole = roleArn != null ? roleArn : existing.getRoleArn();
-            identity[0] = stackOutputRoles.executionIdentity(
+            ExecutionIdentity executing = stackOutputRoles.executionIdentity(
                     selectedRole, accountId, existing.getStackId(), AwsRegions.partitionFor(region), caller);
             snapshot[0] = snapshot(existing);
             existing.setRoleArn(selectedRole);
-            if (roleBoundaryArn != null) {
-                existing.setDelegatedRoleBoundaryArn(roleBoundaryArn);
-            }
+            identity[0] = capRoles(existing, roleBoundary(caller), executing);
             existing.setClientRequestToken(clientRequestToken);
             existing.setStatus(status);
             runningExecutions.put(existing.getStackId(), done);
@@ -7844,7 +7851,7 @@ public class CloudFormationService implements ResourceProvider {
         if (CfnRollback.WROTE_NOTHING.equals(restored)) {
             undoneEarlier = undoEarlier(stack, resource, previous, region, deployment);
         } else if (restored == null
-                && !rollbackNestedStack(resource, previous, region, ownerAccount(stack), continuation)
+                && !rollbackNestedStack(stack, resource, previous, region, continuation)
                 && !rollbackUpdate(stack, resource, region, deployment)) {
             boolean replays = replays(previous, resource, deployment);
             String obstacle = replays
@@ -8013,13 +8020,14 @@ public class CloudFormationService implements ResourceProvider {
      *
      * @return false for another resource, and for a nested stack that has no record of what it was before
      */
-    private boolean rollbackNestedStack(StackResource resource, StackResource previous, String region,
-                                        String accountId, Continuation continuation) {
+    private boolean rollbackNestedStack(Stack parent, StackResource resource, StackResource previous, String region,
+                                        Continuation continuation) {
         Stack nested = STACK_TYPE.equals(resource.getResourceType()) && resource.getPhysicalId() != null
-                ? resolveStack(resource.getPhysicalId(), region, accountId) : null;
+                ? resolveStack(resource.getPhysicalId(), region, ownerAccount(parent)) : null;
         if (nested == null) {
             return false;
         }
+        capRoles(nested, parent.getDelegatedRoleBoundaryArn(), null);
         NestedUpdate update = nestedUpdates.remove(nested.getStackId());
         if (update != null) {
             rollbackFailedUpdate(nested, region, update.previousState(), update.attemptedResourceIds(), null,
@@ -9871,6 +9879,7 @@ public class CloudFormationService implements ResourceProvider {
                 STACK_TYPE, childCreate ? "CREATE_IN_PROGRESS" : "UPDATE_IN_PROGRESS", null);
 
         childStack.setRoleArn(parentStack.getRoleArn());
+        capRoles(childStack, parentStack.getDelegatedRoleBoundaryArn(), identity);
         waitConditionSignals.nestedStackStarted(childStack.getStackId(), parentStack.getStackId());
         try {
             executeTemplate(childStack, childTemplate, childTemplate, childParams, childTags,
