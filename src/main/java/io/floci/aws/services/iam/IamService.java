@@ -7165,9 +7165,12 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
                 .filter(token -> !token.isBlank());
     }
 
-    /** Source identity survives chaining only from a live, token-matched role session. */
+    /**
+     * The source identity of the session {@code accessKeyId} names, for its own token alone. A session that has expired
+     * since its request was let in still gives it: none would read as a session without one.
+     */
     public String findSourceIdentity(String accessKeyId, String sessionToken) {
-        return currentSession(accessKeyId)
+        return findSessionForCallerContext(accessKeyId)
                 .filter(session -> hasMatchingSessionToken(session, sessionToken))
                 .map(SessionCredential::getSourceIdentity).orElse(null);
     }
@@ -9270,6 +9273,20 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         return findSessionForCallerContext(accessKeyId)
                 .filter(session -> isExpired(session, now))
                 .isPresent();
+    }
+
+    /**
+     * Whether {@code accessKeyId} is a temporary key without a live session: its session has expired, or is stored no
+     * more, as a lookup removes one it finds expired. Whoever has let a request of the session in asks this once it has
+     * read what the session says of its caller: of an ended session that reads as if no identity held the key. A
+     * forward access session ends with the session of the caller it acts for.
+     */
+    public boolean sessionEnded(String accessKeyId) {
+        if (!isTemporaryAccessKey(accessKeyId)) {
+            return false;
+        }
+        Optional<SessionCredential> session = currentSession(accessKeyId);
+        return session.isEmpty() || sessionEnded(session.get().getForwardedAccessKeyId());
     }
 
     private Optional<SessionCredential> findSessionForCallerContext(String accessKeyId) {

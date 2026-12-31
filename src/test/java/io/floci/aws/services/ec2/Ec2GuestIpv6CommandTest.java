@@ -4,6 +4,7 @@ import com.github.dockerjava.api.DockerClient;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
+import io.floci.aws.services.ec2.net.VpcIpv6Blocks;
 import io.floci.aws.services.ec2.net.VpcNetworkManager;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testing.RunnableFile;
@@ -310,7 +311,8 @@ class Ec2GuestIpv6CommandTest {
     void retiringARouterThatNeverStartedTouchesNoContainer() {
         ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
         Ec2Ipv6VpcRouter router = new Ec2Ipv6VpcRouter(mock(DockerClient.class), mock(ContainerBuilder.class), lifecycle,
-                mock(EmulatorConfig.class), mock(VpcNetworkManager.class));
+                mock(EmulatorConfig.class), mock(VpcNetworkManager.class), () -> VpcIpv6Blocks.of(List.of()));
+        router.blocksChanged();
         router.retire();
         router.retire();
         verifyNoInteractions(lifecycle);

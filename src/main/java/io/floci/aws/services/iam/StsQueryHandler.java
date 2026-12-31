@@ -209,6 +209,7 @@ public class StsQueryHandler {
     }
 
     private Response handleAssumeRole(String iamAction, MultivaluedMap<String, String> params) {
+        boolean calledWithSession = calledWithSession();
         Response integerMembers = validateIntegerMembers(params, "DurationSeconds", "MinimumSessionTokenSize");
         if (integerMembers != null) {
             return integerMembers;
@@ -301,6 +302,9 @@ public class StsQueryHandler {
         // role's own ARN, path included: it is the session's aws:PrincipalArn, and it keeps naming
         // the role that issued the session even if a role of the same name replaces it later.
         StsSessionPolicies.Resolved sessionPolicy = StsSessionPolicies.resolve(params, sessionRoleArn, iamService);
+        if (calledWithSession && iamService.sessionEnded(callerAccessKeyId())) {
+            return expiredToken();
+        }
         iamService.registerAssumeRoleSession(
                 accessKeyId, secretKey, sessionToken, sessionRoleArn, expiration, sessionPolicy.inline(), callerAccountId,
                 sessionName, assumedRoleId,
@@ -1794,6 +1798,24 @@ public class StsQueryHandler {
         return Response.ok(AwsQueryResponse.envelope("AssumeRoleWithSAML", AwsNamespaces.STS, result.build())).build();
     }
 
+    /**
+     * Whether this request is signed with a session, for an operation that opens another from it. IAM enforcement lets
+     * no temporary key in that names none, so with it on, one that has ended by now was a session's too. The operation
+     * asks {@link IamService#sessionEnded} right before it opens the new session, behind all it has read of the
+     * caller's: a trust policy would be decided for the account root in place of a session that ended, and the new one
+     * would be without its source identity and tags.
+     */
+    private boolean calledWithSession() {
+        String accessKeyId = callerAccessKeyId();
+        return IamService.isTemporaryAccessKey(accessKeyId)
+                && (config.services().iam().enforcementEnabled() || !iamService.sessionEnded(accessKeyId));
+    }
+
+    private static Response expiredToken() {
+        return AwsQueryResponse.error("ExpiredTokenException", IamEnforcementFilter.EXPIRED_TOKEN, AwsNamespaces.STS,
+                403);
+    }
+
     /** The access key that signed this request, in the header or presigned in the query. */
     private String callerAccessKeyId() {
         String authorization = headers == null ? null : headers.getHeaderString("Authorization");
@@ -1950,6 +1972,7 @@ public class StsQueryHandler {
      * request to a local host carries no such name, so there is nothing to refuse there.
      */
     private Response handleAssumeRoot(String iamAction, MultivaluedMap<String, String> params) {
+        boolean calledWithSession = calledWithSession();
         if (arrivedOnTheGlobalEndpoint()) {
             return AwsQueryResponse.error("ValidationError", "The global endpoint is not supported for"
                     + " AssumeRoot. You must send this request to a Regional AWS STS endpoint.",
@@ -2012,6 +2035,9 @@ public class StsQueryHandler {
         // "You can use the aws:SourceIdentity condition key to control access based on the value of source
         // identity", which is the caller's: the request names none.
         String sourceIdentity = callerSourceIdentity(params);
+        if (calledWithSession && iamService.sessionEnded(callerAccessKeyId())) {
+            return expiredToken();
+        }
         iamService.registerSession(accessKeyId, secretKey, sessionToken,
                 regionResolver.buildGlobalArn("iam", targetAccountId, IamResourceType.ROOT.prefix()), expiration,
                 taskDocument, targetAccountId, null, null, Map.of(), Map.of(), sourceIdentity);
@@ -2271,8 +2297,7 @@ public class StsQueryHandler {
                 ? Optional.empty()
                 : iamService.findSessionExpiration(accessKeyId);
         if (sessionEnds.isEmpty() && IamService.isTemporaryAccessKey(accessKeyId)) {
-            return AwsQueryResponse.error("ExpiredTokenException",
-                    IamEnforcementFilter.EXPIRED_TOKEN, AwsNamespaces.STS, 403);
+            return expiredToken();
         }
         if (originIdentity) {
             // The mode reads the aws:OriginIdentity/Subject key of the calling session's trusted identity

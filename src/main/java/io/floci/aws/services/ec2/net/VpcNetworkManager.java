@@ -53,6 +53,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BiConsumer;
 import java.util.function.Predicate;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
@@ -2032,6 +2033,7 @@ public class VpcNetworkManager implements AccountPurgeable {
                         || holdsInstanceOfAnotherState(network.getId())) {
                     continue;
                 }
+                ipv6RouterLeaves(network.getId(), network.getName());
                 disconnectAll(network);
                 try {
                     dockerClient.removeNetworkCmd(network.getId()).exec();
@@ -2180,12 +2182,19 @@ public class VpcNetworkManager implements AccountPurgeable {
         return subnet == null || subnet.effective == null ? Optional.empty() : subnet.effective.addressAt(3);
     }
 
-    /** The container the guest IPv6 router runs in; removing a VPC network first disconnects it. */
-    public void setIpv6RouterContainer(String containerId) {
-        ipv6RouterContainerId = containerId;
+    /** What takes the guest IPv6 router off a VPC network, by its Docker id and its name, before it is removed; or null. */
+    public void setIpv6RouterLeaves(BiConsumer<String, String> leaves) {
+        ipv6RouterLeaves = leaves;
     }
 
-    private volatile String ipv6RouterContainerId;
+    private volatile BiConsumer<String, String> ipv6RouterLeaves;
+
+    private void ipv6RouterLeaves(String network, String name) {
+        BiConsumer<String, String> router = ipv6RouterLeaves;
+        if (router != null) {
+            router.accept(network, name);
+        }
+    }
 
     /**
      * Removes the network {@code name}, which Docker knows by {@code network} too: its id, or the same name. Throws
@@ -2197,10 +2206,7 @@ public class VpcNetworkManager implements AccountPurgeable {
                 && currentContainerNetworkResolver != null) {
             currentContainerNetworkResolver.membershipChanged();
         }
-        String router = ipv6RouterContainerId;
-        if (router != null) {
-            disconnect(network, router);
-        }
+        ipv6RouterLeaves(network, name);
         try {
             if (holdsInstanceOfAnotherState(network)) {
                 DockerNetworkSubnets.PROCESS.unregisterOwned(name);
