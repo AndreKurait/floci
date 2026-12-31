@@ -109,6 +109,11 @@ public class DbInstance {
     private String containerStorageResourceId;
     // Legacy records default to protected: only a confirmed never-started backend may change versions.
     private boolean backendNeverStarted;
+    /**
+     * Whether the first set-up of the volume has not ended yet; nobody is let into the instance until then. False in
+     * records of earlier versions, which keep their volume.
+     */
+    private boolean volumeBeingSetUp;
     private boolean backendCleanupRequired;
     // An accepted deletion while Docker is starting must keep its backup choice across a restart.
     private Boolean deleteAutomatedBackupsAfterStart;
@@ -346,6 +351,9 @@ public class DbInstance {
     public void setBackendNeverStarted(boolean backendNeverStarted) {
         this.backendNeverStarted = backendNeverStarted;
     }
+
+    public boolean isVolumeBeingSetUp() { return volumeBeingSetUp; }
+    public void setVolumeBeingSetUp(boolean volumeBeingSetUp) { this.volumeBeingSetUp = volumeBeingSetUp; }
 
     public Boolean getDeleteAutomatedBackupsAfterStart() { return deleteAutomatedBackupsAfterStart; }
     public void setDeleteAutomatedBackupsAfterStart(Boolean deleteAutomatedBackupsAfterStart) {
