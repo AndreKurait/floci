@@ -2810,6 +2810,118 @@ class IamConditionContextResolverTest {
     }
 
     /**
+     * Where botocore documents no default for a member, a restore or a read replica leaving it out holds the key of
+     * what AWS's emulator builds the resource from: a RestoreDBClusterFromSnapshot's {@code rds:Piops} and
+     * {@code rds:DatabaseClass} the IOPS and the class of the cluster's instances its snapshot's record holds, and its
+     * {@code rds:StorageSize}, which its request carries no member of, the snapshot's storage, whether it names a
+     * Multi-AZ DB cluster snapshot or a DB snapshot by its ARN; a RestoreDBClusterToPointInTime's the source
+     * cluster's, whether it names it by its identifier or its resource ID; a read replica's {@code rds:Piops} and
+     * {@code rds:StorageSize} the source instance's; and a RestoreDBInstanceFromDBSnapshot's {@code rds:StorageSize}
+     * and {@code rds:DatabaseName} the snapshot's, with {@code rds:MultiAz} {@code false}, the emulator's literal. A
+     * member the request gives is read as it is. A
+     * snapshot its service holds with none of those values, a DocumentDB cluster snapshot's, gives {@code rds:Piops}
+     * {@code 0}, the generated unset value, and no storage or class; one it does not hold gives nothing.
+     */
+    @Test
+    void aRestoreOrAReplicaTakesWhatTheEmulatorBuildsItFromWhereBotocoreGivesNoDefault() {
+        String clusterSnapshot = "arn:aws:rds:us-east-1:123456789012:cluster-snapshot:multi-snap";
+        String snapshot = "arn:aws:rds:us-east-1:123456789012:snapshot:nightly";
+        String cluster = "arn:aws:rds:us-east-1:123456789012:cluster:multi";
+        String instance = "arn:aws:rds:us-east-1:123456789012:db:source";
+        String document = "arn:aws:rds:us-east-1:123456789012:cluster-snapshot:documents";
+        String deleted = "arn:aws:rds:us-east-1:123456789012:cluster:deleted";
+        Map<String, Map<String, List<String>>> records = Map.of(
+                clusterSnapshot, Map.of("DBClusterInstanceClass", List.of("db.m6gd.large"),
+                        "AllocatedStorage", List.of("100")),
+                snapshot, Map.of("AllocatedStorage", List.of("120"), "Iops", List.of("1000"),
+                        "DBName", List.of("orders")),
+                cluster, Map.of("DBClusterInstanceClass", List.of("db.r6gd.large"), "AllocatedStorage", List.of("200"),
+                        "Iops", List.of("3000")),
+                instance, Map.of("AllocatedStorage", List.of("50"), "Iops", List.of("2000")));
+        IamConditionContextResolver reading = resolverReading(new StoredResourceArns() {
+            @Override
+            public String namespace() {
+                return "rds";
+            }
+
+            @Override
+            public Optional<String> find(String type, List<String> names, String region) {
+                return Optional.empty();
+            }
+
+            @Override
+            public Optional<String> findByMembers(String type, List<String> members, List<String> names,
+                                                  String region) {
+                if (!"cluster".equals(type) || !List.of("SourceDbClusterResourceId").equals(members)) {
+                    return Optional.empty();
+                }
+                return List.of("cluster-MULTI").equals(names) ? Optional.of(cluster)
+                        : List.of("cluster-DELETED").equals(names) ? Optional.of(deleted) : Optional.empty();
+            }
+
+            @Override
+            public Map<String, List<String>> recordedValues(String arn, Collection<String> members) {
+                return records.getOrDefault(arn, Map.of());
+            }
+
+            @Override
+            public boolean held(String arn) {
+                return records.containsKey(arn) || document.equals(arn);
+            }
+        });
+        String restore = "Action=RestoreDBClusterFromSnapshot&Version=2014-10-31&DBClusterIdentifier=restored"
+                + "&Engine=postgres&SnapshotIdentifier=";
+        Map<String, List<String>> fromCluster = reading.resolve("rds", "rds:RestoreDBClusterFromSnapshot",
+                formRequest(restore + "multi-snap"));
+        assertEquals(List.of("100"), fromCluster.get("rds:StorageSize"));
+        assertEquals(List.of("0"), fromCluster.get("rds:Piops"));
+        assertEquals(List.of("db.m6gd.large"), fromCluster.get("rds:DatabaseClass"));
+        Map<String, List<String>> fromInstance = reading.resolve("rds", "rds:RestoreDBClusterFromSnapshot",
+                formRequest(restore + snapshot));
+        assertEquals(List.of("120"), fromInstance.get("rds:StorageSize"));
+        assertEquals(List.of("1000"), fromInstance.get("rds:Piops"));
+        assertFalse(fromInstance.containsKey("rds:DatabaseClass"), String.valueOf(fromInstance));
+        Map<String, List<String>> asked = reading.resolve("rds", "rds:RestoreDBClusterFromSnapshot",
+                formRequest(restore + "multi-snap&Iops=1500&DBClusterInstanceClass=db.r6gd.xlarge"));
+        assertEquals(List.of("1500"), asked.get("rds:Piops"));
+        assertEquals(List.of("db.r6gd.xlarge"), asked.get("rds:DatabaseClass"));
+        assertEquals(List.of("100"), asked.get("rds:StorageSize"));
+        assertEquals(Map.of("rds:Piops", List.of("0")), reading.resolve("rds", "rds:RestoreDBClusterFromSnapshot",
+                formRequest(restore + "documents")));
+        assertNull(reading.resolve("rds", "rds:RestoreDBClusterFromSnapshot", formRequest(restore + "gone")));
+        Map<String, List<String>> then = reading.resolve("rds", "rds:RestoreDBClusterToPointInTime",
+                formRequest("Action=RestoreDBClusterToPointInTime&Version=2014-10-31&DBClusterIdentifier=then"
+                        + "&UseLatestRestorableTime=true&SourceDBClusterIdentifier=multi"));
+        assertEquals(List.of("200"), then.get("rds:StorageSize"));
+        assertEquals(List.of("3000"), then.get("rds:Piops"));
+        assertEquals(List.of("db.r6gd.large"), then.get("rds:DatabaseClass"));
+        String byResourceId = "Action=RestoreDBClusterToPointInTime&Version=2014-10-31&DBClusterIdentifier=then"
+                + "&UseLatestRestorableTime=true&SourceDbClusterResourceId=";
+        assertEquals(then, reading.resolve("rds", "rds:RestoreDBClusterToPointInTime",
+                formRequest(byResourceId + "cluster-MULTI")));
+        // One found by its ID is held, though no live cluster has its ARN.
+        assertEquals(Map.of("rds:Piops", List.of("0")), reading.resolve("rds", "rds:RestoreDBClusterToPointInTime",
+                formRequest(byResourceId + "cluster-DELETED")));
+        assertNull(reading.resolve("rds", "rds:RestoreDBClusterToPointInTime",
+                formRequest(byResourceId + "cluster-GONE")));
+        Map<String, List<String>> replica = reading.resolve("rds", "rds:CreateDBInstanceReadReplica",
+                formRequest("Action=CreateDBInstanceReadReplica&Version=2014-10-31&DBInstanceIdentifier=replica"
+                        + "&SourceDBInstanceIdentifier=source"));
+        assertEquals(List.of("2000"), replica.get("rds:Piops"));
+        assertEquals(List.of("50"), replica.get("rds:StorageSize"));
+        assertEquals(List.of("false"), replica.get("rds:MultiAz"));
+        String back = "Action=RestoreDBInstanceFromDBSnapshot&Version=2014-10-31&DBInstanceIdentifier=back"
+                + "&DBSnapshotIdentifier=nightly";
+        Map<String, List<String>> restored = reading.resolve("rds", "rds:RestoreDBInstanceFromDBSnapshot",
+                formRequest(back));
+        assertEquals(List.of("120"), restored.get("rds:StorageSize"));
+        assertEquals(List.of("orders"), restored.get("rds:DatabaseName"));
+        assertEquals(List.of("false"), restored.get("rds:MultiAz"));
+        assertEquals(List.of("true"), reading.resolve("rds", "rds:RestoreDBInstanceFromDBSnapshot",
+                formRequest(back + "&MultiAZ=true")).get("rds:MultiAz"));
+    }
+
+    /**
      * The record read is that of the resource the operation finds by the source's member ({@link
      * StoredResourceArns#sourceArns}), whatever the ARN it is given names and in whichever letters it is given a name,
      * and none where the operation finds none.
@@ -2851,6 +2963,46 @@ class IamConditionContextResolverTest {
         Map<String, List<String>> none = reading.resolve("rds", "rds:CreateDBInstanceReadReplica",
                 formRequest(replica + "other"));
         assertTrue(none == null || !none.containsKey("rds:DatabaseClass"), String.valueOf(none));
+    }
+
+    /**
+     * A source the table reads by its ARN alone is the one the operation finds as well, and one the service says it
+     * holds for another account gives no unset value either.
+     */
+    @Test
+    void aSourceNamedByItsArnAloneIsTheOneItsOperationFinds() {
+        String own = "arn:aws:rds:us-east-1:123456789012:snapshot:nightly";
+        String other = own.replace("123456789012", "210987654321");
+        IamConditionContextResolver reading = resolverReading(new StoredResourceArns() {
+            @Override
+            public String namespace() {
+                return "rds";
+            }
+
+            @Override
+            public Optional<String> find(String type, List<String> names, String region) {
+                return Optional.empty();
+            }
+
+            @Override
+            public List<String> sourceArns(String operation, String member, String source, String region,
+                                           List<String> named) {
+                assertEquals("SnapshotIdentifier", member);
+                return List.of(source.equals(other) ? other : own);
+            }
+
+            @Override
+            public boolean held(String arn) {
+                return true;
+            }
+        });
+        String restore = "Action=RestoreDBClusterFromSnapshot&Version=2014-10-31&DBClusterIdentifier=restored"
+                + "&Engine=postgres&SnapshotIdentifier=";
+        for (String given : List.of(own, own.replace("arn:aws:", "arn:aws-cn:"), own.replace("us-east-1", ""))) {
+            assertEquals(Map.of("rds:Piops", List.of("0")), reading.resolve("rds", "rds:RestoreDBClusterFromSnapshot",
+                    formRequest(restore + given)), given);
+        }
+        assertNull(reading.resolve("rds", "rds:RestoreDBClusterFromSnapshot", formRequest(restore + other)));
     }
 
     /**

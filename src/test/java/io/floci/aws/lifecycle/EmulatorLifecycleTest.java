@@ -1018,7 +1018,7 @@ class EmulatorLifecycleTest {
                 "WARN MemoryDB runtime restoration failed",
                 "WARN ElastiCache replication group restore failed: boom",
                 "WARN ElastiCache Memcached restore failed: boom",
-                "ERROR Failed to restore persisted SageMaker endpoints at startup",
+                "ERROR Failed to restore persisted SageMaker endpoints and training jobs at startup",
                 "ERROR Failed to restore persisted Amazon MQ brokers at startup",
                 "ERROR Failed to restore persisted Kinesis Analytics V2 applications at startup",
                 "ERROR Failed to restore persisted OpenSearch domains at startup",

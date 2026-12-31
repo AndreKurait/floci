@@ -35,9 +35,13 @@ public final class AccountContainers {
                 ContainerStorageHelper.ACCOUNT_LABEL, accountId));
     }
 
-    /** Removes the containers whose component label {@code component} takes, which is null for one without it. */
+    /**
+     * Removes the containers whose component label {@code component} takes, which is null for one without it. A Floci in
+     * memory keeps those of a state directory ({@link FlociOwnership#seededByState}).
+     */
     public void removeContainers(Predicate<String> component) {
-        AccountPurgeable.purgeEach(containers(component),
+        AccountPurgeable.purgeEach(containers(component).stream()
+                        .filter(container -> !FlociOwnership.seededByState(config, container.getLabels())).toList(),
                 container -> lifecycleManager.removeIfExistsStrict(container.getId(), true));
     }
 

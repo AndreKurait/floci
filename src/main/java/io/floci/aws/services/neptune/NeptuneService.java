@@ -1675,16 +1675,10 @@ public class NeptuneService implements Resettable, AccountPurgeable {
         if (!AwsArnUtils.isArnFor(arn, "rds")) {
             return Optional.empty();
         }
-        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
-        String id = parsed.resourceAfterType();
-        String key = clusterKey(parsed.region(), id);
-        return switch (ArnResourcePrefix.forStem(NeptuneResourceType.values(), parsed.resourceType())) {
-            case CLUSTER -> readInPlace(clusters, parsed.accountId(), key, id,
-                    cluster -> arn.equals(cluster.getDbClusterArn())).map(NeptuneCluster::getTags);
-            case DB_INSTANCE -> readInPlace(instances, parsed.accountId(), instanceKey(parsed.region(), id), id,
-                    instance -> arn.equals(instance.getDbInstanceArn())).map(NeptuneInstance::getTags);
-            case CLUSTER_SNAPSHOT -> readInPlace(snapshots, parsed.accountId(), key, id,
-                    snapshot -> arn.equals(snapshot.dbClusterSnapshotArn())).map(NeptuneClusterSnapshot::tags);
+        return switch (ArnResourcePrefix.forStem(NeptuneResourceType.values(), AwsArnUtils.parse(arn).resourceType())) {
+            case CLUSTER -> storedCluster(arn).map(NeptuneCluster::getTags);
+            case DB_INSTANCE -> storedInstance(arn).map(NeptuneInstance::getTags);
+            case CLUSTER_SNAPSHOT -> storedClusterSnapshot(arn).map(NeptuneClusterSnapshot::tags);
             case null -> Optional.empty();
         };
     }
@@ -1695,6 +1689,22 @@ public class NeptuneService implements Resettable, AccountPurgeable {
         String id = parsed.resourceAfterType();
         return readInPlace(instances, parsed.accountId(), instanceKey(parsed.region(), id), id,
                 instance -> instanceArn.equals(instance.getDbInstanceArn()));
+    }
+
+    /** The DB cluster {@code clusterArn} names, read as {@link #storedInstance} reads an instance. */
+    public Optional<NeptuneCluster> storedCluster(String clusterArn) {
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(clusterArn);
+        String id = parsed.resourceAfterType();
+        return readInPlace(clusters, parsed.accountId(), clusterKey(parsed.region(), id), id,
+                cluster -> clusterArn.equals(cluster.getDbClusterArn()));
+    }
+
+    /** The DB cluster snapshot {@code snapshotArn} names, read as {@link #storedInstance} reads an instance. */
+    public Optional<NeptuneClusterSnapshot> storedClusterSnapshot(String snapshotArn) {
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(snapshotArn);
+        String id = parsed.resourceAfterType();
+        return readInPlace(snapshots, parsed.accountId(), clusterKey(parsed.region(), id), id,
+                snapshot -> snapshotArn.equals(snapshot.dbClusterSnapshotArn()));
     }
 
     /** Whether the stored cluster of {@code instance} is encrypted, as its instances are; false for one gone. */
