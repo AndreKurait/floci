@@ -474,9 +474,10 @@ is of the snapshot's major version, else the version of that major in Floci's ca
 a PostgreSQL snapshot keeps its own version. A MySQL one is refused with `InvalidParameterCombination` if the catalogue
 has its major version for `mysql` alone: to restore a MySQL 8.4 snapshot as `aurora-mysql`, name an 8.4 version such as
 `8.4.mysql_aurora.8.4.7`. A MySQL snapshot of a major version the catalogue does not have at all, such as 5.7, runs the
-engine's default. The cluster takes the snapshot's credentials, database, port, encryption and KMS key, storage and
-Provisioned IOPS, not the class or storage type of the one instance it was taken of, and Floci loads the snapshot's
-data into it. A cluster restored from a cluster snapshot takes that snapshot's KMS key too.
+version the request names, which Floci does not compare with the snapshot's, or the engine's default. The cluster takes
+the snapshot's credentials, database, port, encryption and KMS key, storage and Provisioned IOPS, not the class or
+storage type of the one instance it was taken of, and Floci loads the snapshot's data into it. A cluster restored from a
+cluster snapshot takes that snapshot's KMS key too.
 
 ### Engine version of a DB cluster
 
