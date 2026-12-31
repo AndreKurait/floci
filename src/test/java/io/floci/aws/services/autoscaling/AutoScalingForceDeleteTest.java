@@ -16,6 +16,8 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -47,12 +49,19 @@ class AutoScalingForceDeleteTest {
             assertFalse(Thread.holdsLock(service.lockFor(REGION + "::" + GROUP)), "the wait holds up only the answer");
             return null;
         }).when(ec2).awaitFreedInterfaces(anyString(), any(), any());
+        // A deletion that has ended before the answer is not waited for, with the setting or without it.
+        CountDownLatch answered = new CountDownLatch(1);
+        doAnswer(call -> {
+            answered.await(10, TimeUnit.SECONDS);
+            return List.of();
+        }).when(ec2).awaitTerminated(anyString(), any(), any());
 
         service.deleteAutoScalingGroup(REGION, GROUP, true);
 
-        verify(ec2, timeout(10_000)).terminateInstances(REGION, List.of("i-1", "i-2"));
         verify(ec2, times(awaitsInstances ? 1 : 0))
                 .awaitFreedInterfaces(REGION, List.of("i-1", "i-2"), Duration.ofSeconds(25));
+        answered.countDown();
+        verify(ec2, timeout(10_000)).terminateInstances(REGION, List.of("i-1", "i-2"));
     }
 
     /** Catches: an instance that EC2 no longer has keeps the others of its group running. */

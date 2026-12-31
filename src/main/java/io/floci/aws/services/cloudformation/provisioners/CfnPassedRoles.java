@@ -9,7 +9,8 @@ import tools.jackson.databind.node.ObjectNode;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.TreeSet;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 /**
  * The permission to pass a resource the roles its template gives it ({@code iam:PassRole}), needed as the resource's
@@ -54,23 +55,63 @@ public final class CfnPassedRoles {
      * @throws AwsException {@code AccessDenied} when one of them may not be passed
      */
     void require(StackResource resource, boolean changed, List<RoleRequest> requests, String region) {
-        Map<RoleRequest, List<Check>> passed = new LinkedHashMap<>();
-        TreeSet<String> roles = new TreeSet<>();
-        for (RoleRequest request : requests) {
-            List<Check> checks = access.passedRoles(request.operation(), request.body(), region);
-            passed.put(request, checks);
-            checks.forEach(check -> roles.add(check.resource() + check.context()));
-        }
-        String allowed = String.join(" ", roles);
+        Map<RoleRequest, List<Check>> passed = checks(requests, region);
+        String allowed = roles(passed);
         if ((changed && !restores) || !allowed.equals(resource.getAttributes().get(PASSED_ROLES_ATTR))) {
             passed.forEach((request, checks) ->
                     access.requirePassedRoles(request.operation(), request.body(), region, checks));
         }
+        remember(resource, allowed);
+    }
+
+    /**
+     * As {@link #require}, for a resource whose service is sent all its roles again where it is changed where it is: a
+     * role it has, by {@code held}, and was allowed for the stack is not asked for again, though others are added or
+     * taken away. Where nothing is remembered for the resource, each role it has counts as allowed. A rollback puts the
+     * allowed ones back whether or not the resource still has them, and all of them where nothing is remembered.
+     */
+    void requireOthers(StackResource resource, List<RoleRequest> held, List<RoleRequest> requests, String region) {
+        String remembered = resource.getAttributes().get(PASSED_ROLES_ATTR);
+        Set<String> has = checks(held, region).values().stream().flatMap(List::stream).map(CfnPassedRoles::role)
+                .collect(Collectors.toSet());
+        Map<RoleRequest, List<Check>> passed = checks(requests, region);
+        passed.forEach((request, checks) -> {
+            List<Check> others = checks.stream().filter(check -> !isAmong(remembered, role(check))
+                    || !restores && !has.contains(role(check))).toList();
+            if (!others.isEmpty()) {
+                access.requirePassedRoles(request.operation(), request.body(), region, others);
+            }
+        });
+        remember(resource, roles(passed));
+    }
+
+    /** Whether {@code role} is one of the {@code remembered}, which are never split: a context can hold a blank. */
+    private static boolean isAmong(String remembered, String role) {
+        return remembered == null || (" " + remembered + " ").contains(" " + role + " ");
+    }
+
+    private void remember(StackResource resource, String allowed) {
         String before = resource.getAttributes().put(PASSED_ROLES_ATTR, allowed);
         if (!remembers) {
             former = before;
             remembers = true;
         }
+    }
+
+    private Map<RoleRequest, List<Check>> checks(List<RoleRequest> requests, String region) {
+        Map<RoleRequest, List<Check>> passed = new LinkedHashMap<>();
+        requests.forEach(request ->
+                passed.put(request, access.passedRoles(request.operation(), request.body(), region)));
+        return passed;
+    }
+
+    private static String roles(Map<RoleRequest, List<Check>> passed) {
+        return passed.values().stream().flatMap(List::stream).map(CfnPassedRoles::role).distinct()
+                .sorted().collect(Collectors.joining(" "));
+    }
+
+    private static String role(Check check) {
+        return check.resource() + check.context();
     }
 
     /**

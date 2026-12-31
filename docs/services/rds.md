@@ -2294,7 +2294,8 @@ Multi-AZ DB clusters do not take `CACertificateIdentifier` yet. A Multi-AZ DB cl
 its instances, with `io1` where no type is given (the API reference's default), and
 `DescribeDBClusters` reports them. `ModifyDBCluster` sets the ones it names; a cluster restored from
 a snapshot takes the snapshot's class, storage and type, and one restored to a point in time its
-source's four, under what the restore request names.
+source's four, under what the restore request names. A restore checks its `StorageType` for the
+cluster's engine, and that its `Iops` is above 0, as `CreateDBCluster` does, before the cluster exists.
 
 ## TLS / SSL
 

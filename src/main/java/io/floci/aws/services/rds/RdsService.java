@@ -2306,7 +2306,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     public static void requireOneSnapshot(String snapshotId, String clusterSnapshotId) {
         if (!isBlank(snapshotId) && !isBlank(clusterSnapshotId)) {
             throw new AwsException("InvalidParameterCombination",
-                    "DBSnapshotIdentifier and DBClusterSnapshotIdentifier can't be specified together.", 400);
+                    "DBSnapshotIdentifier can't be specified when DBClusterSnapshotIdentifier is specified", 400);
         }
     }
 
@@ -4394,6 +4394,25 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         }
         LOG.infov("DB cluster {0} restored to point in time as {1}", sourceId, clusterId);
         return cluster;
+    }
+
+    /**
+     * The engine of the cluster, or of the kept backup of a deleted one, that a restore to a point in time copies; null
+     * where the request names none by one of the two or no cluster has the resource ID, which the restore refuses.
+     */
+    public String pointInTimeEngine(String sourceClusterRef, String sourceClusterResourceId, String region) {
+        String effectiveRegion = effectiveRegion(region);
+        if (isBlank(sourceClusterRef) == isBlank(sourceClusterResourceId)) {
+            return null;
+        }
+        if (!isBlank(sourceClusterRef)) {
+            return engineName(getDbCluster(clusterIdentifierFromArnOrName(sourceClusterRef, effectiveRegion),
+                    effectiveRegion));
+        }
+        return Stream.concat(listDbClusters(null, effectiveRegion).stream(),
+                        clusterBackupsIn(effectiveRegion).stream().map(DbClusterAutomatedBackup::getCluster))
+                .filter(cluster -> sourceClusterResourceId.equals(cluster.getDbClusterResourceId()))
+                .findFirst().map(RdsService::engineName).orElse(null);
     }
 
     /**

@@ -56,7 +56,8 @@ class DbClusterEngineSettingsTest {
     })
     void aStorageTypeOfAnotherFamilyIsRefused(String type, String engine) {
         AwsException e = assertThrows(AwsException.class, () -> storageType(type).validate(engine));
-        assertEquals("InvalidParameterValue", e.getErrorCode());
+        assertEquals("StorageTypeNotSupported", e.getErrorCode());
+        assertEquals("Invalid storage type: " + type, e.getMessage());
         assertEquals(400, e.getHttpStatus());
     }
 
