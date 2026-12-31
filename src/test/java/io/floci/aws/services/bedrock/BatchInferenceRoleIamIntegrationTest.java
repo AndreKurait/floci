@@ -117,6 +117,17 @@ class BatchInferenceRoleIamIntegrationTest {
         assertCompleted(run(role, r -> r.modelId(PROFILE_ARN)));
     }
 
+    // Catches: only a profile Floci holds is asked for, while the runtime answers for the ARN of any other.
+    @Test
+    void anInferenceProfilesArnOfAnotherRegionOrAccountTakesTheRolesGrantToo() {
+        String role = role(serviceTrust(BEDROCK), list + "," + read + "," + write);
+        for (String arn : List.of("arn:aws:bedrock:us-west-2:" + ACCOUNT + ":inference-profile/" + PROFILE,
+                "arn:aws:bedrock:us-west-2:" + ACCOUNT + ":application-inference-profile/abcdefghijkl",
+                "arn:aws:bedrock:us-east-1:" + OTHER_ACCOUNT + ":application-inference-profile/abcdefghijkl")) {
+            assertFailed("bedrock:InvokeModel", run(role, r -> r.modelId(arn)));
+        }
+    }
+
     @Test
     void anotherAccountsBucketTakesItsPolicyToo() {
         String other = name + "-other";

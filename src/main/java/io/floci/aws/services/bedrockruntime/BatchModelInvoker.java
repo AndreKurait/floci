@@ -1,6 +1,8 @@
 package io.floci.aws.services.bedrockruntime;
 
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.services.bedrock.BedrockResourceType;
 import io.floci.aws.services.bedrock.BedrockService;
 import io.floci.aws.services.bedrockruntime.backend.InvokeModelResult;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
@@ -50,8 +52,17 @@ public class BatchModelInvoker {
      * permission, so none is asked for.
      */
     public Optional<String> refusal(ServiceRole role, String modelId, String region) {
-        return bedrock.heldProfile(modelId, region).flatMap(profile -> roleRequests.refusal(role, "bedrock:InvokeModel",
-                JsonNodeFactory.instance.objectNode().put("modelId", modelId), role.accountId(), region));
+        return namesInferenceProfile(modelId, region) ? roleRequests.refusal(role, "bedrock:InvokeModel",
+                JsonNodeFactory.instance.objectNode().put("modelId", modelId), role.accountId(), region)
+                : Optional.empty();
+    }
+
+    // The runtime takes any identifier, so the ARN of a profile Floci does not hold, as of another Region, counts too.
+    private boolean namesInferenceProfile(String modelId, String region) {
+        return AwsArnUtils.resourceIfArnFor(modelId, "bedrock")
+                .map(resource -> resource.startsWith(BedrockResourceType.INFERENCE_PROFILE.prefix())
+                        || resource.startsWith(BedrockResourceType.APPLICATION_INFERENCE_PROFILE.prefix()))
+                .orElseGet(() -> bedrock.heldProfile(modelId, region).isPresent());
     }
 
     /** Answers {@code input}, the body of an InvokeModel request. */
