@@ -2,34 +2,34 @@ package io.floci.aws.services.eks;
 
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.testing.AwsTestClients;
-import io.floci.aws.testing.PartitionCleanup;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.extension.RegisterExtension;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.eks.EksClient;
-import software.amazon.awssdk.services.eks.model.CreateClusterRequest;
+import software.amazon.awssdk.services.eks.model.ClusterVersionInformation;
 import software.amazon.awssdk.services.eks.model.InvalidParameterException;
 import software.amazon.awssdk.services.eks.model.InvalidRequestException;
 import software.amazon.awssdk.services.eks.model.ResourceNotFoundException;
 import software.amazon.awssdk.services.eks.model.Update;
-import software.amazon.awssdk.services.eks.model.UpdateParamType;
 import software.amazon.awssdk.services.eks.model.UpdateStatus;
 import software.amazon.awssdk.services.eks.model.UpdateType;
 
 import java.net.URI;
+import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
-import java.util.function.Consumer;
 
+import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.hasKey;
+import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/** ListUpdates, deletion protection, the VPC update and the version update through the AWS SDK's EKS client. */
+/** ListUpdates, the version update, deletion protection and the VPC update through the AWS SDK's EKS client. */
 @QuarkusTest
 class EksUpdatesSdkIntegrationTest {
 
@@ -41,106 +41,109 @@ class EksUpdatesSdkIntegrationTest {
     @Inject
     Ec2Service ec2Service;
 
-    @RegisterExtension
-    final PartitionCleanup cleanup = PartitionCleanup.strict();
+    @Test
+    void theClusterVersionGoesUpAndBackByOneThroughTheSdk() {
+        // Catches: a version that isn't stored or shows Floci's own record of what the node runs, an upgrade made
+        // twice by a repeated request, a rollback from the version the cluster was created with, and a version whose
+        // number is too long for an int.
+        String name = "version-sdk-" + UUID.randomUUID().toString().substring(0, 8);
+        try (EksClient eks = AwsTestClients.create(EksClient.builder(), ACCOUNT, Region.US_EAST_1, endpoint)) {
+            eks.createCluster(r -> r.name(name).version("1.31").roleArn("arn:aws:iam::" + ACCOUNT + ":role/eks-role"));
+            try {
+                assertThrows(InvalidRequestException.class,
+                        () -> eks.updateClusterVersion(r -> r.name(name).version("1.30")));
+                for (String refused : List.of("1.33", "1.31", "latest", "1.99999999999")) {
+                    assertThrows(InvalidParameterException.class,
+                            () -> eks.updateClusterVersion(r -> r.name(name).version(refused)), refused);
+                }
+                assertThrows(ResourceNotFoundException.class,
+                        () -> eks.updateClusterVersion(r -> r.name(name + "-missing").version("1.32")));
+                given().contentType("application/json")
+                        .body("{\"version\":\"1.32\",\"rollbackConfig\":{\"timeoutMinutes\":60}}")
+                        .post("/clusters/" + name + "/updates").then().statusCode(400)
+                        .body("__type", equalTo("InvalidParameterException"));
 
-    private final String subnetA = Ec2Service.defaultSubnetId("us-east-1", "a", ACCOUNT);
-    private final String subnetB = Ec2Service.defaultSubnetId("us-east-1", "b", ACCOUNT);
-    private EksClient eks;
+                Update up = eks.updateClusterVersion(
+                        r -> r.name(name).version("1.32").clientRequestToken("up")).update();
+                assertEquals(UpdateType.VERSION_UPDATE, up.type());
+                assertEquals(UpdateStatus.IN_PROGRESS, up.status());
+                assertEquals(UpdateStatus.SUCCESSFUL,
+                        eks.describeUpdate(r -> r.name(name).updateId(up.id())).update().status());
+                assertEquals(List.of("Version=1.32", "PlatformVersion=eks.1"), up.params().stream()
+                        .map(param -> param.typeAsString() + "=" + param.value()).toList());
+                assertEquals(up.id(), eks.updateClusterVersion(
+                        r -> r.name(name).version("1.32").clientRequestToken("up")).update().id());
+                given().get("/clusters/" + name).then().statusCode(200).body("cluster.version", equalTo("1.32"))
+                        .body("cluster", not(hasKey("k3sVersion")));
 
-    @BeforeEach
-    void setUp() {
-        ec2Service.ensureDefaultResources("us-east-1");
-        eks = AwsTestClients.create(EksClient.builder(), ACCOUNT, Region.US_EAST_1, endpoint);
-        cleanup.register(eks::close);
+                String back = given().contentType("application/json").body("{\"version\":\"1.31\"}")
+                        .post("/clusters/" + name + "/updates").then().statusCode(200)
+                        .body("update.type", equalTo("VersionRollback")).extract().path("update.id");
+                assertEquals("1.31", eks.describeCluster(r -> r.name(name)).cluster().version());
+                assertEquals(List.of(up.id(), back), eks.listUpdates(r -> r.name(name)).updateIds());
+                assertEquals(back, eks.describeUpdate(r -> r.name(name).updateId(back)).update().id());
+            } finally {
+                eks.deleteCluster(r -> r.name(name));
+            }
+        }
+    }
+
+    @Test
+    void theClusterVersionsAreListedThroughTheSdk() {
+        // Catches: a date or a status the SDK can't read, and a filter that doesn't reach the catalog.
+        try (EksClient eks = AwsTestClients.create(EksClient.builder(), ACCOUNT, Region.US_EAST_1, endpoint)) {
+            List<ClusterVersionInformation> versions = eks.describeClusterVersionsPaginator(
+                    r -> r.includeAll(true).maxResults(3)).clusterVersions().stream().toList();
+            assertEquals(EksClusterManager.SUPPORTED_K8S_VERSIONS.size(), versions.size());
+            ClusterVersionInformation named = eks.describeClusterVersions(r -> r.clusterVersions("1.31"))
+                    .clusterVersions().getFirst();
+            assertEquals("1.31.5", named.kubernetesPatchVersion());
+            assertEquals(Instant.parse("2025-11-26T00:00:00Z"), named.endOfStandardSupportDate());
+            assertEquals(EksService.DEFAULT_K8S_VERSION, eks.describeClusterVersions(r -> r.defaultOnly(true))
+                    .clusterVersions().getFirst().clusterVersion());
+            assertThrows(InvalidParameterException.class,
+                    () -> eks.describeClusterVersions(r -> r.versionStatus("OTHER")));
+        }
     }
 
     @Test
     void listUpdatesAndTheVpcUpdateAndDeletionProtectionWorkThroughTheSdk() {
+        ec2Service.ensureDefaultResources("us-east-1");
+        String subnetA = Ec2Service.defaultSubnetId("us-east-1", "a", ACCOUNT);
+        String subnetB = Ec2Service.defaultSubnetId("us-east-1", "b", ACCOUNT);
         String subnetC = Ec2Service.defaultSubnetId("us-east-1", "c", ACCOUNT);
-        String name = createCluster("updates-sdk-", r -> r.deletionProtection(true));
-        cleanup.register(() -> eks.updateClusterConfig(r -> r.name(name).deletionProtection(false)));
+        String name = "updates-sdk-" + UUID.randomUUID().toString().substring(0, 8);
+        try (EksClient eks = AwsTestClients.create(EksClient.builder(), ACCOUNT, Region.US_EAST_1, endpoint)) {
+            eks.createCluster(r -> r.name(name).roleArn("arn:aws:iam::" + ACCOUNT + ":role/eks-role")
+                    .deletionProtection(true)
+                    .resourcesVpcConfig(v -> v.subnetIds(subnetA, subnetB)));
+            try {
+                assertEquals("AWS_MANAGED", eks.describeCluster(r -> r.name(name)).cluster()
+                        .resourcesVpcConfig().controlPlaneEgressModeAsString());
+                assertEquals(List.of(), eks.listUpdates(r -> r.name(name)).updateIds());
 
-        assertEquals("AWS_MANAGED", eks.describeCluster(r -> r.name(name)).cluster()
-                .resourcesVpcConfig().controlPlaneEgressModeAsString());
-        assertEquals(List.of(), eks.listUpdates(r -> r.name(name)).updateIds());
+                InvalidRequestException refused = assertThrows(InvalidRequestException.class,
+                        () -> eks.deleteCluster(r -> r.name(name)));
+                assertTrue(refused.getMessage().contains("DeletionProtection"), refused.getMessage());
 
-        InvalidRequestException refused = assertThrows(InvalidRequestException.class,
-                () -> eks.deleteCluster(r -> r.name(name)));
-        assertTrue(refused.getMessage().contains("DeletionProtection"), refused.getMessage());
+                String updateId = eks.updateClusterConfig(r -> r.name(name)
+                        .resourcesVpcConfig(v -> v.subnetIds(subnetB, subnetC))).update().id();
+                assertEquals(List.of(subnetB, subnetC),
+                        eks.describeCluster(r -> r.name(name)).cluster().resourcesVpcConfig().subnetIds());
+                assertEquals(UpdateType.VPC_CONFIG_UPDATE, eks.describeUpdate(r -> r.name(name).updateId(updateId))
+                        .update().type());
+                assertEquals(List.of(updateId), eks.listUpdates(r -> r.name(name)).updateIds());
 
-        String updateId = eks.updateClusterConfig(r -> r.name(name)
-                .resourcesVpcConfig(v -> v.subnetIds(subnetB, subnetC))).update().id();
-        assertEquals(List.of(subnetB, subnetC),
-                eks.describeCluster(r -> r.name(name)).cluster().resourcesVpcConfig().subnetIds());
-        assertEquals(UpdateType.VPC_CONFIG_UPDATE, eks.describeUpdate(r -> r.name(name).updateId(updateId))
-                .update().type());
-        assertEquals(List.of(updateId), eks.listUpdates(r -> r.name(name)).updateIds());
-
-        assertThrows(ResourceNotFoundException.class,
-                () -> eks.listUpdates(r -> r.name(name).nodegroupName("no-such-nodegroup")));
-        ResourceNotFoundException missing = assertThrows(ResourceNotFoundException.class,
-                () -> eks.listUpdates(r -> r.name(name + "-missing")));
-        assertTrue(missing.getMessage().contains("No cluster found for name: " + name + "-missing."),
-                missing.getMessage());
-    }
-
-    @Test
-    void theVersionMovesOneMinorUpAsAnUpdateDescribeUpdateFinds() {
-        String name = createCluster("version-sdk-", r -> r.version("1.35"));
-
-        for (String refused : List.of("1.34", "1.35", "1.37", "latest", "1.99999999999")) {
-            assertThrows(InvalidParameterException.class,
-                    () -> eks.updateClusterVersion(r -> r.name(name).version(refused)), refused);
+                assertThrows(ResourceNotFoundException.class,
+                        () -> eks.listUpdates(r -> r.name(name).nodegroupName("no-such-nodegroup")));
+                ResourceNotFoundException missing = assertThrows(ResourceNotFoundException.class,
+                        () -> eks.listUpdates(r -> r.name(name + "-missing")));
+                assertTrue(missing.getMessage().contains("No cluster found for name: " + name + "-missing."),
+                        missing.getMessage());
+            } finally {
+                eks.updateClusterConfig(r -> r.name(name).deletionProtection(false));
+                eks.deleteCluster(r -> r.name(name));
+            }
         }
-        assertEquals("1.35", eks.describeCluster(r -> r.name(name)).cluster().version());
-        assertEquals(List.of(), eks.listUpdates(r -> r.name(name)).updateIds());
-
-        Update started = eks.updateClusterVersion(r -> r.name(name).version("1.36").clientRequestToken("t1"))
-                .update();
-        assertEquals(UpdateType.VERSION_UPDATE, started.type());
-        assertEquals(UpdateStatus.IN_PROGRESS, started.status());
-        assertEquals("1.36", started.params().stream()
-                .filter(p -> p.type() == UpdateParamType.VERSION).findFirst().orElseThrow().value());
-
-        assertEquals("1.36", eks.describeCluster(r -> r.name(name)).cluster().version());
-        assertEquals(UpdateStatus.SUCCESSFUL, eks.describeUpdate(r -> r.name(name).updateId(started.id()))
-                .update().status());
-        // A retry with the token finds the update rather than being refused for naming the current version.
-        assertEquals(started.id(), eks.updateClusterVersion(r -> r.name(name).version("1.36")
-                .clientRequestToken("t1")).update().id());
-        assertThrows(InvalidParameterException.class, () -> eks.updateClusterVersion(r -> r.name(name)
-                .version("1.37").clientRequestToken("t1")));
-        assertEquals(List.of(started.id()), eks.listUpdates(r -> r.name(name)).updateIds());
-        assertThrows(ResourceNotFoundException.class,
-                () -> eks.updateClusterVersion(r -> r.name(name + "-missing").version("1.36")));
-    }
-
-    @Test
-    void aNodeGroupMoreThanThreeMinorsBehindRefusesTheUpdate() {
-        String name = createCluster("skew-sdk-", r -> r.version("1.32"));
-
-        eks.createNodegroup(r -> r.clusterName(name).nodegroupName("old").subnets(subnetA)
-                .nodeRole("arn:aws:iam::" + ACCOUNT + ":role/node"));
-        cleanup.register(() -> eks.deleteNodegroup(r -> r.clusterName(name).nodegroupName("old")));
-        for (String next : List.of("1.33", "1.34", "1.35")) {
-            eks.updateClusterVersion(r -> r.name(name).version(next));
-        }
-        InvalidRequestException refused = assertThrows(InvalidRequestException.class,
-                () -> eks.updateClusterVersion(r -> r.name(name).version("1.36")));
-        assertTrue(refused.getMessage().contains("old"), refused.getMessage());
-        assertEquals("1.35", eks.describeCluster(r -> r.name(name)).cluster().version());
-    }
-
-    /**
-     * Creates a cluster in {@link #subnetA} and {@link #subnetB}, with {@code settings} on top, and returns its name.
-     * It is deleted after the test, once everything the test registered later is, and also when one of those fails.
-     */
-    private String createCluster(String namePrefix, Consumer<CreateClusterRequest.Builder> settings) {
-        String name = namePrefix + UUID.randomUUID().toString().substring(0, 8);
-        eks.createCluster(r -> settings.accept(r.name(name).roleArn("arn:aws:iam::" + ACCOUNT + ":role/eks-role")
-                .resourcesVpcConfig(v -> v.subnetIds(subnetA, subnetB))));
-        cleanup.register(() -> eks.deleteCluster(r -> r.name(name)));
-        return name;
     }
 }

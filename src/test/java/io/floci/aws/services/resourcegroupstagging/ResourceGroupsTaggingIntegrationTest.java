@@ -25,7 +25,8 @@ import static org.hamcrest.Matchers.*;
  * Integration tests for the Resource Groups Tagging API.
  * Uses JSON 1.1 protocol (X-Amz-Target: ResourceGroupsTaggingAPI_20170126.*).
  * Unscoped queries also return tagged resources other test classes left in the shared
- * application, so they assert on this class's ARNs rather than on result counts.
+ * application, so they assert on this class's ARNs rather than on result counts, and read
+ * every page.
  */
 @QuarkusTest
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
@@ -85,8 +86,8 @@ class ResourceGroupsTaggingIntegrationTest {
 
     /**
      * With IAM enforcement off, an ARN whose owning service's tagging permission Floci does not know is still kept in
-     * the tagging store, as it always was. It runs last and leaves the store as it found it, so the ordered tests that
-     * read the store see none of its writes.
+     * the tagging store, as it always was: only an enforcing Floci refuses it. It runs last and leaves the store as it
+     * found it, so the ordered tests that read the store see none of its writes.
      */
     @Test
     @Order(32)

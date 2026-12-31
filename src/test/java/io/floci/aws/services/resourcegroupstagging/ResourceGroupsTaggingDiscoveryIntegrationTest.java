@@ -8,6 +8,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 import static io.restassured.RestAssured.given;
@@ -575,7 +576,7 @@ class ResourceGroupsTaggingDiscoveryIntegrationTest {
             .then()
             .statusCode(400)
             .body("__type", equalTo("InvalidParameterException"))
-            .body("message", equalTo("Region in the ARN " + westArn
+            .body("Message", equalTo("Region in the ARN " + westArn
                     + " does not match with the region in which TagResources API is invoked"));
     }
 
@@ -647,6 +648,71 @@ class ResourceGroupsTaggingDiscoveryIntegrationTest {
     }
 
     @Test
+    void taggingApiWritesReachTheSecret() {
+        String marker = unique();
+        String value = unique();
+        String arn = createSecret(marker);
+
+        tagAddedThroughTaggingApi(arn, value);
+        secretTags(arn)
+            .body("Tags.find { it.Key == 'fd' }.Value", equalTo(marker))
+            .body("Tags.find { it.Key == 'added' }.Value", equalTo(value));
+        addedTagIsListedOnce(arn, value);
+
+        untagAddedThroughTaggingApi(arn);
+        secretTags(arn)
+            .body("Tags.Key", contains("fd"));
+        addedTagIsNotListed(arn);
+
+        deleteSecret(arn, "\"ForceDeleteWithoutRecovery\": true");
+    }
+
+    /**
+     * A secret that isn't there comes back with Secrets Manager's own error while the other one is tagged, and so
+     * does an ARN without its random characters, which Secrets Manager's own operations take for the secret.
+     */
+    @Test
+    void taggingApiReportsASecretThatIsNotThere() {
+        String value = unique();
+        String arn = createSecret(unique());
+        String partial = arn.substring(0, arn.length() - "-AbCdEf".length());
+        String missing = ARN_PREFIX.formatted("secretsmanager") + "secret:absent-" + unique() + "-AbCdEf";
+
+        for (String call : new String[] {"TagResources", "UntagResources"}) {
+            Response response = tagging(call, """
+                    {"ResourceARNList": ["%s", "%s", "%s"], %s}
+                    """.formatted(missing, arn, partial, call.equals("TagResources")
+                            ? "\"Tags\": {\"added\": \"" + value + "\"}" : "\"TagKeys\": [\"other\"]"));
+
+            response.then().statusCode(200);
+            Map<String, Map<String, Object>> failed = response.jsonPath().getMap("FailedResourcesMap");
+            Map<String, Object> notFound = Map.of("StatusCode", 400, "ErrorCode", "ResourceNotFoundException",
+                    "ErrorMessage", "Secrets Manager can't find the specified secret.");
+            assertThat(failed, equalTo(Map.of(missing, notFound, partial, notFound)));
+            addedTagIsListedOnce(arn, value);
+            getResources(arnFilter(missing)).body("ResourceTagMappingList", empty());
+            getResources(arnFilter(partial)).body("ResourceTagMappingList", empty());
+        }
+
+        deleteSecret(arn, "\"ForceDeleteWithoutRecovery\": true");
+    }
+
+    @Test
+    void taggingApiReportsASecretThatIsScheduledForDeletion() {
+        String arn = createSecret(unique());
+        deleteSecret(arn, "\"RecoveryWindowInDays\": 7");
+
+        Response response = tagging("TagResources", """
+                {"ResourceARNList": ["%s"], "Tags": {"added": "late"}}
+                """.formatted(arn));
+
+        response.then().statusCode(200);
+        Map<String, Map<String, Object>> failed = response.jsonPath().getMap("FailedResourcesMap");
+        assertThat(failed.get(arn).get("ErrorCode"), equalTo("InvalidRequestException"));
+        secretTags(arn).body("Tags.Key", contains("fd"));
+    }
+
+    @Test
     void bedrockGuardrailIsDiscoveredAndTaggingApiWritesReachIt() {
         String marker = unique();
         String value = unique();
@@ -707,7 +773,7 @@ class ResourceGroupsTaggingDiscoveryIntegrationTest {
             .body("FailedResourcesMap['%s'].ErrorCode".formatted(foreignArn), equalTo("AccessDeniedException"))
             .body("FailedResourcesMap['%s'].StatusCode".formatted(foreignArn), equalTo(403));
         sqsQueueTags(queueUrl)
-            .body("Tags", anEmptyMap());
+            .body("$", not(hasKey("Tags")));
 
         sqs("DeleteQueue", """
                 {"QueueUrl": "%s"}
@@ -1118,6 +1184,36 @@ class ResourceGroupsTaggingDiscoveryIntegrationTest {
         return """
                 {"ResourceARNList": ["%s"]}
                 """.formatted(arn);
+    }
+
+    private static String createSecret(String marker) {
+        return secrets("CreateSecret", """
+                {"Name": "discovery-%s", "SecretString": "value", "Tags": [{"Key": "fd", "Value": "%s"}]}
+                """.formatted(unique(), marker))
+            .extract().path("ARN");
+    }
+
+    private static void deleteSecret(String arn, String how) {
+        secrets("DeleteSecret", """
+                {"SecretId": "%s", %s}
+                """.formatted(arn, how));
+    }
+
+    private static ValidatableResponse secretTags(String arn) {
+        return secrets("DescribeSecret", """
+                {"SecretId": "%s"}
+                """.formatted(arn));
+    }
+
+    private static ValidatableResponse secrets(String action, String body) {
+        return given()
+            .header("X-Amz-Target", "secretsmanager." + action)
+            .contentType(JSON_1_1)
+            .body(body)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200);
     }
 
     private static ValidatableResponse sqsQueueTags(String queueUrl) {
