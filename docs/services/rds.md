@@ -324,10 +324,17 @@ Performance Insights is enabled.
     `RestoreDBInstanceFromDBSnapshot` loads it into the new instance. PostgreSQL uses `pg_dumpall`.
     MySQL and MariaDB use `mysqldump` (`mariadb-dump`) of every user schema, with routines,
     triggers and events, run as the master user, followed by every account other than `root` and
-    the image's system accounts, recreated from `SHOW CREATE USER` and `SHOW GRANTS` so they keep
+    the image's system accounts, recreated from `SHOW CREATE USER` (MySQL 5.7 and later) and `SHOW GRANTS` so they keep
     their passwords. Roles are copied too, and created before any grant names them. The `mysql`
-    system schema itself is not copied. The restore waits until the new server accepts the master
-    user over TCP before loading the copy. SQL Server instances are refused with
+    system schema itself is not copied. The servers print some texts of an account without escaping them, and
+    an instance with an account where one has a quote or a backslash is refused with `InvalidDBInstanceState`
+    and the account's name: the `SUBJECT`, `ISSUER` and `CIPHER` it requires; on MySQL 8 its `COMMENT` or
+    `ATTRIBUTE`, for a quote alone; on MySQL 5.6 its user and host name; on MariaDB an authentication string; and on
+    both of these the names in a grant of `PROXY`. So is, on MySQL 5.6 and 5.7, one with a grant on a column
+    named with other characters than letters, digits, `_` and `$`, and on MySQL 5.6 one with an account of
+    another plugin than `mysql_native_password` and `mysql_old_password`: that version's `SHOW GRANTS`
+    leaves the plugin out, and prints a `sha256_password` hash no server reads back. The restore waits until the new server accepts the
+    master user over TCP before loading the copy. SQL Server instances are refused with
     `InvalidDBInstanceState`. The dump runs in one transaction, so InnoDB tables are copied as of
     one moment; as with `mysqldump --single-transaction` elsewhere, a MyISAM or other
     non-transactional table written to during the snapshot may not be.
@@ -1727,7 +1734,8 @@ On MySQL, `AWSAuthenticationPlugin` is proprietary to RDS and ships in no public
 `CREATE USER ... IDENTIFIED WITH AWSAuthenticationPlugin AS 'RDS'` would fail against the container
 because the plugin is unavailable. The proxy rewrites that
 clause to `IDENTIFIED WITH mysql_native_password AS '*000...0'`, an authentication string no
-password hashes to. The account is therefore created, can be granted to and can be dropped, but
+password hashes to (on MySQL 5.6 to `IDENTIFIED BY PASSWORD '*000...0'`, as that version reads the
+hash there). The account is therefore created, can be granted to and can be dropped, but
 no password a client knows logs it in, which is what an IAM DB user is: an account whose credentials
 come from IAM rather than from MySQL. This is the MySQL counterpart of the empty `rds_iam` role Floci
 pre-creates for PostgreSQL.
@@ -1753,7 +1761,9 @@ with, the proxy, as the master user, gives each of the user's accounts that stil
 password's hash, in one `UPDATE` of the grant table that changes a row only while it still holds
 `*000...0`, runs `FLUSH PRIVILEGES` and logs the user in. On MariaDB only the
 `mysql_native_password` method of the account changes, so its other authentication methods stay.
-After that `SHOW CREATE USER` reports that hash instead of `*000...0`. If the RDS state is lost while
+After that `SHOW CREATE USER` reports that hash instead of `*000...0`. On MySQL 5.6 the proxy checks
+before each login but the master's that every IAM user has its hash as its password, and refuses the
+login when it cannot. If the RDS state is lost while
 a database keeps its IAM users, their IAM logins are refused until
 `ALTER USER ... IDENTIFIED WITH AWSAuthenticationPlugin AS 'RDS'` is run for each of them again.
 
