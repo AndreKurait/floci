@@ -360,6 +360,7 @@ class RdsArchiveRetryTest {
                 #!/bin/sh
                 for last; do :; done
                 case "$last" in
+                  *x509_issuer*) ;;
                   *information_schema.schemata*) printf 'a\\\\nb\\nplain\\n' ;;
                   *CONCAT*QUOTE*) printf '\\047u\\\\nser\\047@\\047%%\\047\\n' ;;
                   *QUOTE*) printf '\\047r\\\\nGRANT ole\\047\\n' ;;
@@ -403,7 +404,12 @@ class RdsArchiveRetryTest {
     /** What the script asks for is up to the version: a later one escapes, or prints, what an older one does not. */
     @ParameterizedTest
     @CsvSource({"5.6.51, 'user, host, authentication_string'", "5.6.51, 'proxied_user, proxied_host'",
-            "5.6.51, column_name", "5.6.51, '''mysql_old_password'')'", "5.7.44, column_name"})
+            "5.6.51, column_name", "5.6.51, '''mysql_old_password'')'", "5.7.44, column_name",
+            "11.2.6-MariaDB, 'proxied_user, proxied_host'", "11.2.6-MariaDB, (authentication_string)",
+            "11.2.6-MariaDB, '$**.authentication_string'",
+            "5.6.51, 'x509_issuer, x509_subject, ssl_cipher'", "5.7.44, 'x509_issuer, x509_subject, ssl_cipher'",
+            "8.0.36, 'x509_issuer, x509_subject, ssl_cipher'", "8.0.36, $.metadata",
+            "11.2.6-MariaDB, 'x509_issuer, x509_subject, ssl_cipher'"})
     void mysqlDumpScriptCopiesNoAccountTheServerDoesNotPrintAsItIs(String version, String asked, @TempDir Path dir)
             throws Exception {
         ScriptRun run = mysqlDumpScript(dir, ONE_ACCOUNT_CLIENT, NOTHING_TO_DUMP,
@@ -553,7 +559,7 @@ class RdsArchiveRetryTest {
                 Map.of("CALLS", calls.toString()));
 
         List<String> statements = Files.readAllLines(calls);
-        assertEquals(4, statements.size(), statements.toString());
+        assertEquals(5, statements.size(), statements.toString());
         assertTrue(statements.stream().allMatch(call -> call.startsWith("--binary-mode ")), statements.toString());
     }
 

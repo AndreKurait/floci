@@ -2579,15 +2579,20 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
                 ESCAPED() { echo "QUOTE($1) <> CONCAT('''', $1, '''')"; }
                 OF="SELECT CONCAT(QUOTE(user),'@',QUOTE(host)) FROM mysql"
                 COLUMNS="$OF.columns_priv WHERE column_name REGEXP '[^0-9A-Za-z_$]'"
-                CHECK=
-                REFUSED=
+                PROXIES="$OF.proxies_priv WHERE $(ESCAPED "CONCAT(user, host, proxied_user, proxied_host)")"
+                # Every version prints what an account requires of a certificate as it stands, MySQL 8 the quotes of
+                # its attributes too.
+                CHECK="$OF.user WHERE $(ESCAPED "CONCAT(x509_issuer, x509_subject, ssl_cipher)") \\
+                  /*!80021 OR INSTR(user_attributes->>'$.metadata', '''') */"
                 case "$VERSION" in
-                  5.6.*) CHECK="$COLUMNS UNION $OF.proxies_priv WHERE $(ESCAPED "CONCAT(proxied_user, proxied_host)")
-                    UNION $OF.user WHERE $(ESCAPED "CONCAT_WS('', user, host, authentication_string)")
-                    OR plugin NOT IN ('', 'mysql_native_password', 'mysql_old_password')" ;;
-                  5.7.*) CHECK="$COLUMNS" ;;
+                  5.6.*) CHECK="$CHECK OR $(ESCAPED "CONCAT_WS('', user, host, authentication_string)")
+                    OR plugin NOT IN ('', 'mysql_native_password', 'mysql_old_password')
+                    UNION $PROXIES UNION $COLUMNS" ;;
+                  5.7.*) CHECK="$CHECK UNION $COLUMNS" ;;
+                  *MariaDB*) CHECK="$CHECK OR $(ESCAPED authentication_string) UNION $PROXIES /*!100400 UNION
+                    $OF.global_priv WHERE $(ESCAPED "JSON_EXTRACT(priv, '\\$**.authentication_string')") */" ;;
                 esac
-                [ -z "$CHECK" ] || REFUSED=$(SQL "$CHECK")
+                REFUSED=$(SQL "$CHECK")
                 if [ -n "$REFUSED" ]; then
                   echo "Cannot copy accounts with a name, text or plugin the server cannot print as SQL: $REFUSED" >&2
                   exit 1
@@ -2610,7 +2615,7 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
                   ('','root','mysql.sys','mysql.session','mysql.infoschema','mariadb.sys','healthcheck','PUBLIC') $ACCOUNT_CLAUSE")
                 # Every role and account is created before any grant, which can name a role.
                 while IFS= read -r role; do
-                  if [ -n "$role" ]; then unesc "$role"; echo "CREATE ROLE IF NOT EXISTS $R;"; fi
+                  if [ -n "$role" ]; then unesc "$role"; printf 'CREATE ROLE IF NOT EXISTS %s;\\n' "$R"; fi
                 done <<EOF
                 $ROLES
                 EOF
@@ -2631,7 +2636,7 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
                     # MySQL prints a binary password hash as hex only when asked; MariaDB has no such setting.
                     stmt=$(SQL "SET SESSION print_identified_with_as_hex = ON; SHOW CREATE USER $acct" 2>/dev/null \\
                            || SQL "SHOW CREATE USER $acct")
-                    echo "$stmt;" | sed 's/^CREATE USER /CREATE USER IF NOT EXISTS /'
+                    printf '%s;\\n' "$stmt" | sed 's/^CREATE USER /CREATE USER IF NOT EXISTS /'
                   fi
                 done <<EOF
                 $ACCOUNTS

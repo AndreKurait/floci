@@ -76,7 +76,9 @@ class RdsMysqlSnapshotDockerNightlyIntegrationTest {
                     "GRANT SELECT ON appdb.* TO 'readers'",
                     "CREATE USER 'reader'@'%' IDENTIFIED BY 'R3aderPass'",
                     "GRANT 'readers' TO 'reader'@'%'",
-                    defaultRole);
+                    defaultRole,
+                    "CREATE USER 'back\\\\nslash'@'%' IDENTIFIED BY 'R3aderPass'",
+                    "GRANT SELECT ON appdb.* TO 'back\\\\nslash'@'%'");
 
             rds("CreateDBSnapshot")
                     .formParam("DBInstanceIdentifier", sourceId)
@@ -89,6 +91,10 @@ class RdsMysqlSnapshotDockerNightlyIntegrationTest {
             assertEquals("7", query(restoredPort, MASTER_USER, MASTER_PASSWORD,
                     "SELECT amount FROM `sales data`.totals"));
             assertEquals("1", query(restoredPort, "reader", "R3aderPass", "SELECT COUNT(*) FROM appdb.notes"));
+            assertEquals("1", query(restoredPort, "back\\nslash", "R3aderPass", "SELECT COUNT(*) FROM appdb.notes"));
+            assertEquals("1", query(restoredPort, MASTER_USER, MASTER_PASSWORD,
+                    "SELECT COUNT(*) FROM mysql.user WHERE User LIKE 'back%'"),
+                    "no second account, with a newline in its name");
         } finally {
             deleteInstance(restoredId);
             deleteInstance(sourceId);
@@ -146,7 +152,13 @@ class RdsMysqlSnapshotDockerNightlyIntegrationTest {
             "mysql | 5.6 | CREATE USER 'local'@'%';UPDATE mysql.user SET plugin = 'auth_socket' WHERE user = 'local'",
             "mysql | 5.6 | CREATE USER 'sha'@'%' IDENTIFIED WITH sha256_password",
             "mysql | 5.7 | CREATE TABLE appdb.t (`a b` INT);CREATE USER 'ann'@'%';"
-                    + "GRANT SELECT (`a b`) ON appdb.t TO 'ann'@'%'"})
+                    + "GRANT SELECT (`a b`) ON appdb.t TO 'ann'@'%'",
+            "mysql | 5.7 | CREATE USER 'ann'@'%' REQUIRE SUBJECT '/CN=o''brien'",
+            "mysql | 8.0 | CREATE USER 'ann'@'%' REQUIRE ISSUER '/CN=o''brien'",
+            "mysql | 8.0 | CREATE USER 'ann'@'%' COMMENT 'o''brien'",
+            "mariadb | 10.11 | CREATE USER 'ann'@'%' REQUIRE SUBJECT '/CN=o''brien'",
+            "mariadb | 10.11 | CREATE USER 'ann'@'%' IDENTIFIED VIA mysql_native_password USING '" + HASH
+                    + "' OR unix_socket AS 'o''brien'"})
     void anAccountTheServerDoesNotPrintAsItIsIsNotCopied(String engine, String version, String statements) {
         String suffix = Long.toString(System.nanoTime(), 36);
         String sourceId = "raw-snap-src-" + suffix;

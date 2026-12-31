@@ -358,11 +358,13 @@ Performance Insights is enabled.
     triggers and events, run as the master user, followed by every account other than `root` and
     the image's system accounts, recreated from `SHOW CREATE USER` (MySQL 5.7 and later) and `SHOW GRANTS` so they keep
     their passwords. Roles are copied too, and created before any grant names them. The `mysql`
-    system schema itself is not copied. MySQL 5.6 prints an account's user and host name, and MySQL 5.6 and
-    5.7 the columns of a grant, without escaping them: an instance with an account that has a quote or a
-    backslash in such a name, or a grant on a column named with other characters than letters, digits, `_`
-    and `$`, is refused with `InvalidDBInstanceState` and the account's name. So is one on MySQL 5.6 with an
-    account of another plugin than `mysql_native_password` and `mysql_old_password`: that version's `SHOW GRANTS`
+    system schema itself is not copied. The servers print some texts of an account without escaping them, and
+    an instance with an account where one has a quote or a backslash is refused with `InvalidDBInstanceState`
+    and the account's name: the `SUBJECT`, `ISSUER` and `CIPHER` it requires; on MySQL 8 its `COMMENT` or
+    `ATTRIBUTE`, for a quote alone; on MySQL 5.6 its user and host name; on MariaDB an authentication string; and on
+    both of these the names in a grant of `PROXY`. So is, on MySQL 5.6 and 5.7, one with a grant on a column
+    named with other characters than letters, digits, `_` and `$`, and on MySQL 5.6 one with an account of
+    another plugin than `mysql_native_password` and `mysql_old_password`: that version's `SHOW GRANTS`
     leaves the plugin out, and prints a `sha256_password` hash no server reads back. The restore waits until the new server accepts the
     master user over TCP before loading the copy. SQL Server instances are refused with
     `InvalidDBInstanceState`. The dump runs in one transaction, so InnoDB tables are copied as of
