@@ -2,12 +2,9 @@ package io.floci.aws.services.rds;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ec2.Ec2Service;
-import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.rds.container.RdsContainerHandle;
 import io.floci.aws.services.rds.container.RdsContainerManager;
 import io.floci.aws.services.rds.model.ClusterReadReplicaRequest;
@@ -25,12 +22,9 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.stubbing.Answer;
-import tools.jackson.core.type.TypeReference;
-import tools.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.NoSuchElementException;
@@ -45,15 +39,12 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
-import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -62,11 +53,10 @@ class RdsUnfinishedCopyTest {
 
     private static final String REGION = "us-east-1";
     private static final String ACCOUNT = "123456789012";
-    private static final String INSTANCES = "rds-instances.json";
-    private static final String CLUSTERS = "rds-clusters.json";
-    private static final String UNFINISHED = "rds-unfinished-copies.json";
+    private static final String INSTANCES = RdsDisk.INSTANCES;
+    private static final String CLUSTERS = RdsDisk.CLUSTERS;
+    private static final String UNFINISHED = RdsDisk.UNFINISHED;
     private static final String COPY_ARN = "arn:aws:rds:eu-west-1:123456789012:cluster:copy";
-    private static final JsonMapper MAPPER = JacksonConfig.jsonMapper();
 
     /**
      * Every request that makes a database out of another one's data; "source" has it, "copy" gets it. A cluster asks
@@ -148,79 +138,15 @@ class RdsUnfinishedCopyTest {
         abstract void copy(RdsService service);
     }
 
-    /** The stores of one Floci. */
-    private static final class Disk {
-        private final Map<String, AccountAwareStorageBackend<Object>> stores = new HashMap<>();
-        private final Map<String, TypeReference<Map<String, Object>>> types = new HashMap<>();
-
-        private StorageFactory factory() {
-            StorageFactory factory = mock(StorageFactory.class);
-            when(factory.create(eq("rds"), any(), any())).thenAnswer(call -> {
-                String name = call.getArgument(1);
-                types.put(name, call.getArgument(2));
-                return stores.computeIfAbsent(name, ignored -> spy(AccountAwareStorageBackend.inMemory(ACCOUNT)));
-            });
-            return factory;
-        }
-
-        /** What a Floci that stops at this moment leaves behind. */
-        private Disk copy() {
-            Disk copy = new Disk();
-            copy.types.putAll(types);
-            stores.forEach((name, store) -> {
-                AccountAwareStorageBackend<Object> copied = AccountAwareStorageBackend.inMemory(ACCOUNT);
-                MAPPER.readValue(MAPPER.writeValueAsString(store.scanAllAccountsWithRawKeys()), types.get(name))
-                        .forEach((key, value) -> copied.putForAccount(key.substring(0, 12), key.substring(13), value));
-                copy.stores.put(name, copied);
-            });
-            return copy;
-        }
-
-        private DbInstance copiedInstance() {
-            return stores.get(INSTANCES).scanAllAccounts().stream().map(DbInstance.class::cast)
-                    .filter(instance -> !"source".equals(instance.getDbInstanceIdentifier())).findFirst().orElseThrow();
-        }
-
-        private DbCluster copiedCluster() {
-            return stores.get(CLUSTERS).scanAllAccounts().stream().map(DbCluster.class::cast)
-                    .filter(cluster -> !"source".equals(cluster.getDbClusterIdentifier())).findFirst().orElseThrow();
-        }
-
-        private boolean hasTheCopy(boolean cluster) {
-            return stores.get(cluster ? CLUSTERS : INSTANCES).scanAllAccounts().size() > 1;
-        }
-
-        private DbInstanceStatus statusOfTheCopy(boolean cluster) {
-            return cluster ? copiedCluster().getStatus() : copiedInstance().getStatus();
-        }
-
-        private List<Object> unfinished() {
-            return stores.get(UNFINISHED).scanAllAccounts();
-        }
-    }
-
     private EmulatorConfig config;
     private Ec2Service ec2Service;
-    private final Disk disk = new Disk();
+    private final RdsDisk disk = new RdsDisk();
     private final RdsContainerManager containers = containers();
 
     @BeforeEach
     void setUp() {
-        config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
-        when(config.defaultAccountId()).thenReturn(ACCOUNT);
-        when(config.services().rds().proxyBasePort()).thenReturn(7000);
-        when(config.services().rds().proxyMaxPort()).thenReturn(7099);
-        when(config.services().rds().mock()).thenReturn(false);
-        ec2Service = mock(Ec2Service.class);
-        when(ec2Service.resolveDefaultVpcId(any())).thenReturn("vpc-default");
-        when(ec2Service.describeSubnets(any(), anyList(), any())).thenAnswer(call -> List.of("a", "b").stream()
-                .map(zone -> {
-                    Subnet subnet = new Subnet();
-                    subnet.setSubnetId("subnet-" + zone);
-                    subnet.setVpcId("vpc-default");
-                    subnet.setAvailabilityZone(call.getArgument(0) + zone);
-                    return subnet;
-                }).toList());
+        config = RdsDisk.config();
+        ec2Service = RdsDisk.ec2Service();
     }
 
     private static RdsContainerManager containers() {
@@ -234,16 +160,15 @@ class RdsUnfinishedCopyTest {
         return containers;
     }
 
-    private RdsService service(RdsContainerManager manager, Disk stores) {
-        return new RdsService(manager, mock(RdsProxyManager.class), ec2Service, new RegionResolver(REGION, ACCOUNT),
-                config, stores.factory(), null, null, null, null, null, null);
+    private RdsService service(RdsContainerManager manager, RdsDisk stores) {
+        return stores.service(manager, mock(RdsProxyManager.class), ec2Service, config);
     }
 
     private RdsService withSource(boolean cluster) {
         return withSource(cluster, containers, disk);
     }
 
-    private RdsService withSource(boolean cluster, RdsContainerManager containers, Disk disk) {
+    private RdsService withSource(boolean cluster, RdsContainerManager containers, RdsDisk disk) {
         RdsService service = service(containers, disk);
         if (cluster) {
             service.createDbCluster("source", "aurora-postgresql", "16.3", "admin", "password", "app", false, null);
@@ -262,8 +187,8 @@ class RdsUnfinishedCopyTest {
     }
 
     /** What is left where Floci stops while {@code way} copies. */
-    private Disk stoppedWhileCopying(Way way) {
-        AtomicReference<Disk> stopped = new AtomicReference<>();
+    private RdsDisk stoppedWhileCopying(Way way) {
+        AtomicReference<RdsDisk> stopped = new AtomicReference<>();
         whileCopying(() -> stopped.set(disk.copy()));
         way.copy(withSource(way.cluster));
         return stopped.get();
@@ -278,7 +203,7 @@ class RdsUnfinishedCopyTest {
     @ParameterizedTest
     @EnumSource(Way.class)
     void aCopyIsCreatingUntilItsEndAndFailedForGoodWhereFlociStoppedBefore(Way way) {
-        Disk stopped = stoppedWhileCopying(way);
+        RdsDisk stopped = stoppedWhileCopying(way);
 
         assertEquals(DbInstanceStatus.AVAILABLE, disk.statusOfTheCopy(way.cluster));
         assertEquals(List.of(), disk.unfinished());
@@ -319,7 +244,7 @@ class RdsUnfinishedCopyTest {
     @EnumSource(value = Way.class, names = {"SNAPSHOT", "POINT_IN_TIME", "READ_REPLICA", "GREEN"})
     void aCopyWhoseContainerStillStartedWhenFlociStoppedIsFailedAndDeletedWithItsVolume(Way way) {
         RdsService service = withSource(false);
-        AtomicReference<Disk> stopped = new AtomicReference<>();
+        AtomicReference<RdsDisk> stopped = new AtomicReference<>();
         doAnswer(call -> {
             stopped.set(disk.copy());
             return new RdsContainerHandle("container of the copy", call.getArgument(0), "localhost", 5400);
@@ -351,7 +276,7 @@ class RdsUnfinishedCopyTest {
     @ParameterizedTest
     @CsvSource({"SNAPSHOT, AVAILABLE", "SNAPSHOT, STOPPED", "CLUSTER_SNAPSHOT, AVAILABLE", "CLUSTER_SNAPSHOT, STOPPED"})
     void aHalfFilledDatabaseIsFailedWhateverAnEarlierVersionHasMadeOfIt(Way way, DbInstanceStatus meanwhile) {
-        Disk stopped = stoppedWhileCopying(way);
+        RdsDisk stopped = stoppedWhileCopying(way);
         if (way.cluster) {
             stopped.copiedCluster().setStatus(meanwhile);
         } else {
@@ -366,7 +291,7 @@ class RdsUnfinishedCopyTest {
     @Test
     void nothingTakesAnInstanceThatHasNotAllItsData() {
         RdsService service = withSource(false);
-        AtomicReference<Disk> stopped = new AtomicReference<>();
+        AtomicReference<RdsDisk> stopped = new AtomicReference<>();
         whileCopying(() -> {
             assertNothingTakesTheInstance(service, "it is being filled from snapshot snap");
             stopped.set(disk.copy());
@@ -406,7 +331,7 @@ class RdsUnfinishedCopyTest {
     @Test
     void nothingTakesAClusterThatHasNotAllItsData() {
         RdsService service = withSource(true);
-        AtomicReference<Disk> stopped = new AtomicReference<>();
+        AtomicReference<RdsDisk> stopped = new AtomicReference<>();
         whileCopying(() -> {
             disk.copiedCluster().setDeletionProtection(false);
             assertNothingTakesTheCluster(service, "it is being filled from cluster snapshot snap");
@@ -448,7 +373,7 @@ class RdsUnfinishedCopyTest {
     @Test
     void aGlobalClusterTakesNoPrimaryThatHasNotAllItsData() {
         RdsService service = withSource(true);
-        AtomicReference<Disk> stopped = new AtomicReference<>();
+        AtomicReference<RdsDisk> stopped = new AtomicReference<>();
         whileCopying(() -> {
             assertNotPromoted(service, "it is being filled from DB cluster source");
             stopped.set(disk.copy());
@@ -484,7 +409,7 @@ class RdsUnfinishedCopyTest {
         RdsService service = withSource(true);
         String region = way == Way.GLOBAL_SECONDARY ? "eu-west-1" : REGION;
         Executable protectedDelete = () -> service.deleteDbCluster("copy", region);
-        AtomicReference<Disk> stopped = new AtomicReference<>();
+        AtomicReference<RdsDisk> stopped = new AtomicReference<>();
         whileCopying(() -> {
             assertRefused("InvalidParameterCombination", "Cannot delete protected Cluster", protectedDelete);
             stopped.set(disk.copy());
@@ -513,7 +438,7 @@ class RdsUnfinishedCopyTest {
         whileCopying(() -> filled.set(true));
         Answer<Object> thenStop = call -> {
             Object result = call.callRealMethod();
-            Disk stopped = disk.copy();
+            RdsDisk stopped = disk.copy();
             if (stopped.hasTheCopy(way.cluster)) {
                 boolean noted = !stopped.unfinished().isEmpty();
                 assertTrue(noted || filled.get(), "half filled without a note");
@@ -536,7 +461,7 @@ class RdsUnfinishedCopyTest {
         assertTrue(full.get() > 1, "a stop before and one after it says available");
     }
 
-    private void assertFullAndProtectedAfterAStart(Way way, Disk stopped) {
+    private void assertFullAndProtectedAfterAStart(Way way, RdsDisk stopped) {
         RdsService restarted = service(containers(), stopped);
         restarted.restorePersistedRuntime();
         assertEquals(DbInstanceStatus.AVAILABLE, stopped.statusOfTheCopy(way.cluster));
@@ -576,7 +501,7 @@ class RdsUnfinishedCopyTest {
     @EnumSource(Way.class)
     void aCopyWhoseNameAnotherDatabaseHasByNowLeavesThatOneAlone(Way way) {
         for (boolean fails : List.of(true, false)) {
-            Disk disk = new Disk();
+            RdsDisk disk = new RdsDisk();
             RdsContainerManager containers = containers();
             RdsService service = withSource(way.cluster, containers, disk);
             String region = way == Way.GLOBAL_SECONDARY ? "eu-west-1" : REGION;

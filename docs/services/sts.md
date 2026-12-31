@@ -206,6 +206,12 @@ carrying the token's size in bytes and `SessionTokenUtilization` that size as th
 behind both, this operation carrying no state into its token, and the deprecated member the pair
 replaces is not declared here at all.
 
+The session carries the source identity its caller's session has. The response returns it in
+`SourceIdentity`, "the source identity specified by the principal that is calling the AssumeRoot
+operation", and the session's later requests carry it as `aws:SourceIdentity`, by which a service
+control policy of the member account, for one, can deny them. A caller without a source identity
+gives the session none.
+
 The audit reads the `IAMAuditRootUserCredentials` task policy allows name the member account's root
 user when they are called with no `UserName`, which is what that policy's own `arn:aws:iam::*:root`
 asks for. Floci keeps no user record for a root user, so those reads answer `NoSuchEntity` rather
