@@ -421,8 +421,9 @@ class RdsVolumeSetupTest {
         assertTrue(waits.await(10, TimeUnit.SECONDS));
         assertNull(instance(disk).getContainerHost());
 
+        // In the order of a stop of Floci: the teardown ends the waits before the starts are shut down.
         service.beginShutdown();
-        service.shutdownInstanceStarts();
+        service.beginTeardown();
 
         if (create == Create.REQUEST) {
             creation.join();
@@ -724,6 +725,19 @@ class RdsVolumeSetupTest {
         }
 
         verifyNobodyLetIn(proxies);
+    }
+
+    @Test
+    void anInstanceOfAStackThatDoesNotStartLeavesNeitherARecordNorANote() {
+        onStart(containers, () -> {
+            throw new IllegalStateException("the server stopped");
+        });
+        RdsService service = service(containers, proxies, disk);
+
+        assertThrows(IllegalStateException.class, () -> Create.STACK.run(service));
+
+        assertTrue(service.listDbInstances(null).isEmpty());
+        assertEquals(List.of(), disk.volumeSetups());
     }
 
     /** What the record says of its container is what RDS Data connects to. */
