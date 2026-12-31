@@ -9,6 +9,7 @@ import com.github.dockerjava.api.command.StopContainerCmd;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.ContainerNetwork;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
@@ -20,6 +21,8 @@ import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.InstanceState;
 import io.floci.aws.services.ec2.model.Placement;
+import io.floci.aws.services.ec2.model.Volume;
+import io.floci.aws.services.ec2.model.VolumeAttachment;
 import io.floci.aws.services.ec2.net.VpcNetworkManager;
 import io.floci.aws.services.ec2.portforward.Ec2PortForwardManager;
 import io.floci.aws.testing.StorageFactories;
@@ -55,9 +58,11 @@ import static io.floci.aws.testing.Ec2LifecycleFixtures.ACCOUNT;
 import static io.floci.aws.testing.Ec2LifecycleFixtures.REGION;
 import static io.floci.aws.testing.Ec2LifecycleFixtures.config;
 import static io.floci.aws.testing.Ec2LifecycleFixtures.instance;
+import static io.floci.aws.testing.Ec2LifecycleFixtures.persistedRecord;
 import static io.floci.aws.testing.Ec2LifecycleFixtures.persistedState;
 import static io.floci.aws.testing.Ec2LifecycleFixtures.persistedTerminatedAt;
 import static io.floci.aws.testing.Ec2LifecycleFixtures.seed;
+import static io.floci.aws.testing.Ec2LifecycleFixtures.seedVolumes;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -506,6 +511,57 @@ class Ec2LifecycleRecoveryTest {
         assertEquals(List.of(0), availableDuringTheStart, "the start must have taken the slot");
         assertEquals(1, availableCapacity(node));
         assertEquals("Client.InstanceInitiatedShutdown", reserved.getStateReasonCode());
+    }
+
+    /**
+     * As an update of a stack restarts an instance. The instance was there before the start, so it stays, with its
+     * container and its volume, whether the start is late or fails.
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void anInstanceThatDoesNotStartAgainKeepsItsContainerAndItsVolume(boolean late) throws Exception {
+        EmulatorConfig config = config(dir, false, true);
+        seed(config, ACCOUNT, instance("i-kept", InstanceState.stopped(), "container-kept"));
+        seedVolumes(config, ACCOUNT, dataVolume("vol-kept", "i-kept"));
+        Node node = startNode(new Options().stoppedWith(0));
+        CountDownLatch ends = new CountDownLatch(late ? 1 : 0);
+        StartContainerCmd start = mock(StartContainerCmd.class);
+        when(node.docker.startContainerCmd("container-kept")).thenReturn(start);
+        when(start.exec()).thenAnswer(call -> {
+            assertTrue(ends.await(WAIT_SECONDS, TimeUnit.SECONDS), "the test ends the start");
+            throw new IllegalStateException("the container cannot be started");
+        });
+        try {
+            node.service.startInstances(REGION, List.of("i-kept"));
+            verify(node.docker, timeout(WAIT_SECONDS * 1000)).startContainerCmd("container-kept");
+            Instance starting = node.service.getInstance(REGION, "i-kept").orElseThrow();
+
+            AwsException failure = assertThrows(AwsException.class, () -> node.service.awaitContainerStart(starting,
+                    late ? Duration.ZERO : Duration.ofSeconds(WAIT_SECONDS)));
+
+            assertTrue(failure.getMessage().startsWith("EC2 instance i-kept failed to start because "),
+                    failure.getMessage());
+            assertEquals(late ? "pending" : "stopped", describedState(node, "i-kept"));
+            assertEquals("container-kept", starting.getDockerContainerId());
+            assertEquals("in-use", persistedRecord(dir, "ec2-volumes.json", "vol-kept").path("state").asString());
+            verify(node.docker, never()).removeContainerCmd(anyString());
+        } finally {
+            ends.countDown();
+        }
+    }
+
+    private static Volume dataVolume(String volumeId, String instanceId) {
+        VolumeAttachment attachment = new VolumeAttachment();
+        attachment.setInstanceId(instanceId);
+        attachment.setDevice("/dev/sdf");
+        attachment.setState("attached");
+        attachment.setDeleteOnTermination(true);
+        Volume volume = new Volume();
+        volume.setVolumeId(volumeId);
+        volume.setRegion(REGION);
+        volume.setState("in-use");
+        volume.getAttachments().add(attachment);
+        return volume;
     }
 
     private static int availableCapacity(Node node) {

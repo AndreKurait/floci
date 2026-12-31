@@ -567,7 +567,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      */
     private Clock clock = Clock.systemUTC();
     /**
-     * The elapsed time and the timed wait behind the launch timeout of {@link #awaitContainerLaunch}.
+     * The elapsed time and the timed wait behind the timeout of {@link #awaitContainerLaunch} and
+     * {@link #awaitContainerStart}.
      * Not final for the reason given on {@link #clock}.
      */
     private DeadlineWaits launchDeadline = DeadlineWaits.SYSTEM;
@@ -8938,10 +8939,31 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     void awaitContainerLaunch(Instance instance, Duration timeout) {
+        awaitRunning(instance, timeout, true);
+    }
+
+    /**
+     * Waits for an instance that {@link #startInstances} started to run again, for as long as for a launch. A start
+     * that fails, or is still going on by then, is reported and nothing more: the instance was there before, with its
+     * volumes, and stays as it is.
+     *
+     * @throws AwsException if the instance is stopped again, is terminated, or does not run before the timeout
+     */
+    public void awaitContainerStart(Instance instance) {
+        awaitContainerStart(instance, CONTAINER_LAUNCH_TIMEOUT);
+    }
+
+    void awaitContainerStart(Instance instance, Duration timeout) {
+        awaitRunning(instance, timeout, false);
+    }
+
+    /** Only a {@code launch} is cancelled when its time is up. */
+    private void awaitRunning(Instance instance, Duration timeout, boolean launch) {
         if (config.services().ec2().mock()) {
             return;
         }
 
+        String step = launch ? "launch" : "start";
         long deadline = launchDeadline.nanoTime() + timeout.toNanos();
         boolean queued = false;
         while (true) {
@@ -8958,7 +8980,10 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     return;
                 }
                 if ("terminated".equals(state)) {
-                    throw launchFailure(instance, "its container terminated during launch");
+                    throw notRunning(instance, step, "its container terminated during " + step);
+                }
+                if (!launch && "stopped".equals(state)) {
+                    throw notRunning(instance, step, "it is stopped again");
                 }
                 if (remaining > 0) {
                     try {
@@ -8966,9 +8991,12 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     } catch (InterruptedException e) {
                         Thread.currentThread().interrupt();
                         throw new AwsException("InternalError", "Interrupted while waiting for EC2 instance "
-                                + instance.getInstanceId() + " to launch", 500);
+                                + instance.getInstanceId() + " to " + step, 500);
                     }
                     continue;
+                }
+                if (!launch) {
+                    throw notRunning(instance, step, "it did not reach running state before the start timeout");
                 }
             }
             // Cleanup can block in Docker; never hold the instance monitor while removing it.
@@ -9012,8 +9040,12 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     private static AwsException launchFailure(Instance instance, String reason) {
-        return new AwsException("InternalError", "EC2 instance " + instance.getInstanceId() + " failed to launch because "
-                + reason, 500);
+        return notRunning(instance, "launch", reason);
+    }
+
+    private static AwsException notRunning(Instance instance, String step, String reason) {
+        return new AwsException("InternalError", "EC2 instance " + instance.getInstanceId() + " failed to " + step
+                + " because " + reason, 500);
     }
 
     /**

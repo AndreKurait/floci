@@ -1023,7 +1023,7 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
     private void start(String region, Instance instance) {
         ec2Service.startInstances(region, List.of(instance.getInstanceId()));
         Instance started = findInstance(region, instance.getInstanceId());
-        ec2Service.awaitContainerLaunch(started != null ? started : instance);
+        ec2Service.awaitContainerStart(started != null ? started : instance);
     }
 
     /** The request that changes an instance's profile. */

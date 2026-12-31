@@ -25,13 +25,17 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-/** A container-backed launch is given five minutes to reach running, counted on the injected deadline source. */
+/**
+ * A container-backed launch or start is given five minutes to reach running, counted on the injected deadline source.
+ * Only a launch is ended when they are up.
+ */
 class Ec2ContainerLaunchDeadlineTest {
 
     private static final String ACCOUNT = "000000000000";
@@ -146,6 +150,49 @@ class Ec2ContainerLaunchDeadlineTest {
                         () -> launch.get(10, TimeUnit.SECONDS), "the waiter is woken with no time passing");
                 assertThat(failure.getCause().getMessage(), containsString("container terminated during launch"));
                 verify(containerManager, never()).cancelLaunch(instance);
+            } finally {
+                executor.shutdownNow();
+            }
+        }
+    }
+
+    @Test
+    void aStartStillGoingOnAfterFiveMinutesIsReportedAndLeftAsItIs() throws Exception {
+        Instance instance = pendingInstance("i-late");
+        try (ExecutorService executor = Executors.newSingleThreadExecutor()) {
+            Future<?> start = executor.submit(() -> service.awaitContainerStart(instance));
+            waits.awaitWaiting(1);
+
+            time.advance(LAUNCH_TIMEOUT.minusNanos(1));
+            assertFalse(start.isDone(), "one nanosecond before the timeout the start is still awaited");
+
+            time.advance(Duration.ofNanos(1));
+            ExecutionException failure = assertThrows(ExecutionException.class, start::get);
+            assertThat(failure.getCause(), instanceOf(AwsException.class));
+            assertEquals("EC2 instance i-late failed to start because it did not reach running state before the start "
+                    + "timeout", failure.getCause().getMessage());
+            assertEquals("pending", instance.getState().getName());
+            verify(containerManager, never()).cancelLaunch(any());
+
+            instance.setState(InstanceState.running());
+            service.awaitContainerStart(instance);
+        }
+    }
+
+    @Test
+    void aWaiterIsToldAtOnceThatTheStartedInstanceIsStoppedAgain() throws Exception {
+        Instance instance = pendingInstance("i-stopped");
+        try (ExecutorService executor = Executors.newSingleThreadExecutor()) {
+            Future<?> start = executor.submit(() -> service.awaitContainerStart(instance));
+            waits.awaitWaiting(1);
+            try {
+                instance.setState(InstanceState.stopped());
+
+                ExecutionException failure = assertThrows(ExecutionException.class,
+                        () -> start.get(10, TimeUnit.SECONDS), "the waiter is woken with no time passing");
+                assertEquals("EC2 instance i-stopped failed to start because it is stopped again",
+                        failure.getCause().getMessage());
+                verify(containerManager, never()).cancelLaunch(any());
             } finally {
                 executor.shutdownNow();
             }

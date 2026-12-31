@@ -764,7 +764,7 @@ class Ec2InstanceCfnProvisionerTest {
         order.verify(ec2).stopInstances("us-east-1", List.of("i-1"));
         order.verify(ec2).modifyInstanceUserData("us-east-1", "i-1", "new", "bmV3");
         order.verify(ec2).startInstances("us-east-1", List.of("i-1"));
-        order.verify(ec2).awaitContainerLaunch(i1);
+        order.verify(ec2).awaitContainerStart(i1);
     }
 
     @Test
@@ -790,6 +790,26 @@ class Ec2InstanceCfnProvisionerTest {
 
         assertEquals("No capacity", failure.getMessage());
         assertEquals("running", i1.getState().getName());
+    }
+
+    @Test
+    void aRestartThatFailsFailsTheUpdateAndKeepsTheInstance() throws Exception {
+        Instance i1 = reusable("i-1");
+        i1.setUserData("old");
+        i1.setState(InstanceState.running());
+        doThrow(new AwsException("InternalError", "EC2 instance i-1 failed to start", 500)).doNothing()
+                .when(ec2).awaitContainerStart(i1);
+        StackResource r = resource("Server");
+        r.setPhysicalId("i-1");
+
+        AwsException failure = assertThrows(AwsException.class, () -> provisioner.provision(r,
+                props("{\"ImageId\": \"ami-1\", \"UserData\": \"bmV3\"}"), ctx("i-1")));
+
+        assertEquals("EC2 instance i-1 failed to start", failure.getMessage());
+        assertEquals("i-1", r.getPhysicalId());
+        verify(ec2, never()).terminateInstances(anyString(), anyList());
+        // The wait for a launch ends the instance when the time is up.
+        verify(ec2, never()).awaitContainerLaunch(any());
     }
 
     @Test
@@ -844,7 +864,7 @@ class Ec2InstanceCfnProvisionerTest {
             order.verify(ec2).stopInstances("us-east-1", List.of("i-1"));
             order.verify(ec2).modifyPrivateDnsNameOptions(eq("us-east-1"), eq("i-1"), any(), eq(false));
             order.verify(ec2).startInstances("us-east-1", List.of("i-1"));
-            order.verify(ec2).awaitContainerLaunch(i1);
+            order.verify(ec2).awaitContainerStart(i1);
         }
     }
 
@@ -1023,7 +1043,7 @@ class Ec2InstanceCfnProvisionerTest {
         order.verify(ec2).stopInstances("us-east-1", List.of("i-1"));
         order.verify(ec2).modifyInstanceUserData("us-east-1", "i-1", null, null);
         order.verify(ec2).startInstances("us-east-1", List.of("i-1"));
-        order.verify(ec2).awaitContainerLaunch(i1);
+        order.verify(ec2).awaitContainerStart(i1);
     }
 
     @Test
