@@ -75,6 +75,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.mockito.Mockito;
@@ -2758,10 +2760,12 @@ class EksServiceTest {
 
     /**
      * Creating or deleting a node group on a running cluster sets the node's control plane taint again, as the node
-     * runs user pods only while it stands for a node group's nodes.
+     * runs user pods only while it stands for a node group's nodes. While the cluster's version is updated, too: an
+     * update whose image can't be pulled leaves the node as it is.
      */
-    @Test
-    void aNodeGroupCreatedOrDeletedOnARunningClusterSetsTheControlPlaneTaint() {
+    @ParameterizedTest
+    @EnumSource(value = ClusterStatus.class, names = {"ACTIVE", "UPDATING"})
+    void aNodeGroupCreatedOrDeletedOnARunningClusterSetsTheControlPlaneTaint(ClusterStatus status) {
         EksClusterManager clusterManager = capacitySwapManager(true);
         EksService service = newService(clusterManager, false);
         Cluster cluster = activeClusterWithRunningNode(service, "tainted-cluster");
@@ -2773,6 +2777,7 @@ class EksServiceTest {
         service.pollClusterReadiness();
         verify(clusterManager, times(1)).applyControlPlaneTaint(any(), eq(cluster.getContainerId()));
 
+        cluster.setStatus(status);
         service.deleteNodeGroup("tainted-cluster", "first");
         verify(clusterManager, times(2)).applyControlPlaneTaint(any(), eq(cluster.getContainerId()));
     }
@@ -3163,14 +3168,43 @@ class EksServiceTest {
         verify(clusterManager, never()).restartExitedNode(any());
     }
 
+    /**
+     * What a cluster made goes only once it is deleted or being deleted. Its nodes stay in it while it is UPDATING or
+     * between two of its own nodes, and one that FAILED keeps them for whoever looks into it.
+     */
     @Test
-    void registeredNodesAreRenewedInActiveClustersOnly() {
+    void aClusterIsDeletedOnceItIsBeingDeletedOrGoneAndNotWithAnyOtherStatus() {
+        EksService service = newService(capacitySwapManager(true), false);
+        Cluster cluster = activeClusterWithRunningNode(service, "standing");
+        cluster.setContainerId(null);
+
+        for (ClusterStatus status : ClusterStatus.values()) {
+            cluster.setStatus(status);
+            assertEquals(status == ClusterStatus.DELETING, service.isDeleted(cluster), status.name());
+            assertEquals(status == ClusterStatus.ACTIVE || status == ClusterStatus.UPDATING,
+                    cluster.serving(), status.name());
+        }
+        cluster.setStatus(ClusterStatus.ACTIVE);
+        assertEquals(List.of(), service.runningClusters());
+
+        Cluster before = cluster.copy();
+        before.setCreatedAt(cluster.getCreatedAt().minusSeconds(60));
+        assertTrue(service.isDeleted(before), "made again under its name");
+        Cluster other = cluster.copy();
+        other.setArn(cluster.getArn() + "-2");
+        assertTrue(service.isDeleted(other));
+    }
+
+    @Test
+    void registeredNodesAreRenewedInActiveAndUpdatingClustersOnly() {
         EksClusterManager clusterManager = capacitySwapManager(true);
         EksService service = newService(clusterManager, false);
         Cluster active = activeClusterWithRunningNode(service, "renewed");
         Cluster failing = activeClusterWithRunningNode(service, "failing");
         Cluster creating = activeClusterWithRunningNode(service, "creating");
         creating.setStatus(ClusterStatus.CREATING);
+        Cluster updating = activeClusterWithRunningNode(service, "updating");
+        updating.setStatus(ClusterStatus.UPDATING);
         doThrow(new IllegalStateException("boom")).when(clusterManager).renewRegisteredNodes(failing);
 
         service.renewRegisteredNodes();
@@ -3178,6 +3212,7 @@ class EksServiceTest {
         // One cluster's failure doesn't stop the others, nor the next run.
         verify(clusterManager, timeout(5000)).renewRegisteredNodes(active);
         verify(clusterManager, timeout(5000)).renewRegisteredNodes(failing);
+        verify(clusterManager, timeout(5000)).renewRegisteredNodes(updating);
         verify(clusterManager, never()).renewRegisteredNodes(creating);
     }
 

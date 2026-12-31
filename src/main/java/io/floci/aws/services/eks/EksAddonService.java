@@ -188,7 +188,7 @@ public class EksAddonService {
     }
 
     public Addon describe(Cluster cluster, String addonName) {
-        requireActiveCluster(cluster);
+        requireServingCluster(cluster);
         if (addonName == null || addonName.isBlank()) {
             throw new AwsException("InvalidParameterException", "addonName is required", 400);
         }
@@ -236,7 +236,7 @@ public class EksAddonService {
     }
 
     public AddonNamesPage list(Cluster cluster, Integer maxResults, String nextToken) {
-        requireActiveCluster(cluster);
+        requireServingCluster(cluster);
         String p = prefix(cluster);
         List<String> addonNames = storage.scan(key -> key.startsWith(p)).stream()
                 .map(stored -> stored.addon().addonName())
@@ -389,7 +389,7 @@ public class EksAddonService {
 
     /** Retain only the deleted ARN so scoped IAM policies still authorize deletion waiters. */
     public synchronized Optional<String> authorizationArn(Cluster cluster, String addonName) {
-        requireActiveCluster(cluster);
+        requireServingCluster(cluster);
         if (addonName == null || addonName.isBlank()) {
             return Optional.empty();
         }
@@ -669,6 +669,13 @@ public class EksAddonService {
         AwsArnUtils.Arn clusterArn = AwsArnUtils.parse(cluster.getArn());
         return new AwsArnUtils.Arn(clusterArn.partition(), "eks", clusterArn.region(), clusterArn.accountId(), resource)
                 .toString();
+    }
+
+    /** For what reads alone: a cluster's add-ons and Pod Identity associations are read while it is UPDATING, too. */
+    static void requireServingCluster(Cluster cluster) {
+        if (cluster == null || !cluster.serving()) {
+            requireActiveCluster(cluster);
+        }
     }
 
     static void requireActiveCluster(Cluster cluster) {

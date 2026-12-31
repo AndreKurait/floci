@@ -392,6 +392,14 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
                 && entry.value().getStatus() == ClusterStatus.ACTIVE && entry.value().getContainerId() != null).toList();
     }
 
+    /** Whether {@code cluster} is deleted or being deleted, and what it made goes with it. No other status says so. */
+    boolean isDeleted(Cluster cluster) {
+        return allClusterEntries().stream().noneMatch(entry -> entry.value() != null
+                && cluster.getArn().equals(entry.value().getArn())
+                && Objects.equals(cluster.getCreatedAt(), entry.value().getCreatedAt())
+                && !isClusterDeleting(entry.accountId(), entry.value()));
+    }
+
     private List<AccountAwareStorageBackend.AccountEntry<Cluster>> allClusterEntries() {
         if (storage instanceof AccountAwareStorageBackend<Cluster> aware) {
             return aware.scanAllAccountEntries(k -> true).stream().peek(entry -> {
@@ -2839,7 +2847,7 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
             return;
         }
         Cluster cluster = describeCluster(clusterName);
-        if (cluster.getStatus() == ClusterStatus.ACTIVE && cluster.getContainerId() != null) {
+        if (cluster.serving() && cluster.getContainerId() != null) {
             clusterManager.applyControlPlaneTaint(cluster, cluster.getContainerId());
         }
     }
@@ -3915,9 +3923,9 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
     }
 
     /**
-     * Renews, every 10 seconds as a kubelet does, the nodes Floci registered in each active cluster, each cluster on
-     * a thread of its own, so a cluster whose API server is slow delays no other's heartbeat. A cluster whose last
-     * renewal still runs is skipped this time.
+     * Renews, every 10 seconds as a kubelet does, the nodes Floci registered in each cluster that is ACTIVE, or
+     * UPDATING while it has a node, each cluster on a thread of its own, so a cluster whose API server is slow delays
+     * no other's heartbeat. A cluster whose last renewal still runs is skipped this time.
      */
     void renewRegisteredNodes() {
         // Caught, as the readiness poller catches: a task that throws is never run again by its scheduler, and every
@@ -3925,7 +3933,7 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         try {
             for (AccountAwareStorageBackend.AccountEntry<Cluster> entry : allClusterEntries()) {
                 Cluster cluster = entry.value();
-                if (cluster == null || cluster.getStatus() != ClusterStatus.ACTIVE || cluster.getContainerId() == null
+                if (cluster == null || !cluster.serving() || cluster.getContainerId() == null
                         || cluster.getArn() == null || !renewingClusters.add(cluster.getArn())) {
                     continue;
                 }

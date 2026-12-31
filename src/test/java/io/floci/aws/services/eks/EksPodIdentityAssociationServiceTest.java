@@ -11,8 +11,10 @@ import io.floci.aws.services.eks.model.PodIdentityAssociationSummary;
 import io.floci.aws.services.eks.model.UpdatePodIdentityAssociationRequest;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.IamRole;
+import io.floci.aws.testing.AwsRefusals;
 import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import tools.jackson.databind.ObjectMapper;
 
 import java.time.Instant;
@@ -265,6 +267,28 @@ class EksPodIdentityAssociationServiceTest {
         Optional<PodIdentityAssociation> found = fixture.service.findAssociation(fixture.cluster, NAMESPACE, SERVICE_ACCOUNT);
         assertTrue(found.isPresent());
         assertEquals(created.associationId(), found.get().associationId());
+    }
+
+    /** A version update leaves the associations of its cluster to be read, and to be changed once it has ended. */
+    @Test
+    void anUpdatingClustersAssociationsAreReadAndNotChanged() {
+        Fixture fixture = fixture();
+        CreatePodIdentityAssociationRequest request = new CreatePodIdentityAssociationRequest(
+                fixture.cluster.getName(), NAMESPACE, SERVICE_ACCOUNT, ROLE, null, Map.of(), null, null, null);
+        PodIdentityAssociation created = fixture.service.create(fixture.cluster, request);
+
+        fixture.cluster.setStatus(ClusterStatus.UPDATING);
+
+        assertEquals(created, fixture.service.describe(fixture.cluster, created.associationId()));
+        assertEquals(1, fixture.service.list(fixture.cluster, null, null, null, null).associations().size());
+        List<Executable> changes = List.of(
+                () -> fixture.service.create(fixture.cluster, request),
+                () -> fixture.service.update(fixture.cluster, created.associationId(), null),
+                () -> fixture.service.delete(fixture.cluster, created.associationId()));
+        for (Executable change : changes) {
+            AwsRefusals.assertRefused("InvalidRequestException", "Cluster must be ACTIVE", change);
+        }
+        assertEquals(created, fixture.service.describe(fixture.cluster, created.associationId()));
     }
 
     @Test

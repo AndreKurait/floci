@@ -18,9 +18,11 @@ import io.floci.aws.services.eks.model.Update;
 import io.floci.aws.services.eks.model.UpdateAddonRequest;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.IamRole;
+import io.floci.aws.testing.AwsRefusals;
 import io.floci.core.storage.InMemoryStorage;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -500,6 +502,28 @@ class EksAddonServiceTest {
         assertThrows(AwsException.class, () -> fixture.service.list(fixture.cluster, null, null));
         assertThrows(AwsException.class, () -> fixture.service.update(fixture.cluster, "vpc-cni", null));
         assertThrows(AwsException.class, () -> fixture.service.delete(fixture.cluster, "vpc-cni", false));
+    }
+
+    /** A version update leaves the add-ons of its cluster to be read, and to be changed once it has ended. */
+    @Test
+    void anUpdatingClustersAddonsAreReadAndNotChanged() {
+        Fixture fixture = fixture();
+        CreateAddonRequest request = new CreateAddonRequest("vpc-cni", null, null, null, null, null, null, null);
+        Addon addon = fixture.service.create(fixture.cluster, request);
+
+        fixture.cluster.setStatus(ClusterStatus.UPDATING);
+
+        assertEquals(addon, fixture.service.describe(fixture.cluster, "vpc-cni"));
+        assertEquals(List.of("vpc-cni"), fixture.service.list(fixture.cluster, null, null).addons());
+        assertEquals(Optional.of(addon.addonArn()), fixture.service.authorizationArn(fixture.cluster, "vpc-cni"));
+        List<Executable> changes = List.of(
+                () -> fixture.service.create(fixture.cluster, request),
+                () -> fixture.service.update(fixture.cluster, "vpc-cni", null),
+                () -> fixture.service.delete(fixture.cluster, "vpc-cni", false));
+        for (Executable change : changes) {
+            AwsRefusals.assertRefused("InvalidRequestException", "Cluster must be ACTIVE, but was UPDATING", change);
+        }
+        assertEquals(addon, fixture.service.describe(fixture.cluster, "vpc-cni"));
     }
 
     @Test

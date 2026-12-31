@@ -297,6 +297,10 @@ public class Cluster {
     public void setKubernetesNetworkConfig(KubernetesNetworkConfig kubernetesNetworkConfig) { this.kubernetesNetworkConfig = kubernetesNetworkConfig; }
 
     public ClusterStatus getStatus() { return status; }
+
+    /** Whether the cluster is read and its nodes and pods sign in: also while its version is updated. */
+    public boolean serving() { return status == ClusterStatus.ACTIVE || status == ClusterStatus.UPDATING; }
+
     public void setStatus(ClusterStatus status) { this.status = status; }
 
     public CertificateAuthority getCertificateAuthority() { return certificateAuthority; }
