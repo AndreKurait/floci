@@ -320,10 +320,15 @@ Performance Insights is enabled.
     `RestoreDBInstanceFromDBSnapshot` loads it into the new instance. PostgreSQL uses `pg_dumpall`.
     MySQL and MariaDB use `mysqldump` (`mariadb-dump`) of every user schema, with routines,
     triggers and events, run as the master user, followed by every account other than `root` and
-    the image's system accounts, recreated from `SHOW CREATE USER` and `SHOW GRANTS` so they keep
+    the image's system accounts, recreated from `SHOW CREATE USER` (MySQL 5.7 and later) and `SHOW GRANTS` so they keep
     their passwords. Roles are copied too, and created before any grant names them. The `mysql`
-    system schema itself is not copied. The restore waits until the new server accepts the master
-    user over TCP before loading the copy. SQL Server instances are refused with
+    system schema itself is not copied. MySQL 5.6 prints an account's user and host name, and MySQL 5.6 and
+    5.7 the columns of a grant, without escaping them: an instance with an account that has a quote or a
+    backslash in such a name, or a grant on a column named with other characters than letters, digits, `_`
+    and `$`, is refused with `InvalidDBInstanceState` and the account's name. So is one on MySQL 5.6 with an
+    account of another plugin than `mysql_native_password` and `mysql_old_password`: that version's `SHOW GRANTS`
+    leaves the plugin out, and prints a `sha256_password` hash no server reads back. The restore waits until the new server accepts the
+    master user over TCP before loading the copy. SQL Server instances are refused with
     `InvalidDBInstanceState`. The dump runs in one transaction, so InnoDB tables are copied as of
     one moment; as with `mysqldump --single-transaction` elsewhere, a MyISAM or other
     non-transactional table written to during the snapshot may not be.
