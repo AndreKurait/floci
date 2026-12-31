@@ -5,6 +5,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.cloudformation.CfnResourceAccesses;
 import io.floci.aws.services.cloudformation.model.StackEvent;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.kms.KmsService;
@@ -379,6 +380,33 @@ class StepFunctionsVersionAliasCfnProvisionerTest {
         aliases.provision(r, props, update(r, props.deepCopy()));
 
         assertEquals(machine + ":live", service.describeStateMachineAlias(r.getPhysicalId()).getStateMachineAliasArn());
+    }
+
+    /** A stack made before this type had a provisioner holds a stub in its place, whose ID names no alias. */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aStubBecomesAnAliasAndNeitherTheRollbackNorTheStacksDeleteAsksForTheStub(boolean committed) {
+        StackResource v = version();
+        versions.provision(v, versionProps(), create());
+        StackResource r = alias("Alias");
+        r.setPhysicalId("Alias-1a2b3c4d");
+        r.getAttributes().put("Arn", "arn:aws:stub:::Alias");
+        CfnResourceDispatcher dispatcher = new CfnResourceDispatcher(mapper,
+                new CloudFormationResourceRegistry(List.of(aliases)), null, null, CfnResourceAccesses.unchecked());
+        ObjectNode props = aliasProps("live", null, v.getPhysicalId());
+
+        aliases.provision(r, props, update(r, props.deepCopy()));
+        assertEquals(machine + ":live", r.getPhysicalId());
+        if (committed) {
+            aliases.completeUpdate(r);
+            assertEquals(1, service.listStateMachineAliases(machine).size());
+        } else {
+            assertTrue(aliases.rollbackUpdate(r));
+            assertEquals("Alias-1a2b3c4d", r.getPhysicalId());
+        }
+        dispatcher.delete(r, REGION);
+
+        assertTrue(service.listStateMachineAliases(machine).isEmpty());
     }
 
     /** "RoutingConfiguration and DeploymentPreference are mutually exclusive properties." */
