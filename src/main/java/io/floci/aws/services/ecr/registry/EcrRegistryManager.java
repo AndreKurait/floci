@@ -1438,9 +1438,9 @@ public class EcrRegistryManager implements ShutdownHook {
             }
             return;
         }
-        boolean onlyUser = isVolumesOnlyUser();
+        boolean unshared = shouldPruneStorage() && takesThisRunsCredential();
         stopRegistry();
-        removeStorageIfConfigured(onlyUser);
+        removeStorageIfConfigured(unshared);
     }
 
     /** Removes the shared registry storage after the final ECR repository is deleted. */
@@ -1448,17 +1448,14 @@ public class EcrRegistryManager implements ShutdownHook {
         if (!shouldPruneStorage()) {
             return;
         }
-        boolean onlyUser = isVolumesOnlyUser();
+        boolean unshared = takesThisRunsCredential();
         stopRegistry();
-        removeStorageIfConfigured(onlyUser);
+        removeStorageIfConfigured(unshared);
     }
 
-    /**
-     * Whether no Floci but this run has had images in the registry's volume: this run made it, and its registry still
-     * takes this run's credential, which another Floci that uses the registry replaces with its own.
-     */
-    private boolean isVolumesOnlyUser() {
-        if (volumeMade == null || containerId == null) {
+    /** Whether the registry runs and takes this run's credential, which another Floci that uses it replaces. */
+    private boolean takesThisRunsCredential() {
+        if (containerId == null) {
             return false;
         }
         try {
@@ -1486,7 +1483,7 @@ public class EcrRegistryManager implements ShutdownHook {
         hostPort = config.services().ecr().registryBasePort();
     }
 
-    private void removeStorageIfConfigured(boolean onlyUser) {
+    private void removeStorageIfConfigured(boolean unshared) {
         if (!shouldPruneStorage() || !ContainerStorageHelper.isNamedVolumeMode(config)
                 || config.services().ecr().registryVolume().isPresent()) {
             return;
@@ -1497,7 +1494,8 @@ public class EcrRegistryManager implements ShutdownHook {
         if (labels.isEmpty() || FlociOwnership.keptByAnotherState(config, labels.get())) {
             return;
         }
-        if (!(onlyUser && volume.equals(volumeMade)) && !labels.get().containsKey(ContainerStorageHelper.STATE_LABEL)) {
+        if (!unshared || !volume.equals(volumeMade)
+                && !labels.get().containsKey(ContainerStorageHelper.STATE_LABEL)) {
             LOG.warnv("Floci leaves the Docker volume {0} of the ECR registry: another Floci can have images in it. If"
                     + " nobody needs them, remove it with docker volume rm {0}.", volume);
             return;
