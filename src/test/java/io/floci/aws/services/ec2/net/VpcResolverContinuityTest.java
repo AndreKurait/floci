@@ -61,7 +61,7 @@ class VpcResolverContinuityTest {
         main.setAssociationState("associated");
         table.setAssociations(List.of(main));
         when(ec2.describeRouteTables(REGION, List.of(), Map.of())).thenReturn(List.of(table));
-        when(ec2.describeNatGateways(REGION, List.of(), Map.of())).thenReturn(List.of());
+        when(ec2.natGatewaysAsStored(REGION)).thenReturn(List.of());
         when(ec2.describeInternetGateways(REGION, List.of(), Map.of())).thenReturn(List.of());
         NetworkInterface eni = new NetworkInterface();
         eni.setVpcId("vpc");

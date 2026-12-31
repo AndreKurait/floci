@@ -110,7 +110,7 @@ class VpcPublicPeerRoutingTest {
         main.setAssociationState("associated");
         table.setAssociations(List.of(main));
         when(ec2.describeRouteTables(REGION, List.of(), Map.of())).thenReturn(List.of(table));
-        when(ec2.describeNatGateways(REGION, List.of(), Map.of())).thenReturn(List.of());
+        when(ec2.natGatewaysAsStored(REGION)).thenReturn(List.of());
         gateway.setInternetGatewayId("igw");
         InternetGatewayAttachment attached = new InternetGatewayAttachment();
         attached.setVpcId("vpc");
@@ -1813,7 +1813,7 @@ class VpcPublicPeerRoutingTest {
         nat.setSubnetId("nat-subnet");
         nat.setState("available");
         nat.setConnectivityType("public");
-        when(ec2.describeNatGateways(REGION, List.of(), Map.of())).thenReturn(List.of(nat));
+        when(ec2.natGatewaysAsStored(REGION)).thenReturn(List.of(nat));
 
         installRuntime("222222222222", "nat-vpc", "nat-subnet", "10.1.1.20", "198.51.100.20");
         return nat;
@@ -1859,7 +1859,7 @@ class VpcPublicPeerRoutingTest {
         NatGatewayAddress address = new NatGatewayAddress();
         address.setPublicIp("203.0.113.20");
         nat.setNatGatewayAddresses(List.of(address));
-        when(ec2.describeNatGateways(REGION, List.of(), Map.of())).thenReturn(List.of(nat));
+        when(ec2.natGatewaysAsStored(REGION)).thenReturn(List.of(nat));
         installRuntime(ACCOUNT, "vpc", "subnet", "10.0.9.10", "203.0.113.20");
         return own;
     }
@@ -1944,13 +1944,13 @@ class VpcPublicPeerRoutingTest {
             case "closed" -> unavailable("nat-helper");
             case "starting" -> {
                 installedNats().clear();
-                ec2.describeNatGateways(REGION, List.of(), Map.of()).getFirst().setState("pending");
+                ec2.natGatewaysAsStored(REGION).getFirst().setState("pending");
             }
             case "retiring" -> {
                 natField("retiring", true);
-                ec2.describeNatGateways(REGION, List.of(), Map.of()).getFirst().setState("deleting");
+                ec2.natGatewaysAsStored(REGION).getFirst().setState("deleting");
             }
-            default -> when(ec2.describeNatGateways(REGION, List.of(), Map.of())).thenReturn(List.of());
+            default -> when(ec2.natGatewaysAsStored(REGION)).thenReturn(List.of());
         }
 
         manager.reconcile();

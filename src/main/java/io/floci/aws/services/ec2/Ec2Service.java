@@ -28453,6 +28453,15 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
+     * The Region's gateways for a route pass. One that follows its VPC has the zones of the last time it was described:
+     * to follow takes the address lock, whose holder may be waiting for the pass.
+     */
+    public List<NatGateway> natGatewaysAsStored(String region) {
+        ensureDefaultResources(region);
+        return natGateways.scan(k -> true).stream().filter(gateway -> gateway.getRegion().equals(region)).toList();
+    }
+
+    /**
      * The filter names DescribeNatGateways documents, with "connectivity-type" and "tag-value", which the matcher has
      * always honoured. A name outside this set is refused, because the matcher would otherwise have answered it for
      * every gateway.
