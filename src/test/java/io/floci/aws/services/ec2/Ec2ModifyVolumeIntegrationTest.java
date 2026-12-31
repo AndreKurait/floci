@@ -6,6 +6,7 @@ import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 
@@ -13,6 +14,8 @@ import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.notNullValue;
 import static org.hamcrest.Matchers.startsWith;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 
 @QuarkusTest
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
@@ -125,12 +128,17 @@ class Ec2ModifyVolumeIntegrationTest {
     @Test
     @Order(7)
     void describeVolumesModificationsWithoutIdsExcludesUnmodifiedVolume() {
-        given().header("Authorization", AUTH_HEADER)
+        List<String> modifiedVolumeIds = given().header("Authorization", AUTH_HEADER)
                 .formParam("Action", "DescribeVolumesModifications")
             .when().post("/")
             .then().statusCode(200)
-                .body(modificationsOf(volumeId), equalTo(1))
-                .body(modificationsOf(unmodifiedVolumeId), equalTo(0));
+                .extract().xmlPath().getList("DescribeVolumesModificationsResponse.volumeModificationSet.item.volumeId",
+                        String.class);
+
+        assertEquals(1, Collections.frequency(modifiedVolumeIds, volumeId),
+                "Expected one modification for " + volumeId + " in " + modifiedVolumeIds);
+        assertFalse(modifiedVolumeIds.contains(unmodifiedVolumeId),
+                "Unexpected modification for " + unmodifiedVolumeId);
 
         given().header("Authorization", AUTH_HEADER)
                 .formParam("Action", "DescribeVolumesModifications")
@@ -139,12 +147,6 @@ class Ec2ModifyVolumeIntegrationTest {
             .when().post("/")
             .then().statusCode(200)
                 .body("DescribeVolumesModificationsResponse.volumeModificationSet.item.volumeId", equalTo(volumeId));
-    }
-
-    /** Other classes of the run may have changed volumes of the account, so the list is searched, not compared. */
-    private static String modificationsOf(String volume) {
-        return "DescribeVolumesModificationsResponse.volumeModificationSet.item.findAll { it.volumeId == '" + volume
-                + "' }.size()";
     }
 
     @Test
