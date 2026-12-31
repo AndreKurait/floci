@@ -2432,7 +2432,7 @@ Each event of an `AWS::Serverless::Function` adds what SAM adds for its
 |------|-------|
 | `SQS`, `Kinesis`, `DynamoDB`, `MSK`, `MQ`, `SelfManagedKafka`, `DocumentDB` | an event source mapping with all properties of the event, and the policy the generated role needs to poll |
 | `Schedule`, `EventBridgeRule`, `CloudWatchEvent` | an EventBridge rule |
-| `ScheduleV2` | an EventBridge Scheduler schedule, with a role unless `RoleArn` names one |
+| `ScheduleV2` | an EventBridge Scheduler schedule, with a role unless `RoleArn` names one; it is named after the function and the event, or by CloudFormation with `OmitName: true`, which deploying one template as several stacks needs |
 | `SNS` | a subscription, or with `SqsSubscription` a queue subscribed to the topic and a mapping |
 | `S3` | an entry in the `NotificationConfiguration` of a bucket of the template |
 | `CloudWatchLogs` | a subscription filter |

@@ -136,10 +136,14 @@ final class SamEventRules {
         copy(properties, schedule, List.of("ScheduleExpression", "State", "Description", "StartDate", "EndDate",
                 "ScheduleExpressionTimezone", "GroupName", "KmsKeyArn"));
         boolean named = SamTransformProcessor.isTruthy(properties.path("Name"));
-        if (!SamTransformProcessor.isTruthy(parameters.apply(properties.path("OmitName")))) {
+        JsonNode omitName = parameters.apply(properties.path("OmitName"));
+        if (omitName.isValueNode() && !omitName.isNull() && !omitName.isBoolean()) {
+            throw SamTransformProcessor.invalidResource(event.resourceId(), "Type of property 'OmitName' is invalid.");
+        }
+        if (!SamTransformProcessor.isTruthy(omitName)) {
             schedule.set("Name", named ? properties.path("Name").deepCopy() : StringNode.valueOf(event.resourceId()));
         } else if (named) {
-            throw event.invalid("Name cannot be set when OmitName is True");
+            throw event.invalidResource("Name cannot be set when OmitName is True");
         }
         JsonNode window = properties.path("FlexibleTimeWindow");
         schedule.set("FlexibleTimeWindow", SamTransformProcessor.isTruthy(window) ? window.deepCopy()
