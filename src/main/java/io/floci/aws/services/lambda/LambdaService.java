@@ -797,7 +797,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
      * or has none to check. With IAM enforcement on, its code cannot be an S3 object, which is read for a caller.
      */
     public LambdaFunction createFunction(String region, Map<String, Object> request) {
-        return createFunction(region, request, EnvironmentKeyAccess.UNCHECKED, packageReads(null));
+        return createFunction(region, request, EnvironmentKeyAccess.UNCHECKED, packageReads(null), false);
     }
 
     /**
@@ -806,14 +806,22 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
      * as its code ({@link LambdaPackageAccess}).
      */
     public LambdaFunction createFunction(String region, Map<String, Object> request, Caller caller) {
-        return createFunction(region, request, environmentKeyAccess(caller), packageReads(caller));
+        return createFunction(region, request, environmentKeyAccess(caller), packageReads(caller), false);
+    }
+
+    /**
+     * As {@link #createFunction(String, Map, Caller)}, for a stack that goes back to a function it had: its image may
+     * be one of another Region's registry, which an earlier version took.
+     */
+    public LambdaFunction restoreFunction(String region, Map<String, Object> request, Caller caller) {
+        return createFunction(region, request, environmentKeyAccess(caller), packageReads(caller), true);
     }
 
     private LambdaFunction createFunction(String region, Map<String, Object> request, EnvironmentKeyAccess access,
-                                          LambdaPackageAccess.Reads reads) {
+                                          LambdaPackageAccess.Reads reads, boolean restores) {
         Object codeSigningConfigValue = request.get("CodeSigningConfigArn");
         if (codeSigningConfigValue == null) {
-            return createFunctionInternal(region, request, access, reads);
+            return createFunctionInternal(region, request, access, reads, restores);
         }
         if (codeSigningConfigService == null) {
             throw new IllegalStateException("Lambda code-signing configuration service is unavailable");
@@ -823,11 +831,12 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         // uses the same lock while checking attached functions, so a concurrent create cannot
         // validate a configuration and then leave a dangling attachment after deletion.
         return codeSigningConfigService.withConfigLock(codeSigningConfigArn,
-                () -> createFunctionInternal(region, request, access, reads));
+                () -> createFunctionInternal(region, request, access, reads, restores));
     }
 
     private LambdaFunction createFunctionInternal(String region, Map<String, Object> request,
-                                                  EnvironmentKeyAccess access, LambdaPackageAccess.Reads reads) {
+                                                  EnvironmentKeyAccess access, LambdaPackageAccess.Reads reads,
+                                                  boolean restores) {
         Map<String, Object> environment = structureMember(request, "Environment");
         Map<String, String> environmentVariables = environmentVariables(environment);
         Map<String, Object> ephemeralStorage = structureMember(request, "EphemeralStorage");
@@ -1000,7 +1009,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             if (functionStore.get(region, functionName).isPresent()) {
                 throw functionAlreadyExists(functionName);
             }
-            deployFunctionCode(fn, code, region, reads);
+            deployFunctionCode(fn, code, region, reads, restores);
             saveHoldingSubnets(region, fn, vpcConfig != null, true);
         } finally {
             creatingFunctions.remove(fn.getFunctionArn());
@@ -1018,11 +1027,11 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     }
 
     private void deployFunctionCode(LambdaFunction fn, Map<String, Object> code, String region,
-                                    LambdaPackageAccess.Reads reads) {
+                                    LambdaPackageAccess.Reads reads, boolean restores) {
         if (code != null) {
             String imageUri = (String) code.get("ImageUri");
             if (imageUri != null) {
-                AwsException refusal = checkSourceImage(region, imageUri);
+                AwsException refusal = checkSourceImage(region, imageUri, restores);
                 if (refusal != null) {
                     throw refusal;
                 }
@@ -1428,7 +1437,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
 
     /** As {@link #createFunction(String, Map)}, for no caller: S3 code is refused with IAM enforcement on. */
     public LambdaFunction updateFunctionCode(String region, String functionName, Map<String, Object> request) {
-        return updateFunctionCode(region, functionName, request, packageReads(null));
+        return updateFunctionCode(region, functionName, request, packageReads(null), false);
     }
 
     /**
@@ -1439,11 +1448,20 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     public LambdaFunction updateFunctionCode(String region, String functionName, Map<String, Object> request,
                                              Caller caller) {
         LambdaPackageAccess.Reads reads = packageReads(caller);
-        return inNamedAccount(region, functionName, () -> updateFunctionCode(region, functionName, request, reads));
+        return inNamedAccount(region, functionName,
+                () -> updateFunctionCode(region, functionName, request, reads, false));
+    }
+
+    /**
+     * Puts the former image of a function back, for a stack that goes back. It may be one of another Region's
+     * registry, which an earlier version took.
+     */
+    public LambdaFunction restoreFunctionImage(String region, String functionName, String imageUri) {
+        return updateFunctionCode(region, functionName, Map.of("ImageUri", imageUri), packageReads(null), true);
     }
 
     private LambdaFunction updateFunctionCode(String region, String functionName, Map<String, Object> request,
-                                              LambdaPackageAccess.Reads reads) {
+                                              LambdaPackageAccess.Reads reads, boolean restores) {
         // Read before the lookup: AWS refuses a DryRun that isn't a boolean ahead of an unknown function.
         booleanMember(request, "DryRun");
         LambdaFunction fn = getFunction(region, functionName);
@@ -1458,7 +1476,8 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         // A dry run changes nothing, so it resolves no digest, but AWS still validates its image.
         String imageUri = (String) request.get("ImageUri");
         // Thrown inside the lock after the revision check, so a stale RevisionId still wins over a bad image.
-        AwsException imageRefusal = imageUri != null ? checkSourceImage(region, imageUri) : null;
+        AwsException imageRefusal = imageUri != null
+                ? checkSourceImage(region, imageUri, restores || imageUri.equals(fn.getImageUri())) : null;
         String resolvedImageUri = imageUri != null && imageRefusal == null && !booleanMember(request, "DryRun")
                 ? resolveImageUri(imageUri) : null;
         synchronized (lockForConcurrencyOp(fn.getFunctionArn())) {
@@ -1504,16 +1523,17 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
      * Judges an image function's source image the way AWS does: an image of another Region's registry is "not
      * valid", and one Floci's ECR holds nothing for (no repository, or no such tag or digest) "does not exist".
      * An image outside ECR, in another account's registry, built on the Docker daemon, or that Floci's ECR
-     * cannot be asked about (disabled, or no Docker) shows nothing and is let through. Returns the refusal to
-     * throw, or null; UpdateFunctionCode asks before its lock and throws it inside.
+     * cannot be asked about (disabled, or no Docker) shows nothing and is let through. A {@code former} image is one
+     * the function has or a stack goes back to: its Region is not judged, as an earlier version took any. Returns the
+     * refusal to throw, or null; UpdateFunctionCode asks before its lock and throws it inside.
      */
-    private AwsException checkSourceImage(String region, String imageUri) {
+    private AwsException checkSourceImage(String region, String imageUri, boolean former) {
         Optional<EcrRegistryManager.EcrImage> image = EcrRegistryManager.ecrImage(imageUri);
         if (image.isEmpty()) {
             return null;
         }
         EcrRegistryManager.EcrImage ref = image.get();
-        if (!region.equals(ref.region())) {
+        if (!former && !region.equals(ref.region())) {
             return new AwsException("InvalidParameterValueException",
                     "Source image " + imageUri + " is not valid. Provide a valid source image.", 400);
         }

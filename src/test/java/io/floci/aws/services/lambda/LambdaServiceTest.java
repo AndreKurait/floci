@@ -854,6 +854,40 @@ class LambdaServiceTest {
         assertTrue(service.listFunctions(REGION).isEmpty());
     }
 
+    /** An earlier version took an image of any Region, and a stack that goes back has to get it again. */
+    @Test
+    void aStackGoesBackToAnImageOfAnotherRegionsRegistryThatIsStillThere() {
+        ecrHoldingAppV1();
+        String former = ECR_HOST.replace("us-east-1", "us-west-2") + "app:v1";
+        service.createFunction(REGION, imageRequest("img-back", ECR_HOST + "app:v1"));
+
+        assertEquals(former, service.restoreFunctionImage(REGION, "img-back", former).getImageUri());
+        assertEquals(former, service.restoreFunction(REGION, imageRequest("img-again", former), null).getImageUri());
+
+        String gone = ECR_HOST.replace("us-east-1", "us-west-2") + "app:absent";
+        for (Executable back : List.<Executable>of(() -> service.restoreFunctionImage(REGION, "img-back", gone),
+                () -> service.restoreFunction(REGION, imageRequest("img-gone", gone), null))) {
+            assertEquals("Source image " + gone + " does not exist. Provide a valid source image.",
+                    assertThrows(AwsException.class, back).getMessage());
+        }
+        assertEquals(former, service.getFunction(REGION, "img-back").getImageUri());
+    }
+
+    @Test
+    void aFunctionIsDeployedAgainFromTheImageOfAnotherRegionThatItHas() {
+        ecrHoldingAppV1();
+        String west = ECR_HOST.replace("us-east-1", "us-west-2");
+        service.createFunction(REGION, imageRequest("img-same", ECR_HOST + "app:v1"));
+        service.restoreFunctionImage(REGION, "img-same", west + "app:v1");
+
+        assertEquals(west + "app:v1", service.updateFunctionCode(REGION, "img-same",
+                Map.of("ImageUri", west + "app:v1")).getImageUri());
+        AwsException other = assertThrows(AwsException.class, () -> service.updateFunctionCode(REGION, "img-same",
+                Map.of("ImageUri", west + "app:v2")));
+        assertEquals("Source image " + west + "app:v2 is not valid. Provide a valid source image.",
+                other.getMessage());
+    }
+
     @Test
     void createImageFunctionRefusesAnImageOfAnotherRegionsRegistryWhenEcrIsDisabled() {
         ecrHoldingAppV1();

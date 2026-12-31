@@ -2430,6 +2430,8 @@ Container image functions (`"PackageType": "Image"`) that pull from private regi
 
 A refused create leaves no function behind, and a refused update leaves the deployed image in place. Push the image to the emulated registry first (see [ECR](ecr.md)), or, with IAM enforcement off, build it on the Docker daemon under its ECR URI (above), which needs no push. An `ImageUri` outside ECR, in another account's registry, or checked while Floci's ECR is disabled, has no Docker daemon to query, or its registry answers with an error, is not refused (a registry of another Region is refused regardless).
 
+A function that has an image of another Region's registry, stored by an earlier version of Floci, keeps it and can be deployed from it again. A stack whose update fails, or that `RollbackStack` takes back, gets such an image back too, as long as the registry still holds it.
+
 ### Image user and working directory
 
 AWS runs a container image function as its own least-privileged user, not the image's `USER`. Floci keeps running the container as the image's user, but before it starts the container it checks that Lambda's user could enter the working directory (`ImageConfig.WorkingDirectory`, or the image's `WORKDIR`). Lambda's user owns nothing in the image, so a directory on that path must be executable by other users. Symlinks on the path are followed, and the check stops at a file system the function mounts from EFS, which Lambda enters as the access point's user. When a directory is not executable by other users, such as a `0700` home directory owned by the image's user, the invocation fails with `Runtime.InvalidEntrypoint`, as on AWS. Set `WORKDIR` to a directory everyone can enter, such as `/`.
