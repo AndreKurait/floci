@@ -7480,6 +7480,29 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
                                 session.getSessionToken(), session.getExpiration(), session.getIssuedAt()))));
     }
 
+    /** A live session of GetFederationToken and the IAM user whose access key asked for it. */
+    record FederatedUserCredential(SessionCredential session, IamUser issuer) {
+        @Override
+        public String toString() {
+            return "FederatedUserCredential[redacted]";
+        }
+    }
+
+    /**
+     * The session of a federated user that {@code accessKeyId} names, for a consumer that decides by itself what the
+     * session may do. Only one with an end and a session policy whose issuer still exists: without a policy the issuer's own
+     * policies allow the session nothing, which a consumer that reads "no session policy" would take for no limit. And
+     * only one stored since Floci records the IDs of its managed session policies: an older one may have more limits
+     * than its record says.
+     */
+    Optional<FederatedUserCredential> federatedUserCredential(String accessKeyId) {
+        return acceptedSession(accessKeyId).filter(IamService::isFederatedUserSession)
+                .filter(session -> session.getExpiration() != null && session.getManagedSessionPolicyIds() != null)
+                .filter(session -> session.getSessionPolicyDocument() != null
+                        && !session.getSessionPolicyDocument().isBlank() || !session.getManagedSessionPolicyArns().isEmpty())
+                .flatMap(session -> issuingUser(session).map(user -> new FederatedUserCredential(session, user)));
+    }
+
     public record EksSessionIdentity(String accountId, String roleArn, String roleId, String instanceId) {}
 
     /** Returns only identity metadata, never the session secret or token. */

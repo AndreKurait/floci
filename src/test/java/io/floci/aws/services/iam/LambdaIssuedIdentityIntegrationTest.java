@@ -39,6 +39,7 @@ import java.util.stream.Collectors;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -116,11 +117,7 @@ class LambdaIssuedIdentityIntegrationTest {
         if (roleName != null) {
             query(Map.of("Action", "DeleteRole", "RoleName", roleName), null).statusCode(200);
         }
-        for (ManagementKey key : managementKeys) {
-            queryAs(key.account(), Map.of("Action", "DeleteAccessKey", "UserName", key.user(),
-                    "AccessKeyId", key.credentials().accessKeyId())).statusCode(200);
-            queryAs(key.account(), Map.of("Action", "DeleteUser", "UserName", key.user())).statusCode(200);
-        }
+        managementKeys.forEach(LambdaIssuedIdentityIntegrationTest::deleteKeyAndUser);
     }
 
     @Test
@@ -543,6 +540,53 @@ class LambdaIssuedIdentityIntegrationTest {
         asImage("A".repeat(43) + "=");
         container(true, START, REPOSITORY + "@sha256:" + function.getCodeSha256());
         verify(credentials, Instant.now()).statusCode(403);
+    }
+
+    @Test
+    void aFunctionFromAnImageAndAFederatedUserAreEachVerifiedAsWhatTheyAreAndEndAlone() throws Exception {
+        asImage(DIGEST);
+        ManagementKey user = managementKey(ACCOUNT);
+        ValidatableResponse issued = query(Map.of("Action", "GetFederationToken", "Name", "visitor", "Policy", """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:GetObject","Resource":"*"}]}"""),
+                user.credentials()).statusCode(200);
+        String prefix = "GetFederationTokenResponse.GetFederationTokenResult.Credentials.";
+        SessionCreds visitor = new SessionCreds(issued.extract().path(prefix + "AccessKeyId"),
+                issued.extract().path(prefix + "SecretAccessKey"), issued.extract().path(prefix + "SessionToken"));
+
+        verifySession(credentials).statusCode(200).body("kind", equalTo("LAMBDA_EXECUTION"))
+                .body("roleArn", equalTo(function.getRole())).body("issuerArn", nullValue());
+        verify(credentials, Instant.now()).statusCode(200).body("lambda.codeSha256", equalTo(DIGEST));
+        verifySession(visitor).statusCode(200).body("kind", equalTo("FEDERATED_USER"))
+                .body("issuerArn", equalTo("arn:aws:iam::" + ACCOUNT + ":user/" + user.user()))
+                .body("roleArn", nullValue());
+        verify(visitor, Instant.now()).statusCode(403);
+        verifySession(new SessionCreds(visitor.accessKeyId(), visitor.secretAccessKey(), credentials.sessionToken()))
+                .statusCode(403);
+        verifySession(new SessionCreds(credentials.accessKeyId(), credentials.secretAccessKey(), visitor.sessionToken()))
+                .statusCode(403);
+
+        container(true, START, REPOSITORY + "@sha256:" + "cd".repeat(32));
+        verify(credentials, Instant.now()).statusCode(403);
+        verifySession(visitor).statusCode(200);
+        container(true, START, IMAGE);
+
+        deleteKeyAndUser(user);
+        managementKeys.remove(user);
+        verifySession(visitor).statusCode(403);
+        verifySession(credentials).statusCode(200);
+        verify(credentials, Instant.now()).statusCode(200);
+    }
+
+    private static ValidatableResponse verifySession(SessionCreds session) throws Exception {
+        return given().contentType("application/json").body(IssuedSessionIntegrationTest.proof(
+                session.accessKeyId(), session.sessionToken(), session.secretAccessKey()))
+                .post("/_floci/iam/issued-sessions/verify").then();
+    }
+
+    private static void deleteKeyAndUser(ManagementKey key) {
+        queryAs(key.account(), Map.of("Action", "DeleteAccessKey", "UserName", key.user(),
+                "AccessKeyId", key.credentials().accessKeyId())).statusCode(200);
+        queryAs(key.account(), Map.of("Action", "DeleteUser", "UserName", key.user())).statusCode(200);
     }
 
     private void asImage(String digest) throws Exception {

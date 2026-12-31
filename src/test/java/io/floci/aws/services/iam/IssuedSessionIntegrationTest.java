@@ -297,6 +297,40 @@ class IssuedSessionIntegrationTest {
         verified(session, null).statusCode(403);
     }
 
+    @Test
+    void aFederatedUserIsVerifiedWithItsPolicyAsLongAsItsIssuerExists() throws Exception {
+        String name = "verify-" + UUID.randomUUID();
+        String issuer = query("iam", Map.of("Action", "CreateUser", "UserName", name)).statusCode(200)
+                .extract().path("CreateUserResponse.CreateUserResult.User.Arn");
+        ValidatableResponse created = query("iam", Map.of("Action", "CreateAccessKey", "UserName", name)).statusCode(200);
+        String key = created.extract().path("CreateAccessKeyResponse.CreateAccessKeyResult.AccessKey.AccessKeyId");
+        String policy = """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:GetObject","Resource":"*"}]}""";
+        List<String> limited = federationToken(key, Map.of("Policy", policy));
+        List<String> unlimited = federationToken(key, Map.of());
+
+        verified(limited, null).statusCode(200).body("kind", equalTo("FEDERATED_USER"))
+                .body("principalArn", equalTo("arn:aws:sts::" + account + ":federated-user/visitor"))
+                .body("principalId", equalTo(account + ":visitor")).body("issuerArn", equalTo(issuer))
+                .body("sessionPolicyPresent", equalTo(true)).body("sessionPolicy", equalTo(policy));
+        verified(limited, Map.of("sessionToken", "another")).statusCode(403);
+        verified(unlimited, null).statusCode(403);
+        verified(federationToken(account, Map.of("Policy", policy)), null).statusCode(403);
+
+        query("iam", Map.of("Action", "DeleteAccessKey", "UserName", name, "AccessKeyId", key)).statusCode(200);
+        query("iam", Map.of("Action", "DeleteUser", "UserName", name)).statusCode(200);
+        verified(limited, null).statusCode(403);
+    }
+
+    private List<String> federationToken(String caller, Map<String, String> more) {
+        Map<String, String> params = new HashMap<>(Map.of("Action", "GetFederationToken", "Name", "visitor"));
+        params.putAll(more);
+        ValidatableResponse issued = given().header("Authorization", authorization("sts", caller)).formParams(params)
+                .post("/").then().statusCode(200);
+        return Stream.of("AccessKeyId", "SessionToken", "SecretAccessKey").map(field -> issued.extract().<String>path(
+                "GetFederationTokenResponse.GetFederationTokenResult.Credentials." + field)).toList();
+    }
+
     /** The key, the token and the secret of a session that {@code caller}'s key gets from GetSessionToken. */
     private List<String> sessionToken(String caller) {
         ValidatableResponse issued = given().header("Authorization", authorization("sts", caller))
