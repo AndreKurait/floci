@@ -4305,11 +4305,20 @@ The owner of the host can:
   `ip6tables` rule of the host then applies inside a bridge, so containers on a network with IPv6 and
   `enable_icc=false` reach each other over IPv6. Not on a Kubernetes node, as
   [its Services can need this setting at 1](https://github.com/flannel-io/flannel/blob/92b985e7f928c306039a300a743dfd07d73ddee3/Documentation/troubleshooting.md#br_netfilter); or
-- accept IPv6 on the bridge of each VPC network, in
+- accept IPv6 on the bridges of all VPC networks, in
   [Docker's chain for such rules](https://docs.docker.com/engine/network/firewall-iptables/):
-  `ip6tables -I DOCKER-USER -i br-<id> -o br-<id> -j ACCEPT`, where `<id>` is the first 12 characters of the
-  network's ID, as `docker network ls` shows it. That helps in the first case only: with Docker 28.2 or later the
-  instances then reach each other over IPv6, and a load balancer over IPv4.
+  `ip6tables -I DOCKER-USER -i br-floci+ -o br-floci+ -j ACCEPT`. With guest IPv6, Floci gives the bridge of each VPC
+  network it creates a name that begins with `br-floci`. A network from before has the name Docker gave it, `br-` and
+  the first 12 characters of its ID, and needs a rule of its own. The host has no IPv6 route to a VPC's block, so the
+  rule opens no way from one VPC to another. A Kubernetes node takes this way.
+
+The rule helps in the first case only: with Docker 28.2 or later instances then reach each other over IPv6, and a load
+balancer over IPv4 as before. For IPv6 to a load balancer, too, create Floci's own network with the option
+`com.docker.network.bridge.trusted_host_interfaces=br-floci+`. An existing network has to be created anew for it. What
+comes from the bridges of these VPC networks can then reach
+[published ports at the containers' own addresses](https://docs.docker.com/engine/network/port-publishing/#direct-routing-to-containers-in-bridge-networks)
+on Floci's network, over IPv4 too. Unpublished ports stay closed to it, and nothing changes for other Docker networks
+and other hosts.
 
 Floci changes nothing on the host. It warns once in its log when the host filters IPv6 on its bridges, where it can
 read that: on the Docker host itself, or in a container with the host's network. The policy it cannot read.
