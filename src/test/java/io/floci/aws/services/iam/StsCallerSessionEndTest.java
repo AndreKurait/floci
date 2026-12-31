@@ -2,6 +2,7 @@ package io.floci.aws.services.iam;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AccountResolver;
+import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.OidcIssuerKeyLookup;
 import io.floci.aws.core.common.RegionResolver;
@@ -29,12 +30,14 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -136,6 +139,25 @@ class StsCallerSessionEndTest {
         assertExpired(handler(CALLER, enforced).handle("GetWebIdentityToken", params));
 
         verifyNoInteractions(tokens);
+    }
+
+    /** A session with two keys whose value is not known opens sessions that are stored in the same form. */
+    @Test
+    void whatIsNotKnownOfTheCallerIsNotKnownOfTheSessionsItOpens() {
+        IamRole target = iam.createRole("target", "/", TRUST.formatted("Allow", callerRole.getArn(), ""), null, 3600,
+                null);
+        doReturn(Optional.of(new PrincipalOrganization.OrganizationContext("o-example", Map.of(), null)))
+                .when(iam).organizationContextOf(any());
+        iam.recordUnknownKeys(CALLER, List.of("aws:SourceIdentity", IamConditionContextResolver.ORIGIN_IDENTITY_KEYS));
+        Map<String, String> stored = sessions.get(CALLER).orElseThrow().getCarriedKeys();
+        assertEquals("aws:*", stored.get(IamPolicyEvaluator.UNKNOWN_KEYS));
+
+        for (Response opened : List.of(assumeRole(target, CALLER, true), assumeRoot(true))) {
+            assertEquals(200, opened.getStatus(), String.valueOf(opened.getEntity()));
+        }
+
+        assertEquals(List.of(stored, stored),
+                openedSessions().stream().map(SessionCredential::getCarriedKeys).toList());
     }
 
     /** Enforcement lets no temporary key in that names no session, so there one was a session's until just now. */

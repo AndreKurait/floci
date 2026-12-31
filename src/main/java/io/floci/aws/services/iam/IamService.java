@@ -158,6 +158,13 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     private static final String ALLOWS_NOTHING = "{\"Version\":\"2012-10-17\",\"Statement\":[]}";
     /** Between the condition keys a session's carried {@link IamPolicyEvaluator#UNKNOWN_KEYS} name; none holds one. */
     private static final String UNKNOWN_KEY_SEPARATOR = ",";
+    /**
+     * The member of a session's carried keys that lists its unknown keys where it has more than one. The one of the
+     * context's own name then holds one name that covers them all: an earlier version of Floci reads that member as a
+     * single name, so it is stricter with the session, where it would take a list for the name of no key at all.
+     */
+    private static final String LISTED_UNKNOWN_KEYS = IamPolicyEvaluator.UNKNOWN_KEYS + "/listed";
+    private static final String GLOBAL_KEYS = "aws:";
     private static final String NO_COGNITO_IDENTITY = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Deny\","
             + "\"Action\":\"cognito-identity:*\",\"Resource\":\"*\"}]}";
     /**
@@ -6546,9 +6553,12 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
      * requests, and a Deny does.
      */
     void recordUnknownKeys(String sessionAccessKeyId, List<String> keys) {
-        if (!keys.isEmpty()) {
-            recordCarriedKey(sessionAccessKeyId, IamPolicyEvaluator.UNKNOWN_KEYS,
-                    String.join(UNKNOWN_KEY_SEPARATOR, keys));
+        if (keys.size() == 1) {
+            recordCarriedKey(sessionAccessKeyId, IamPolicyEvaluator.UNKNOWN_KEYS, keys.getFirst());
+        } else if (!keys.isEmpty()) {
+            String covering = keys.stream().allMatch(key -> key.startsWith(GLOBAL_KEYS)) ? GLOBAL_KEYS + "*" : "*";
+            recordCarriedKeys(sessionAccessKeyId, Map.of(IamPolicyEvaluator.UNKNOWN_KEYS, covering,
+                    LISTED_UNKNOWN_KEYS, String.join(UNKNOWN_KEY_SEPARATOR, keys)));
         }
     }
 
@@ -6581,7 +6591,8 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
 
     /** The keys {@link #recordUnknownKeys} recorded in {@code carriedKeys}. */
     private static List<String> unknownKeys(Map<String, String> carriedKeys) {
-        String recorded = carriedKeys.get(IamPolicyEvaluator.UNKNOWN_KEYS);
+        String recorded = carriedKeys.getOrDefault(LISTED_UNKNOWN_KEYS,
+                carriedKeys.get(IamPolicyEvaluator.UNKNOWN_KEYS));
         return recorded == null ? List.of() : List.of(recorded.split(UNKNOWN_KEY_SEPARATOR));
     }
 
@@ -9662,7 +9673,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             carriedKeys.forEach((key, value) -> {
                 if (IamPolicyEvaluator.UNKNOWN_KEYS.equals(key)) {
                     IamPolicyEvaluator.addUnknownKeys(context, unknownKeys(carriedKeys));
-                } else {
+                } else if (!LISTED_UNKNOWN_KEYS.equals(key)) {
                     context.put(key, List.of(value));
                 }
             });

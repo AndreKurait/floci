@@ -1,9 +1,12 @@
 package io.floci.aws.services.iam;
 
 import io.floci.aws.core.common.IamConditionContextResolver;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.InMemoryStorage;
+import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.iam.IamService.CallerArns;
+import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.iam.model.SessionCredential;
 import io.floci.aws.services.iam.model.VerifiedIdentityContext;
@@ -11,6 +14,7 @@ import io.floci.aws.testing.MutableClock;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.time.Clock;
 import java.time.Duration;
@@ -20,6 +24,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -103,6 +109,54 @@ class IamCarriedSessionKeysTest {
         assertFalse(service.hasUnknownSourceIdentity("ASIATAGSONLY"));
         assertEquals(List.of("aws:PrincipalTag/x509Subject/*"), unknownKeys(service, "ASIATAGSONLY"));
         assertNull(unknownKeys(service, "ASIAOFTAGSONLY"));
+    }
+
+    /**
+     * An earlier version puts each member of a session's carried keys into the request as one value. It is to refuse
+     * what depends on any of the session's unknown keys, so that going back to it lets nothing through, and it may
+     * refuse more. This version reads the keys themselves, and one whose value is known is decided by its value.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"aws:SourceIdentity", "aws:OriginIdentity/Subject", "aws:PrincipalTag/x509Subject/CN"})
+    void severalUnknownKeysAreUnknownToAnEarlierVersionToo(String key) {
+        InMemoryStorage<String, SessionCredential> sessions = new InMemoryStorage<>();
+        IamService service = new IamService(new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(), sessions,
+                new RegionResolver("us-east-1", "000000000000"), false, Clock.fixed(ISSUED, ZoneOffset.UTC));
+        service.registerSession("ASIACALLER", ROLE, ISSUED.plusSeconds(3600));
+        service.recordUnknownKeys("ASIACALLER", List.of("aws:PrincipalTag/x509Subject/*",
+                IamConditionContextResolver.ORIGIN_IDENTITY_KEYS, "aws:SourceIdentity"));
+        service.registerSession("ASIACHAINED", ROLE, ISSUED.plusSeconds(3600));
+        service.passUnknownKeys(service.unknownKeys("ASIACALLER"), "000000000000", "ASIACHAINED", "000000000000");
+        boolean passedOn = !key.startsWith("aws:PrincipalTag/");
+
+        for (String session : passedOn ? List.of("ASIACALLER", "ASIACHAINED") : List.of("ASIACALLER")) {
+            Map<String, List<String>> earlier = new LinkedHashMap<>();
+            sessions.get(session).orElseThrow().getCarriedKeys()
+                    .forEach((name, value) -> earlier.put(name, List.of(value)));
+            Map<String, List<String>> now = new LinkedHashMap<>();
+            service.resolveCallerArns(session).orElseThrow().putPrincipalKeys(now);
+
+            for (Map<String, List<String>> request : List.of(earlier, now)) {
+                assertEquals(Decision.DENY, decide(request, "Deny", "StringEquals", key), key + request);
+                assertEquals(Decision.DENY, decide(request, "Allow", "StringNotEquals", key), key + request);
+            }
+            assertEquals(Decision.ALLOW, decide(now, "Allow", "StringNotEquals", "aws:PrincipalOrgID"));
+            assertEquals(Set.of(IamPolicyEvaluator.UNKNOWN_KEYS), now.keySet().stream()
+                    .filter(name -> name.startsWith(IamPolicyEvaluator.UNKNOWN_KEYS)).collect(Collectors.toSet()));
+        }
+    }
+
+    /** What a policy that allows everything and one statement on {@code key} decide; that one alone when it allows. */
+    private static Decision decide(Map<String, List<String>> request, String effect, String operator, String key) {
+        String conditional = """
+                {"Effect":"%s","Action":"*","Resource":"*","Condition":{"%s":{"%s":"alice"}}}"""
+                .formatted(effect, operator, key);
+        String statements = "Deny".equals(effect)
+                ? "{\"Effect\":\"Allow\",\"Action\":\"*\",\"Resource\":\"*\"}," + conditional : conditional;
+        return new IamPolicyEvaluator(JacksonConfig.jsonMapper()).evaluate(CallerContext.of(List.of(
+                "{\"Version\":\"2012-10-17\",\"Statement\":[" + statements + "]}")), List.of(), "s3:GetObject",
+                "arn:aws:s3:::bucket/key", request);
     }
 
     @Test

@@ -191,9 +191,10 @@ public class SessionCredential implements VerifiedRequestCredential {
      * aws:SourceIdentity key is present in all subsequent requests made during the role session", and the value
      * "persists when a role is used to assume another role", so a session assumed from this one carries it too. A
      * session whose role was assumed with a web identity token carries the token's provider as
-     * {@code aws:FederatedProvider}, and passes it to no other session. The keys whose value Floci does not know, such
-     * as the {@code aws:SourceIdentity} of a session of IAM Roles Anywhere, are the value of {@code floci:UnknownKeys},
-     * separated by commas. Empty for a session minted with none and for one stored before Floci recorded them.
+     * {@code aws:FederatedProvider}, and passes it to no other session. A key whose value Floci does not know, such as
+     * the {@code aws:SourceIdentity} of a session of IAM Roles Anywhere, is the value of {@code floci:UnknownKeys};
+     * several are the value of {@code floci:UnknownKeys/listed}, separated by commas, beside one name there that
+     * covers them. Empty for a session minted with none and for one stored before Floci recorded them.
      */
     private Map<String, String> carriedKeys = new LinkedHashMap<>();
     /**

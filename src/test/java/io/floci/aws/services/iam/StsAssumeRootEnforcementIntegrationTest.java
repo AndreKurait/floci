@@ -124,12 +124,14 @@ class StsAssumeRootEnforcementIntegrationTest {
      */
     @ParameterizedTest
     @CsvSource({"aws:SourceIdentity,aws:SourceIdentity,403", "aws:OriginIdentity/*,aws:OriginIdentity/Subject,403",
-            "aws:PrincipalTag/x509Subject/*,aws:PrincipalTag/x509Subject/CN,200"})
+            "aws:PrincipalTag/x509Subject/*,aws:PrincipalTag/x509Subject/CN,200",
+            "aws:SourceIdentity aws:OriginIdentity/*,aws:OriginIdentity/Subject,403"})
     void aPrivilegedSessionHasItsCallersUnknownIdentities(String unknown, String denied, int status) {
         String member = memberAccountWithRootSessions();
         denyAccountSummaryTo(denied, "alice", member);
         XmlPath caller = roleSession(roleWithAssumeRoot(), Map.of());
-        RequestScopes.runAs(MANAGEMENT, () -> iam.recordUnknownKeys(caller.getString(CALLER_KEY), List.of(unknown)));
+        RequestScopes.runAs(MANAGEMENT, () -> iam.recordUnknownKeys(caller.getString(CALLER_KEY),
+                List.of(unknown.split(" "))));
 
         assertAccountSummary(status, List.of(), member, caller);
     }
