@@ -2228,6 +2228,10 @@ in place gets `Replacement: Conditional`, as on AWS, and `ExecuteChangeSet` repl
 the resolved value changed. A property that cannot be resolved is logged at `WARN` with its
 logical id, and the preview falls back to the template text.
 
+Where one create-only property of a resource holds a dynamic reference, the preview compares the others as
+they are written, so a literal that becomes a `Ref` with the same value shows `Replacement: True`. The update
+compares what the two resolve to, and keeps the resource.
+
 A `CreateChangeSet` for such an update is created `FAILED`, `UNAVAILABLE`, with `The submitted
 information didn't contain changes. Submit different information to create a change set.`, which is
 what the AWS CLI's `deploy` and the CDK read as "no changes".

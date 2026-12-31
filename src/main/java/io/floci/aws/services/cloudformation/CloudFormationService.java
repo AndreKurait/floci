@@ -2052,7 +2052,7 @@ public class CloudFormationService implements ResourceProvider {
 
             ReplacementDecider replacementDecider = new ReplacementDecider(stack, region, compared, oldResolvedParams,
                     newResolvedParams, oldConditions, newConditions, oldTemplate, newTemplate, changedParams,
-                    changedConditions, currentReferenceForms, noEvidenceForms);
+                    changedConditions, currentReferenceForms, noEvidenceForms, comparedProperties != null);
             Map<String, CfnReplacement> replacements = new HashMap<>();
             List<ResourceChange> changes = new ArrayList<>();
             newResources.properties().iterator().forEachRemaining(e -> {
@@ -2425,6 +2425,10 @@ public class CloudFormationService implements ResourceProvider {
      * template text, the others by the compared forms. The diff itself still reports such a resource
      * as changed, which converges it.
      *
+     * <p>The preview compares all create-only properties of such a resource that way. The update itself
+     * does so only for those that hold a dynamic reference, and compares what the others resolve to: one
+     * that is written another way and names the same value does not replace the resource.
+     *
      * <p>A create-only value that reads an attribute of a resource the update changes is known only
      * during the update, so its resource is {@code Conditional}: "If the RequiresRecreation field is Always
      * and the Evaluation field is Dynamic, Replacement is Conditional"
@@ -2447,6 +2451,8 @@ public class CloudFormationService implements ResourceProvider {
         private final Set<String> referenceForms;
         /** The compared forms of the deployed template that carry no evidence about the old value. */
         private final Set<String> noEvidenceForms;
+        /** Whether the update itself asks, not a preview of it. */
+        private final boolean updates;
         /** Logical ids whose resolution failure was logged in this computation. */
         private final Set<String> warned = new HashSet<>();
         /** The resources this update may change: every one, until the diff knows which. */
@@ -2456,7 +2462,7 @@ public class CloudFormationService implements ResourceProvider {
                            Map<String, String> newParams, Map<String, Boolean> oldConditions,
                            Map<String, Boolean> newConditions, JsonNode oldTemplate, JsonNode newTemplate,
                            Set<String> changedParams, Set<String> changedConditions,
-                           Set<String> currentReferenceForms, Set<String> noEvidenceForms) {
+                           Set<String> currentReferenceForms, Set<String> noEvidenceForms, boolean updates) {
             this.stack = stack;
             this.region = region;
             this.compared = compared;
@@ -2472,6 +2478,7 @@ public class CloudFormationService implements ResourceProvider {
             this.referenceForms.addAll(currentReferenceForms);
             this.referenceForms.addAll(noEvidenceForms);
             this.noEvidenceForms = noEvidenceForms;
+            this.updates = updates;
             this.changing = Set.copyOf(newTemplate.path("Resources").propertyNames());
         }
 
@@ -2516,13 +2523,16 @@ public class CloudFormationService implements ResourceProvider {
                             ReplacementDecider::holdsDynamicReference)
                             || anyCreateOnlyValue(resourceType, written[1], null,
                                     ReplacementDecider::holdsDynamicReference);
+                    if (!resolvedAttempted && (updates || !dynamic || !comparedAvailable)) {
+                        resolved = resolvedForms(logicalId, written[0], written[1]);
+                        resolvedAttempted = true;
+                    }
+                    if (updates && resolved != null) {
+                        dynamic &= dynamicAt(resourceType, pointer, resolved);
+                    }
                     if (dynamic && comparedAvailable) {
                         changed = comparedPointerChanged(resourceType, pointer, logicalId, written[0], written[1]);
                     } else {
-                        if (!resolvedAttempted) {
-                            resolved = resolvedForms(logicalId, written[0], written[1]);
-                            resolvedAttempted = true;
-                        }
                         changed = resolved == null || dynamic
                                 ? writtenPointerChanged(resourceType, pointer, written[0], written[1])
                                         || comparedPointerChanged(resourceType, pointer, logicalId, written[0],
@@ -2551,8 +2561,7 @@ public class CloudFormationService implements ResourceProvider {
          * left to the execution, which resolves the old one to what it is by now.
          */
         private boolean knownDuringTheUpdate(String resourceType, String pointer, JsonNode[] written) {
-            if (Stream.of(written).flatMap(props -> CfnCreateOnlyProperties.subtreesAt(resourceType, pointer, props)
-                    .stream()).anyMatch(ReplacementDecider::holdsDynamicReference)) {
+            if (dynamicAt(resourceType, pointer, written)) {
                 return false;
             }
             boolean[] found = {false};
@@ -2670,6 +2679,12 @@ public class CloudFormationService implements ResourceProvider {
          */
         private JsonNode withoutMissing(JsonNode block, JsonNode other) {
             return block.isMissingNode() && other.isObject() ? objectMapper.createObjectNode() : block;
+        }
+
+        /** Whether the old or the new value under the pointer holds a dynamic reference. */
+        private static boolean dynamicAt(String resourceType, String pointer, JsonNode[] sides) {
+            return Stream.of(sides).flatMap(props -> CfnCreateOnlyProperties.subtreesAt(resourceType, pointer, props)
+                    .stream()).anyMatch(ReplacementDecider::holdsDynamicReference);
         }
 
         private static boolean holdsDynamicReference(JsonNode subtree) {
@@ -6279,8 +6294,7 @@ public class CloudFormationService implements ResourceProvider {
      * The ids of the resources an update adds or modifies. {@code comparedProperties} receives, for
      * the modified ones the diff compared, the {@code Properties} of the compared forms, previous
      * then current; see the change-set diff it comes from. {@code replacedIds} receives the modified
-     * ones whose change says {@code Replacement: True}, so an update replaces exactly what the
-     * preview said it would.
+     * ones whose change says {@code Replacement: True}, as {@link ReplacementDecider} answers the update.
      */
     /** Adds to {@code changedResourceIds} what an update has to provision as {@code resource} is new or has changed. */
     private void addChangedDependents(StackResource resource, String priorId, Map<String, String> priorAttrs,

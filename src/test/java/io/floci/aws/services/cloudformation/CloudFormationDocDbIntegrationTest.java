@@ -8,6 +8,9 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 import software.amazon.awssdk.services.cloudformation.model.Stack;
 import software.amazon.awssdk.services.docdb.DocDbClient;
 import software.amazon.awssdk.services.docdb.model.DBCluster;
@@ -23,6 +26,7 @@ import software.amazon.awssdk.services.ec2.Ec2Client;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static io.floci.aws.testing.CfnStackWaits.output;
 import static org.hamcrest.MatcherAssert.assertThat;
@@ -149,6 +153,29 @@ class CloudFormationDocDbIntegrationTest {
         assertThrows(DocDbException.class, () -> instance(output(created, "Instance")));
     }
 
+    /** The user name comes from a secret, and the subnet group is what decides here. */
+    @ParameterizedTest
+    @MethodSource("subnetGroups")
+    void aFixedSettingBesideASecretReplacesTheClusterOnlyForAnotherValue(String before, String after, boolean kept) {
+        Stack created = stack.create(besideASecret(before, ""));
+
+        stack.update(besideASecret(after, CfnStackWaits.failingResourceAfter("Cluster")), "UPDATE_ROLLBACK_COMPLETE");
+        assertEquals(output(created, "ResourceId"), cluster(output(created, "Cluster")).dbClusterResourceId());
+
+        Stack updated = stack.update(besideASecret(after, ""), "UPDATE_COMPLETE");
+        assertEquals(kept, output(created, "ResourceId").equals(output(updated, "ResourceId")));
+        assertEquals(output(updated, kept ? "First" : "Second"),
+                cluster(output(updated, "Cluster")).dbSubnetGroup());
+    }
+
+    static Stream<Arguments> subnetGroups() {
+        String literal = "\"%s-first\"";
+        String ref = "{\"Ref\": \"First\"}";
+        String attribute = "{\"Fn::GetAtt\": [\"Name\", \"Value\"]}";
+        return Stream.of(Arguments.of(literal, ref, true), Arguments.of(literal, attribute, true),
+                Arguments.of(ref, literal, true), Arguments.of(literal, "{\"Ref\": \"Second\"}", false));
+    }
+
     @Test
     void aClusterIsRestoredFromASnapshotOrAnotherCluster() {
         String source = stack.name() + "-source";
@@ -258,9 +285,6 @@ class CloudFormationDocDbIntegrationTest {
 
     private String template(String stage, String settings, String more) {
         boolean old = "old".equals(stage);
-        List<String> subnets = stack.client(Ec2Client.builder()).describeSubnets(request -> request
-                .filters(filter -> filter.name("default-for-az").values("true"))).subnets().stream()
-                .map(subnet -> "\"" + subnet.subnetId() + "\"").limit(old ? 2 : 3).toList();
         return """
                 {"Resources": {
                   "Subnets": {"Type": "AWS::DocDB::DBSubnetGroup", "Properties": {"DBSubnetGroupDescription": "%2$s",
@@ -285,10 +309,37 @@ class CloudFormationDocDbIntegrationTest {
                   "ResourceId": {"Value": {"Fn::GetAtt": ["Cluster", "ClusterResourceId"]}},
                   "Endpoint": {"Value": {"Fn::GetAtt": ["Cluster", "Endpoint"]}},
                   "Port": {"Value": {"Fn::GetAtt": ["Cluster", "Port"]}}}}
-                """.formatted(stack.name(), stage, subnets,
+                """.formatted(stack.name(), stage, defaultSubnets(old ? 2 : 3),
                 old ? "{\"tls\": \"enabled\", \"audit_logs\": \"enabled\"}"
                         : "{\"tls\": \"disabled\", \"ttl_monitor\": \"disabled\"}",
                 settings, old ? "db.r5.large" : "db.r6g.large", old, more);
+    }
+
+    private String besideASecret(String subnetGroup, String more) {
+        return """
+                {"Resources": {
+                  "Secret": {"Type": "AWS::SecretsManager::Secret", "Properties": {"GenerateSecretString":
+                    {"SecretStringTemplate": "{\\"username\\": \\"writer\\"}", "GenerateStringKey": "password",
+                     "ExcludePunctuation": true}}},
+                  "First": {"Type": "AWS::DocDB::DBSubnetGroup", "Properties": {"DBSubnetGroupName": "%1$s-first",
+                    "DBSubnetGroupDescription": "first", "SubnetIds": %2$s}},
+                  "Second": {"Type": "AWS::DocDB::DBSubnetGroup", "Properties": {"DBSubnetGroupName": "%1$s-second",
+                    "DBSubnetGroupDescription": "second", "SubnetIds": %2$s}},
+                  "Name": {"Type": "AWS::SSM::Parameter", "Properties": {"Type": "String", "Value": "%1$s-first"}},
+                  "Cluster": {"Type": "AWS::DocDB::DBCluster", "DependsOn": "First", "Properties": {
+                    "MasterUsername": {"Fn::Sub": "{{resolve:secretsmanager:${Secret}:SecretString:username}}"},
+                    "MasterUserPassword": {"Fn::Sub": "{{resolve:secretsmanager:${Secret}:SecretString:password}}"},
+                    "DBSubnetGroupName": %3$s}}%4$s},
+                 "Outputs": {"Cluster": {"Value": {"Ref": "Cluster"}},
+                  "ResourceId": {"Value": {"Fn::GetAtt": ["Cluster", "ClusterResourceId"]}},
+                  "First": {"Value": {"Ref": "First"}}, "Second": {"Value": {"Ref": "Second"}}}}
+                """.formatted(stack.name(), defaultSubnets(2), subnetGroup.formatted(stack.name()), more);
+    }
+
+    private List<String> defaultSubnets(int count) {
+        return stack.client(Ec2Client.builder()).describeSubnets(request -> request
+                .filters(filter -> filter.name("default-for-az").values("true"))).subnets().stream()
+                .map(subnet -> "\"" + subnet.subnetId() + "\"").limit(count).toList();
     }
 
     private String alone(String properties) {
