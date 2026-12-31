@@ -69,7 +69,7 @@ class RdsArchiveRetryTest {
     /**
      * A MySQL client on a server of version SERVER with one account. The server names an account when the script asks
      * for those with ASKED, if set, and if GRANTED is set only once its file is there, which SHOW GRANTS makes. It
-     * refuses SHOW GRANTS if NO_GRANTS is set.
+     * refuses SHOW GRANTS if NO_GRANTS is set. The accounts of an image are left out of what it is asked.
      */
     private static final String ONE_ACCOUNT_CLIENT = """
             #!/bin/sh
@@ -81,7 +81,9 @@ class RdsArchiveRetryTest {
               *"<> CONCAT('''', "*|*REGEXP*)
                   [ -n "$GRANTED" ] && [ ! -e "$GRANTED" ] && exit 0
                   case "$last" in *"${ASKED:-none}"*) echo "'o\\'brien'@'%'" ;; esac ;;
-              *"IDENTIFIED BY PASSWORD"*) echo "GRANT USAGE ON *.* TO 'iam'@'%' IDENTIFIED BY PASSWORD '*0';" ;;
+              *"IDENTIFIED BY PASSWORD"*"'healthcheck','PUBLIC')"*)
+                  echo "GRANT USAGE ON *.* TO 'iam'@'%' IDENTIFIED BY PASSWORD '*0';" ;;
+              *"PASSWORD EXPIRE"*"'healthcheck','PUBLIC')"*) echo "ALTER USER 'old'@'%' PASSWORD EXPIRE;" ;;
               *CONCAT*QUOTE*) echo "'reader'@'%'" ;;
               *"SHOW CREATE USER"*) echo "CREATE USER 'reader'@'%' IDENTIFIED WITH 'native' AS '*F'" ;;
               *"SHOW GRANTS"*) [ -n "$GRANTED" ] && : > "$GRANTED"
@@ -401,7 +403,8 @@ class RdsArchiveRetryTest {
 
         assertEquals((creates ? "CREATE USER IF NOT EXISTS 'reader'@'%' IDENTIFIED WITH 'native' AS '*F';\n"
                 : "SET SESSION sql_mode = '';\nGRANT USAGE ON *.* TO 'iam'@'%' IDENTIFIED BY PASSWORD '*0';\n")
-                + "GRANT USAGE ON *.* TO 'reader'@'%';\nFLUSH PRIVILEGES;\n", output);
+                + "GRANT USAGE ON *.* TO 'reader'@'%';\n"
+                + (creates ? "" : "ALTER USER 'old'@'%' PASSWORD EXPIRE;\n") + "FLUSH PRIVILEGES;\n", output);
     }
 
     /** What the script asks for is up to the version: a later one escapes, or prints, what an older one does not. */
