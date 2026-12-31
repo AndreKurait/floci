@@ -109,7 +109,10 @@ class BridgedIpv6FilterTest {
             node(router, OTHER_VPC);
         });
         assertEquals(1, atAGuest.size(), atAGuest.toString());
-        assertTrue(atAGuest.getFirst().contains("\"ip6tables -I DOCKER-USER -i " + BRIDGE + " -o " + BRIDGE
+        assertTrue(atAGuest.getFirst().contains("end the filtering on every bridge, also of its other networks, with"
+                + " \"sysctl net.bridge.bridge-nf-call-ip6tables=0\""), atAGuest.getFirst());
+        assertTrue(atAGuest.getFirst().contains("For IPv6 between instances alone it is enough to accept it on the"
+                + " bridge of each VPC network, here with \"ip6tables -I DOCKER-USER -i " + BRIDGE + " -o " + BRIDGE
                 + " -j ACCEPT\""), atAGuest.getFirst());
 
         filter = new BridgedIpv6Filter(docker, host);
