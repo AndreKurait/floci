@@ -38,7 +38,7 @@ import static io.floci.aws.services.route53resolver.Route53ResolverService.VALID
  * Route 53 Resolver DNS Firewall: the domains of the caller's lists, rule groups with their rules, their associations
  * with VPCs and the VPCs' fail-open settings. The lists themselves, the tags and the lock are
  * {@link Route53ResolverService}'s. Every change is complete when its call returns, so a state such as {@code UPDATING}
- * is never read.
+ * is never read; only the answer of {@code UpdateFirewallDomains} names it, with the list's message from before.
  *
  * @see <a href="https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/resolver-dns-firewall.html">DNS Firewall</a>
  */
@@ -49,6 +49,8 @@ public class DnsFirewallService {
     private static final Pattern NAME = Pattern.compile("(?!^[0-9]+$)([a-zA-Z0-9\\-_' ']{1,64})");
     /** "It can optionally start with * (asterisk)", then letters, digits, hyphens and the dots between the labels. */
     private static final Pattern DOMAIN = Pattern.compile("\\*?[a-z0-9.-]*");
+    /** A domain a request may bring into a list: labels of 1 to 63 characters after the asterisk, or it alone. */
+    private static final Pattern NEW_DOMAIN = Pattern.compile("\\*|(\\*\\.?)?[a-z0-9-]{1,63}(\\.[a-z0-9-]{1,63})*");
     private static final Pattern NUMBERED_TYPE = Pattern.compile("TYPE([1-9][0-9]{0,4})");
     /** The query types a rule names by name, each with its number in a DNS query. */
     private static final Map<String, Integer> QUERY_TYPES = Map.ofEntries(Map.entry("A", 1), Map.entry("NS", 2),
@@ -101,18 +103,24 @@ public class DnsFirewallService {
             throw invalid("DENY is only for the managed domain list of an AutoAllowlist rule.");
         }
         JsonNode given = request.path("Domains");
-        if (!given.isArray() || given.size() > DOMAINS_PER_REQUEST) {
-            throw invalid("Domains must be a list of at most " + DOMAINS_PER_REQUEST + " domains.");
+        if (!given.isArray()) {
+            throw invalid("Domains must be a list of domains.");
+        }
+        if (given.size() > DOMAINS_PER_REQUEST) {
+            throw new AwsException("LimitExceededException", "Domains carries at most " + DOMAINS_PER_REQUEST
+                    + " domains per request", 400, Route53ResolverService.DOMAIN_LIST_TYPE);
         }
         synchronized (resolver) {
-            ObjectNode list = ownList(request, region);
+            ObjectNode list = resolver.customDomainList(
+                    resolver.requireText(request, "FirewallDomainListId", VALIDATION), region);
             TreeSet<String> held = domainsOf(idOf(list));
             TreeSet<String> named = new TreeSet<>();
-            given.forEach(domain -> named.add(normalized(JsonNodes.asText(domain))));
-            if ("ADD".equals(operation)) {
-                named.stream().filter(held::contains).findFirst().ifPresent(domain -> {
-                    throw invalid("The domain list already contains " + domain + ".");
-                });
+            for (JsonNode domain : given) {
+                String name = normalized(domain.isString() ? JsonNodes.asText(domain) : "");
+                if (!held.contains(name) && !NEW_DOMAIN.matcher(name).matches()) {
+                    throw invalid("Invalid domain name: " + JsonNodes.asText(domain));
+                }
+                named.add(name);
             }
             return written(list, switch (operation) {
                 case "ADD" -> {
@@ -133,7 +141,7 @@ public class DnsFirewallService {
         TreeSet<String> named = new TreeSet<>();
         domains.forEach(domain -> named.add(normalized(domain)));
         synchronized (resolver) {
-            written(resolver.require(resolver.firewallDomainLists(), listId, "firewall domain list", region), named);
+            written(resolver.customDomainList(listId, region), named);
         }
     }
 
@@ -149,16 +157,26 @@ public class DnsFirewallService {
         changed.put("ModificationTime", Instant.now().toString());
         resolver.firewallDomainLists().put(id, changed);
         ObjectNode answer = resolver.mapper().createObjectNode();
-        resolver.copyIfPresent(changed, answer, "Id", "Name", "Status", "StatusMessage");
-        return answer;
+        resolver.copyIfPresent(list, answer, "Id", "Name", "StatusMessage");
+        return answer.put("Status", "UPDATING");
     }
 
+    /** A page of the domains of the caller's own list; those of an AWS-managed one are not the caller's to read. */
     public ObjectNode listDomains(JsonNode request, String region) {
-        ObjectNode list = ownList(request, region);
-        return resolver.page(List.copyOf(domainsOf(idOf(list))), domain -> domain,
+        String id = resolver.requireText(request, "FirewallDomainListId", VALIDATION);
+        if (isManaged(id, region)) {
+            throw new AwsException("AccessDeniedException", "You don't have a permission to list the domains inside a "
+                    + "Route 53 Resolver DNS Firewall managed list.", 400);
+        }
+        String nextToken = resolver.text(request, "NextToken");
+        if (nextToken != null && nextToken.isEmpty()) {
+            throw invalid("[RSLVR-00302] Invalid next token: \"\", invalid version.");
+        }
+        resolver.customDomainList(id, region);
+        return resolver.page(List.copyOf(domainsOf(id)), domain -> domain,
                 Route53ResolverService.pageSize(request.get("MaxResults"), 1, 5000, 100, VALIDATION),
-                resolver.text(request, "NextToken"), "firewall-domains", "Domains",
-                (page, domain) -> page.add(domain + "."), VALIDATION);
+                nextToken, "firewall-domains/" + id, "Domains",
+                (page, domain) -> page.add("*".equals(domain) ? domain : domain + "."), VALIDATION);
     }
 
     /** The domains of the caller's list {@code listId}, each without its closing dot. */
@@ -170,16 +188,6 @@ public class DnsFirewallService {
         TreeSet<String> domains = new TreeSet<>();
         stored.path("Domains").forEach(domain -> domains.add(JsonNodes.asText(domain)));
         return domains;
-    }
-
-    /** The caller's own list; the domains of a managed one can be neither read nor changed. */
-    private ObjectNode ownList(JsonNode request, String region) {
-        String id = resolver.requireText(request, "FirewallDomainListId", VALIDATION);
-        if (isManaged(id, region)) {
-            throw new AwsException("AccessDeniedException",
-                    "The domains of the managed domain list " + id + " can't be viewed or changed.", 400);
-        }
-        return resolver.require(resolver.firewallDomainLists(), id, "firewall domain list", region);
     }
 
     private boolean isManaged(String id, String region) {
@@ -199,7 +207,7 @@ public class DnsFirewallService {
     /** Deletes the caller's list, which no rule may still use. */
     public ObjectNode deleteDomainList(String listId, String region) {
         synchronized (resolver) {
-            resolver.require(resolver.firewallDomainLists(), listId, "firewall domain list", region);
+            resolver.customDomainList(listId, region);
             if (rules(rule -> listId.equals(resolver.text(rule, "FirewallDomainListId"))).findAny().isPresent()) {
                 throw conflict("The firewall domain list " + listId + " is used by a firewall rule.");
             }
