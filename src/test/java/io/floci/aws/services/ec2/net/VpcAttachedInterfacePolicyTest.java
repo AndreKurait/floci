@@ -226,6 +226,7 @@ class VpcAttachedInterfacePolicyTest {
         eni.setPrivateIpAddress(address);
         when(ec2.describeNetworkInterfaces(ACCOUNT, REGION, List.of(eniId), Map.of()))
                 .thenReturn(new NetworkInterfaceListResult(List.of(eni), null));
+        when(ec2.attachedInterfaceAsStored(ACCOUNT, REGION, eniId)).thenReturn(eni);
     }
 
     private static RouteTable table(String vpc, String range) {

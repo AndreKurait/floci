@@ -36399,6 +36399,29 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
+     * The interface an instance has or gets, for the routes of its device: DescribeNetworkInterfaces releases every
+     * interface of the account whose instance is gone, and the locks for that may be held by a call that waits for
+     * these routes.
+     */
+    public NetworkInterface attachedInterfaceAsStored(String accountId, String region, String networkInterfaceId) {
+        Optional<NetworkInterface> own = AccountAwareStorageBackend.readInAccount(networkInterfaces, accountId,
+                key(region, networkInterfaceId));
+        Optional<NetworkInterface> found = own.isPresent()
+                ? own.flatMap(ni -> releasedIfHostIsGone(accountId, region, ni))
+                        .filter(ni -> !isDeletedBeforeItsHostEnds(region, ni))
+                : AccountAwareStorageBackend.scanInAccount(instances, accountId, k -> k.startsWith(region + "::")).stream()
+                        .filter(instance -> instance.getState() == null
+                                || !"terminated".equals(instance.getState().getName()))
+                        .filter(instance -> !instance.hasDeletedInterface(networkInterfaceId))
+                        .flatMap(instance -> instance.getNetworkInterfaces().stream()
+                                .filter(eni -> networkInterfaceId.equals(eni.getNetworkInterfaceId()))
+                                .map(eni -> instanceNetworkInterface(accountId, region, instance, eni)))
+                        .findFirst();
+        return found.orElseThrow(() -> new AwsException("InvalidNetworkInterfaceID.NotFound",
+                "The networkInterface ID '" + networkInterfaceId + "' does not exist", 400));
+    }
+
+    /**
      * As {@link #releaseIfHostIsGone}, for a read that must leave the store as it is: the interface as releasing it
      * leaves it, in a copy, with nothing written; an Elastic IP on it shows the address of the instance until then.
      * Describing or using the interface writes the release.
