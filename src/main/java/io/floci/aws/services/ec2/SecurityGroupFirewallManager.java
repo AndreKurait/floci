@@ -143,6 +143,8 @@ public class SecurityGroupFirewallManager
     private final Map<String, ProtectedEndpoint> endpoints = new ConcurrentHashMap<>();
     private final Map<String, Set<String>> pendingHelperCleanup = new HashMap<>();
     private final Set<String> requestedHelperCleanup = new HashSet<>();
+    /** Those that have asked for a removal and still work on it. */
+    private final Set<Retirement> retirements = ConcurrentHashMap.newKeySet();
     private final Map<String, CompletableFuture<Void>> helperRemovalsInProgress = new HashMap<>();
     private final List<Consumer<String>> beforeHelperRemoval = new CopyOnWriteArrayList<>();
     private final ConcurrentMap<String, DnsOrigin> dnsOrigins = new ConcurrentHashMap<>();
@@ -526,7 +528,12 @@ public class SecurityGroupFirewallManager
         }
     }
 
-    /** The observer retries removals an owning service requested but Docker has not completed. */
+    /**
+     * The observer retries removals an owning service requested but Docker has not completed. One whose retirement still
+     * runs is that one's: it takes the namespace out of its peers' policies and routes first, all of its helpers in one
+     * routing pass. The observer would ask for another pass, and the retirement would wait for that one, too. A process
+     * that shuts down takes those as well: it may end before the retirement does.
+     */
     private void retryRequestedHelperCleanup() {
         Set<String> helpers;
         synchronized (this) {
@@ -534,7 +541,8 @@ public class SecurityGroupFirewallManager
         }
         for (String helper : helpers) {
             synchronized (this) {
-                if (helperRemovalsInProgress.containsKey(helper)) {
+                if (helperRemovalsInProgress.containsKey(helper) || !shuttingDown
+                        && retirements.stream().anyMatch(retirement -> retirement.helpers.contains(helper))) {
                     continue;
                 }
             }
@@ -1682,7 +1690,7 @@ public class SecurityGroupFirewallManager
                     if (captured != null) {
                         capturedHelpers.add(captured.helperId());
                     }
-                    helpers.addAll(prepareUnregister(eniId, captured, capturedHelpers));
+                    helpers.addAll(prepareUnregister(eniId, captured, capturedHelpers, retirement));
                 }
                 retirementPrepared(retirement);
                 reconcileRetirements();
@@ -1970,6 +1978,8 @@ public class SecurityGroupFirewallManager
         try {
             action.accept(retirement);
         } finally {
+            // What it could not remove is the observer's from now on.
+            retirements.remove(retirement);
             // Read without the monitor, which a pass can hold for long: only this thread sets it.
             if (!retirement.prepared) {
                 retirementPrepared(retirement);
@@ -1979,6 +1989,8 @@ public class SecurityGroupFirewallManager
 
     private static final class Retirement {
         private boolean prepared;
+        /** Whose removal it has asked for. */
+        private final Set<String> helpers = ConcurrentHashMap.newKeySet();
     }
 
     private static final class RetirementRefresh {
@@ -2055,7 +2067,7 @@ public class SecurityGroupFirewallManager
         Set<String> previousPublicAddresses;
         synchronized (this) {
             previousPublicAddresses = publicInstanceAddresses();
-            helpers = prepareUnregister(eniId, captured, capturedHelpers);
+            helpers = prepareUnregister(eniId, captured, capturedHelpers, retirement);
             retirementPrepared(retirement);
             reconcileRetirements();
         }
@@ -2115,7 +2127,7 @@ public class SecurityGroupFirewallManager
     }
 
     private synchronized Set<String> prepareUnregister(String eniId, ProtectedEndpoint captured,
-                                                        Set<String> capturedHelpers) {
+                                                        Set<String> capturedHelpers, Retirement retirement) {
         ProtectedEndpoint current = endpoints.get(eniId);
         boolean owned = captured != null && current != null && current.dnsOrigin() == captured.dnsOrigin();
         if (owned) {
@@ -2132,6 +2144,8 @@ public class SecurityGroupFirewallManager
         helpers.removeIf(helper -> endpoints.values().stream()
                 .anyMatch(endpoint -> endpoint.helperId().equals(helper)));
         helpers.retainAll(pendingHelperCleanup.getOrDefault(eniId, Set.of()));
+        retirement.helpers.addAll(helpers);
+        retirements.add(retirement);
         requestedHelperCleanup.addAll(helpers);
         if (owned && !shuttingDown) {
             quarantine(current.helperId());
