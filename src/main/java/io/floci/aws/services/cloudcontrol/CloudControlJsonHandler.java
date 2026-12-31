@@ -93,6 +93,9 @@ public class CloudControlJsonHandler {
         try {
             return operationCaller.asRequested(roleArn, accountId, region);
         } catch (AwsException e) {
+            if (roleArn == null || "ExpiredTokenException".equals(e.getErrorCode())) {
+                throw e;
+            }
             throw CloudControlHandlerRefusals.unassumableRole(roleArn);
         }
     }

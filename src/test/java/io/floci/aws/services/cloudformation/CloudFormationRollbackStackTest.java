@@ -13,12 +13,14 @@ import io.floci.aws.services.cloudformation.provisioners.UpdateCleanupResult;
 import io.floci.aws.services.iam.IamService.CallerArns;
 import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.services.s3.model.S3Object;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.List;
@@ -28,6 +30,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -36,6 +39,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.RETURNS_DEFAULTS;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 /** What an update that is not undone leaves, and where a RollbackStack ends that fails or has nothing to go back to. */
 class CloudFormationRollbackStackTest {
@@ -45,6 +49,10 @@ class CloudFormationRollbackStackTest {
     private static final String STACK = "rolled-back";
 
     private final Set<String> failing = ConcurrentHashMap.newKeySet();
+    /** What fails from when the resource it is kept by was provisioned. */
+    private final Map<String, String> failingAfter = new ConcurrentHashMap<>();
+    /** The boundary each resource was put back under. */
+    private final Map<String, Optional<String>> putBack = new ConcurrentHashMap<>();
     private final Set<String> notDeletable = ConcurrentHashMap.newKeySet();
     private volatile boolean importable = true;
     private final List<String> provisioned = new CopyOnWriteArrayList<>();
@@ -53,7 +61,15 @@ class CloudFormationRollbackStackTest {
             switch (call.getMethod().getName()) {
                 case "provision" -> {
                     provisioned.add(call.getArgument(0));
+                    Optional.ofNullable(failingAfter.get(call.<String>getArgument(0))).ifPresent(failing::add);
                     yield resource(call.getArgument(0), call.getArgument(1));
+                }
+                case "rollsBackByPreviousProperties" ->
+                        "Inner".equals(call.<StackResource>getArgument(0).getLogicalId());
+                case "provisionPreviousProperties" -> {
+                    StackResource previous = call.getArgument(0);
+                    putBack.put(previous.getLogicalId(), Optional.ofNullable(call.getArgument(9)));
+                    yield resource(previous.getLogicalId(), previous.getResourceType());
                 }
                 case "requireDelete" -> {
                     String id = call.<StackResource>getArgument(0).getLogicalId();
@@ -78,7 +94,8 @@ class CloudFormationRollbackStackTest {
                 case "completeDeleteCleanup", "completeUpdate" -> UpdateCleanupResult.notApplicable();
                 default -> RETURNS_DEFAULTS.answer(call);
             });
-    private final CloudFormationService service = CloudFormationServiceFixture.create(dispatcher, mock(S3Service.class),
+    private final S3Service templates = mock(S3Service.class);
+    private final CloudFormationService service = CloudFormationServiceFixture.create(dispatcher, templates,
             Clock.systemUTC(), new InMemoryStorageFactory(ACCOUNT));
 
     @AfterEach
@@ -240,6 +257,43 @@ class CloudFormationRollbackStackTest {
         assertEquals(List.of(), deleted);
     }
 
+    /** The rollback of a nested stack makes a role again under the cap of the delegation that continues it. */
+    @Test
+    void aNestedRollbackContinuedForADelegationCarriesItsBoundary() throws Exception {
+        create(nested("before", 1));
+        failing.add("Last");
+        failingAfter.put("Last", "Inner");
+        service.createChangeSet(STACK, "update", "UPDATE", nested("after", 2) + template("Last")
+                .replace("Resources:\n", "").replace("Type:", "DependsOn: Child\n    Type:"), null, Map.of(), List.of(),
+                Map.of(), REGION);
+        service.executeChangeSet(STACK, "update", REGION).get(10, TimeUnit.SECONDS);
+        Stack stack = service.describeStacks(STACK, REGION).getFirst();
+        assertEquals("UPDATE_ROLLBACK_FAILED", stack.getStatus());
+        Stack child = service.describeStacks(stack.getResources().get("Child").getPhysicalId(), REGION).getFirst();
+        assertEquals("UPDATE_ROLLBACK_FAILED", child.getStatus());
+        failing.clear();
+
+        forDelegation("continuing", () -> service.continueUpdateRollback(STACK, List.of(), false, REGION))
+                .get(10, TimeUnit.SECONDS);
+
+        assertEquals("UPDATE_ROLLBACK_COMPLETE", stack.getStatus(), stack::getStatusReason);
+        assertEquals(Map.of("Inner", Optional.of("continuing")), putBack);
+        assertEquals("continuing", child.getDelegatedRoleBoundaryArn());
+    }
+
+    /** A root whose nested stack is a queue with {@code delay}, its template the object {@code key}. */
+    private String nested(String key, int delay) {
+        String body = template("Inner").replace("DelaySeconds: 1", "DelaySeconds: " + delay);
+        when(templates.getObject("templates", key)).thenReturn(new S3Object("templates", key,
+                body.getBytes(StandardCharsets.UTF_8), "application/yaml"));
+        return """
+                Resources:
+                  Child:
+                    Type: AWS::CloudFormation::Stack
+                    Properties: {TemplateURL: 'http://localhost/templates/%s'}
+                """.formatted(key);
+    }
+
     /** {@code First} and {@code New} went through, {@code Second} did not. */
     private Stack leftFailedAfterAnUpdate() throws Exception {
         create(template("First", "Second"));
@@ -292,10 +346,13 @@ class CloudFormationRollbackStackTest {
 
     /** RollbackStack, asked for by a caller whose delegation puts {@code boundary} on roles. */
     private CloudFormationService.ClaimedRollback rollbackForDelegation(String boundary) {
+        return forDelegation(boundary, () -> service.rollbackStack(STACK, false, REGION, null, null));
+    }
+
+    private static <T> T forDelegation(String boundary, Supplier<T> request) {
         ExecutionIdentity caller = new ExecutionIdentity(
                 CallerArns.accountRoot("arn:aws:iam::" + ACCOUNT + ":root", ACCOUNT), CallerContext.accountRoot());
-        return CloudFormationExecutionScope.call(caller.withRoleBoundary(boundary),
-                () -> service.rollbackStack(STACK, false, REGION, null, null));
+        return CloudFormationExecutionScope.call(caller.withRoleBoundary(boundary), request);
     }
 
     private void create(String template) throws Exception {

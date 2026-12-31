@@ -173,8 +173,9 @@ public class GetStackOutputRoleAuthorizer {
             policies = policies.withScpLevels(iamService.effectiveScpLevels(
                     AwsArnUtils.parse(caller.principalArn()).accountId()));
         }
-        return new ExecutionIdentity(caller, policies, signatureVerified, basis)
-                .withRoleBoundary(iamService.delegatedRoleBoundaryArn(accessKey).orElse(null));
+        ExecutionIdentity identity = new ExecutionIdentity(caller, policies, signatureVerified, basis);
+        return accessKey == null ? identity
+                : identity.withRoleBoundary(iamService.delegatedRoleBoundaryArn(accessKey).orElse(null));
     }
 
     /**
