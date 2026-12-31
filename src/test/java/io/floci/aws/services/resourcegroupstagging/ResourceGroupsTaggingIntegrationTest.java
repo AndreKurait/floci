@@ -2,7 +2,6 @@ package io.floci.aws.services.resourcegroupstagging;
 
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
-import io.restassured.path.json.JsonPath;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
@@ -12,7 +11,6 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 
-import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.stream.Collectors;
@@ -137,24 +135,7 @@ class ResourceGroupsTaggingIntegrationTest {
     @Test
     @Order(3)
     void getResourcesAll() {
-        List<String> arns = new ArrayList<>();
-        String request = "{}";
-        String paginationToken;
-        do {
-            JsonPath page = given()
-                .header("X-Amz-Target", TARGET_PREFIX + "GetResources")
-                .contentType(CONTENT_TYPE)
-                .body(request)
-            .when()
-                .post("/")
-            .then()
-                .statusCode(200)
-                .extract().jsonPath();
-            arns.addAll(page.getList("ResourceTagMappingList.ResourceARN"));
-            paginationToken = page.getString("PaginationToken");
-            request = "{\"PaginationToken\": \"" + paginationToken + "\"}";
-        } while (!paginationToken.isEmpty());
-
+        List<String> arns = TaggingApiPages.readAll("GetResources", "ResourceTagMappingList.ResourceARN");
         assertThat(arns, hasItems(ARN_INSTANCE, ARN_BUCKET, ARN_FUNCTION));
     }
 
