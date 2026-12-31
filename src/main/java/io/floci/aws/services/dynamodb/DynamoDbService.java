@@ -94,6 +94,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.OptionalInt;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.UUID;
@@ -282,15 +283,12 @@ public class DynamoDbService implements AccountPurgeable {
                      config.services().dynamodb().gsiAllocationMs(), config.services().dynamodb().gsiBackfillMs(),
                      WindowTimer.DELAYED),
              config.services().dynamodb().ttlChangeIntervalMs(),
-             engine(config));
+             engine(config),
+             pointInTimeHistoryBytes(config.services().dynamodb().pointInTimeHistoryMb(),
+                     config.services().dynamodb().maxPointInTimeChanges()));
         this.transactionConflicts = DynamoDbTransactionConflicts.of(
                 config.services().dynamodb().transactionConflictsEnabled());
         this.unknownRegionsAllowed = config.partitions().allowUnknownRegions();
-        keepPointInTimeChanges(config.services().dynamodb().maxPointInTimeChanges());
-    }
-
-    void keepPointInTimeChanges(int maxChanges) {
-        pointInTimeRecovery.keepAtMost(maxChanges);
     }
 
     /** Package-private for tests: the transaction conflict emulation this service applies. */
@@ -308,6 +306,23 @@ public class DynamoDbService implements AccountPurgeable {
 
     private static DynamoDbNativeEngine engine(EmulatorConfig config) {
         return DynamoDbNativeEngine.valueOf(config.services().dynamodb().nativeEngine().name());
+    }
+
+    /** No limit where {@code mb} is 0, or where {@code maxChanges}, the setting before it, asks for none. */
+    static long pointInTimeHistoryBytes(int mb, OptionalInt maxChanges) {
+        if (mb < 0) {
+            throw new IllegalArgumentException("floci.services.dynamodb.point-in-time-history-mb "
+                    + "(FLOCI_SERVICES_DYNAMODB_POINT_IN_TIME_HISTORY_MB) must be 0 or more, got: " + mb);
+        }
+        if (mb == 0 || maxChanges.isPresent() && maxChanges.getAsInt() <= 0) {
+            return Long.MAX_VALUE;
+        }
+        if (maxChanges.isPresent()) {
+            LOG.warnv("FLOCI_SERVICES_DYNAMODB_MAX_POINT_IN_TIME_CHANGES no longer limits the point-in-time recovery "
+                    + "history of a table. Its size does: {0} MiB, or what "
+                    + "FLOCI_SERVICES_DYNAMODB_POINT_IN_TIME_HISTORY_MB says, 0 for no limit", String.valueOf(mb));
+        }
+        return mb * 1024L * 1024;
     }
 
     /** The item store the configured {@code item-layout} selects; package-private for tests. */
@@ -354,7 +369,8 @@ public class DynamoDbService implements AccountPurgeable {
                     DynamoDbStreamService streamService) {
         this(tableStore, itemStore, null, null, new InMemoryStorage<>(), new InMemoryStorage<>(), regionResolver,
              streamService, null, null, null, 0, 0, 0, Clock.systemUTC(),
-             command -> Thread.ofVirtual().start(command), TableStateWindows.NONE, 0, engine);
+             command -> Thread.ofVirtual().start(command), TableStateWindows.NONE, 0, engine,
+             DynamoDbPointInTimeRecovery.DEFAULT_MAX_HISTORY_BYTES);
     }
 
     DynamoDbService(StorageBackend<String, TableDefinition> tableStore,
@@ -477,7 +493,7 @@ public class DynamoDbService implements AccountPurgeable {
         this(tableStore, itemStore, exportStore, importStore, backupStore, pointInTimeStore, regionResolver,
              streamService, kinesisForwarder, s3Service, objectMapper, vectorIndexAllocationSeconds,
              vectorIndexBackfillSeconds, latestRestorableLagSeconds, clock, exportExecutor, tableStateWindows,
-             ttlChangeIntervalMs, DynamoDbNativeEngine.DEFAULT);
+             ttlChangeIntervalMs, DynamoDbNativeEngine.DEFAULT, DynamoDbPointInTimeRecovery.DEFAULT_MAX_HISTORY_BYTES);
     }
 
     DynamoDbService(StorageBackend<String, TableDefinition> tableStore,
@@ -498,11 +514,12 @@ public class DynamoDbService implements AccountPurgeable {
                     Executor exportExecutor,
                     TableStateWindows tableStateWindows,
                     long ttlChangeIntervalMs,
-                    DynamoDbNativeEngine engine) {
+                    DynamoDbNativeEngine engine,
+                    long maxPointInTimeHistoryBytes) {
         this(tableStore, itemStore, exportStore, importStore, backupStore, pointInTimeStore, regionResolver,
              streamService, kinesisForwarder, s3Service, objectMapper, vectorIndexAllocationSeconds,
              vectorIndexBackfillSeconds, latestRestorableLagSeconds, clock, exportExecutor, true,
-             tableStateWindows, ttlChangeIntervalMs, engine);
+             tableStateWindows, ttlChangeIntervalMs, engine, maxPointInTimeHistoryBytes);
     }
 
     private DynamoDbService(StorageBackend<String, TableDefinition> tableStore,
@@ -524,7 +541,8 @@ public class DynamoDbService implements AccountPurgeable {
                             boolean nativeBackend,
                             TableStateWindows tableStateWindows,
                             long ttlChangeIntervalMs,
-                            DynamoDbNativeEngine engine) {
+                            DynamoDbNativeEngine engine,
+                            long maxPointInTimeHistoryBytes) {
         this.nativeBackend = nativeBackend;
         this.engine = engine;
         this.tableStateWindows = tableStateWindows;
@@ -535,7 +553,7 @@ public class DynamoDbService implements AccountPurgeable {
         this.importStore = importStore;
         this.backupStore = backupStore;
         this.pointInTimeRecovery = new DynamoDbPointInTimeRecovery(pointInTimeStore, regionResolver.getAccountId(),
-                Duration.ofSeconds(latestRestorableLagSeconds), clock);
+                Duration.ofSeconds(latestRestorableLagSeconds), maxPointInTimeHistoryBytes, clock);
         this.clock = clock;
         this.keyUsage = new DynamoDbKeyUsage(clock);
         this.exportExecutor = exportExecutor;
@@ -550,6 +568,7 @@ public class DynamoDbService implements AccountPurgeable {
         Map<String, TableDefinition> persistedTables = persistedTablesByScopedKey();
         loadPersistedItems(persistedTables);
         rekeyPointInTimeChanges(persistedTables);
+        pointInTimeRecovery.packStoredChanges();
         // Before the recovery, which removes the tables that were being deleted, and their counters with them.
         persistedTables.values().forEach(keyUsage::follow);
         recoverInterruptedJobs();
@@ -600,6 +619,16 @@ public class DynamoDbService implements AccountPurgeable {
     /** For tests: the number of pending windows. */
     int pendingWindowCount() {
         return pendingWindows.size();
+    }
+
+    /** Before a reset wipes the storage. */
+    public void suspendPointInTimePacking() {
+        pointInTimeRecovery.suspendPacking();
+    }
+
+    /** After a reset, failed or not. */
+    public void resumePointInTimePacking() {
+        pointInTimeRecovery.resumePacking();
     }
 
     /** Emulator reset: drops the in-process item cache and idempotency tokens, and stream state. */
@@ -2884,7 +2913,7 @@ public class DynamoDbService implements AccountPurgeable {
                 JsonNode value = stagedTable.get(participant.itemKey());
                 JsonNode before = live.get(participant.itemKey());
                 if (value != null || before != null) {
-                    tableStore.get(participant.storageKey()).ifPresent(participantTable -> pointInTimeRecovery.recordItem(
+                    tableStore.get(participant.storageKey()).ifPresent(participantTable -> pointInTimeRecovery.record(
                             regionResolver.getAccountId(), participant.storageKey(), participantTable,
                             participant.itemKey(), before));
                 }
@@ -2900,6 +2929,11 @@ public class DynamoDbService implements AccountPurgeable {
                         .add(participant.itemKey());
             }
             persistItems(affectedStorageKeys, participantKeys);
+            // Once per item, as each can fill a block.
+            for (TransactParticipant participant : written) {
+                tableStore.get(participant.storageKey()).ifPresent(table -> pointInTimeRecovery.pack(
+                        regionResolver.getAccountId(), participant.storageKey(), table));
+            }
             for (Runnable streamEvent : pendingStreamEvents) {
                 streamEvent.run();
             }

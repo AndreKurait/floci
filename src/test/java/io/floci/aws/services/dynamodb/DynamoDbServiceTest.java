@@ -24,9 +24,12 @@ import io.floci.aws.services.s3.model.MultipartUpload;
 import io.floci.aws.services.s3.model.S3Object;
 import io.floci.aws.testing.ManualClock;
 import io.floci.aws.testing.MutableClock;
+import io.floci.aws.testing.RandomText;
+import io.floci.aws.testutil.LogCapture;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.PersistentStorage;
 import io.floci.core.storage.StorageBackend;
+import io.floci.core.storage.StorageBatch;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
@@ -61,6 +64,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.OptionalInt;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -105,6 +109,8 @@ class DynamoDbServiceTest {
             (context, key) -> null, IamEnforcementFilter.OperationRecheck.UNCHECKED);
 
     private static final String USERS_ARN = "arn:aws:dynamodb:us-east-1:000000000000:table/Users";
+    // Random, so that the point-in-time history cannot pack it to nothing. Packed it takes 300 KB.
+    private static final String LARGE_VALUE = RandomText.of(1, 399_000);
 
     private DynamoDbService service;
     private ObjectMapper mapper;
@@ -5774,8 +5780,7 @@ class DynamoDbServiceTest {
         setup.updateContinuousBackups("Users", true, null, "us-east-1");
         TableDefinition table = tables.get("us-east-1::Users").orElseThrow();
         DynamoDbPointInTimeRecovery capped = new DynamoDbPointInTimeRecovery(changes, "000000000000",
-                Duration.ofMinutes(5), clock);
-        capped.keepAtMost(1);
+                Duration.ofMinutes(5), roomForChanges(1), clock);
         capped.recordItem("000000000000", "us-east-1::Users", table, "k", item("userId", "u1"));
         Instant firstChange = changes.get("us-east-1::Users#0").orElseThrow().getTime();
         clock.advance(Duration.ofSeconds(1));
@@ -5874,10 +5879,18 @@ class DynamoDbServiceTest {
 
     /** {@link #inlineExportService(S3Service)} with the given latest restorable lag and clock. */
     private DynamoDbService inlineExportService(S3Service s3, int latestRestorableLagSeconds, Clock serviceClock) {
+        return inlineExportService(s3, latestRestorableLagSeconds, serviceClock,
+                DynamoDbPointInTimeRecovery.DEFAULT_MAX_HISTORY_BYTES);
+    }
+
+    /** With a point-in-time history of at most {@code maxHistoryBytes}. */
+    private DynamoDbService inlineExportService(S3Service s3, int latestRestorableLagSeconds, Clock serviceClock,
+                                                long maxHistoryBytes) {
         DynamoDbService svc = new DynamoDbService(new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new RegionResolver("us-east-1", "000000000000"), null, null, s3, mapper, 0, 0,
-                latestRestorableLagSeconds, serviceClock, Runnable::run);
+                latestRestorableLagSeconds, serviceClock, Runnable::run, DynamoDbService.TableStateWindows.NONE, 0,
+                DynamoDbNativeEngine.DEFAULT, maxHistoryBytes);
         svc.createTable("Users", List.of(new KeySchemaElement("userId", "HASH")),
                 List.of(new AttributeDefinition("userId", "S")), 5L, 5L, "us-east-1");
         svc.updateContinuousBackups("Users", true, null, "us-east-1");
@@ -6304,8 +6317,7 @@ class DynamoDbServiceTest {
     @Test
     void pointInTimeLatestRestoresBetweenTrimmingWritesNeverMoveTheWindowPastTheClock() {
         String region = "us-east-1";
-        DynamoDbService svc = inlineExportService(exportBucket(), 300, clock);
-        svc.keepPointInTimeChanges(40);
+        DynamoDbService svc = inlineExportService(exportBucket(), 300, clock, roomForChanges(40));
 
         for (int round = 0; round < 6; round++) {
             for (int i = 0; i < 45; i++) {
@@ -6329,18 +6341,17 @@ class DynamoDbServiceTest {
     void pointInTimeLatestRestoresAndExportsBesideASteadyWriterStayAtTheClock() throws InterruptedException {
         String region = "us-east-1";
         Clock wallClock = Clock.systemUTC();
-        DynamoDbService svc = inlineExportService(exportBucket(), 300, wallClock);
         // More changes than are written in the millisecond after a restore.
-        svc.keepPointInTimeChanges(2_000);
-        for (int i = 0; i < 2_100; i++) {
-            svc.putItem("Users", userOfVersion("u" + i % 5, i), null, null, null, region, null);
+        DynamoDbService svc = inlineExportService(exportBucket(), 300, wallClock, 16 * 1024 * 1024);
+        for (int i = 0; i < 60; i++) {
+            svc.putItem("Users", largeUser("u" + i % 5, i), null, null, null, region, null);
         }
         AtomicBoolean stop = new AtomicBoolean();
         AtomicReference<Throwable> writerError = new AtomicReference<>();
         Thread writer = Thread.ofPlatform().start(() -> {
             try {
                 for (int n = 0; !stop.get(); n++) {
-                    svc.putItem("Users", userOfVersion("u" + n % 5, n), null, null, null, region, null);
+                    svc.putItem("Users", largeUser("u" + n % 5, n), null, null, null, region, null);
                 }
             } catch (RuntimeException e) {
                 writerError.set(e);
@@ -6422,8 +6433,7 @@ class DynamoDbServiceTest {
                 return this;
             }
         };
-        DynamoDbService svc = inlineExportService(exportBucket(), 300, writesAfterNextReading);
-        svc.keepPointInTimeChanges(40);
+        DynamoDbService svc = inlineExportService(exportBucket(), 300, writesAfterNextReading, roomForChanges(40));
         for (int i = 0; i < 45; i++) {
             svc.putItem("Users", userOfVersion("u" + i % 5, i), null, null, null, region, null);
         }
@@ -6454,6 +6464,85 @@ class DynamoDbServiceTest {
         assertTrue(window.find(), e.getMessage());
         assertTrue(refused.isBefore(Instant.parse(window.group(1))) || refused.isAfter(Instant.parse(window.group(2))),
                 e.getMessage());
+    }
+
+    @Test
+    void theChangesOfATransactionArePackedAfterItsItemsAreSaved() {
+        String region = "us-east-1";
+        List<String> saved = new ArrayList<>();
+        InMemoryStorage<String, Map<String, JsonNode>> items = new InMemoryStorage<>() {
+            @Override
+            public synchronized void put(String key, Map<String, JsonNode> value) {
+                super.put(key, value);
+                saved.add("items");
+            }
+        };
+        InMemoryStorage<String, PointInTimeChange> changes = new InMemoryStorage<>() {
+            @Override
+            public synchronized void apply(StorageBatch<String, PointInTimeChange> batch) {
+                super.apply(batch);
+                saved.add("block");
+            }
+        };
+        DynamoDbService svc = pointInTimeService(new InMemoryStorage<>(), items, new InMemoryStorage<>(), changes, 0);
+        svc.createTable("Users", List.of(new KeySchemaElement("userId", "HASH")),
+                List.of(new AttributeDefinition("userId", "S")), 5L, 5L, List.of(), List.of(), region);
+        svc.updateContinuousBackups("Users", true, null, region);
+        svc.putItem("Users", largeUser("u1", 1), region);
+        svc.putItem("Users", largeUser("u2", 1), region);
+        ObjectNode first = mapper.createObjectNode();
+        first.putObject("Put").put("TableName", "Users").set("Item", largeUser("u1", 2));
+        ObjectNode second = mapper.createObjectNode();
+        second.putObject("Put").put("TableName", "Users").set("Item", largeUser("u2", 2));
+        saved.clear();
+
+        svc.transactWriteItems(List.of(first, second), region);
+
+        assertEquals(List.of("items", "block", "block"), saved);
+        assertEquals(2, changes.scan(key -> true).stream().filter(change -> change.getBlock() != null).count());
+        assertEquals(2, svc.pointInTimeState("Users", region, region, false, clock.instant()).items().size());
+    }
+
+    @Test
+    void aTransactionAfterAnUpgradeThatShortensTheItemKeysSucceeds() {
+        String region = "us-east-1";
+        String storageKey = region + "::Users";
+        StorageBackend<String, TableDefinition> tables = new InMemoryStorage<>();
+        StorageBackend<String, Map<String, JsonNode>> items = new InMemoryStorage<>();
+        StorageBackend<String, PointInTimeChange> changes = new InMemoryStorage<>();
+        DynamoDbService before = pointInTimeService(tables, items, new InMemoryStorage<>(), changes, 0);
+        before.createTable("Users", List.of(new KeySchemaElement("userId", "HASH"), new KeySchemaElement("n", "RANGE")),
+                List.of(new AttributeDefinition("userId", "S"), new AttributeDefinition("n", "N")), 5L, 5L, region);
+        before.updateContinuousBackups("Users", true, null, region);
+        ObjectNode old = numbered("u1", "before");
+        old.set("n", attributeValue("N", "0." + "0".repeat(119) + "1"));
+        String olderKey = DynamoDbItemKey.older(old, "userId", "n");
+        String currentKey = DynamoDbItemKey.of(tables.get(storageKey).orElseThrow(), old);
+        assertTrue(currentKey.length() < olderKey.length());
+        items.put(storageKey, Map.of(olderKey, old));
+        // With the older keys they fill a block, with the current ones they do not.
+        for (int i = 0; i < 300; i++) {
+            PointInTimeChange change = new PointInTimeChange(i, clock.instant(), olderKey, i == 0 ? null : old);
+            change.setItemKeyVersion(0);
+            changes.put(storageKey + "#" + i, change);
+        }
+        DynamoDbService upgraded = pointInTimeService(tables, items, new InMemoryStorage<>(), changes, 0);
+        ObjectNode updated = numbered("u1", "after");
+        updated.set("n", old.get("n"));
+        ObjectNode put = mapper.createObjectNode();
+        put.putObject("Put").put("TableName", "Users").set("Item", updated);
+
+        upgraded.transactWriteItems(List.of(put), region);
+
+        assertEquals(updated, items.get(storageKey).orElseThrow().get(currentKey));
+        assertEquals(301, changes.keys().size());
+    }
+
+    /** About 400 KB, of which 300 KB stay when it is packed: about 55 of its changes fill 16 MiB of history. */
+    private ObjectNode largeUser(String userId, int version) {
+        ObjectNode user = userOfVersion(userId, version);
+        user.set("v", attributeValue("S", LARGE_VALUE));
+        return user;
     }
 
     private ObjectNode userOfVersion(String userId, int version) {
@@ -6509,11 +6598,11 @@ class DynamoDbServiceTest {
                                            StorageBackend<String, Map<String, JsonNode>> items,
                                            StorageBackend<String, PointInTimeChange> changes,
                                            Duration betweenWrites) {
-        DynamoDbService before = pointInTimeService(tables, items, new InMemoryStorage<>(), changes, 300);
+        DynamoDbService before = pointInTimeService(tables, items, new InMemoryStorage<>(), changes, 300,
+                roomForChanges(2));
         before.createTable("Users", List.of(new KeySchemaElement("userId", "HASH")),
                 List.of(new AttributeDefinition("userId", "S")), 5L, 5L, "us-east-1");
         before.updateContinuousBackups("Users", true, null, "us-east-1");
-        before.keepPointInTimeChanges(2);
         Instant firstWrite = null;
         for (String userId : List.of("u1", "u2", "u3")) {
             before.putItem("Users", item("userId", userId), null, null, null, "us-east-1", null);
@@ -6553,8 +6642,7 @@ class DynamoDbServiceTest {
         String region = "us-east-1";
         StorageBackend<String, PointInTimeChange> changes = new InMemoryStorage<>();
         DynamoDbService pitr = pointInTimeService(new InMemoryStorage<>(), new InMemoryStorage<>(),
-                new InMemoryStorage<>(), changes, 0);
-        pitr.keepPointInTimeChanges(2);
+                new InMemoryStorage<>(), changes, 0, roomForChanges(2));
         String tableArn = pitr.createTable("Users", List.of(new KeySchemaElement("userId", "HASH")),
                 List.of(new AttributeDefinition("userId", "S")), 5L, 5L, region).getTableArn();
         Instant enabled = pitr.updateContinuousBackups("Users", true, null, region).window().earliest();
@@ -6579,8 +6667,7 @@ class DynamoDbServiceTest {
     void theLatestTimeIsRestoredAlsoWhenTheChangesThatAreKeptAreAllOfThisSecond() {
         String region = "us-east-1";
         DynamoDbService pitr = pointInTimeService(new InMemoryStorage<>(), new InMemoryStorage<>(),
-                new InMemoryStorage<>(), new InMemoryStorage<>(), 300);
-        pitr.keepPointInTimeChanges(2);
+                new InMemoryStorage<>(), new InMemoryStorage<>(), 300, roomForChanges(2));
         pitr.createTable("Users", List.of(new KeySchemaElement("userId", "HASH")),
                 List.of(new AttributeDefinition("userId", "S")), 5L, 5L, region);
         pitr.updateContinuousBackups("Users", true, null, region);
@@ -6648,6 +6735,23 @@ class DynamoDbServiceTest {
         return new DynamoDbService(tables, items, null, null, backups, changes,
                 new RegionResolver("us-east-1", "000000000000"), null, null, null, mapper, 0, 0,
                 latestRestorableLagSeconds, clock);
+    }
+
+    /** With a point-in-time history of at most {@code maxHistoryBytes}. */
+    private DynamoDbService pointInTimeService(StorageBackend<String, TableDefinition> tables,
+                                               StorageBackend<String, Map<String, JsonNode>> items,
+                                               StorageBackend<String, TableBackup> backups,
+                                               StorageBackend<String, PointInTimeChange> changes,
+                                               int latestRestorableLagSeconds, long maxHistoryBytes) {
+        return new DynamoDbService(tables, items, null, null, backups, changes,
+                new RegionResolver("us-east-1", "000000000000"), null, null, null, mapper, 0, 0,
+                latestRestorableLagSeconds, clock, Runnable::run, DynamoDbService.TableStateWindows.NONE, 0,
+                DynamoDbNativeEngine.DEFAULT, maxHistoryBytes);
+    }
+
+    /** A history that holds {@code changes} changes of small items and no more, too few to be packed. */
+    private static long roomForChanges(int changes) {
+        return PointInTimeHistory.CHANGE_OVERHEAD_BYTES * (changes + 1) - 1;
     }
 
     private static final String KEY_MISMATCH = "The provided key element does not match the schema";
@@ -6808,6 +6912,7 @@ class DynamoDbServiceTest {
         when(config.services().dynamodb().ttlChangeIntervalMs()).thenReturn(Duration.ofHours(1).toMillis());
         when(config.services().dynamodb().backend()).thenReturn("local");
         when(config.services().dynamodb().nativeEngine()).thenReturn(NativeEngine.V1);
+        when(config.services().dynamodb().pointInTimeHistoryMb()).thenReturn(16);
         StorageFactory storageFactory = mock(StorageFactory.class);
         when(storageFactory.create(anyString(), anyString(), any(TypeReference.class))).thenAnswer(
                 invocation -> new AccountAwareStorageBackend<>(new InMemoryStorage<>(), null, "000000000000"));
@@ -6824,6 +6929,36 @@ class DynamoDbServiceTest {
 
         assertEquals("ValidationException", e.getErrorCode());
         assertEquals("Time to live has been modified multiple times within a fixed interval", e.getMessage());
+    }
+
+    @Test
+    void aPointInTimeHistorySizeBelowZeroIsRefusedByItsName() {
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> DynamoDbService.pointInTimeHistoryBytes(-1, OptionalInt.empty()));
+
+        assertEquals("floci.services.dynamodb.point-in-time-history-mb "
+                + "(FLOCI_SERVICES_DYNAMODB_POINT_IN_TIME_HISTORY_MB) must be 0 or more, got: -1", e.getMessage());
+    }
+
+    @Test
+    void theLimitOfThePointInTimeHistoryIsItsSizeAndZeroInEitherSettingIsNone() {
+        List<String> log = LogCapture.formattedFromThisThread(DynamoDbService.class, () -> {
+            assertEquals(3 * 1024 * 1024, DynamoDbService.pointInTimeHistoryBytes(3, OptionalInt.empty()));
+            assertEquals(Long.MAX_VALUE, DynamoDbService.pointInTimeHistoryBytes(0, OptionalInt.empty()));
+            assertEquals(Long.MAX_VALUE, DynamoDbService.pointInTimeHistoryBytes(3, OptionalInt.of(0)));
+            assertEquals(Long.MAX_VALUE, DynamoDbService.pointInTimeHistoryBytes(3, OptionalInt.of(-1)));
+        });
+        assertEquals(List.of(), log);
+    }
+
+    @Test
+    void aNumberOfPointInTimeChangesIsAnsweredWithTheSettingThatTookItsPlace() {
+        List<String> log = LogCapture.formattedFromThisThread(DynamoDbService.class, () ->
+                assertEquals(3 * 1024 * 1024, DynamoDbService.pointInTimeHistoryBytes(3, OptionalInt.of(1_000_000))));
+
+        assertEquals(1, log.size());
+        assertTrue(log.getFirst().contains("FLOCI_SERVICES_DYNAMODB_MAX_POINT_IN_TIME_CHANGES")
+                && log.getFirst().contains("FLOCI_SERVICES_DYNAMODB_POINT_IN_TIME_HISTORY_MB"), log::getFirst);
     }
 
     private static List<String> userIds(DynamoDbService.PointInTimeState state) {

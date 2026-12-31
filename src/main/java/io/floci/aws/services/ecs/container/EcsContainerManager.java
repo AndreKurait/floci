@@ -619,7 +619,7 @@ public class EcsContainerManager implements DnsClientVpcSource {
                 .withRoleVended(vendsRoleCredentials)
                 .withMetadataServed(task.isOnInstanceNetwork() || instanceMetadataEndpoint(task, flociAccess) != null);
         // Decided before the task's namespace exists, on the resolver it is to get; checked against it once it does.
-        TaskEndpointNames endpointNames = taskEndpointNames(task, taskDef, flociAccess, vendsRoleCredentials,
+        TaskEndpointNames endpointNames = taskEndpointNames(taskDef, flociAccess, vendsRoleCredentials,
                 instanceNetwork);
         try {
             for (ContainerDefinition def : launchOrder) {
@@ -3560,7 +3560,7 @@ public class EcsContainerManager implements DnsClientVpcSource {
      */
     record TaskEndpointNames(boolean strips, boolean byFlociResolver) {}
 
-    private TaskEndpointNames taskEndpointNames(EcsTask task, TaskDefinition taskDef, TaskFlociAccess flociAccess,
+    private TaskEndpointNames taskEndpointNames(TaskDefinition taskDef, TaskFlociAccess flociAccess,
                                                 boolean vendsRoleCredentials,
                                                 SecurityGroupFirewallManager.Namespace instanceNetwork) {
         // Role vending removes the baseline credentials, so only a task without it can carry the host's.
@@ -3575,10 +3575,8 @@ public class EcsContainerManager implements DnsClientVpcSource {
             }
             return new TaskEndpointNames(kept == null, false);
         }
-        boolean namespaced = protectsTaskNetwork(taskDef) || sharesTaskNetwork(task, taskDef)
-                || instanceNetwork != null && instanceNetwork.resolver() != null;
         Optional<String> network = config.services().ecs().dockerNetwork();
-        boolean byName = WorkloadEndpointEnvironment.removesEndpointVariables(config, "ECS", namespaced,
+        boolean byName = WorkloadEndpointEnvironment.removesEndpointVariables(config, "ECS",
                 () -> {
                     if (flociAccess.dockerFlags().setsDns()) {
                         return WorkloadEndpointEnvironment.OWN_DNS_SERVER;
@@ -3591,6 +3589,9 @@ public class EcsContainerManager implements DnsClientVpcSource {
                             : WorkloadEndpointEnvironment.noResolverOn(containerBuilder.resolveDockerNetwork(network));
                 },
                 hostCredentials);
+        if (!byName && protectsTaskNetwork(taskDef)) {
+            WorkloadEndpointEnvironment.warnIfUnreachable(config, "ECS");
+        }
         return new TaskEndpointNames(byName, byName);
     }
 

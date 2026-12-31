@@ -9,6 +9,7 @@ import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.LaunchImage;
 import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
+import io.floci.aws.services.common.container.WorkloadEndpointEnvironment;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.SecurityGroupFirewallManager;
 import io.floci.aws.services.ec2.model.GroupIdentifier;
@@ -21,6 +22,7 @@ import io.floci.aws.services.ecs.model.LaunchType;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.ssm.SsmService;
+import io.floci.aws.testutil.LogCapture;
 import io.floci.core.docker.ContainerDetector;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -167,6 +169,17 @@ class EcsContainerManagerProtectedTaskRoleTest {
                 taskDef(ROLE_ARN, container("app", 0)), List.of(), "us-east-1"));
 
         verify(lifecycleManager).removeIfExists("helper-id");
+    }
+
+    @Test
+    void anEndpointThatVpcRoutingCutsOffIsWarnedOf() {
+        when(config.network().vpcRouting().enabled()).thenReturn(true);
+
+        List<String> logged = LogCapture.formattedFromThisThread(WorkloadEndpointEnvironment.class,
+                () -> manager.startTask(awsvpcTask(), taskDef(null, container("app", 0)), List.of(), "us-east-1"));
+
+        assertTrue(logged.stream().anyMatch(line -> line.startsWith("ECS workloads in a VPC cannot")),
+                logged.toString());
     }
 
     @Test
