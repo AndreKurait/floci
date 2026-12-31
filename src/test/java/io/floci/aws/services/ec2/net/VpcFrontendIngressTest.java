@@ -1,5 +1,6 @@
 package io.floci.aws.services.ec2.net;
 
+import io.floci.aws.services.ec2.model.EgressOnlyInternetGateway;
 import io.floci.aws.services.ec2.model.InternetGateway;
 import io.floci.aws.services.ec2.model.InternetGatewayAttachment;
 import io.floci.aws.services.ec2.model.Route;
@@ -73,8 +74,11 @@ class VpcFrontendIngressTest {
     }
 
     private static boolean reaches(Route... routes) {
+        EgressOnlyInternetGateway egressOnly = new EgressOnlyInternetGateway();
+        egressOnly.setEgressOnlyInternetGatewayId("eigw");
+        egressOnly.setAttachments(List.of(new InternetGatewayAttachment("vpc", "attached")));
         return VpcFrontendIngress.Ipv6.reaches("fd22::42", "vpc", List.of(routes), List.of(gateway("vpc")),
-                id -> List.of());
+                List.of(egressOnly), id -> List.of());
     }
 
     private static Route ipv6Route(String destination, String gateway) {

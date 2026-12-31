@@ -130,6 +130,7 @@ for repository in postgres valkey/valkey pypiserver/pypiserver floci/floci-sidec
         fetch "$reference"
     done <<< "$references"
 done
+python3 "$(dirname "${BASH_SOURCE[0]}")/pull_image.py" "$image"
 docker network create "$network" >/dev/null
 docker run --detach --name "$parent" --network "$network" \
     --volume "$docker_socket:/var/run/docker.sock" \

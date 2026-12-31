@@ -14,6 +14,7 @@ import urllib.request
 import uuid
 
 from lambda_vpc_smoke import LAMBDA_IMAGE, exercise_lambda_vpc
+from pull_image import pull
 
 
 AGENT_VERSION = "3.3.5700.0"
@@ -191,10 +192,8 @@ class Smoke:
             "creationDate": "2026-01-01T00:00:00.000Z",
         }], "defaultDockerImage": self.guest_image}
         (self.work / "catalog.json").write_text(json.dumps(catalog))
-        docker("pull", "--platform", "linux/amd64", self.image, timeout=240)
-        docker("pull", "--platform", "linux/amd64", self.helper, timeout=240)
-        docker("pull", "--platform", "linux/amd64", LAMBDA_IMAGE, timeout=240)
-        docker("pull", "--platform", "linux/amd64", AWS_CLI_IMAGE, timeout=240)
+        for image in (self.image, self.helper, LAMBDA_IMAGE, AWS_CLI_IMAGE):
+            pull(image, "linux/amd64")
         self.record["lambda_runtime_image"] = LAMBDA_IMAGE
         self.record["aws_cli_image"] = AWS_CLI_IMAGE
         image = json.loads(docker("image", "inspect", self.image).stdout)[0]
