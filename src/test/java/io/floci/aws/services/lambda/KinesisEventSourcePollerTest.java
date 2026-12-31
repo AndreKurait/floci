@@ -9,6 +9,7 @@ import io.floci.aws.services.kinesis.KinesisService;
 import io.floci.aws.services.kinesis.model.KinesisRecord;
 import io.floci.aws.services.kinesis.model.KinesisShard;
 import io.floci.aws.services.kinesis.model.KinesisStream;
+import io.floci.aws.services.lambda.launcher.HostStartFailure;
 import io.floci.aws.services.lambda.model.EventSourceMapping;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
@@ -27,6 +28,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
@@ -1046,29 +1048,35 @@ class KinesisEventSourcePollerTest {
         assertEquals("s1", checkpoint(esm));
     }
 
-    @Test
-    void throttledBatchOlderThanMaximumRecordAgeIsDiscardedWithTheAgeCondition() throws Exception {
+    static List<AwsException> refusalsBeforeTheFunctionRuns() {
+        return List.of(new AwsException("TooManyRequestsException", "Rate exceeded", 429),
+                new HostStartFailure("Docker is not reachable"));
+    }
+
+    @ParameterizedTest
+    @MethodSource("refusalsBeforeTheFunctionRuns")
+    void aBatchTheFunctionNeverHadIsDiscardedPastItsMaximumRecordAge(AwsException refusal) throws Exception {
         stubShard("s1");
         when(executorService.invoke(any(), any(byte[].class), eq(InvocationType.RequestResponse)))
-                .thenThrow(new AwsException("TooManyRequestsException", "Rate exceeded", 429));
+                .thenThrow(refusal);
         EventSourceMapping esm = esmWithOnFailure(null, QUEUE_ARN);
         esm.setMaximumRecordAgeInSeconds(60);
 
         clock.set(FIRST_ARRIVAL.plusSeconds(58).toEpochMilli());
         pollOnce(esm);
-        assertNull(checkpoint(esm), "a throttled batch within the 60 s maximum age is kept");
+        assertNull(checkpoint(esm), "a batch within the 60 s maximum age is kept");
         verify(sqsService, never()).sendMessage(anyString(), anyString(), any(), anyString());
 
         clock.set(FIRST_ARRIVAL.plusSeconds(61).toEpochMilli());
         pollOnce(esm);
 
-        assertEquals("s1", checkpoint(esm), "a throttled batch past the maximum age must not block the shard");
+        assertEquals("s1", checkpoint(esm), "a batch past the maximum age must not block the shard");
         ArgumentCaptor<String> body = ArgumentCaptor.forClass(String.class);
         verify(sqsService, times(1)).sendMessage(eq(QUEUE_URL), body.capture(), isNull(), eq(REGION));
         JsonNode record = MAPPER.readTree(body.getValue());
         assertEquals("MaximumRecordAgeExceeded", record.at("/requestContext/condition").asString(), record.toString());
         assertEquals(0, record.at("/requestContext/approximateInvokeCount").asInt(), "the function never ran");
-        assertEquals(429, record.at("/responseContext/statusCode").asInt());
+        assertEquals(refusal.getHttpStatus(), record.at("/responseContext/statusCode").asInt());
         assertFalse(record.path("responseContext").has("functionError"), record.toString());
         assertBatchInfo(record, "s1", "s1", "2026-10-20T12:07:26.012Z", "2026-10-20T12:07:26.012Z", 1);
     }

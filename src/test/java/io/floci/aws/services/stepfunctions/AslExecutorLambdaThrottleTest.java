@@ -6,6 +6,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.lambda.LambdaConcurrencyLimiter;
 import io.floci.aws.services.lambda.LambdaExecutorService;
 import io.floci.aws.services.lambda.LambdaFunctionStore;
+import io.floci.aws.services.lambda.launcher.HostStartFailure;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
 import io.floci.aws.services.lambda.model.LambdaFunction;
@@ -134,6 +135,24 @@ class AslExecutorLambdaThrottleTest {
         assertEquals("Lambda." + errorCode, execution.getError());
         assertTrue(execution.getCause().contains("synthetic Lambda service failure"));
         verify(lambdaExecutor, times(1))
+                .invoke(eq(function), any(byte[].class), eq(InvocationType.RequestResponse));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void theRetryAwsRecommendsRunsATaskAgainWhoseFunctionCouldNotStart(boolean optimized) {
+        AslExecutor executor = executor(nanos -> {
+        });
+        when(lambdaExecutor.invoke(eq(function), any(byte[].class), eq(InvocationType.RequestResponse)))
+                .thenThrow(new HostStartFailure("the host could not start it"))
+                .thenReturn(new InvokeResult(200, null, "{}".getBytes(StandardCharsets.UTF_8), null, "request-id"));
+
+        Execution execution = run(executor, definition(optimized, 2).replace("\"Lambda.TooManyRequestsException\", ",
+                "\"Lambda.ClientExecutionTimeoutException\", \"Lambda.ServiceException\", "
+                        + "\"Lambda.AWSLambdaException\", \"Lambda.SdkClientException\", "));
+
+        assertEquals("SUCCEEDED", execution.getStatus());
+        verify(lambdaExecutor, times(2))
                 .invoke(eq(function), any(byte[].class), eq(InvocationType.RequestResponse));
     }
 

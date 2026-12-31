@@ -294,12 +294,11 @@ final class ParallelShardDelivery<R> {
             }
         }
 
-        /** The function never had the batch, so no attempt is used; a throttled one is given up past its record age. */
+        /** The function never had the batch, so no attempt is used; it is given up past its record age. */
         private void notInvoked(Batch<R> batch, RuntimeException error) {
-            boolean throttled = error instanceof AwsException e && "TooManyRequestsException".equals(e.getErrorCode());
-            if (throttled && shard.stillActive()
+            if (error instanceof AwsException refusal && StreamBatchFailures.expiresByAge(refusal) && shard.stillActive()
                     && shard.maximumRecordAgeExceeded(batch.records(), clock.getAsLong())) {
-                discard(batch.records(), new InvokeResult(429, null, null, null, null), batch.attempts(),
+                discard(batch.records(), new InvokeResult(refusal.getHttpStatus(), null, null, null, null), batch.attempts(),
                         StreamBatchFailures.MAXIMUM_RECORD_AGE_EXCEEDED);
                 return;
             }

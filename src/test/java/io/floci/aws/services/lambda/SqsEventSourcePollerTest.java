@@ -393,6 +393,31 @@ class SqsEventSourcePollerTest {
         verify(sqsService, never()).deleteMessage(any(), any(), any());
     }
 
+    // Catches: messages hidden for as long as the function could have run, though it never started.
+    @Test
+    void aFunctionThatLambdaCouldNotStartReturnsMessagesToQueue() {
+        EventSourceMapping esm = esm();
+        LambdaFunction fn = new LambdaFunction();
+        fn.setFunctionName("throwfn");
+        fn.setTimeout(10);
+        when(functionStore.getForAccount("000000000000", "us-east-1", "throwfn"))
+                .thenReturn(Optional.of(fn));
+
+        Message msg = message("m1");
+        when(sqsService.receiveMessage(eq(esm.getQueueUrl()), anyInt(), anyInt(), anyInt(), eq("us-east-1")))
+                .thenReturn(List.of(msg));
+        when(sqsService.getQueueAttributes(eq(esm.getQueueUrl()), any(), eq("us-east-1")))
+                .thenReturn(Map.of("VisibilityTimeout", "2"));
+
+        when(executorService.invoke(eq(fn), any(byte[].class), eq(InvocationType.RequestResponse)))
+                .thenThrow(new AwsException("ServiceException", "the host could not start it", 500));
+
+        awaitPoll(poller.pollAndInvoke(esm));
+
+        verify(sqsService).changeMessageVisibilityIfUnchanged(esm.getQueueUrl(), "rh-m1", null, 2, "us-east-1");
+        verify(sqsService, never()).deleteMessage(any(), any(), any());
+    }
+
     @Test
     void versionQualifiedMappingInvokesThatVersion() {
         EventSourceMapping esm = esm();

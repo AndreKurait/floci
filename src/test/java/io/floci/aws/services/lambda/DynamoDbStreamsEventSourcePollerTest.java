@@ -14,6 +14,7 @@ import io.floci.aws.services.dynamodb.backend.DynamoDbStreamReader.CheckpointLif
 import io.floci.aws.services.dynamodb.backend.DynamoDbStreamReader.Position;
 import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.lambda.launcher.HostStartFailure;
 import io.floci.aws.services.lambda.model.EventSourceMapping;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
@@ -38,6 +39,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
@@ -1582,6 +1584,37 @@ class DynamoDbStreamsEventSourcePollerTest {
         verify(sqsService, timeout(2000)).sendMessage(anyString(), bodyCaptor.capture(), any(), anyString());
         JsonNode payload = OBJECT_MAPPER.readTree(bodyCaptor.getValue());
         assertEquals("MaximumRecordAgeExceeded", payload.path("requestContext").path("condition").asString());
+    }
+
+    static List<AwsException> refusalsBeforeTheFunctionRuns() {
+        return List.of(new AwsException("TooManyRequestsException", "Rate exceeded", 429),
+                new HostStartFailure("Docker is not reachable"));
+    }
+
+    @ParameterizedTest
+    @MethodSource("refusalsBeforeTheFunctionRuns")
+    void aBatchTheFunctionNeverHadIsDiscardedPastItsMaximumRecordAge(AwsException refusal) throws Exception {
+        long created = clock.get() / 1_000;
+        stubTrimHorizon(List.of(createdAt(ddbRecord("s1", "INSERT", "{}"), created)));
+        when(executorService.invoke(any(), any(byte[].class), eq(InvocationType.RequestResponse))).thenThrow(refusal);
+        EventSourceMapping esm = esmWithDlq(0);
+        esm.setMaximumRecordAgeInSeconds(60);
+        DynamoDbStreamsEventSourcePoller p = pollerWith(mock(EsmStore.class));
+
+        clock.set((created + 58) * 1_000);
+        pollOnce(p, esm);
+        assertNull(checkpoint(esm), "a batch within the maximum age is kept, and no attempt is used");
+        verifyNoInteractions(sqsService);
+
+        clock.set((created + 61) * 1_000);
+        pollOnce(p, esm);
+        assertEquals("s1", checkpoint(esm));
+        ArgumentCaptor<String> body = ArgumentCaptor.forClass(String.class);
+        verify(sqsService).sendMessage(anyString(), body.capture(), any(), anyString());
+        JsonNode record = OBJECT_MAPPER.readTree(body.getValue());
+        assertEquals("MaximumRecordAgeExceeded", record.at("/requestContext/condition").asString());
+        assertEquals(0, record.at("/requestContext/approximateInvokeCount").asInt(), "the function never ran");
+        assertEquals(refusal.getHttpStatus(), record.at("/responseContext/statusCode").asInt());
     }
 
     // ──────────────────── BisectBatchOnFunctionError and refused destinations ────────────────────
