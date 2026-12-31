@@ -152,7 +152,7 @@ its provider and answer `NotAuthorizedException`:
   says, with or without `https://`, the app id the pool has for it as its `aud`, and a signature of the issuer's keys;
 - any other login, such as a Facebook access token or a SAML assertion, still resolves to its identity
   in `GetId`, and `GetOpenIdToken` issues no token for it, as Floci cannot confirm whose it is. No verified
-  login shares that identity, and such a login that was linked with enforcement off gets a new one.
+  login shares that identity, and such a login that was linked with enforcement off does not lead to its old one.
 
 A user pool's login may be keyed by the provider name AWS documents,
 `cognito-idp.<region>.amazonaws.com/<user pool id>`, or by the `iss` of a Floci token without
