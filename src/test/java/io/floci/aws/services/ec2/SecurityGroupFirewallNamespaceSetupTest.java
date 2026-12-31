@@ -7,9 +7,11 @@ import com.github.dockerjava.api.command.ExecCreateCmdResponse;
 import com.github.dockerjava.api.command.ExecStartCmd;
 import com.github.dockerjava.api.command.InspectExecCmd;
 import com.github.dockerjava.api.command.InspectExecResponse;
+import com.github.dockerjava.api.exception.InternalServerErrorException;
 import com.github.dockerjava.api.model.ContainerNetwork;
 import com.github.dockerjava.api.model.Frame;
 import com.github.dockerjava.api.model.Info;
+import com.github.dockerjava.api.model.Network;
 import com.github.dockerjava.api.model.StreamType;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
@@ -24,6 +26,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -116,7 +119,26 @@ class SecurityGroupFirewallNamespaceSetupTest {
                 Optional.empty(), Map.of()).transportIpv6Address());
     }
 
-    /** Catches: on a host whose kernel has no IPv6, Docker refused each container with the settings that turn it off. */
+    /** Catches: one 5xx answer to the question whether the network has IPv6 failed the whole launch. */
+    @Test
+    void anIpv4NamespaceAsksAgainWhetherItsNetworkHasIpv6() {
+        SecurityGroupFirewallManager manager = manager(0, "");
+        List<Long> sleeps = new ArrayList<>();
+        manager.namespaceRetrySleeper = sleeps::add;
+        Network network = mock(Network.class);
+        when(network.getEnableIPv6()).thenReturn(true);
+        when(docker.inspectNetworkCmd().withNetworkId("bridge").exec())
+                .thenThrow(new InternalServerErrorException("daemon hiccup")).thenReturn(network);
+
+        assertNull(manager.createIpv4Namespace("elbv2", "alb-eni", "111111111111", "us-east-1", Optional.empty(),
+                Map.of()).transportIpv6Address());
+
+        assertEquals(1, sleeps.size());
+        verify(builder).withNetworkSysctl("net.ipv6.conf.all.disable_ipv6", "1");
+        verify(lifecycle, times(1)).createAndStart(any());
+    }
+
+    /** A host whose kernel has no IPv6 lacks the settings that turn it off, so only a network with IPv6 gets them. */
     @ParameterizedTest
     @ValueSource(booleans = {true, false})
     void anIpv4NamespaceTurnsIpv6OffOnlyOnANetworkThatHasIt(boolean networkHasIpv6) {
