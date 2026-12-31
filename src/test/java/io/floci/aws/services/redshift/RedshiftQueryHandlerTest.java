@@ -753,6 +753,26 @@ class RedshiftQueryHandlerTest {
     }
 
     @Test
+    void restoreFromClusterSnapshotPassesNumberOfNodesToService() {
+        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
+        params.putSingle("ClusterIdentifier", "restored-cluster");
+        params.putSingle("SnapshotIdentifier", "test-snapshot");
+        params.putSingle("NumberOfNodes", "4");
+        when(service.restoreFromClusterSnapshot("restored-cluster", "test-snapshot", null, null, null))
+                .thenReturn(availableCluster("restored-cluster"));
+        Cluster stored = availableCluster("restored-cluster");
+        stored.setNumberOfNodes(4);
+        when(service.applyClusterSettings(eq("restored-cluster"), any())).thenReturn(stored);
+
+        String xml = (String) handler.handle("RestoreFromClusterSnapshot", params, "auth").getEntity();
+
+        ArgumentCaptor<RedshiftClusterSettings> settings = ArgumentCaptor.forClass(RedshiftClusterSettings.class);
+        verify(service).applyClusterSettings(eq("restored-cluster"), settings.capture());
+        assertEquals(4, settings.getValue().numberOfNodes());
+        assertTrue(xml.contains("<NumberOfNodes>4</NumberOfNodes>"), xml);
+    }
+
+    @Test
     void aClusterNoRequestGaveANodeCountIsReportedWithOneNode() {
         MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
         params.putSingle("ClusterIdentifier", "c1");
@@ -860,21 +880,43 @@ class RedshiftQueryHandlerTest {
     }
 
     @Test
-    void modifyClusterStoresTheNodeCountAndLeavesTheTypeUnchecked() {
+    void modifyClusterStoresTheNodesThatGoWithTheType() {
         MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
         params.putSingle("ClusterIdentifier", "c1");
         params.putSingle("ClusterType", "multi-node");
         params.putSingle("NumberOfNodes", "4");
         Cluster resized = availableCluster("c1");
         resized.setNumberOfNodes(4);
+        when(service.nodesToModify("c1", "multi-node", 4)).thenReturn(4);
         when(service.modifyCluster("c1", null, 4, null, null, List.of(), null, null, null, null))
                 .thenReturn(resized);
 
         String xml = (String) handler.handle("ModifyCluster", params).getEntity();
 
-        // Catches: a resize that answers with the old count, or the create-time shape check applied to a modify.
+        // Catches: a resize that answers with the old count.
         assertTrue(xml.contains("<NumberOfNodes>4</NumberOfNodes>"), xml);
         verify(service, never()).applyClusterSettings(any(), any());
+    }
+
+    @Test
+    void modifyClusterRefusesNodesThatDoNotGoWithTheTypeBeforeAskingForTheKeyOrChangingThePassword() {
+        RedshiftKeyAccess keyAccess = mock(RedshiftKeyAccess.class);
+        RedshiftQueryHandler checked = new RedshiftQueryHandlerBuilder().service(service)
+                .regionResolver(regionResolver).keyAccess(keyAccess).build();
+        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
+        params.putSingle("ClusterIdentifier", "c1");
+        params.putSingle("ClusterType", "single-node");
+        params.putSingle("NumberOfNodes", "2");
+        params.putSingle("MasterUserPassword", "NewPass123");
+        params.putSingle("KmsKeyId", "alias/data");
+        when(service.nodesToModify("c1", "single-node", 2)).thenThrow(
+                new AwsException("InvalidParameterValue", "refused", 400));
+
+        assertEquals("InvalidParameterValue", assertThrows(AwsException.class,
+                () -> checked.handle("ModifyCluster", params)).getErrorCode());
+
+        verifyNoInteractions(keyAccess);
+        verify(service, never()).modifyCluster(any(), any(), any(), any(), any(), any(), any(), any(), any(), any());
     }
 
     @Test

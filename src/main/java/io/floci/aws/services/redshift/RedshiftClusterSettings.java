@@ -67,6 +67,18 @@ public record RedshiftClusterSettings(Boolean encrypted, String kmsKeyId, String
                 && clusterVersion == null;
     }
 
+    /**
+     * The number of nodes that {@code clusterType} and {@code numberOfNodes} give a cluster of {@code currentNodes};
+     * null leaves it as it is. A cluster that is multi-node already keeps its nodes when no number is given.
+     */
+    static Integer nodesToModify(String clusterType, Integer numberOfNodes, int currentNodes) {
+        if (RedshiftClusterCatalog.MULTI_NODE.equals(clusterType) && numberOfNodes == null && currentNodes > 1) {
+            return null;
+        }
+        requireNodesFor(clusterType, numberOfNodes);
+        return RedshiftClusterCatalog.SINGLE_NODE.equals(clusterType) ? Integer.valueOf(1) : numberOfNodes;
+    }
+
     /** A node count that is given is at least one. */
     static void requireANode(Integer numberOfNodes) {
         if (numberOfNodes != null && numberOfNodes < 1) {

@@ -18,6 +18,7 @@ import io.floci.aws.services.redshift.model.EventSubscription;
 import io.floci.aws.services.redshift.model.Integration;
 import io.floci.aws.services.redshift.model.Parameter;
 import io.floci.aws.services.redshift.model.RedshiftEvent;
+import io.floci.aws.services.redshift.model.ResizeStatus;
 import io.floci.aws.services.redshift.model.ScheduledAction;
 import io.floci.aws.services.redshift.model.Snapshot;
 import io.floci.aws.services.redshift.model.SnapshotCopyGrant;
@@ -1063,6 +1064,11 @@ public class RedshiftQueryHandler {
             String multiAz = params.getFirst("MultiAZ");
             Integer automatedRetention = parseOptionalInteger(params, "AutomatedSnapshotRetentionPeriod");
             RedshiftClusterSettings settings = clusterSettings(params, false);
+            String clusterType = params.getFirst("ClusterType");
+            if (clusterType != null && !clusterType.isBlank()) {
+                // Refused before the key is asked for and the password is changed.
+                numberOfNodes = service.nodesToModify(clusterIdentifier, clusterType, numberOfNodes);
+            }
             keyAccess.requireForCluster(action, caller, clusterIdentifier, settings.kmsKeyId(),
                     regionResolver.resolveRegionFromAuth(authorizationHeader));
             Cluster cluster = service.modifyCluster(clusterIdentifier, nodeType, numberOfNodes,
@@ -1170,6 +1176,41 @@ public class RedshiftQueryHandler {
         case "DisableLogging" -> {
             String clusterIdentifier = requireParam(params, "ClusterIdentifier");
             return loggingStatusResponse(action, service.disableLogging(clusterIdentifier));
+        }
+        case "ResizeCluster" -> {
+            String clusterIdentifier = requireParam(params, "ClusterIdentifier");
+            String clusterType = params.getFirst("ClusterType");
+            String nodeType = params.getFirst("NodeType");
+            Integer numberOfNodes = parseOptionalInteger(params, "NumberOfNodes");
+            Boolean classic = booleanParam(params, "Classic");
+            Cluster cluster = service.resizeCluster(clusterIdentifier, clusterType, nodeType, numberOfNodes, classic);
+            String xml = new XmlBuilder()
+                    .start("ResizeClusterResponse", AwsNamespaces.REDSHIFT)
+                      .start("ResizeClusterResult")
+                        .raw(buildClusterXml(cluster))
+                      .end("ResizeClusterResult")
+                      .start("ResponseMetadata")
+                        .elem("RequestId", "test-req-id")
+                      .end("ResponseMetadata")
+                    .end("ResizeClusterResponse")
+                    .build();
+            return Response.ok(xml).type(MediaType.APPLICATION_XML).build();
+        }
+        case "DescribeResize", "CancelResize" -> {
+            String clusterIdentifier = requireParam(params, "ClusterIdentifier");
+            ResizeStatus resize = "DescribeResize".equals(action)
+                    ? service.describeResize(clusterIdentifier) : service.cancelResize(clusterIdentifier);
+            String xml = new XmlBuilder()
+                    .start(action + "Response", AwsNamespaces.REDSHIFT)
+                      .start(action + "Result")
+                        .raw(buildResizeProgressXml(resize))
+                      .end(action + "Result")
+                      .start("ResponseMetadata")
+                        .elem("RequestId", "test-req-id")
+                      .end("ResponseMetadata")
+                    .end(action + "Response")
+                    .build();
+            return Response.ok(xml).type(MediaType.APPLICATION_XML).build();
         }
         case "PauseCluster", "ResumeCluster" -> {
             String clusterIdentifier = requireParam(params, "ClusterIdentifier");
@@ -1440,6 +1481,13 @@ public class RedshiftQueryHandler {
                 .elem("SnapshotScheduleState", "ACTIVE");
         }
 
+        if (cluster.getLastResize() != null && "IN_PROGRESS".equals(cluster.getLastResize().getStatus())) {
+            builder.start("ResizeInfo")
+                .elem("ResizeType", cluster.getLastResize().getResizeType())
+                .elem("AllowCancelResize", String.valueOf(cluster.getLastResize().isAllowCancelResize()))
+                .end("ResizeInfo");
+        }
+
         if (cluster.getEndpoint() != null) {
             builder.start("Endpoint")
                 .elem("Address", cluster.getEndpoint().getAddress())
@@ -1448,6 +1496,28 @@ public class RedshiftQueryHandler {
         }
 
         return builder.end("Cluster").build();
+    }
+
+    private String buildResizeProgressXml(ResizeStatus resize) {
+        XmlBuilder builder = new XmlBuilder()
+            .elem("TargetNodeType", resize.getTargetNodeType())
+            .elem("TargetNumberOfNodes", String.valueOf(resize.getTargetNumberOfNodes()))
+            .elem("TargetClusterType", resize.getTargetClusterType())
+            .elem("Status", resize.getStatus())
+            .start("ImportTablesCompleted").end("ImportTablesCompleted")
+            .start("ImportTablesInProgress").end("ImportTablesInProgress")
+            .start("ImportTablesNotStarted").end("ImportTablesNotStarted")
+            .elem("AvgResizeRateInMegaBytesPerSecond", String.valueOf(resize.getAvgResizeRateInMegaBytesPerSecond()))
+            .elem("TotalResizeDataInMegaBytes", String.valueOf(resize.getTotalResizeDataInMegaBytes()))
+            .elem("ProgressInMegaBytes", String.valueOf(resize.getProgressInMegaBytes()))
+            .elem("ElapsedTimeInSeconds", String.valueOf(resize.getElapsedTimeInSeconds()))
+            .elem("EstimatedTimeToCompletionInSeconds", String.valueOf(resize.getEstimatedTimeToCompletionInSeconds()))
+            .elem("ResizeType", resize.getResizeType());
+        if (resize.getMessage() != null) {
+            builder.elem("Message", resize.getMessage());
+        }
+        builder.elem("DataTransferProgressPercent", String.valueOf(resize.getDataTransferProgressPercent()));
+        return builder.build();
     }
 
     // Terraform's AWS provider polls ClusterAvailabilityStatus during create and validates it on

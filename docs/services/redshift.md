@@ -57,6 +57,23 @@ aws --endpoint-url http://localhost:4566 redshift pause-cluster --cluster-identi
 aws --endpoint-url http://localhost:4566 redshift resume-cluster --cluster-identifier warehouse
 ```
 
+## Resizing provisioned clusters
+
+`ResizeCluster` accepts an `available` cluster and updates its `NodeType` and
+`NumberOfNodes` metadata synchronously without replacing the underlying PostgreSQL
+container or touching its data. Omitting `Classic` or setting `Classic=false` records
+an `ElasticResize`; setting `Classic=true` records a `ClassicResize`. Invalid target
+options, missing target fields, or a target matching the current cluster configuration
+return `UnsupportedOptionFault`.
+
+`DescribeResize` returns the latest resize status (`Status`, `ResizeType`,
+`TargetNodeType`, `TargetNumberOfNodes`, `TargetClusterType`, and progress fields), or
+`ResizeNotFound` when the cluster has not been resized. A `ModifyCluster` that changes the
+node type or the number of nodes counts as a `ClassicResize`. `CancelResize` cancels an
+in-progress resize when allowed; after a synchronous resize completes, it returns
+`InvalidClusterState`. An unknown cluster identifier returns `ClusterNotFound` for all
+three actions.
+
 ## Events and notifications
 
 `DescribeEvents` returns the last hour by default, accepts `StartTime`, `EndTime`,
@@ -177,7 +194,7 @@ The attributes follow the [CloudFormation resource schema](https://docs.aws.amaz
 | `CreateScheduledAction` | Create a scheduled action that runs `PauseCluster` or `ResumeCluster` on a cluster at an `at(...)` time or on a six-field `cron(...)` schedule, in UTC, with an optional `StartTime`/`EndTime` window, `Enable` and description. A `ResizeCluster` target is refused with `ScheduledActionTypeUnsupported` |
 | `ModifyScheduledAction` | Change the role, schedule, target, window, description or `Enable` of an action; a new schedule, or enabling a disabled action, restarts the count from now |
 | `DeleteScheduledAction` | Remove an action |
-| `DescribeScheduledActions` | List actions filtered by `ScheduledActionName`, `TargetActionType`, `Active`, `StartTime`, `EndTime` and the `cluster-identifier` and `iam-role` filters, paged with `MaxRecords` (20 to 100) and `Marker`, with `State` and `NextInvocations` |
+| `DescribeScheduledActions` | List actions filtered by `ScheduledActionName`, `TargetActionType`, `Active`, `StartTime`, `EndTime` and the `cluster-identifier` and `iam-role` filters, paged with `MaxRecords` (20 to 100) and `Marker`, with `State` and `NextInvocations`; `ScheduledActionNotFound` when no action has the given name |
 | `CreateUsageLimit` | Create a usage limit on a cluster for a `FeatureType` (`spectrum`, `concurrency-scaling`, `cross-region-datasharing`, `extra-compute-for-automatic-optimization`) with its `LimitType`, a positive `Amount`, a `Period` (`daily`, `weekly`, `monthly`; default `monthly`), a `BreachAction` (`log`, `emit-metric`, `disable`; default `log`) and tags. A limit type that does not belong to the feature is `InvalidUsageLimit`, and a second identical limit is `UsageLimitAlreadyExists` |
 | `ModifyUsageLimit` | Change the `Amount`, the `BreachAction` or both of a limit; the feature type, limit type and period stay as created. A change that would make it identical to another limit of the cluster is `InvalidUsageLimit` |
 | `DeleteUsageLimit` | Remove a limit; `UsageLimitNotFound` when there is none |
@@ -198,6 +215,9 @@ The attributes follow the [CloudFormation resource schema](https://docs.aws.amaz
 | `DescribeLoggingStatus` | Return a cluster's stored audit-logging configuration and delivery status |
 | `EnableLogging` | Store audit-logging configuration and deliver connection, user, and user-activity audit records to CloudWatch Logs or Amazon S3 for provisioned clusters |
 | `DisableLogging` | Clear a cluster's audit-logging configuration |
+| `ResizeCluster` | Update a cluster's node type and node count metadata synchronously (elastic by default, or classic with `Classic=true`) |
+| `DescribeResize` | Return the latest resize target, type, and progress status for a cluster |
+| `CancelResize` | Cancel an in-progress resize when allowed, or return `ResizeNotFound` or `InvalidClusterState` if no resize is running |
 | `PauseCluster` | Stop a provisioned cluster and its auth proxy while retaining the container and data |
 | `ResumeCluster` | Restart a paused cluster and restore its auth proxy on the same endpoint |
 | `RebootCluster` | Restart a cluster's container, with the same data, users and endpoint |
@@ -1044,7 +1064,7 @@ had, `redshift/` and the cluster identifier or `redshift-serverless/` and the na
 
 - `Port` is ignored: Floci assigns the dynamic host proxy port returned in `Endpoint.Port`.
 - `DBName` other than `dev` is ignored: the emulated PostgreSQL container database is always `dev`.
-- `NumberOfNodes` is stored when a cluster is created, restored or modified, and `DescribeClusters` reports it (1 when none was given). `ClusterType` is checked against it on create and restore, as Redshift does, and kept nowhere. Every emulated cluster is still backed by a single PostgreSQL container.
+- `NumberOfNodes` is stored when a cluster is created, restored, modified or resized, and `DescribeClusters` reports it (1 when none was given). A snapshot keeps the number, and a cluster restored from it has as many nodes unless the restore names another. `ClusterType` is checked against it on create, restore and modify, as Redshift does, and kept nowhere: a `ModifyCluster` naming `single-node` gives the cluster one node, and one naming `multi-node` needs `NumberOfNodes` where the cluster has one node. Every emulated cluster is still backed by a single PostgreSQL container.
 - `ClusterVersion` is stored when a cluster is created or modified, and `DescribeClusters` reports it (`1.0` when none was given). It is not checked against the one version `DescribeClusterVersions` lists, and a modify upgrades nothing: it changes only the version reported.
 - `ResourceAction` is carried out on an update of a cluster that stays, once its value differs from the previous template's, and never on a create. `pause-cluster` runs `PauseCluster` after the rest of the update. `resume-cluster` runs `ResumeCluster` before it, and only when the previous template said `pause-cluster`, as the update handler of AWS does. `failover-primary-compute` is skipped unless the template sets `MultiAZ`, and changes nothing otherwise, as Floci keeps no second compute. A value left in the template and unchanged does nothing again, so a cluster resumed outside the stack is not paused by a later update. Each step first requires the action it names on the cluster (`redshift:PauseCluster`, `redshift:ResumeCluster` or `redshift:FailoverPrimaryCompute`), before the update changes anything. The rollback of a cluster's update is not implemented, so a cluster the update paused or resumed stays so. `RevisionTarget` and `RotateEncryptionKey` are still ignored.
 - `ManageMasterPassword` creates a Redshift-owned Secrets Manager secret. The secret contains the
@@ -1848,11 +1868,14 @@ order) through its own S3 service and streams the rows into the backing PostgreS
   sensitivity. `FORMAT AS JSON 'auto ignorecase'` performs case-insensitive key matching. Input
   objects can be separated by any whitespace, including multiline pretty-printed JSON. Non-object root
   values abort the load. Redshift does not support `NULL AS` with JSON input. When columns are not
-  specified in the COPY statement, table column names and order are automatically discovered from the
-  database catalog when the statement executes, through Simple Query, Extended Query and the Data API.
-  Nested objects and arrays are serialized as JSON strings.
-  With `MAXERROR` greater than 1 or `IGNOREALLERRORS`, input is processed as JSON lines so a malformed line can be skipped;
-  multiline pretty-printed JSON is supported only without error tolerance.
+  specified in the COPY statement, table column names and
+  order are automatically discovered from the database catalog when the statement executes, through
+  Simple Query, Extended Query and the Data API. Nested objects and arrays are serialized as JSON strings.
+  With `MAXERROR` greater than 1 or `IGNOREALLERRORS`, multiline objects are still read as logical
+  JSON records. Malformed records can be skipped when the next boundary is unambiguous. A new
+  object starting on a later physical line can be recovered after a truncated string, including
+  within a nested object. If a new object could be a legal nested value, recovery may consume it
+  with the malformed record.
 - `MANIFEST` resolves file keys from a JSON manifest file (`{"entries": [{"url": "s3://...", "mandatory": boolean}]}`),
   compatible with output from `UNLOAD ... MANIFEST`. Missing files marked `mandatory: true` abort the load.
   When `mandatory` is omitted, it defaults to `false`. All entries in the manifest must reside in the same S3
@@ -2100,10 +2123,9 @@ These views expose the documented Redshift column names, types, and ordering map
 ## Out of Scope
 
 - Real Redshift SQL semantics: the data plane is stock PostgreSQL. Redshift-only table DDL keywords (DISTSTYLE / DISTKEY / SORTKEY / ENCODE) are stripped so CREATE TABLE / ALTER TABLE executes (see [SQL Interceptor](#sql-interceptor)), but the distribution/sort behavior they request is not; SUPER and Spectrum features outside those documented under [SUPER and VARBYTE](#super-and-varbyte) and [Redshift Spectrum](#redshift-spectrum-phase-1) are not emulated.
-- Multi-node clusters: `NodeType` and `NumberOfNodes` are stored as metadata; every cluster is a single PostgreSQL container.
+- Multi-node compute: `NodeType` and `NumberOfNodes` are stored as metadata, but every cluster is backed by a single PostgreSQL container.
 - Parameter groups apply no real engine settings; values are stored and echoed back only.
 - Subnet groups, VPC routing, and security groups are metadata only. A subnet group still records its tags, and takes its VPC and each subnet's availability zone from EC2 when the subnets exist there; subnets EC2 does not know are kept as given.
-- Resizing a cluster.
 - A role of another account is supported for COPY, UNLOAD, Spectrum external schemas and Lambda UDFs only as a later
   role of a chain, `IAM_ROLE '<cluster-account-role>,<other-account-role>'`. The first role must be associated with
   the cluster. AWS does not allow role chaining with

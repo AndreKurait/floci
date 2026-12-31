@@ -681,11 +681,12 @@ public class SageMakerService {
      */
     public synchronized void restorePersistedRuntime() {
         List<RuntimeException> failures = new ArrayList<>();
-        for (AccountEntry<EndpointResource> entry : persisted(endpointStore, ep -> ep.accountId)) {
+        for (AccountEntry<EndpointResource> entry : persisted(endpointStore, ep -> ep.accountId, failures)) {
             restore("endpoint " + entry.value().endpointName, entry.accountId(), failures,
                     () -> restoreEndpoint(entry.accountId(), entry.key(), entry.value()));
         }
-        for (AccountEntry<TrainingJobResource> entry : persisted(trainingJobStore, job -> job.accountId)) {
+        for (AccountEntry<TrainingJobResource> entry : persisted(trainingJobStore, job -> job.accountId,
+                failures)) {
             TrainingJobResource job = entry.value();
             if ("InProgress".equals(job.trainingJobStatus) || "Stopping".equals(job.trainingJobStatus)) {
                 job.accountId = entry.accountId();
@@ -731,14 +732,22 @@ public class SageMakerService {
         endpointManager.startEndpointAsync(startRun(ep), this);
     }
 
-    /** What {@code store} holds of every account; {@code accountOf} gives it where the store keeps none. */
-    private static <T> List<AccountEntry<T>> persisted(StorageBackend<String, T> store,
-                                                       Function<T, String> accountOf) {
-        if (store instanceof AccountAwareStorageBackend<T> aware) {
-            return aware.scanAllAccountEntries(key -> true);
+    /**
+     * What {@code store} holds of every account; {@code accountOf} gives it where the store keeps none. A store that
+     * cannot be read adds to {@code failures} and gives nothing, so that what the other one holds is restored.
+     */
+    private static <T> List<AccountEntry<T>> persisted(StorageBackend<String, T> store, Function<T, String> accountOf,
+                                                       List<RuntimeException> failures) {
+        try {
+            if (store instanceof AccountAwareStorageBackend<T> aware) {
+                return aware.scanAllAccountEntries(key -> true);
+            }
+            return store.keys().stream().flatMap(key -> store.get(key).stream()
+                    .map(value -> new AccountEntry<>(accountOf.apply(value), key, value))).toList();
+        } catch (RuntimeException e) {
+            failures.add(new IllegalStateException("Could not read the stored SageMaker records to restore", e));
+            return List.of();
         }
-        return store.keys().stream().flatMap(key -> store.get(key).stream()
-                .map(value -> new AccountEntry<>(accountOf.apply(value), key, value))).toList();
     }
 
     /**

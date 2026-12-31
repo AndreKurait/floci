@@ -252,8 +252,13 @@ class SageMakerArchiveRetryTest {
             reported.countDown();
             return true;
         }).when(service).finalizeEndpointStart(endpoint);
+        CountDownLatch recordedBeforeUpload = new CountDownLatch(1);
         doAnswer(invocation -> {
-            reported.countDown();
+            if ("Failed".equals(job.trainingJobStatus)) {
+                reported.countDown();
+            } else if ("container".equals(job.containerId) && uploads.commands.isEmpty()) {
+                recordedBeforeUpload.countDown();
+            }
             return true;
         }).when(service).updateTrainingJob(job);
 
@@ -267,7 +272,23 @@ class SageMakerArchiveRetryTest {
         assertEquals("Failed", training ? job.trainingJobStatus : endpoint.endpointStatus);
         assertTrue((training ? job.failureReason : endpoint.failureReason).contains(reason));
         assertEquals(attempts, uploads.commands.size());
+        if (training) {
+            assertEquals(0, recordedBeforeUpload.getCount());
+        }
         verify(lifecycle).create(any(ContainerSpec.class));
+        verify(lifecycle).stopAndRemove("container", null);
+        verify(lifecycle, never()).startCreated(any(), any());
+    }
+
+    // Catches: a job that a reset took while its container was being created still getting its input and training on.
+    @Test
+    void theContainerOfAJobNoLongerStoredIsRemovedBeforeTheFirstUpload() throws Exception {
+        SageMakerService service = mock(SageMakerService.class);
+        when(service.updateTrainingJob(job)).thenReturn(false);
+
+        runner.runAsync(job, service, 0).get(5, TimeUnit.SECONDS);
+
+        assertTrue(uploads.commands.isEmpty());
         verify(lifecycle).stopAndRemove("container", null);
         verify(lifecycle, never()).startCreated(any(), any());
     }

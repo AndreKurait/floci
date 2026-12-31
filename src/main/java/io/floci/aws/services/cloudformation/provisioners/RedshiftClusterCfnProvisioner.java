@@ -329,7 +329,7 @@ public class RedshiftClusterCfnProvisioner implements CfnResourceProvisioner {
             if (made != null && snapshotIdentifier != null) {
                 String parameterGroup = ctx.resolveOptional(props, "ClusterParameterGroupName");
                 if (parameterGroup != null || !securityGroups.isEmpty()) {
-                    cluster = redshiftService.modifyCluster(id, nodeType, numberOfNodes(props, ctx),
+                    cluster = redshiftService.modifyCluster(id, nodeType, null,
                             null, parameterGroup, securityGroups);
                 }
             }
