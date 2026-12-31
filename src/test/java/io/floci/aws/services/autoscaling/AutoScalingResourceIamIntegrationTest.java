@@ -86,7 +86,7 @@ class AutoScalingResourceIamIntegrationTest {
                 + "{\"Effect\":\"Deny\",\"Action\":\"autoscaling:Delete*\",\"Resource\":\"" + arn + "\"}");
         refused(() -> caller.deleteAutoScalingGroup(r -> r.autoScalingGroupName(own).forceDelete(true)));
         caller.deleteAutoScalingGroup(r -> r.autoScalingGroupName(other).forceDelete(true));
-        caller.deleteLaunchConfiguration(r -> r.launchConfigurationName(other));
+        DeletedGroups.onceGone(() -> caller.deleteLaunchConfiguration(r -> r.launchConfigurationName(other)));
     }
 
     @Test

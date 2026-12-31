@@ -43,8 +43,9 @@ class AutoScalingExecutePolicyIntegrationTest {
         try {
             onGroup("DeleteAutoScalingGroup").formParam("ForceDelete", true).post("/").then().statusCode(200);
         } finally {
-            request("DeleteLaunchConfiguration").formParam("LaunchConfigurationName", group).post("/").then()
-                    .statusCode(200);
+            DeletedGroups.onceGone(() ->
+                    request("DeleteLaunchConfiguration").formParam("LaunchConfigurationName", group).post("/").then()
+                    .statusCode(200));
         }
     }
 

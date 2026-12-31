@@ -2202,7 +2202,7 @@ class AutoScalingServiceTest {
         AutoScalingGroupFixture.addInstance(service, REGION, "test-asg", "i-active", "InService", "lt-original", "1");
         AutoScalingGroupFixture.addInstance(service, REGION, "test-asg", "i-terminated", "Terminated", "lt-original", "1");
 
-        service.deleteAutoScalingGroup(REGION, "test-asg", true);
+        service.deleteAutoScalingGroupIfPresent(REGION, "test-asg");
 
         verify(ec2Service).terminateInstances(REGION, List.of("i-active"));
         assertTrue(service.describeAutoScalingGroups(REGION, List.of("test-asg")).isEmpty());
@@ -2217,7 +2217,7 @@ class AutoScalingServiceTest {
                 .when(ec2Service)
                 .terminateInstances(REGION, List.of("i-stale"));
 
-        service.deleteAutoScalingGroup(REGION, "test-asg", true);
+        service.deleteAutoScalingGroupIfPresent(REGION, "test-asg");
 
         verify(ec2Service).terminateInstances(REGION, List.of("i-stale"));
         assertTrue(service.describeAutoScalingGroups(REGION, List.of("test-asg")).isEmpty());
@@ -2236,7 +2236,7 @@ class AutoScalingServiceTest {
         when(ec2Service.terminateInstances(REGION, List.of("i-active"))).thenThrow(failure);
 
         assertSame(failure, assertThrows(AwsException.class,
-                () -> service.deleteAutoScalingGroup(REGION, "test-asg", true)));
+                () -> service.deleteAutoScalingGroupIfPresent(REGION, "test-asg")));
 
         assertSame(group, service.describeAutoScalingGroups(REGION, List.of("test-asg")).getFirst());
         assertEquals(List.of("i-active"), group.getInstances().stream().map(AsgInstance::getInstanceId).toList());
@@ -2258,14 +2258,14 @@ class AutoScalingServiceTest {
         when(ec2Service.terminateInstances(REGION, List.of("i-first"))).thenThrow(removed);
 
         assertSame(failure, assertThrows(AwsException.class,
-                () -> service.deleteAutoScalingGroup(REGION, "test-asg", true)));
+                () -> service.deleteAutoScalingGroupIfPresent(REGION, "test-asg")));
         assertEquals(List.of("i-first", "i-second"), service.describeAutoScalingGroups(
                 REGION, List.of("test-asg")).getFirst().getInstances().stream().map(AsgInstance::getInstanceId).toList());
         assertEquals(0, group.getMinSize());
         assertEquals(0, group.getMaxSize());
         assertEquals(0, group.getDesiredCapacity());
 
-        service.deleteAutoScalingGroup(REGION, "test-asg", true);
+        service.deleteAutoScalingGroupIfPresent(REGION, "test-asg");
 
         verify(ec2Service, times(2)).terminateInstances(REGION, List.of("i-first", "i-second"));
         verify(ec2Service).terminateInstances(REGION, List.of("i-second"));

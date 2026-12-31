@@ -43,8 +43,9 @@ class AutoScalingPredictiveScalingIntegrationTest {
     @AfterEach
     void deleteGroup() {
         request("DeleteAutoScalingGroup").formParam("ForceDelete", true).post("/").then().statusCode(200);
-        request("DeleteLaunchConfiguration").formParam("LaunchConfigurationName", group).post("/").then()
-                .statusCode(200);
+        DeletedGroups.onceGone(() ->
+                request("DeleteLaunchConfiguration").formParam("LaunchConfigurationName", group).post("/").then()
+                .statusCode(200));
     }
 
     @Test

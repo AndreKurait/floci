@@ -93,7 +93,8 @@ class AutoScalingCapacityTargetQueryIntegrationTest {
             request("DeleteAutoScalingGroup", name).formParam("ForceDelete", "true")
                     .post("/").then().statusCode(200);
         }
-        given().header("Authorization", AUTH).formParam("Action", "DeleteLaunchConfiguration")
-                .formParam("LaunchConfigurationName", name).post("/").then().statusCode(200);
+        DeletedGroups.onceGone(() ->
+                given().header("Authorization", AUTH).formParam("Action", "DeleteLaunchConfiguration")
+                .formParam("LaunchConfigurationName", name).post("/").then().statusCode(200));
     }
 }

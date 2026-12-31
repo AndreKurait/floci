@@ -72,7 +72,7 @@ class AutoScalingCapacityAccountLockIntegrationTest {
 
     private void delete(String region, String name) {
         if (!service.describeAutoScalingGroups(region, List.of(name)).isEmpty()) {
-            service.deleteAutoScalingGroup(region, name, true);
+            service.deleteAutoScalingGroupIfPresent(region, name);
         }
         if (!service.describeLaunchConfigurations(region, List.of(name)).isEmpty()) {
             service.deleteLaunchConfiguration(region, name);

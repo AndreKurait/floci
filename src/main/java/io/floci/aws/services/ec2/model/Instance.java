@@ -57,6 +57,7 @@ public class Instance {
     private List<String> startBlockDevices = new ArrayList<>();
     private int amiLaunchIndex;
     private String clientToken;
+    private String launchingGroupArn;
     private boolean replayProtected;
     private List<String> runInstancesRequest;
     private String monitoring = "disabled";
@@ -314,6 +315,13 @@ public class Instance {
 
     public String getClientToken() { return clientToken; }
     public void setClientToken(String clientToken) { this.clientToken = clientToken; }
+
+    /**
+     * The Auto Scaling group that launched the instance and still owns it. Null for one that was attached to its group,
+     * or detached from it, and for one launched before this was stored.
+     */
+    public String getLaunchingGroupArn() { return launchingGroupArn; }
+    public void setLaunchingGroupArn(String launchingGroupArn) { this.launchingGroupArn = launchingGroupArn; }
 
     /** The parameters of the RunInstances call that launched the instance, which a retry with its token must repeat. */
     public List<String> getRunInstancesRequest() { return runInstancesRequest; }

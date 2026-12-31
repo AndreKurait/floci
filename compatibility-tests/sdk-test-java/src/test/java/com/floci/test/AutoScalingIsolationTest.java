@@ -70,7 +70,8 @@ class AutoScalingIsolationTest {
         }
         if (!client.describeLaunchConfigurations(request -> request.launchConfigurationNames(launchConfiguration))
                 .launchConfigurations().isEmpty()) {
-            client.deleteLaunchConfiguration(request -> request.launchConfigurationName(launchConfiguration));
+            DeletedGroups.onceGone(() ->
+                    client.deleteLaunchConfiguration(request -> request.launchConfigurationName(launchConfiguration)));
         }
     }
 }

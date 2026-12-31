@@ -99,7 +99,7 @@ class AutoScalingForceDeleteDockerIntegrationTest {
                         .map(instance -> instance.state().nameAsString()).toList());
             });
             ec2.deleteSecurityGroup(b -> b.groupId(security));
-            groups.deleteLaunchConfiguration(b -> b.launchConfigurationName(name));
+            DeletedGroups.onceGone(() -> groups.deleteLaunchConfiguration(b -> b.launchConfigurationName(name)));
         }
     }
 }

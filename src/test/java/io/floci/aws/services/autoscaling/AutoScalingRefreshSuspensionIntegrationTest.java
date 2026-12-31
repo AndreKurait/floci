@@ -73,8 +73,8 @@ class AutoScalingRefreshSuspensionIntegrationTest {
                         .formParam("ForceDelete", true).post("/").then().statusCode(200);
             }
         } finally {
-            request("DeleteLaunchConfiguration").formParam("LaunchConfigurationName", name)
-                    .post("/").then().statusCode(200);
+            DeletedGroups.onceGone(() -> request("DeleteLaunchConfiguration").formParam("LaunchConfigurationName", name)
+                    .post("/").then().statusCode(200));
         }
     }
 
@@ -143,14 +143,15 @@ class AutoScalingRefreshSuspensionIntegrationTest {
                             .formParam("ForceDelete", true).post("/").then().statusCode(200);
                 }
             } finally {
-                given().header("Authorization", auth(configuration ? "autoscaling" : "ec2"))
+                DeletedGroups.onceGone(() ->
+                        given().header("Authorization", auth(configuration ? "autoscaling" : "ec2"))
                         .formParam("Action", configuration ? "DeleteLaunchConfiguration" : "DeleteLaunchTemplate")
                         .formParam(configuration ? "LaunchConfigurationName" : "LaunchTemplateName", name)
-                        .post("/").then().statusCode(200);
+                        .post("/").then().statusCode(200));
             }
         } finally {
             for (String subnet : subnets) {
-                ec2.deleteSubnet("us-east-1", subnet);
+                DeletedGroups.onceGone(() -> ec2.deleteSubnet("us-east-1", subnet));
             }
             ec2.deleteVpc("us-east-1", vpcId);
         }
@@ -212,8 +213,9 @@ class AutoScalingRefreshSuspensionIntegrationTest {
                 }
             } finally {
                 for (String account : configurations) {
-                    accountRequest(account, "DeleteLaunchConfiguration").formParam("LaunchConfigurationName", name)
-                            .post("/").then().statusCode(200);
+                    DeletedGroups.onceGone(() ->
+                            accountRequest(account, "DeleteLaunchConfiguration").formParam("LaunchConfigurationName", name)
+                            .post("/").then().statusCode(200));
                 }
             }
         }

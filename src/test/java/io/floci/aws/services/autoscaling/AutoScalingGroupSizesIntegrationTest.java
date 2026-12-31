@@ -40,7 +40,8 @@ class AutoScalingGroupSizesIntegrationTest {
     @AfterAll
     void deleteGroup() {
         scaling.deleteAutoScalingGroup(request -> request.autoScalingGroupName(name).forceDelete(true));
-        scaling.deleteLaunchConfiguration(request -> request.launchConfigurationName(name));
+        DeletedGroups.onceGone(() ->
+                scaling.deleteLaunchConfiguration(request -> request.launchConfigurationName(name)));
         scaling.close();
     }
 

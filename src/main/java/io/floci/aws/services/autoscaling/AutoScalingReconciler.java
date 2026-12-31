@@ -27,6 +27,7 @@ import io.floci.aws.services.ec2.Ec2ResourceType;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.Ec2UserDataDecoder;
 import io.floci.aws.services.ec2.LaunchAddresses;
+import io.floci.aws.services.ec2.LaunchingGroup;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.LaunchTemplate;
 import io.floci.aws.services.ec2.model.LaunchTemplateData;
@@ -246,6 +247,10 @@ public class AutoScalingReconciler {
         // EKS owns the capacity of a managed node group's group. Its instance is the cluster's node, which
         // Auto Scaling never launches, terminates or replaces.
         if (asg.isEksManaged()) {
+            return;
+        }
+        if (AutoScalingService.isDeletionAccepted(asg)) {
+            asgService.resumeDeletion(asg);
             return;
         }
         asgService.reconcileIfPresent(asg, () -> {
@@ -1045,7 +1050,8 @@ public class AutoScalingReconciler {
         RuntimeException launchFailure = null;
         try {
             List<LaunchPlacement> placements = new ArrayList<>(launchPlacements(asg));
-            for (int index = 0; index < count; index++) {
+            // A deletion comes without waiting for this scale-out, and would terminate what it launches from then on.
+            for (int index = 0; index < count && !AutoScalingService.isDeletionAccepted(asg); index++) {
                 LaunchPlacement placement = leastPopulatedPlacement(asg, placements);
                 List<Instance> launched = launchInstance(asg, launchSource, placement, false, null, null,
                         List.of(), launchedInstanceIds, false);
@@ -1377,7 +1383,8 @@ public class AutoScalingReconciler {
         Ec2InstanceLaunchSettings settings = Ec2InstanceLaunchSettings.ofTemplate(launchSource.options());
         settings.validate();
         Reservation reservation;
-        try (EbsKeyUser.Scope role = launchRole(asg).enter()) {
+        try (EbsKeyUser.Scope role = launchRole(asg).enter();
+             LaunchingGroup.Scope owner = LaunchingGroup.enter(asg.getAutoScalingGroupArn())) {
             reservation = ec2Service.runInstances(
                     asg.getRegion(), launchSource.imageId(), launchSource.instanceType(), 1, 1,
                     launchSource.keyName(), securityGroups(asg.getRegion(), launchSource, placement),
@@ -1655,7 +1662,7 @@ public class AutoScalingReconciler {
         return instances.stream().filter(instance -> instanceIds.contains(instance.getInstanceId())).toList();
     }
 
-    private static String statusMessage(Exception failure, String suffix) {
+    static String statusMessage(Exception failure, String suffix) {
         String message = failure.getMessage() != null && !failure.getMessage().isBlank()
                 ? failure.getMessage()
                 : failure.getClass().getSimpleName();

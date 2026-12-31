@@ -45,8 +45,8 @@ class AutoScalingLaunchConfigurationBlockDevicesIntegrationTest {
         for (Group group : created) {
             call(group.account(), "autoscaling", "DeleteAutoScalingGroup",
                     "AutoScalingGroupName", group.name(), "ForceDelete", "true");
-            call(group.account(), "autoscaling", "DeleteLaunchConfiguration",
-                    "LaunchConfigurationName", group.name());
+            DeletedGroups.onceGone(() -> call(group.account(), "autoscaling", "DeleteLaunchConfiguration",
+                    "LaunchConfigurationName", group.name()));
         }
     }
 

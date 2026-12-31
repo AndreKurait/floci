@@ -40,6 +40,7 @@ import java.io.IOException;
 import java.lang.reflect.Field;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -55,6 +56,7 @@ import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Stream;
 
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
@@ -1711,7 +1713,7 @@ class AutoScalingRefreshStorageTest {
         storageField.set(policies, failing);
         try {
             assertSame(unavailable, assertThrows(IllegalStateException.class,
-                    () -> service.deleteAutoScalingGroup(REGION, "suspended-group", true)));
+                    () -> service.deleteAutoScalingGroupIfPresent(REGION, "suspended-group")));
             assertEquals("Delete in progress", service.requireGroup(REGION, "suspended-group").getStatus());
             assertEquals(1, service.describeScheduledActions(REGION, "suspended-group", null).size());
         } finally {
@@ -1719,11 +1721,10 @@ class AutoScalingRefreshStorageTest {
         }
 
         restart(mode);
-        clearInvocations(ec2);
-        reconciler.reconcile(group);
-        verifyNoInteractions(ec2);
         assertEquals("Delete in progress", group.getStatus());
-        service.deleteAutoScalingGroup(REGION, "suspended-group", true);
+        reconciler.reconcile(group);
+        await().atMost(Duration.ofSeconds(10)).until(
+                () -> service.describeAutoScalingGroups(REGION, List.of("suspended-group")).isEmpty());
 
         assertTrue(service.describeAutoScalingGroups(REGION, List.of("suspended-group")).isEmpty());
         assertTrue(service.describePolicies(REGION, "suspended-group", null).isEmpty());
@@ -1737,7 +1738,7 @@ class AutoScalingRefreshStorageTest {
         setUp(mode);
         when(ec2.terminateInstances(eq(REGION), anyList())).thenThrow(new IllegalStateException("Floci ends"));
         assertThrows(IllegalStateException.class,
-                () -> service.deleteAutoScalingGroup(REGION, "suspended-group", true));
+                () -> service.deleteAutoScalingGroupIfPresent(REGION, "suspended-group"));
 
         restart(mode);
 
@@ -1746,7 +1747,7 @@ class AutoScalingRefreshStorageTest {
         assertEquals(0, described.getDesiredCapacity());
         assertEquals(List.of("i-original"), described.getInstances().stream().map(AsgInstance::getInstanceId).toList());
         doReturn(List.of()).when(ec2).terminateInstances(eq(REGION), anyList());
-        service.deleteAutoScalingGroup(REGION, "suspended-group", true);
+        service.deleteAutoScalingGroupIfPresent(REGION, "suspended-group");
         assertTrue(service.describeAutoScalingGroups(REGION, List.of("suspended-group")).isEmpty());
     }
 
