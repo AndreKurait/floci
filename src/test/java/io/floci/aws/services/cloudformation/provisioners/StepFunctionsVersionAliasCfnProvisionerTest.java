@@ -146,6 +146,28 @@ class StepFunctionsVersionAliasCfnProvisionerTest {
         assertEquals("first", published.getFirst().getDescription());
     }
 
+    /** A change of the tags alone makes no revision, so neither it nor its rollback ends the initial one. */
+    @Test
+    void aMachinesRevisionStaysInitialThroughAChangeOfItsTagsAndItsRollback() {
+        StepFunctionsCfnProvisioner machines = new StepFunctionsCfnProvisioner(service, null, mapper);
+        ObjectNode before = mapper.createObjectNode().put("StateMachineName", "shipments").put("RoleArn", ROLE)
+                .put("DefinitionString", DEFINITION);
+        StackResource r = ProvisionContexts.resource("AWS::StepFunctions::StateMachine", null, Map.of());
+        machines.provision(r, before, create());
+        assertEquals("INITIAL", r.getAttributes().get("StateMachineRevisionId"));
+
+        ObjectNode tagged = before.deepCopy();
+        tagged.putArray("Tags").addObject().put("Key", "team").put("Value", "orders");
+        r = ProvisionContexts.provisionUpdate(machines, r, tagged,
+                ProvisionContexts.standalone(r.getPhysicalId(), before));
+        assertEquals("INITIAL", r.getAttributes().get("StateMachineRevisionId"));
+
+        assertTrue(machines.rollbackUpdate(r));
+
+        assertEquals("INITIAL", r.getAttributes().get("StateMachineRevisionId"));
+        assertEquals(Map.of(), service.describeStateMachine(r.getPhysicalId()).getTags());
+    }
+
     @Test
     void aVersionNeedsAStateMachine() {
         AwsException refused = assertThrows(AwsException.class,
@@ -165,6 +187,30 @@ class StepFunctionsVersionAliasCfnProvisionerTest {
         assertEquals(first.getPhysicalId(), initial.getPhysicalId(),
                 "publishing an unchanged revision again returns the version already published for it");
         assertEquals(1, service.listStateMachineVersions(machine).size());
+    }
+
+    /** A stack may have stored the ID of the machine's first revision, which its version was then published for. */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aVersionPublishedForTheStoredIdOfTheFirstRevisionIsKeptWhenThatIsInitial(boolean committed) {
+        ObjectNode before = versionProps().put("StateMachineRevisionId",
+                service.describeStateMachine(machine).getRevisionId());
+        StackResource r = version();
+        versions.provision(r, before, create());
+        String published = r.getPhysicalId();
+
+        r = ProvisionContexts.provisionUpdate(versions, r, versionProps().put("StateMachineRevisionId", "INITIAL"),
+                ProvisionContexts.standalone(published, before));
+        if (committed) {
+            versions.completeUpdate(r);
+        } else {
+            versions.rollbackUpdate(r);
+        }
+
+        assertEquals(published, r.getPhysicalId());
+        List<StateMachineVersion> left = service.listStateMachineVersions(machine);
+        assertEquals(1, left.size());
+        assertEquals(published, left.getFirst().getStateMachineVersionArn());
     }
 
     @Test

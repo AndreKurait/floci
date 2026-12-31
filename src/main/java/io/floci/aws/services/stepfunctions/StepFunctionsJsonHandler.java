@@ -338,8 +338,9 @@ public class StepFunctionsJsonHandler {
         if (sm.getEncryptionConfiguration() != null) {
             response.set("encryptionConfiguration", sm.getEncryptionConfiguration());
         }
-        if (sm.getRevisionId() != null) {
-            response.put("revisionId", sm.getRevisionId());
+        String revisionId = StepFunctionsService.assignedRevisionId(sm);
+        if (revisionId != null) {
+            response.put("revisionId", revisionId);
         }
     }
 
