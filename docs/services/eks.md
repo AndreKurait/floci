@@ -1310,6 +1310,9 @@ With a [storage mode](../configuration/storage.md) other than the default `memor
   reused if it survived; volumes follow the global prune policy
   (`FLOCI_STORAGE_PRUNE_VOLUMES_ON_DELETE`, default `false`), so they are retained when the
   container is stopped or the cluster deleted, except in `memory` storage mode.
+  A new cluster of the same name starts on a retained volume. When a node exits before its cluster was ever
+  ready, Floci makes it again on a new volume, but only if the old one was made for that cluster. A
+  retained volume stays: the cluster is `FAILED`, and its `health.issues` names the volume.
 - A non-default-account cluster created before account-qualified naming keeps its historical
   `floci-eks-<name>` container and volume: restoration adopts the surviving container when its
   `io.floci.account` label matches the owning account and it passes the same label check, so

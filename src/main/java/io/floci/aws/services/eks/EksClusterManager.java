@@ -188,6 +188,11 @@ public class EksClusterManager
     private static final String ENDPOINT_HOST_LABEL = "io.floci.eks.endpoint-host";
     // The private endpoint's host name the API server's certificate names (EksService.privateEndpointHost).
     private static final String PRIVATE_ENDPOINT_HOST_LABEL = FlociLabels.key("eks.private-endpoint-host");
+    /**
+     * On a k3s data volume, when the cluster it was made for was created, in milliseconds: a volume that DeleteCluster
+     * kept has the name and every other label of the next cluster of that name's.
+     */
+    private static final String CLUSTER_CREATED_LABEL = FlociLabels.key("eks.cluster-created-at");
     /** The part of every private endpoint's host name between its id and its Region. */
     private static final String PRIVATE_ENDPOINT_LABEL_INFIX = ".gr7.";
     /** How long a surviving node's adoption waits for the TLS proxy's bind of port 443 to resolve. */
@@ -1635,7 +1640,9 @@ public class EksClusterManager
             // and files exist before the k3s API server / network policy controller boots.
             // Made here with Floci's labels in every configuration, not by Docker for the mount unlabelled, so the data
             // volume is one this Floci can tell it created, and removes only then.
-            lifecycleManager.ensureVolume(volumeName, labels);
+            Map<String, String> volumeLabels = new LinkedHashMap<>(labels);
+            volumeLabels.put(CLUSTER_CREATED_LABEL, creationTime(cluster));
+            lifecycleManager.ensureVolume(volumeName, volumeLabels);
             containerId = lifecycleManager.create(spec);
         } catch (RuntimeException e) {
             if (!hadLeaseBeforeLaunch) {
@@ -5301,7 +5308,9 @@ public class EksClusterManager
         /** It exited before its addons were deployed, and was made again on fresh data. */
         RECREATED,
         /** Left stopped: its restarts are spent, Docker can't say whether it runs, or it couldn't be started. */
-        LEFT_STOPPED
+        LEFT_STOPPED,
+        /** Left stopped before its addons were deployed, as its data volume isn't known to be made for its cluster. */
+        DATA_VOLUME_KEPT
     }
 
     /**
@@ -5388,9 +5397,18 @@ public class EksClusterManager
     /**
      * Makes a never-ready cluster's node again from scratch: the exited container and its k3s data volume go, and the
      * node starts as {@code CreateCluster} starts one, keeping the cluster's record, host port and VPC lease. The
-     * readiness poller then finalizes it as it does any first start.
+     * readiness poller then finalizes it as it does any first start. Where the volume has to stay, so does the
+     * container.
      */
     private NodeExitOutcome recreateOnFreshData(Cluster cluster, String containerId, int exitCode, int attempt) {
+        try {
+            hasOwnDataVolume(cluster);
+        } catch (RuntimeException e) {
+            LOG.errorv("The k3s node container {0} of EKS cluster {1} exited (code {2}) before its addons were "
+                    + "deployed, and is left stopped: {3}", containerId, cluster.getName(), String.valueOf(exitCode),
+                    e.getMessage());
+            return NodeExitOutcome.DATA_VOLUME_KEPT;
+        }
         LOG.warnv("The k3s node container {0} of EKS cluster {1} exited (code {2}) before its addons were deployed, "
                 + "which its data volume never recovers from; it is made again on fresh data (attempt {3} of {4})",
                 containerId, cluster.getName(), String.valueOf(exitCode), String.valueOf(attempt),
@@ -5408,13 +5426,25 @@ public class EksClusterManager
         }
     }
 
-    /**
-     * Removes the cluster's k3s data volume, after checking that it is the one this Floci made for this cluster: the
-     * cluster's exact Docker name, carrying this Floci's owner label and the cluster's identity labels (service, name,
-     * account and Region). A volume under the name with any other labels, or that another state directory keeps, stays,
-     * and the removal fails, so the node isn't made again on data it might not own. One already gone needs nothing removed.
-     */
+    /** Removes the cluster's k3s data volume, unless {@link #hasOwnDataVolume} fails or finds it gone already. */
     void removeClusterDataVolume(Cluster cluster) {
+        String volumeName = cluster.getDockerName();
+        if (!hasOwnDataVolume(cluster)) {
+            LOG.infov("The k3s data volume {0} of EKS cluster {1} is already gone", volumeName, cluster.getName());
+            return;
+        }
+        lifecycleManager.removeOwnedVolumeStrict(volumeName);
+        LOG.infov("Removed the k3s data volume {0} of EKS cluster {1}, which its node exited before filling",
+                volumeName, cluster.getName());
+    }
+
+    /**
+     * Whether the cluster has its k3s data volume, the one this Floci made for this very cluster: the cluster's exact
+     * Docker name, carrying this Floci's owner label, the cluster's identity labels (service, name, account and Region)
+     * and the time it was created. With any other labels, as of a deleted cluster of the same name, or when another
+     * state directory keeps it or Docker doesn't say, this fails, so no data goes that might not be the cluster's.
+     */
+    private boolean hasOwnDataVolume(Cluster cluster) {
         String volumeName = cluster.getDockerName();
         if (volumeName == null || volumeName.isBlank()) {
             throw new IllegalStateException("EKS cluster " + cluster.getName() + " names no k3s data volume");
@@ -5423,8 +5453,7 @@ public class EksClusterManager
         Optional<Map<String, String>> labels = lifecycleManager.tryVolumeLabels(volumeName);
         if (labels.isEmpty()) {
             if (Optional.of(false).equals(lifecycleManager.tryVolumePresent(volumeName))) {
-                LOG.infov("The k3s data volume {0} of EKS cluster {1} is already gone", volumeName, cluster.getName());
-                return;
+                return false;
             }
             throw new IllegalStateException("Could not read the labels of volume " + volumeName + "; it is kept");
         }
@@ -5436,15 +5465,18 @@ public class EksClusterManager
             expected.remove(ContainerStorageHelper.OWNER_LABEL);
         }
         for (Map.Entry<String, String> label : expected.entrySet()) {
-            if (!label.getValue().equals(labels.get().get(label.getKey()))) {
+            if (label.getValue().isEmpty() || !label.getValue().equals(labels.get().get(label.getKey()))) {
                 throw new IllegalStateException("Volume " + volumeName + " is not the k3s data volume this Floci made "
                         + "for EKS cluster " + cluster.getName() + " (its " + label.getKey() + " label differs); it is "
                         + "kept");
             }
         }
-        lifecycleManager.removeOwnedVolumeStrict(volumeName);
-        LOG.infov("Removed the k3s data volume {0} of EKS cluster {1}, which its node exited before filling",
-                volumeName, cluster.getName());
+        return true;
+    }
+
+    /** The value of {@link #CLUSTER_CREATED_LABEL}, empty for a cluster without a creation time, which matches none. */
+    private static String creationTime(Cluster cluster) {
+        return cluster.getCreatedAt() == null ? "" : String.valueOf(cluster.getCreatedAt().toEpochMilli());
     }
 
     /**
@@ -5466,13 +5498,14 @@ public class EksClusterManager
     }
 
     /**
-     * The labels that make a k3s data volume this Floci's own for {@code cluster}: the identity labels and owner label
-     * it is created with ({@code ensureVolume} in {@code launchCluster}).
+     * The labels that make a k3s data volume this Floci's own for {@code cluster}: the identity labels, owner label and
+     * creation time it is created with ({@code ensureVolume} in {@code launchCluster}).
      */
     Map<String, String> dataVolumeIdentity(Cluster cluster) {
         Map<String, String> identity = new LinkedHashMap<>(ContainerStorageHelper.resourceIdentityLabels(
                 "eks", cluster.getName(), resolveClusterAccountId(cluster), clusterRegion(cluster)));
         identity.put(ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config));
+        identity.put(CLUSTER_CREATED_LABEL, creationTime(cluster));
         return identity;
     }
 
