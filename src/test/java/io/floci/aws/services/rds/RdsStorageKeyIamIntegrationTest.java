@@ -99,6 +99,15 @@ class RdsStorageKeyIamIntegrationTest {
                         .snapshotIdentifier("source").engine("aurora-postgresql").kmsKeyId(key)).dbCluster().kmsKeyId();
             }
         },
+        RESTORE_INSTANCE_SNAPSHOT_AS_CLUSTER("The specified") {
+            @Override
+            String send(RdsClient rds, String key) {
+                String source = rds.describeDBSnapshots(request -> request.dbSnapshotIdentifier("source")).dbSnapshots()
+                        .getFirst().dbSnapshotArn();
+                return rds.restoreDBClusterFromSnapshot(request -> request.dbClusterIdentifier("made")
+                        .snapshotIdentifier(source).engine("aurora-postgresql").kmsKeyId(key)).dbCluster().kmsKeyId();
+            }
+        },
         RESTORE_TIME("The specified") {
             @Override
             String send(RdsClient rds, String key) {

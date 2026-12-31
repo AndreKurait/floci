@@ -313,9 +313,10 @@ there (`vpc`): `glue:SubnetIds`, the `SubnetId` of each connection a CreateJob n
 one is of a service that refuses a request naming none it has.
 `callerUserKeys` gives, for each action on what its caller owns, the keys holding the caller's `aws:userid`, with the
 boolean member that has the request cover every session of the caller's role unless it is false (`roleLevel`).
-`sourceMembers` gives, for each action on what is made from another resource, the keys read from a member botocore
-documents as taken from that source where the request leaves it out ("Default: The same as source"), with the member and
-those naming the source (`source_members`): RDS's restores and its read replica.
+`sourceMembers` gives, for an action whose request takes a key's value from what it names where it carries none of the
+key's members, as a vendored page gives botocore's words for it (RDS's "Default: The same as source"), the member of
+that resource's record the key holds, the value it holds where the record holds none of it, and each resource the
+request may name it by, in the request resources table's spelling (`source_members`).
 `keyResourceTypes` gives, for each action, the keys of `actions` the reference lists on some of the resource types
 the action acts on, neither on all of them nor on the action itself, with those types: such a key is in the context
 of a check on a resource of those types alone ("Pay close attention to whether the key is in the same row as a
@@ -909,6 +910,8 @@ def vendored_service(namespace: str) -> dict:
     beside the operations setting it, is read from the resource's record on an action that sets none (`record_keys`).
     A key the page says is read from the stored resource on some operations (`recorded`, by key, the type of the resource,
     the member of its record and the operations), whatever it holds on others, is read there on those (`record_keys`).
+    What an operation leaving a key's member out takes from what its request names (`sources`, by key, each with the
+    operation, the member of the record holding it and the members naming it) is given apart (`source_members`).
     A key a page gives by what several members of a request hold together (`cases`, by key and operation) takes the
     value of the first case that holds (`member_cases`). A key the page gives as the `aws:userid` of the caller
     (`caller_users`, by key and operation, with the member asking for all of the caller's role) is read from no member
@@ -925,6 +928,7 @@ def vendored_service(namespace: str) -> dict:
     stored_members: dict[str, dict] = {}
     of: dict[str, str] = {}
     flags: dict[str, frozenset[str]] = {}
+    sources: dict[str, list[dict]] = {}
     clients: dict[str, set[str]] = {}
     by_client: dict[str, dict[str, dict]] = {}
     given_by: dict[str, list[str]] = {}
@@ -944,9 +948,12 @@ def vendored_service(namespace: str) -> dict:
                            "described": described, "clients": clients, "byClient": by_client,
                            "vpcOf": vpc_of, "namedRecords": named_records, "callerUsers": caller_users,
                            "storedMembers": stored_members,
-                           "of": of, "flags": flags,
+                           "of": of, "flags": flags, "sources": sources,
                             "cases": cases, "recorded": recorded},
                           granted["model"])
+        for entry in document.get("sourceKeys", []):
+            # What an operation whose request has no member of the key takes for it from what it names.
+            sources.setdefault(entry["key"], []).extend(entry["sources"])
     for key, pages in sorted(given_by.items()):
         if len(pages) > 1 and not from_members[key]:
             raise ValueError(f"{key} is given by two vendored pages ({', '.join(pages)}), not each reading it from "
@@ -960,7 +967,7 @@ def vendored_service(namespace: str) -> dict:
             "clients": {key: tuple(sorted(named)) for key, named in clients.items()}, "byClient": by_client,
             "vpcOf": vpc_of, "namedRecords": named_records, "callerUsers": caller_users,
             "storedMembers": stored_members, "of": of,
-            "flags": flags, "cases": cases, "recorded": recorded}
+            "flags": flags, "sources": sources, "cases": cases, "recorded": recorded}
 
 
 def _client_reading(readings: dict, client: str, key: str, operation: str | None, member) -> None:
@@ -1109,6 +1116,9 @@ def _vendored_entries(document: dict, request: dict, operations: dict, stored: l
             # A member the page names in words, the last of them its name, read where botocore's documentation of the
             # member has the words before it too (`_located`).
             readings["of"][entry["key"]] = entry["of"]
+        if "sources" in entry:
+            # What a request leaving the key's member out takes from what it names, on each operation the page gives.
+            readings["sources"].setdefault(entry["key"], []).extend(entry["sources"])
         if "type" in entry:
             readings["resources"][entry["key"]] = {"type": entry["type"], "arn": entry["arn"]}
             if "namespace" in entry:
@@ -1160,7 +1170,8 @@ NO_SERVICE = {"request": {}, "stored": (), "caller": (), "keysOf": {}, "names": 
               "same": {}, "since": {}, "values": {}, "resources": {}, "paths": frozenset(), "qualifiers": {},
               "present": {}, "operationValues": {}, "forms": {}, "headers": {}, "apiValues": {}, "associated": {},
               "described": {}, "clients": {}, "byClient": {}, "vpcOf": {}, "namedRecords": {},
-              "callerUsers": {}, "storedMembers": {}, "of": {}, "flags": {}, "cases": {}, "recorded": {}}
+              "callerUsers": {}, "storedMembers": {}, "of": {}, "flags": {}, "sources": {}, "cases": {},
+              "recorded": {}}
 
 
 def page_reads(namespace: str, key: str, operation: str) -> bool:
@@ -2555,6 +2566,27 @@ def render(document: dict) -> str:
     return json.dumps(document, indent=2) + "\n"
 
 
+def _source_resource(resource) -> bool:
+    """Whether a `sourceMembers` resource is one `source_members` writes: a type and the members filling its
+    variables, the types an ARN a member gives may be of and that member, or a type its service finds by the one member
+    and when the request leaves another out."""
+    if not isinstance(resource, dict):
+        return False
+    if set(resource) == {"type", "fill"}:
+        return isinstance(resource["type"], str) and bool(resource["type"]) \
+            and isinstance(resource["fill"], dict) and bool(resource["fill"]) \
+            and all(isinstance(part, str) and part for pair in resource["fill"].items() for part in pair)
+    if "find" in resource:
+        return {"type", "fill", "find"} <= set(resource) <= FOUND_SOURCE_KEYS \
+            and isinstance(resource["type"], str) and bool(resource["type"]) and resource["fill"] == {} \
+            and isinstance(resource["find"], list) and len(resource["find"]) == 1 \
+            and isinstance(resource["find"][0], str) and bool(resource["find"][0]) \
+            and all(isinstance(resource.get(part, {}), dict) for part in ("when", "unless"))
+    return set(resource) == {"types", "arn"} and isinstance(resource["arn"], str) and bool(resource["arn"]) \
+        and isinstance(resource["types"], list) and bool(resource["types"]) \
+        and all(isinstance(kind, str) and kind for kind in resource["types"])
+
+
 def validate(document: dict) -> list[str]:
     """Problems that make the vendored file unusable, rather than merely out of date."""
     problems = []
@@ -2722,17 +2754,17 @@ def validate(document: dict) -> list[str]:
             for operation, entry in uploaded.items()):
         problems.append("uploadKeys is not the keys an operation takes from what its upload's creation reads from "
                         "its request, listed on the action it is checked as, and its own request does not give")
-    from_source = document.get("sourceMembers", {})
-    if not isinstance(from_source, dict) or any(
-            not isinstance(source, dict) or set(source) != {"member", "sources"} or not source["sources"]
-            or source["sources"] != sorted(set(source["sources"])) or source["member"] in source["sources"]
-            or members.get(action, {}).get(key) != [source["member"]]
-            for action, keys in from_source.items() for key, source in keys.items()):
-        problems.append("sourceMembers is not, for each key of an action read from one member that takes its source's "
-                        "value where it is left out, that member and the sorted ones naming the source")
-    elif from_source.get("rds:RestoreDBInstanceFromDBSnapshot", {}).get("rds:DatabaseEngine") != {
-            "member": "Engine", "sources": ["DBClusterSnapshotIdentifier", "DBSnapshotIdentifier"]}:
-        problems.append("rds:RestoreDBInstanceFromDBSnapshot does not take rds:DatabaseEngine from its snapshot")
+    sources = document.get("sourceMembers", {})
+    if not isinstance(sources, dict) or any(
+            not isinstance(keys, dict) or any(
+                key not in document.get("actions", {}).get(action, []) or not isinstance(entry, dict)
+                or set(entry) - {"member", "unset", "sources"} or not isinstance(entry.get("member"), str)
+                or not isinstance(entry.get("sources"), list) or not entry["sources"]
+                or any(not _source_resource(resource) for resource in entry["sources"])
+                for key, entry in keys.items())
+            for action, keys in sources.items()):
+        problems.append("sourceMembers is not, for keys the actions take, the member of a record each holds and the "
+                        "resources a request names the record by")
     entry_lists = document.get("entryLists", {})
     if not isinstance(entry_lists, dict) or any(
             not isinstance(listed, str) or not any(path.startswith(f"{listed}.*.")
@@ -3571,6 +3603,8 @@ PLACING_VARIABLES = ("Partition", "Region", "Account")
 # What a resource of the request resources table gives besides what names it: the action of an operation's part it is
 # checked for, whether the request makes it, the APIs reading it, and when it is checked at all.
 JOINED_RESOURCE_KEYS = {"type", "fill", "arnOf", "defaults", "action", "made", "apis", "when", "unless"}
+# The parts of a resource its service finds by one member, as `source_members` writes it: that member, and when read.
+FOUND_SOURCE_KEYS = {"type", "fill", "find", "when", "unless"}
 
 
 def _own_variables(arn_format: str) -> list[str]:
@@ -3707,6 +3741,67 @@ def _own_type_resource(namespace: str, key: str, member: str, formats: dict[str,
     if len(variables) != 1 or member.split(".")[-1].lower() != own.replace("-", "").lower():
         return None
     return {"type": own, "fill": {variables[0]: member.replace(".*", "[]")}}
+
+
+def source_members(actions: dict[str, list[str]], members: dict[str, dict[str, list[str]]]) -> dict:
+    """The resources whose record gives each key an action takes where its request carries none of the key's members,
+    by action and key, where a vendored page says what a request leaving the key's member out takes from what it names
+    (`sources`: RDS's restores and read replicas, as botocore documents "Default: Inherits the value from the source DB
+    instance."): the member of that record the key holds, the value it holds where the record holds none of it
+    (`unset`), and each resource the page's members name, as the request resources table spells one (`sources`). A
+    member filling a variable is read as the key resource of an ARN would be (`_key_resource`): the action's own
+    resource filled from it, else the type whose ARN ends in the variable every resource of the namespace fills from a
+    member of that name (CreateDBInstanceReadReplica's `SourceDBInstanceIdentifier`, a `db`, as a
+    RestoreDBInstanceToPointInTime's names it); one giving an ARN as the action's own resource giving it is
+    (`SourceDBInstanceAutomatedBackupsArn`), beside the resource it fills a variable of where it gives both
+    (RestoreDBClusterFromSnapshot's `SnapshotIdentifier`, a DB cluster snapshot's name or ARN, or a DB snapshot's
+    ARN); one its service finds a resource by, the resource as the action's own
+    finds it (`SourceDbiResourceId`, a DB instance's resource ID, which no ARN holds, read only where the request leaves
+    `SourceDBInstanceIdentifier` out). A member no resource of the table names gives none here. A source standing in
+    for no member of the request (`given` None, RestoreDBClusterFromSnapshot's storage, which its request carries no
+    member of) gives the key always; a key the action takes no member of fails the run otherwise, and so does one it
+    takes a member of given as none (`sourceMembers`)."""
+    table = _request_resources()
+    formats, operations = table["arnFormats"], table["operations"]
+    filled: dict[str, dict[str, set[str]]] = {}
+    for operation, entry in operations.items():
+        for resource in entry.get("resources", []):
+            for variable, member in (resource.get("fill") or {}).items():
+                filled.setdefault(operation.split(":", 1)[0], {}).setdefault(member, set()).add(variable)
+    found: dict[str, dict[str, dict]] = {}
+    for namespace, service in sorted(SERVICES.items()):
+        for key, sources in sorted(service["sources"].items()):
+            for source in sources:
+                action = f"{namespace}:{source['operation']}"
+                alone = "given" in source and source["given"] is None
+                if key not in actions.get(action, ()) or (key in members.get(action, {})) == alone:
+                    raise ValueError(f"a vendored page says what {action} takes for {key} from what it names, and the "
+                                     f"action takes {'a' if alone else 'no'} member of the key")
+                rows = [row for row in operations.get(action, {}).get("resources", [])
+                        if row.get("action", action) == action]
+                named = []
+                for given in source["from"]:
+                    resource = _key_resource(action, key, given["member"], formats.get(namespace, {}), rows,
+                                             filled.get(namespace, {}))
+                    arns = [row for row in rows if row.get("arn") == given["member"]]
+                    unread = sorted({part for row in arns for part in row} - {"action", "apis", "arn", "types"})
+                    if unread:
+                        raise ValueError(f"{action} names a source of {key} by the ARN {given['member']} gives in a "
+                                         f"resource giving {unread}, which no source reads")
+                    finding = [row for row in rows if row.get("find") == [given["member"]] and "type" in row
+                               and not row.get("fill")]
+                    unread = sorted({part for row in finding for part in row} - FOUND_SOURCE_KEYS - {"action", "apis"})
+                    if resource is None and not arns and unread:
+                        raise ValueError(f"{action} names a source of {key} found by {given['member']} in a "
+                                         f"resource giving {unread}, which no source reads")
+                    given_arns = [{"types": row["types"], "arn": row["arn"]} for row in arns]
+                    named += ([resource] if resource is not None else []) + given_arns if resource is not None or arns \
+                        else [{part: row[part] for part in sorted(FOUND_SOURCE_KEYS) if part in row} for row in finding]
+                if named:
+                    found.setdefault(action, {})[key] = {"member": source["recorded"],
+                                                         **({"unset": source["unset"]} if "unset" in source else {}),
+                                                         "sources": named}
+    return {action: dict(sorted(keys.items())) for action, keys in sorted(found.items())}
 
 
 def _placed_resource(action: str, key: str, member: str, formats: dict[str, str], resources: list[dict],
@@ -4260,7 +4355,7 @@ def _members(actions: dict[str, list[str]], botocore_data: Path | None,
     """The `members`, `memberShapes`, `memberTypes`, `omittedPlaces`, `memberApis`, `protocols`, `callerAccountKeys`,
     `equatedKeys`, `memberDefaults`, `defaultExceptions`, `memberValues`, `memberCases`, `apiValues`, `propertyNames`,
     `memberNames`, `namePrefixes`, `qualifiers`, `sameResourceKeys`, `presentMembers`, `associatedKeys`, `recordKeys`,
-    `namedRecordKeys`, `callerUserKeys`, `storedMembers`, `elapsedKeys`, `uploadKeys` and `sourceMembers` sections
+    `namedRecordKeys`, `callerUserKeys`, `storedMembers`, `elapsedKeys` and `uploadKeys` sections
     botocore and the vendored pages give, and botocore's provenance. `equatedKeys` gives the global key each key an
     action takes holds the value of (`equated_keys`). `memberApis` gives the APIs a member is read for where another API
     serves the operation too (`available_keys`) or has a member another has not (`apis_carrying`), each its protocol and
@@ -4283,9 +4378,8 @@ def _members(actions: dict[str, list[str]], botocore_data: Path | None,
     names have (`named_record_keys`), `callerUserKeys` the keys holding who the caller is (`caller_user_keys`),
     `storedMembers` the resource whose stored member each key holds,
     with that member, `elapsedKeys` the keys holding the time since a date of the
-    resource's record (`elapsed_keys`), `uploadKeys` the keys a part or a completion takes from what its upload recorded
-    (`upload_keys`), and `sourceMembers` the keys a restore or a read replica takes from its source where its request
-    leaves their member out (`source_members`)."""
+    resource's record (`elapsed_keys`), and `uploadKeys` the keys a part or a completion takes from what its upload
+    recorded (`upload_keys`)."""
     data, provenance = resolve_botocore_data(botocore_data)
     members, shapes, types, omitted, protocols, inputs, member_apis, read_apis = {}, {}, {}, {}, {}, {}, {}, {}
     associated: dict[str, dict[str, dict]] = {}
@@ -4564,7 +4658,6 @@ def _members(actions: dict[str, list[str]], botocore_data: Path | None,
                               if any(key in keys for keys in actions.values())},
             "elapsedKeys": elapsed_keys(actions, data),
             "uploadKeys": upload_keys(members, actions, data),
-            "sourceMembers": source_members(members, data),
             "entryLists": entry_lists(members, data, key_types),
             "nestedEntries": nested_entries(members, key_types, protocols),
             "addressForms": {key: form for namespace in sorted(SERVICES)
@@ -4746,46 +4839,6 @@ MEASURED_UPLOAD_KEYS: dict[tuple[str, str], tuple[str, tuple[str, ...], str | No
         "bucket policy, an aws s3 cp of 20 MB with --sse aws:kms and the bucket's key was admitted in 3 parts, its "
         "completion included, and the object stands under that key"),
 }
-
-
-# What botocore documents a member as where a request leaving it out takes the value from the resource it makes another
-# from: a restore's `Engine`, "Default: The same as source", or its `DBInstanceClass`, "Default: The same DB instance
-# class as the original DB instance.", a read replica's, "Default: Inherits the value from the source DB instance.", and
-# the `Iops` of a snapshot's restore, "If this parameter isn't specified, the IOPS value is taken from the backup."
-SOURCE_DEFAULT_RE = re.compile(r"\bDefault: (?:The same as source\b|The same \w+(?: \w+)* as the original DB instance\b"
-                               r"|Inherits the value from the source DB instance\b)"
-                               r"|\bIf this parameter isn't specified, the \w+ value is taken from the backup\b")
-# What it documents the member naming that resource as: "The identifier for the DB snapshot to restore from.", "The
-# resource ID of the source DB instance from which to restore.", "The identifier of the DB instance that will act as the
-# source for the read replica."
-SOURCE_NAME_RE = re.compile(r"^The (?:identifier|resource ID|Amazon Resource Name \(ARN\)) (?:of|for) the [^.]*?"
-                            r"(?:\bto restore from\b|\bfrom which to restore\b|\bwill act as the source\b)")
-
-
-def source_members(members: dict[str, dict[str, list[str]]], data: Path) -> dict[str, dict[str, dict]]:
-    """For each action, the keys read from a member botocore documents as taking the value of the request's source where
-    the request leaves it out (`SOURCE_DEFAULT_RE`), each with that member and the members naming the source
-    (`SOURCE_NAME_RE`): the `Engine` of a RestoreDBInstanceFromDBSnapshot, by the `DBSnapshotIdentifier` or the
-    `DBClusterSnapshotIdentifier` it restores. Refused where such a request names its source by no member."""
-    found: dict[str, dict[str, dict]] = {}
-    models: dict[str, list[dict]] = {}
-    for action, keys in sorted(members.items()):
-        namespace, _, operation = action.partition(":")
-        if namespace not in models:
-            models[namespace] = list(_models(data, namespace).values())
-        for model in models[namespace]:
-            shape = model["operations"].get(operation, {}).get("input", {}).get("shape")
-            given = model["shapes"][shape].get("members", {}) if shape else {}
-            documented = {name: fetch_rds_conditions.documentation(spec) for name, spec in given.items()}
-            taken = {key: paths[0] for key, paths in keys.items()
-                     if len(paths) == 1 and SOURCE_DEFAULT_RE.search(documented.get(paths[0], ""))}
-            sources = sorted(name for name, said in documented.items() if SOURCE_NAME_RE.search(said))
-            if taken and not sources:
-                raise ValueError(f"botocore documents {', '.join(sorted(taken.values()))} of {operation} as taken from "
-                                 f"its source, and no member as naming one: its wording changed")
-            for key, member in sorted(taken.items()):
-                found.setdefault(action, {})[key] = {"member": member, "sources": sources}
-    return found
 
 
 def upload_keys(members: dict[str, dict[str, list[str]]], actions: dict[str, list[str]], data: Path,
@@ -4998,10 +5051,13 @@ def verify_condition_sources() -> list[str]:
                     *PARAMETER_SOURCES.values(), {"source": ATTRIBUTE_KEY_SOURCE, "fetcher": fetch_ec2_attribute_key},
                     *({"source": fetcher.OUTPUT, "fetcher": fetcher} for fetcher in AVAILABLE_KEY_FETCHERS)]:
         fetcher = granted["fetcher"]
-        # A fetcher reading several pages names them all, in the order its `stale` takes them.
+        # A fetcher reading several pages names them all, in the order its `stale` takes them, and one fetching them
+        # itself gives them in that order (`fetch_all`): RDS's reads the code of each operation botocore gives a
+        # source member, beside its pages.
         urls = fetcher.PAGES if hasattr(fetcher, "PAGES") else (fetcher.PAGE,)
         try:
-            pages = [fetcher.fetch_url(page_url) for page_url in urls]
+            pages = list(fetcher.fetch_all()) if hasattr(fetcher, "fetch_all") \
+                else [fetcher.fetch_url(page_url) for page_url in urls]
         except OSError as e:
             problems.append(f"could not read {', '.join(urls)} ({e})")
             continue
@@ -5038,6 +5094,7 @@ def main(argv: list[str] | None = None) -> int:
             try:
                 sections, provenance = _members(document["actions"], args.botocore_data, document.get("keyTypes"))
                 sections["arnKeyResources"] = arn_key_resources(sections["members"], document.get("keyTypes", {}))
+                sections["sourceMembers"] = source_members(document["actions"], sections["members"])
             except ValueError as e:
                 sections, provenance = {}, ""
                 problems.append(str(e))
@@ -5063,6 +5120,7 @@ def main(argv: list[str] | None = None) -> int:
     actions, key_types, key_kinds, action_rows = _actions(args.source_dir, args.botocore_data)
     sections, provenance = _members(actions, args.botocore_data, key_types)
     sections["arnKeyResources"] = arn_key_resources(sections["members"], key_types)
+    sections["sourceMembers"] = source_members(actions, sections["members"])
     document = {"_source": {"generator": "tools/aws/regen_request_condition_keys.py", "reference": REFERENCE,
                             "botocore": provenance,
                             "note": "make request-condition-keys-check re-derives members, their SDK input paths, shapes and "

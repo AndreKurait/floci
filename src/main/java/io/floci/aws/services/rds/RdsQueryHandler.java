@@ -3936,8 +3936,13 @@ public class RdsQueryHandler {
         return new XmlBuilder().start("DBInstance").raw(dbInstanceInnerXml(i)).end("DBInstance").build();
     }
 
+    /** The Engine DescribeDBSnapshots reports of a DB snapshot. */
+    static String snapshotEngine(DbSnapshot s) {
+        return s.getEngine() != null ? s.getEngine().name().toLowerCase() : "";
+    }
+
     private String dbSnapshotXml(DbSnapshot s) {
-        String engineStr = s.getEngine() != null ? s.getEngine().name().toLowerCase() : "";
+        String engineStr = snapshotEngine(s);
         XmlBuilder xml = new XmlBuilder().start("DBSnapshot")
                 .elem("DBSnapshotIdentifier", s.getDbSnapshotIdentifier())
                 .elem("DBInstanceIdentifier", s.getDbInstanceIdentifier())
