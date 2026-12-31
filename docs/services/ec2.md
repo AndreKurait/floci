@@ -4310,8 +4310,16 @@ The owner of the host can:
   `ip6tables -I DOCKER-USER -i br-floci+ -o br-floci+ -j ACCEPT`. With guest IPv6, Floci gives the bridge of each VPC
   network it creates a name that begins with `br-floci`. A network from before has the name Docker gave it, `br-` and
   the first 12 characters of its ID, and needs a rule of its own. The host has no IPv6 route to a VPC's block, so the
-  rule opens no way from one VPC to another. It helps in the first case only: with Docker 28.2 or later the instances
-  then reach each other over IPv6, and a load balancer over IPv4. A Kubernetes node has no other way.
+  rule opens no way from one VPC to another. A Kubernetes node takes this way.
+
+The rule helps in the first case only: with Docker 28.2 or later instances then reach each other over IPv6, and a load
+balancer over IPv4 as before. For IPv6 to a load balancer, too, create Floci's own network with the option
+`com.docker.network.bridge.trusted_host_interfaces=br-floci+`. An existing network has to be created anew for it. What
+comes from the bridges of these VPC networks can then reach
+[published ports at the containers' own addresses](https://docs.docker.com/engine/network/port-publishing/#direct-routing-to-containers-in-bridge-networks)
+on Floci's network, over IPv4 too, also those published on `127.0.0.1` alone. Unpublished ports stay closed to it, and
+nothing changes for other Docker networks and other hosts. The rule and the option are for Docker's default `iptables`
+backend.
 
 Floci changes nothing on the host. It warns once in its log when the host filters IPv6 on its bridges, where it can
 read that: on the Docker host itself, or in a container with the host's network. The policy it cannot read.
