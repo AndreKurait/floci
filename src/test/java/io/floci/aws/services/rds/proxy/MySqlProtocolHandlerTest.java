@@ -100,6 +100,11 @@ class MySqlProtocolHandlerTest {
         public boolean settle(String user) {
             throw new AssertionError("no IAM login expected for " + user);
         }
+
+        @Override
+        public boolean fillPasswordColumn() {
+            throw new AssertionError("no server that reads the password column expected");
+        }
     };
 
     /** Fails a login that opens a second backend connection; only an IAM auth switch may. */
@@ -587,6 +592,11 @@ class MySqlProtocolHandlerTest {
 
     private void withLoggedInClient(int backendCompressionCapabilities, int clientCompressionCapability,
                                     boolean tls, LoggedInClientAssertion assertion) throws Exception {
+        withLoggedInClient(backendCompressionCapabilities, clientCompressionCapability, tls, "8.0.34", assertion);
+    }
+
+    private void withLoggedInClient(int backendCompressionCapabilities, int clientCompressionCapability, boolean tls,
+                                    String version, LoggedInClientAssertion assertion) throws Exception {
         byte[] nonce = fixedNonce();
         try (ServerSocket backendServer = new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
              ServerSocket clientServer = new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
@@ -603,7 +613,7 @@ class MySqlProtocolHandlerTest {
                 OutputStream clientOut = ourClient.getOutputStream();
                 InputStream backendIn = backendPeer.getInputStream();
                 OutputStream backendOut = backendPeer.getOutputStream();
-                backendOut.write(buildHandshakeV10(nonce, null, backendCompressionCapabilities));
+                backendOut.write(buildHandshakeV10(nonce, null, backendCompressionCapabilities, version));
                 backendOut.flush();
                 byte[] handshake = readMysqlPacketRaw(clientIn);
                 assertNotNull(handshake);
@@ -653,6 +663,22 @@ class MySqlProtocolHandlerTest {
             byte[] forwarded = readCompressedFrame(streams.backendIn());
             byte[] payload = decodeCompressedFrame(forwarded, false);
             assertArrayEquals(expectedRewrittenIamCommand(operation), payload);
+        });
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void anIamUserOfAServerBefore57IsMadeWithItsHashInThePasswordColumn(boolean compressed) throws Exception {
+        byte[] command = wrapPacket(0, comQueryPayload(
+                "CREATE USER 'app'@'%' IDENTIFIED WITH AWSAuthenticationPlugin AS 'RDS'"));
+        int capability = compressed ? CLIENT_COMPRESS : 0;
+        withLoggedInClient(capability, capability, false, "5.6.51", streams -> {
+            streams.clientOut().write(compressed ? wrapCompressedFrame(command, true) : command);
+            streams.clientOut().flush();
+            byte[] forwarded = compressed ? decodeCompressedFrame(readCompressedFrame(streams.backendIn()), false)
+                    : readMysqlPacketRaw(streams.backendIn());
+            assertArrayEquals(wrapPacket(0, comQueryPayload("CREATE USER 'app'@'%' IDENTIFIED BY PASSWORD "
+                    + "'*0000000000000000000000000000000000000000'")), forwarded);
         });
     }
 
@@ -1501,6 +1527,33 @@ class MySqlProtocolHandlerTest {
         assertNull(login.backendResponse(), "a rejected master login must never reach the backend");
     }
 
+    /**
+     * A MySQL before 5.7 lets an account in without a password that has its hash in authentication_string alone, so
+     * the proxy gives such IAM users theirs before it passes on any login but the master's, and refuses the login
+     * when it cannot.
+     */
+    @ParameterizedTest
+    @CsvSource({"5.6.51, app, true, true, 1", "5.6.51, app, false, false, 1", "5.5.62-log, app, false, false, 1",
+            "5.6.51, admin, false, true, 0", "5.7.44, app, false, true, 0", "8.0.34, app, false, true, 0",
+            "5.5.5-10.11.6-MariaDB-log, app, false, true, 0", "5.5.68-MariaDB, app, false, true, 0"})
+    void aLoginToAServerBefore57WaitsForItsIamUsersToHaveAPassword(String version, String user, boolean fills,
+                                                                  boolean loggedIn, int filled) throws Exception {
+        IamUsers iamUsers = new IamUsers(false, fills);
+        byte[] response = fullHandshakeResponse41(user, scrambleNativePassword("secret", fixedNonce()),
+                MYSQL_NATIVE_PASSWORD, FULL_RESPONSE_CAPABILITIES, 1);
+
+        DirectLogin login = directLogin(response, true, false, version, iamUsers);
+
+        if (loggedIn) {
+            assertOk(login.clientVerdict(), 2);
+            assertArrayEquals(response, login.backendResponse());
+        } else {
+            assertAccessDenied(login.clientVerdict(), 2);
+            assertNull(login.backendResponse(), "the login never reaches the backend");
+        }
+        assertEquals(filled, iamUsers.filled.get());
+    }
+
     private static String rdsToken(String dbUser, Instant issuedAt) throws Exception {
         return SigV4TokenTestHelper.createRdsToken("mydb.abc123.us-east-1.rds.amazonaws.com", 3306,
                 dbUser, "AKIATEST", "secret", issuedAt, 900);
@@ -1517,10 +1570,17 @@ class MySqlProtocolHandlerTest {
     /** IAM user logins that record each user whose accounts the proxy asked to settle. */
     private static final class IamUsers implements MySqlProtocolHandler.IamUserLogins {
         private final boolean settles;
+        private final boolean fills;
         private final List<String> settled = new CopyOnWriteArrayList<>();
+        private final AtomicInteger filled = new AtomicInteger();
 
         private IamUsers(boolean settles) {
+            this(settles, true);
+        }
+
+        private IamUsers(boolean settles, boolean fills) {
             this.settles = settles;
+            this.fills = fills;
         }
 
         @Override
@@ -1532,6 +1592,12 @@ class MySqlProtocolHandlerTest {
         public boolean settle(String user) {
             settled.add(user);
             return settles;
+        }
+
+        @Override
+        public boolean fillPasswordColumn() {
+            filled.incrementAndGet();
+            return fills;
         }
     }
 
@@ -1623,6 +1689,11 @@ class MySqlProtocolHandlerTest {
     }
 
     private DirectLogin directLogin(byte[] clientResponse, boolean iamEnabled, boolean tls) throws Exception {
+        return directLogin(clientResponse, iamEnabled, tls, "8.0.34", NO_IAM_USERS);
+    }
+
+    private DirectLogin directLogin(byte[] clientResponse, boolean iamEnabled, boolean tls, String version,
+                                    MySqlProtocolHandler.IamUserLogins iamUsers) throws Exception {
         AtomicReference<byte[]> backendResponse = new AtomicReference<>();
         try (ServerSocket backendServer = new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
              ServerSocket clientServer = new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
@@ -1630,9 +1701,10 @@ class MySqlProtocolHandlerTest {
              Socket proxyClient = clientServer.accept();
              Socket backend = new Socket("localhost", backendServer.getLocalPort())) {
             ourClient.setSoTimeout(5_000);
-            ProxyTestTask<Void> backendTask = startBackend(backendServer, fixedNonce(), OK_PAYLOAD, backendResponse);
+            ProxyTestTask<Void> backendTask = startBackend(backendServer, fixedNonce(), OK_PAYLOAD, backendResponse,
+                    version);
             ProxyTestTask<Void> authTask = startProxy(proxyClient, backend, NO_RECONNECT, iamEnabled,
-                    testTlsCertificates(), NO_IAM_USERS);
+                    testTlsCertificates(), iamUsers);
 
             byte[] verdict;
             try {
@@ -1773,10 +1845,15 @@ class MySqlProtocolHandlerTest {
      */
     private static ProxyTestTask<Void> startBackend(ServerSocket server, byte[] nonce, byte[] verdict,
                                        AtomicReference<byte[]> response) {
+        return startBackend(server, nonce, verdict, response, "8.0.34");
+    }
+
+    private static ProxyTestTask<Void> startBackend(ServerSocket server, byte[] nonce, byte[] verdict,
+                                       AtomicReference<byte[]> response, String version) {
         return ProxyTestTask.start(() -> {
             try (Socket socket = server.accept()) {
                 OutputStream out = socket.getOutputStream();
-                out.write(buildHandshakeV10(nonce, MYSQL_NATIVE_PASSWORD));
+                out.write(buildHandshakeV10(nonce, MYSQL_NATIVE_PASSWORD, 0, version));
                 out.flush();
                 byte[] raw = readMysqlPacketRaw(socket.getInputStream());
                 response.set(raw);
@@ -1895,9 +1972,14 @@ class MySqlProtocolHandlerTest {
 
     private static byte[] buildHandshakeV10(byte[] nonce, String authPlugin, int extraCapabilities)
             throws IOException {
+        return buildHandshakeV10(nonce, authPlugin, extraCapabilities, "8.0.34");
+    }
+
+    private static byte[] buildHandshakeV10(byte[] nonce, String authPlugin, int extraCapabilities, String version)
+            throws IOException {
         ByteArrayOutputStream payload = new ByteArrayOutputStream();
         payload.write(10); // protocol version
-        payload.write("8.0.34".getBytes(StandardCharsets.UTF_8));
+        payload.write(version.getBytes(StandardCharsets.UTF_8));
         payload.write(0);
         writeInt32LE(payload, 1); // connection id
         payload.write(nonce, 0, 8); // auth-plugin-data part 1

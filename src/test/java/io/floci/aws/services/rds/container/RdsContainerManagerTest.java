@@ -13,6 +13,7 @@ import com.github.dockerjava.api.command.InspectExecResponse;
 import com.github.dockerjava.api.command.LogContainerCmd;
 import com.github.dockerjava.api.command.PauseContainerCmd;
 import com.github.dockerjava.api.command.UnpauseContainerCmd;
+import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.Bind;
 import com.github.dockerjava.api.model.Frame;
 import com.github.dockerjava.api.model.StreamType;
@@ -36,6 +37,9 @@ import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.ArgumentMatchers;
 import org.mockito.InOrder;
@@ -73,6 +77,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -274,6 +279,153 @@ class RdsContainerManagerTest {
 
         assertEquals("accepted-container", accepted.getContainerId());
         assertFalse(manager.refusedParameterGroup(runtimeId));
+    }
+
+    @Test
+    void aServerThatStopsOnItsParameterGroupIsReportedOnAnImageWithoutBash() {
+        DockerClient dockerClient = databaseDockerClient("another");
+        stubStoppedServer(dockerClient, "container-id",
+                "2026-10-23T10:00:01Z [ERROR] [MY-010119] [Server] Aborting\n");
+        stubContainerState(dockerClient, "container-id", true, false);
+        stubExitCodes(dockerClient, 127L);
+        RdsContainerManager manager = managerOn(dockerClient, 3306);
+        String runtimeId = "arn:aws:rds:us-east-1:000000000000:db:db1";
+
+        assertNull(manager.tryStart(runtimeId, "db1", "db1", "floci-rds-db1", DatabaseEngine.MYSQL,
+                "registry.example.com/mysql:8.0", "root", "password", "db", Map.of("sql_mode", "NOT_A_MODE")));
+
+        assertTrue(manager.refusedParameterGroup(runtimeId));
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = DatabaseEngine.class, names = {"MYSQL", "MARIADB"})
+    void waitsUntilTheServerAcceptsConnections(DatabaseEngine engine) {
+        DockerClient dockerClient = databaseDockerClient("container-id");
+        stubExitCodes(dockerClient, 1L, 1L, 0L);
+
+        managerOn(dockerClient, 3306).awaitListening("container-id", engine, () -> true);
+
+        verify(dockerClient, times(3)).execCreateCmd("container-id");
+    }
+
+    @Test
+    void aServerThatStopsWhileStartingIsReportedWithItsError() {
+        DockerClient dockerClient = databaseDockerClient("another");
+        stubStoppedServer(dockerClient, "container-id",
+                "2026-10-23T10:00:01Z [ERROR] [MY-010119] [Server] Aborting\n");
+
+        IllegalStateException stopped = assertThrows(IllegalStateException.class,
+                () -> managerOn(dockerClient, 3306).awaitListening("container-id", DatabaseEngine.MYSQL, () -> true));
+
+        assertTrue(stopped.getMessage().contains("[Server] Aborting"), stopped.getMessage());
+    }
+
+    @Test
+    void aContainerRemovedWhileItsServerStartsEndsTheWait() {
+        DockerClient dockerClient = databaseDockerClient("another");
+        stubNoContainerState(dockerClient, new NotFoundException("No such container: container-id"));
+
+        IllegalStateException removed = assertTimeoutPreemptively(Duration.ofSeconds(10),
+                () -> assertThrows(IllegalStateException.class, () -> managerOn(dockerClient, 3306)
+                        .awaitListening("container-id", DatabaseEngine.MYSQL, () -> true)));
+
+        assertEquals("The database container was removed while its server was starting", removed.getMessage());
+    }
+
+    @Test
+    void aDockerThatIsGoneWhenTheTimeIsUpFailsTheStart() {
+        DockerClient dockerClient = databaseDockerClient("container-id");
+        stubExitCodes(dockerClient, 1L);
+        ContainerLifecycleManager lifecycleManager = mock(ContainerLifecycleManager.class);
+        RdsContainerManager manager = managerOn(dockerClient, 3306, lifecycleManager);
+        when(lifecycleManager.isDockerReachable()).thenReturn(true, false);
+        manager.serverStartLimit = Duration.ZERO;
+
+        assertDoesNotThrow(() -> manager.awaitListening("container-id", DatabaseEngine.MYSQL, () -> true));
+        assertEquals("Docker went away while the database server was starting",
+                assertThrows(IllegalStateException.class, () -> manager.awaitListening("container-id",
+                        DatabaseEngine.MYSQL, () -> true)).getMessage());
+    }
+
+    @Test
+    void aFailedPingIsNoFailedStartOnceTheServerAnswers() {
+        DockerClient dockerClient = databaseDockerClient("container-id");
+        stubExitCodes(dockerClient, 0L);
+        ContainerLifecycleManager lifecycleManager = mock(ContainerLifecycleManager.class);
+        RdsContainerManager manager = managerOn(dockerClient, 3306, lifecycleManager);
+        when(lifecycleManager.isDockerReachable()).thenReturn(false);
+
+        assertDoesNotThrow(() -> manager.awaitListening("container-id", DatabaseEngine.MYSQL, () -> true));
+    }
+
+    /** Its database may be an old one that takes long to start: one failed ping at the end of the wait is no reason. */
+    @Test
+    void aSlowServerWithAParameterGroupIsLeftToFinishWhateverDockerSays() {
+        DockerClient dockerClient = databaseDockerClient("container-id");
+        stubExitCodes(dockerClient, 1L);
+        ContainerLifecycleManager lifecycleManager = mock(ContainerLifecycleManager.class);
+        RdsContainerManager manager = managerOn(dockerClient, 3306, lifecycleManager);
+        manager.serverStartLimit = Duration.ZERO;
+        when(lifecycleManager.isDockerReachable()).thenReturn(false);
+        String runtimeId = "arn:aws:rds:us-east-1:000000000000:db:db1";
+
+        RdsContainerHandle started = manager.tryStart(runtimeId, "db1", "db1", "floci-rds-db1", DatabaseEngine.MYSQL,
+                "mysql:8.0.36", "root", "password", "db", Map.of("sql_mode", "STRICT_TRANS_TABLES"));
+
+        assertEquals("container-id", started.getContainerId());
+        assertFalse(manager.refusedParameterGroup(runtimeId));
+    }
+
+    /** Only the parameter group stops a server for good; without its container there is none to blame. */
+    @Test
+    void aContainerRemovedWhileItsServerStartsWithAParameterGroupIsNoRefusedGroup() {
+        DockerClient dockerClient = databaseDockerClient("another");
+        stubNoContainerState(dockerClient, new NotFoundException("No such container: container-id"));
+        RdsContainerManager manager = managerOn(dockerClient, 3306);
+        String runtimeId = "arn:aws:rds:us-east-1:000000000000:db:db1";
+
+        assertTimeoutPreemptively(Duration.ofSeconds(10), () -> assertThrows(IllegalStateException.class,
+                () -> manager.tryStart(runtimeId, "db1", "db1", "floci-rds-db1", DatabaseEngine.MYSQL,
+                        "mysql:8.0.36", "root", "password", "db", Map.of("sql_mode", "STRICT_TRANS_TABLES"))));
+
+        assertFalse(manager.refusedParameterGroup(runtimeId));
+        assertNull(manager.getActiveHandle(runtimeId));
+    }
+
+    @Test
+    void aDockerThatGivesNoAnswerIsNoStoppedServer() {
+        DockerClient dockerClient = databaseDockerClient("another");
+        stubNoContainerState(dockerClient, new IllegalStateException("Read timed out"));
+        stubExitCodes(dockerClient, 1L, 1L, 0L);
+
+        managerOn(dockerClient, 3306).awaitListening("container-id", DatabaseEngine.MYSQL, () -> true);
+
+        verify(dockerClient, times(3)).execCreateCmd("container-id");
+    }
+
+    @ParameterizedTest
+    @ValueSource(longs = {126, 127})
+    void aServerWhoseImageHasNoBashIsNotWaitedFor(long exitCode) {
+        DockerClient dockerClient = databaseDockerClient("container-id");
+        stubExitCodes(dockerClient, exitCode);
+
+        assertTimeoutPreemptively(Duration.ofSeconds(10), () -> managerOn(dockerClient, 3306)
+                .awaitListening("container-id", DatabaseEngine.MYSQL, () -> true));
+
+        verify(dockerClient).execCreateCmd("container-id");
+    }
+
+    @Test
+    void asksDockerNothingWhenThereIsNothingToWaitFor() {
+        DockerClient dockerClient = mock(DockerClient.class);
+        RdsContainerManager manager = managerOn(dockerClient, 5432);
+
+        manager.awaitListening("container-id", DatabaseEngine.POSTGRES, () -> true);
+        manager.awaitListening(null, DatabaseEngine.MYSQL, () -> true);
+        manager.awaitListening("container-id", DatabaseEngine.MYSQL, () -> false);
+
+        verify(dockerClient, never()).execCreateCmd(anyString());
+        verify(dockerClient, never()).inspectContainerCmd(anyString());
     }
 
     @Test
@@ -2102,21 +2254,22 @@ class RdsContainerManagerTest {
             return callback;
         });
         when(dockerClient.execStartCmd(anyString())).thenReturn(startCmd);
-        InspectExecCmd inspectExec = mock(InspectExecCmd.class);
-        InspectExecResponse inspected = mock(InspectExecResponse.class);
-        when(inspected.getExitCodeLong()).thenReturn(0L);
-        when(inspectExec.exec()).thenReturn(inspected);
-        when(dockerClient.inspectExecCmd(anyString())).thenReturn(inspectExec);
+        stubExitCodes(dockerClient, 0L);
         return dockerClient;
     }
 
     /** A manager whose backend, {@code container-id}, listens on {@code port} and runs on {@code dockerClient}. */
     private RdsContainerManager managerOn(DockerClient dockerClient, int port) {
+        return managerOn(dockerClient, port, mock(ContainerLifecycleManager.class));
+    }
+
+    private RdsContainerManager managerOn(DockerClient dockerClient, int port,
+                                          ContainerLifecycleManager lifecycleManager) {
         EmulatorConfig config = config(tempDir.resolve("host-root"));
-        ContainerLifecycleManager lifecycleManager = mock(ContainerLifecycleManager.class);
         stubStarts(lifecycleManager, new ContainerLifecycleManager.ContainerInfo(
                 "container-id", Map.of(port, new ContainerLifecycleManager.EndpointInfo("db1", port))));
         when(lifecycleManager.getDockerClient()).thenReturn(dockerClient);
+        lenient().when(lifecycleManager.isDockerReachable()).thenReturn(true);
         ContainerLogStreamer logStreamer = mock(ContainerLogStreamer.class);
         lenient().when(logStreamer.generateLogStreamName(any())).thenReturn("log-stream");
         return new RdsContainerManager(
@@ -2220,9 +2373,25 @@ class RdsContainerManagerTest {
         });
     }
 
-    private static void stubContainerState(DockerClient dockerClient, String containerId, boolean running) {
+    /** The commands run in a container end with these exit codes, one after the other. */
+    private static void stubExitCodes(DockerClient dockerClient, Long first, Long... later) {
+        InspectExecCmd inspectExec = mock(InspectExecCmd.class);
+        InspectExecResponse inspected = mock(InspectExecResponse.class);
+        when(inspected.getExitCodeLong()).thenReturn(first, later);
+        when(inspectExec.exec()).thenReturn(inspected);
+        when(dockerClient.inspectExecCmd(anyString())).thenReturn(inspectExec);
+    }
+
+    private static void stubNoContainerState(DockerClient dockerClient, RuntimeException failure) {
+        InspectContainerCmd inspectCmd = mock(InspectContainerCmd.class);
+        when(inspectCmd.exec()).thenThrow(failure);
+        when(dockerClient.inspectContainerCmd("container-id")).thenReturn(inspectCmd);
+    }
+
+    private static void stubContainerState(DockerClient dockerClient, String containerId, Boolean first,
+                                           Boolean... later) {
         InspectContainerResponse.ContainerState state = mock(InspectContainerResponse.ContainerState.class);
-        when(state.getRunning()).thenReturn(running);
+        when(state.getRunning()).thenReturn(first, later);
         InspectContainerResponse response = mock(InspectContainerResponse.class);
         when(response.getState()).thenReturn(state);
         InspectContainerCmd inspectCmd = mock(InspectContainerCmd.class);

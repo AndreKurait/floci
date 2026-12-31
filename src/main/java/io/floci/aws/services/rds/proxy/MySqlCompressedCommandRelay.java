@@ -31,11 +31,11 @@ final class MySqlCompressedCommandRelay {
 
     static void relay(InputStream from, OutputStream to, boolean zstd, boolean queryAttributes)
             throws IOException {
-        relay(from, to, zstd, queryAttributes, false);
+        relay(from, to, zstd, queryAttributes, false, MySqlProtocolHandler.IAM_USER_CLAUSE);
     }
 
     static void relay(InputStream from, OutputStream to, boolean zstd, boolean queryAttributes,
-                      boolean multiStatements) throws IOException {
+                      boolean multiStatements, String iamUserClause) throws IOException {
         if (zstd) {
             byte[] opaqueFrame;
             while ((opaqueFrame = readFrame(from)) != null) {
@@ -98,7 +98,7 @@ final class MySqlCompressedCommandRelay {
                         || (!multiStatements && inspectUserDdlPrefix(raw, raw.length, queryAttributes, false)
                                 != PrefixStatus.USER_DDL)
                         ? null : MySqlProtocolHandler.rewriteIamAuthPlugin(
-                                Arrays.copyOfRange(raw, 4, raw.length));
+                                Arrays.copyOfRange(raw, 4, raw.length), iamUserClause);
                 continuingPacket = length == MAX_PACKET_PAYLOAD;
                 if (replacement != null && replacement.length < MAX_PACKET_PAYLOAD) {
                     writeInnerPacket(output, raw[3] & 0xFF, replacement);

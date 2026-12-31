@@ -65,8 +65,10 @@ import io.floci.aws.services.rds.proxy.RdsSigV4Validator;
 import io.floci.aws.services.resourcegroupstagging.ResourceGroupsTaggingService;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.secretsmanager.model.Secret;
+import io.floci.aws.testing.AwsRefusals;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testing.ParkingStore;
+import io.floci.aws.testing.StorageTestBackends;
 import io.floci.aws.testutil.FreePorts;
 import io.floci.aws.testutil.LogCapture;
 import io.floci.core.docker.ContainerTeardown;
@@ -75,9 +77,11 @@ import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.PersistentStorage;
 import io.floci.core.storage.StorageBackend;
+import io.floci.core.storage.StorageException;
 import io.floci.core.storage.WalDialect;
 import io.floci.core.storage.WalStorage;
 import jakarta.enterprise.inject.Instance;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
@@ -85,6 +89,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.ArgumentMatchers;
@@ -112,6 +117,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -126,6 +132,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
 import java.util.logging.LogRecord;
 import java.util.stream.Collectors;
@@ -204,6 +211,13 @@ class RdsServiceTest {
     private EmulatorConfig.RdsServiceConfig rdsConfig;
     /** The security groups the mocked EC2 knows, by id; see {@link #securityGroupsIn}. */
     private final Map<String, SecurityGroup> securityGroups = new HashMap<>();
+
+    private final List<StorageBackend<?, ?>> openedStorage = new ArrayList<>();
+
+    @AfterEach
+    void closeStorage() {
+        openedStorage.forEach(StorageTestBackends::close);
+    }
 
     @BeforeEach
     void setUp() {
@@ -314,6 +328,87 @@ class RdsServiceTest {
             release.countDown();
             rdsService.checkReset();
         }
+    }
+
+    @Test
+    void anInstanceIsAvailableOnlyOnceItsServerListens() throws Exception {
+        when(rdsConfig.mock()).thenReturn(false);
+        CountDownLatch waiting = new CountDownLatch(1);
+        CountDownLatch listening = new CountDownLatch(1);
+        doAnswer(call -> {
+            waiting.countDown();
+            listening.await(10, TimeUnit.SECONDS);
+            return null;
+        }).when(containerManager).awaitListening(eq("cont-id"), eq(DatabaseEngine.POSTGRES), any());
+        try {
+            beginStandaloneCreate("not-listening");
+            assertTrue(waiting.await(5, TimeUnit.SECONDS));
+            assertEquals(DbInstanceStatus.CREATING, rdsService.getDbInstance("not-listening").getStatus());
+            listening.countDown();
+            await().atMost(Duration.ofSeconds(5)).until(() ->
+                    rdsService.getDbInstance("not-listening").getStatus() == DbInstanceStatus.AVAILABLE);
+        } finally {
+            listening.countDown();
+            rdsService.checkReset();
+        }
+    }
+
+    @Test
+    void anInstanceWhoseServerStopsWhileStartingFails() {
+        when(rdsConfig.mock()).thenReturn(false);
+        doThrow(new IllegalStateException("stopped")).when(containerManager).awaitListening(any(), any(), any());
+        try {
+            beginStandaloneCreate("stopped-server");
+            await().atMost(Duration.ofSeconds(5)).until(() ->
+                    rdsService.getDbInstance("stopped-server").getStatus() == DbInstanceStatus.FAILED);
+        } finally {
+            rdsService.checkReset();
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aResetOrADeletionDoesNotWaitForTheServer(boolean reset) throws Exception {
+        when(rdsConfig.mock()).thenReturn(false);
+        CountDownLatch waiting = new CountDownLatch(1);
+        CountDownLatch end = new CountDownLatch(1);
+        doAnswer(call -> {
+            BooleanSupplier wanted = call.getArgument(2);
+            while (wanted.getAsBoolean() && !end.await(20, TimeUnit.MILLISECONDS)) {
+                waiting.countDown();
+            }
+            return null;
+        }).when(containerManager).awaitListening(any(), any(), any());
+        try {
+            beginStandaloneCreate("never-listening");
+            assertTrue(waiting.await(5, TimeUnit.SECONDS));
+            if (reset) {
+                assertTimeoutPreemptively(Duration.ofSeconds(5), rdsService::checkReset);
+                assertEquals(DbInstanceStatus.AVAILABLE, rdsService.getDbInstance("never-listening").getStatus());
+            } else {
+                rdsService.deleteDbInstance("never-listening");
+                await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> AwsRefusals.assertRefused(
+                        "DBInstanceNotFound", 404, "DB instance never-listening not found.",
+                        () -> rdsService.getDbInstance("never-listening")));
+            }
+        } finally {
+            end.countDown();
+            rdsService.checkReset();
+        }
+    }
+
+    @Test
+    void aCreateThatReturnsAnAvailableInstanceWaitsForItsServer() {
+        when(rdsConfig.mock()).thenReturn(false);
+        doThrow(new IllegalStateException("stopped")).when(containerManager)
+                .awaitListening(eq("cont-id"), eq(DatabaseEngine.MYSQL), any());
+
+        assertEquals("stopped", assertThrows(IllegalStateException.class, () -> rdsService.createDbInstance(
+                "of-a-stack", "mysql", "8.0", "admin", "secret", "app", "db.t3.micro", 20, false, null, null, null))
+                .getMessage());
+
+        AwsRefusals.assertRefused("DBInstanceNotFound", 404, "DB instance of-a-stack not found.",
+                () -> rdsService.getDbInstance("of-a-stack"));
     }
 
     @ParameterizedTest
@@ -542,6 +637,7 @@ class RdsServiceTest {
     void deleteBeforeStartupKeepsARestorableBackup() {
         String id = "early-delete";
         String region = "us-east-1";
+        when(containerManager.isDockerReachable()).thenReturn(true);
         when(containerManager.createPostgresSnapshot("cont-id", "admin")).thenReturn("retained dump");
         onFirstInstanceWrite(() -> {
             rdsService.deleteDbInstance(id, region, false);
@@ -622,6 +718,7 @@ class RdsServiceTest {
     @Test
     void failedBackgroundStartStaysFailedIfRecoveryCannotStartTheDatabase() {
         when(rdsConfig.mock()).thenReturn(false);
+        when(containerManager.isDockerReachable()).thenReturn(true);
         when(containerManager.tryStart(any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
                 .thenThrow(new IllegalStateException("database refused startup"));
         try {
@@ -635,6 +732,420 @@ class RdsServiceTest {
         } finally {
             rdsService.checkReset();
         }
+    }
+
+    /** Floci is killed while the server of a new instance sets up its volume, which then has no master user. */
+    @ParameterizedTest
+    @EnumSource(value = DatabaseEngine.class, names = {"POSTGRES", "MYSQL", "MARIADB"})
+    void aFirstSetUpThatWasCutOffIsDoneAgainOnANewVolume(DatabaseEngine engine, @TempDir Path directory) {
+        Path killed = directory.resolve("killed.json");
+        StorageBackend<String, DbInstance> instances = instancesOn(directory.resolve("instances.json"));
+        duringTheSetUp(engine, () -> writeAndCopy(instances, directory.resolve("instances.json"), killed));
+        DbInstance created = createAndWait(instances, engine);
+
+        RdsContainerManager containers = startingContainerManager();
+        RdsProxyManager proxies = mock(RdsProxyManager.class);
+        Path letIn = directory.resolve("let-in.json");
+        onProxyStart(proxies, () -> Files.copy(killed, letIn));
+        RdsService restarted = restartOn(killed, containers, proxies);
+
+        DbInstance again = restarted.getDbInstance("new-db");
+        assertEquals(DbInstanceStatus.AVAILABLE, again.getStatus());
+        assertNotEquals(created.getDockerVolumeName(), again.getDockerVolumeName());
+        assertNotEquals(created.getContainerStorageResourceId(), again.getContainerStorageResourceId());
+        InOrder order = inOrder(containers, proxies);
+        order.verify(containers).stopForDelete(created.getDbInstanceArn(), created.getDockerVolumeName());
+        order.verify(containers).tryStart(any(), any(), eq(again.getContainerStorageResourceId()),
+                eq(again.getDockerVolumeName()), eq(engine), any(), any(), any(), any(), any());
+        order.verify(containers).awaitListening(eq("cont-id"), eq(engine), any());
+        order.verify(proxies).startProxy(any(), any(), any(), anyBoolean(), anyInt(), any(), anyInt(), any(), any(),
+                any(), any(), any(), any());
+        verify(containers, never()).removeVolume(any(), any(), any());
+        assertEquals(again.getDockerVolumeName(), volumeAfterARestartOn(letIn));
+    }
+
+    @Test
+    void aCutOffSetUpIsDoneAgainOnceDockerIsBack(@TempDir Path directory) {
+        Path killed = directory.resolve("killed.json");
+        StorageBackend<String, DbInstance> instances = instancesOn(directory.resolve("instances.json"));
+        duringTheSetUp(DatabaseEngine.MYSQL,
+                () -> writeAndCopy(instances, directory.resolve("instances.json"), killed));
+        DbInstance created = createAndWait(instances, DatabaseEngine.MYSQL);
+        RdsContainerManager containers = mock(RdsContainerManager.class);
+        RdsService restarted = restartOn(killed, containers, mock(RdsProxyManager.class));
+        DbInstance waiting = restarted.getDbInstance("new-db");
+        assertNull(waiting.getContainerId());
+        assertEquals(created.getDockerVolumeName(), waiting.getDockerVolumeName());
+        verify(containers, never()).stopForDelete(any(), any());
+
+        when(containers.isDockerReachable()).thenReturn(true);
+        when(containers.tryStart(any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(new RdsContainerHandle("cont-id", "new-db", "localhost", 3306));
+        DbInstance again = restarted.ensureInstanceBackend("new-db", "us-east-1");
+
+        assertEquals("cont-id", again.getContainerId());
+        assertNotEquals(created.getDockerVolumeName(), again.getDockerVolumeName());
+        verify(containers).stopForDelete(created.getDbInstanceArn(), created.getDockerVolumeName());
+        verify(containers, never()).tryStart(any(), any(), any(), eq(created.getDockerVolumeName()), any(), any(),
+                any(), any(), any(), any());
+        assertEquals(again.getDockerVolumeName(), volumeAfterARestartOn(killed));
+    }
+
+    /** Hybrid storage writes a change later, so without a write of its own the note would outlive the first client. */
+    @ParameterizedTest
+    @EnumSource(value = DatabaseEngine.class, names = {"POSTGRES", "MYSQL"})
+    void anInstanceThatSomebodyWasLetIntoKeepsItsVolume(DatabaseEngine engine, @TempDir Path directory) {
+        Path letIn = directory.resolve("let-in.json");
+        StorageBackend<String, DbInstance> instances = instancesOn(directory.resolve("instances.json"));
+        duringTheSetUp(engine, instances::flush);
+        onProxyStart(proxyManager, () -> Files.copy(directory.resolve("instances.json"), letIn));
+
+        DbInstance created = createAndWait(instances, engine);
+
+        assertEquals(created.getDockerVolumeName(), volumeAfterARestartOn(letIn));
+    }
+
+    @Test
+    void aStopDuringTheFirstSetUpLeavesTheInstanceToTheNextStart(@TempDir Path directory) {
+        StorageBackend<String, DbInstance> instances = instancesOn(directory.resolve("instances.json"));
+        stopFlociDuringTheSetUp();
+
+        DbInstance created = createAndWait(instances, DatabaseEngine.MYSQL);
+        instances.flush();
+
+        assertEquals(DbInstanceStatus.CREATING, created.getStatus());
+        verify(containerManager).stopByRuntimeId(created.getDbInstanceArn());
+        verify(proxyManager, never()).startProxy(any(), any(), any(), anyBoolean(), anyInt(), any(), anyInt(), any(),
+                any(), any(), any(), any(), any());
+        assertNotEquals(created.getDockerVolumeName(), volumeAfterARestartOn(directory.resolve("instances.json")));
+    }
+
+    @Test
+    void aStopWhileAStackWaitsForItsInstanceLeavesNone() {
+        when(rdsConfig.mock()).thenReturn(false);
+        stopFlociDuringTheSetUp();
+
+        AwsRefusals.assertRefused("ServiceUnavailable", 503, "Floci stopped while it set up DB instance of-a-stack.",
+                () -> rdsService.createDbInstance("of-a-stack", "mysql", "8.0", "admin", "secret", "app",
+                        "db.t3.micro", 20, false, null, null, null));
+
+        AwsRefusals.assertRefused("DBInstanceNotFound", 404, "DB instance of-a-stack not found.",
+                () -> rdsService.getDbInstance("of-a-stack"));
+        verify(containerManager).removeVolume(any(), any(), any());
+    }
+
+    /** {@code DATA_API}: a call that needs the database starts it. */
+    @ParameterizedTest
+    @ValueSource(strings = {"RESTART", "REBOOT", "REBOOT_WITH_CONTAINER", "DATA_API"})
+    void aFirstSetUpThatFailedIsDoneAgainOnANewVolume(String start, @TempDir Path directory) {
+        StorageBackend<String, DbInstance> instances = instancesOn(directory.resolve("instances.json"));
+        doThrow(new IllegalStateException("stopped")).doNothing()
+                .when(containerManager).awaitListening(any(), any(), any());
+        DbInstance created = createAndWait(instances, DatabaseEngine.MYSQL);
+        assertEquals(DbInstanceStatus.FAILED, created.getStatus());
+        String failed = created.getDockerVolumeName();
+        if ("REBOOT_WITH_CONTAINER".equals(start)) {
+            created.setContainerId("not-removed");
+        }
+
+        switch (start) {
+            case "RESTART" -> {
+                rdsService.clear();
+                rdsService.restorePersistedRuntime();
+            }
+            case "DATA_API" -> rdsService.ensureInstanceBackend("new-db", "us-east-1");
+            default -> rdsService.rebootDbInstance("new-db");
+        }
+
+        assertSetUpAgain(failed, directory.resolve("instances.json"));
+    }
+
+    @Test
+    void aSetUpThatFailsAgainLeavesNoContainerAndIsDoneOnceMore(@TempDir Path directory) {
+        StorageBackend<String, DbInstance> instances = instancesOn(directory.resolve("instances.json"));
+        doThrow(new IllegalStateException("stopped")).when(containerManager).awaitListening(any(), any(), any());
+        DbInstance created = createAndWait(instances, DatabaseEngine.MYSQL);
+
+        assertEquals("stopped", assertThrows(IllegalStateException.class,
+                () -> rdsService.ensureInstanceBackend("new-db", "us-east-1")).getMessage());
+
+        String second = created.getDockerVolumeName();
+        verify(containerManager).stop(any());
+        verify(proxyManager, never()).startProxy(any(), any(), any(), anyBoolean(), anyInt(), any(), anyInt(), any(),
+                any(), any(), any(), any(), any());
+        instances.flush();
+        assertNotEquals(second, volumeAfterARestartOn(directory.resolve("instances.json")));
+    }
+
+    /** The server may finish its set-up later, and what somebody then wrote to its volume would be left behind. */
+    @Test
+    void aFailedInstanceWhoseContainerStillRunsHasNoAddress(@TempDir Path directory) {
+        StorageBackend<String, DbInstance> instances = instancesOn(directory.resolve("instances.json"));
+        doThrow(new IllegalStateException("Docker went away")).doNothing()
+                .when(containerManager).awaitListening(any(), any(), any());
+        doThrow(new IllegalStateException("no answer")).when(containerManager).stopByRuntimeId(any());
+
+        DbInstance created = createAndWait(instances, DatabaseEngine.MYSQL);
+
+        assertEquals(DbInstanceStatus.FAILED, created.getStatus());
+        assertEquals("cont-id", created.getContainerId());
+        assertNull(created.getContainerHost());
+        assertEquals(0, created.getContainerPort());
+        String failed = created.getDockerVolumeName();
+        rdsService.ensureInstanceBackend("new-db", "us-east-1");
+        verify(containerManager).stopForDelete(created.getDbInstanceArn(), failed);
+        assertSetUpAgain(failed, directory.resolve("instances.json"));
+    }
+
+    /** A client of the Data API may ask for the database again and again; a reboot is one request for one start. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void callsThatNeedTheDatabaseSetItUpAgainOnlyOnce(boolean parameterGroupRefused, @TempDir Path directory) {
+        if (parameterGroupRefused) {
+            when(containerManager.tryStart(any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
+                    .thenReturn(null);
+            when(containerManager.refusedParameterGroup(any())).thenReturn(true);
+        } else {
+            doThrow(new IllegalStateException("stopped")).when(containerManager).awaitListening(any(), any(), any());
+        }
+        createAndWait(instancesOn(directory.resolve("instances.json")), DatabaseEngine.MYSQL);
+
+        for (int call = 0; call < 5; call++) {
+            startThatMayFail(() -> rdsService.ensureInstanceBackend("new-db", "us-east-1"));
+        }
+        assertEquals(2, startedVolumes().size());
+
+        startThatMayFail(() -> rdsService.rebootDbInstance("new-db"));
+        assertEquals(3, startedVolumes().size());
+    }
+
+    private static void startThatMayFail(Runnable start) {
+        try {
+            start.run();
+        } catch (IllegalStateException failure) {
+            assertEquals("stopped", failure.getMessage());
+        }
+    }
+
+    private Set<String> startedVolumes() {
+        ArgumentCaptor<String> volumes = ArgumentCaptor.forClass(String.class);
+        verify(containerManager, atLeastOnce()).tryStart(any(), any(), any(), volumes.capture(), any(), any(), any(),
+                any(), any(), any());
+        return Set.copyOf(volumes.getAllValues());
+    }
+
+    /** With no client let in, the instance can be set up again; with one let in on a stale note, it could not. */
+    @Test
+    void nobodyIsLetInWhenTheEndOfTheSetUpCannotBeWritten(@TempDir Path directory) {
+        StorageBackend<String, DbInstance> instances = spy(instancesOn(directory.resolve("instances.json")));
+        doThrow(new StorageException("disk full")).doCallRealMethod().when(instances).checkpoint();
+
+        DbInstance created = createAndWait(instances, DatabaseEngine.POSTGRES);
+
+        assertEquals(DbInstanceStatus.FAILED, created.getStatus());
+        verify(proxyManager, never()).startProxy(any(), any(), any(), anyBoolean(), anyInt(), any(), anyInt(), any(),
+                any(), any(), any(), any(), any());
+        String first = created.getDockerVolumeName();
+        assertNotEquals(first, rdsService.ensureInstanceBackend("new-db", "us-east-1").getDockerVolumeName());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"false, false", "false, true", "true, false", "true, true"})
+    void anInstanceCreatedWithoutDockerIsSetUpByItsFirstStart(boolean byStack, boolean cutOff,
+                                                              @TempDir Path directory) {
+        StorageBackend<String, DbInstance> instances = instancesOn(directory.resolve("instances.json"));
+        when(containerManager.tryStart(any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(null);
+        DbInstance created;
+        if (byStack) {
+            serviceOn(instances);
+            created = rdsService.createDbInstance("new-db", "mysql", "8.0", "admin", "password", "app",
+                    "db.t3.micro", 20, false, null, null, null);
+        } else {
+            created = createAndWait(instances, DatabaseEngine.MYSQL);
+        }
+        assertEquals(DbInstanceStatus.AVAILABLE, created.getStatus());
+        String volume = created.getDockerVolumeName();
+        when(containerManager.tryStart(any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(new RdsContainerHandle("cont-id", "new-db", "localhost", 3306));
+        Path killed = directory.resolve("killed.json");
+        duringTheSetUp(DatabaseEngine.MYSQL,
+                () -> writeAndCopy(instances, directory.resolve("instances.json"), killed));
+
+        DbInstance started = rdsService.ensureInstanceBackend("new-db", "us-east-1");
+
+        assertEquals(volume, started.getDockerVolumeName());
+        String after = volumeAfterARestartOn(cutOff ? killed : directory.resolve("instances.json"));
+        assertEquals(cutOff, !volume.equals(after));
+    }
+
+    @Test
+    void anInstanceStoppedAfterItsFirstSetUpFailedStartsOnANewVolume(@TempDir Path directory) {
+        StorageBackend<String, DbInstance> instances = instancesOn(directory.resolve("instances.json"));
+        when(containerManager.tryStart(any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(null)
+                .thenReturn(new RdsContainerHandle("cont-id", "new-db", "localhost", 3306));
+        String failed = createAndWait(instances, DatabaseEngine.MYSQL).getDockerVolumeName();
+        doThrow(new IllegalStateException("stopped")).doNothing()
+                .when(containerManager).awaitListening(any(), any(), any());
+        assertThrows(IllegalStateException.class, () -> rdsService.ensureInstanceBackend("new-db", "us-east-1"));
+
+        rdsService.stopDbInstance("new-db", null);
+        rdsService.startDbInstance("new-db");
+
+        assertSetUpAgain(failed, directory.resolve("instances.json"));
+    }
+
+    @Test
+    void anInstanceThatIsGoneWhenItsSetUpEndsDoesNotComeBack(@TempDir Path directory) {
+        StorageBackend<String, DbInstance> instances = instancesOn(directory.resolve("instances.json"));
+        duringTheSetUp(DatabaseEngine.MYSQL, () -> instances.delete("us-east-1::new-db"));
+
+        createAndWait(instances, DatabaseEngine.MYSQL);
+
+        assertTrue(instances.get("us-east-1::new-db").isEmpty());
+        verify(proxyManager, never()).startProxy(any(), any(), any(), anyBoolean(), anyInt(), any(), anyInt(), any(),
+                any(), any(), any(), any(), any());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aDeleteThatWaitedForACutOffSetUpKeepsItsBackup(boolean killedAtTheBackup, @TempDir Path directory) {
+        Path killed = directory.resolve("killed.json");
+        StorageBackend<String, DbInstance> instances = instancesOn(directory.resolve("instances.json"));
+        Runnable kill = () -> writeAndCopy(instances, directory.resolve("instances.json"), killed);
+        duringTheSetUp(DatabaseEngine.POSTGRES, () -> {
+            rdsService.deleteDbInstance("new-db", "us-east-1", false);
+            if (!killedAtTheBackup) {
+                kill.run();
+            }
+        });
+        when(containerManager.getActiveHandle(any()))
+                .thenReturn(new RdsContainerHandle("cont-id", "new-db", "localhost", 5432));
+        when(containerManager.createPostgresSnapshot("cont-id", "admin")).thenAnswer(call -> {
+            if (killedAtTheBackup) {
+                kill.run();
+            }
+            return "";
+        });
+        DbInstance created = createAndWait(instances, DatabaseEngine.POSTGRES);
+
+        RdsContainerManager containers = startingContainerManager();
+        when(containers.createPostgresSnapshot("cont-id", "admin")).thenReturn("dump of the new set-up");
+        RdsService restarted = restartOn(killed, containers, mock(RdsProxyManager.class));
+
+        AwsRefusals.assertRefused("DBInstanceNotFound", 404, "DB instance new-db not found.",
+                () -> restarted.getDbInstance("new-db"));
+        verify(containers, never()).tryStart(any(), any(), any(), eq(created.getDockerVolumeName()), any(), any(),
+                any(), any(), any(), any());
+        restarted.restoreDbInstanceToPointInTime(restoreLatestBackup("restored-db", created), "us-east-1");
+        verify(containers).restorePostgresSnapshot("cont-id", "admin", "dump of the new set-up");
+    }
+
+    /** Hybrid storage that writes a change only when a test, or Floci, tells it to. */
+    private StorageBackend<String, DbInstance> instancesOn(Path file) {
+        StorageBackend<String, DbInstance> instances = StorageTestBackends.create("hybrid", file, null,
+                new TypeReference<>() {}, Duration.ofHours(1).toMillis());
+        openedStorage.add(instances);
+        instances.load();
+        return instances;
+    }
+
+    /** What a Floci that is killed right after the next periodic write leaves behind. */
+    private static void writeAndCopy(StorageBackend<String, DbInstance> instances, Path file, Path copy) {
+        instances.flush();
+        assertDoesNotThrow(() -> Files.copy(file, copy));
+    }
+
+    private void serviceOn(StorageBackend<String, DbInstance> instances) {
+        when(rdsConfig.mock()).thenReturn(false);
+        when(containerManager.isDockerReachable()).thenReturn(true);
+        rdsService = newService(containerManager, proxyManager, instances, new InMemoryStorage<>(),
+                new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>());
+    }
+
+    private DbInstance createAndWait(StorageBackend<String, DbInstance> instances, DatabaseEngine engine) {
+        serviceOn(instances);
+        String version = switch (engine) {
+            case POSTGRES -> "16.3";
+            case MYSQL -> "8.0";
+            default -> "11.4";
+        };
+        DbInstance response = rdsService.beginCreateDbInstance("new-db", engine.name().toLowerCase(Locale.ROOT),
+                version, "admin", "password", "app", "db.t3.micro", 20, false, null, null, null, null, false, false,
+                null, Map.of(), List.of(), null, null, true, DbInstanceSettings.defaults(), null, null, null);
+        rdsService.checkReset();
+        rdsService.afterReset();
+        return instances.get("us-east-1::new-db").orElse(response);
+    }
+
+    /** PostgreSQL is waited for while its container starts, MySQL and MariaDB right after. */
+    private void duringTheSetUp(DatabaseEngine engine, Runnable action) {
+        if (engine == DatabaseEngine.POSTGRES) {
+            when(containerManager.tryStart(any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
+                    .thenAnswer(call -> {
+                        action.run();
+                        return new RdsContainerHandle("cont-id", "new-db", "localhost", 5432);
+                    });
+        } else {
+            doAnswer(call -> {
+                action.run();
+                return null;
+            }).when(containerManager).awaitListening(eq("cont-id"), eq(engine), any());
+        }
+    }
+
+    private void stopFlociDuringTheSetUp() {
+        doAnswer(call -> {
+            BooleanSupplier wanted = call.getArgument(2);
+            rdsService.beginShutdown();
+            // Waits for this very start.
+            Thread.ofVirtual().start(rdsService::beginTeardown);
+            await().atMost(Duration.ofSeconds(5)).until(() -> !wanted.getAsBoolean());
+            return null;
+        }).when(containerManager).awaitListening(any(), any(), any());
+    }
+
+    private static void onProxyStart(RdsProxyManager proxies, Executable action) {
+        doAnswer(call -> {
+            action.execute();
+            return null;
+        }).when(proxies).startProxy(any(), any(), any(), anyBoolean(), anyInt(), any(), anyInt(), any(), any(), any(),
+                any(), any(), any());
+    }
+
+    private static RdsContainerManager startingContainerManager() {
+        RdsContainerManager containers = mock(RdsContainerManager.class);
+        when(containers.isDockerReachable()).thenReturn(true);
+        when(containers.tryStart(any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(new RdsContainerHandle("cont-id", "new-db", "localhost", 5432));
+        return containers;
+    }
+
+    private RdsService restartOn(Path file, RdsContainerManager containers, RdsProxyManager proxies) {
+        RdsService restarted = newService(containers, proxies, instancesOn(file), new InMemoryStorage<>(),
+                new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>());
+        restarted.restorePersistedRuntime();
+        return restarted;
+    }
+
+    private void assertSetUpAgain(String failedVolume, Path file) {
+        DbInstance again = rdsService.getDbInstance("new-db");
+        assertEquals(DbInstanceStatus.AVAILABLE, again.getStatus());
+        assertNotEquals(failedVolume, again.getDockerVolumeName());
+        verify(containerManager).tryStart(any(), any(), eq(again.getContainerStorageResourceId()),
+                eq(again.getDockerVolumeName()), any(), any(), any(), any(), any(), any());
+        assertEquals(again.getDockerVolumeName(), volumeAfterARestartOn(file));
+    }
+
+    /** The volume that the next start of Floci gives {@code new-db} if {@code file} is what is on disk. */
+    private String volumeAfterARestartOn(Path file) {
+        RdsContainerManager containers = startingContainerManager();
+        restartOn(file, containers, mock(RdsProxyManager.class));
+        ArgumentCaptor<String> volume = ArgumentCaptor.forClass(String.class);
+        verify(containers).tryStart(any(), eq("new-db"), any(), volume.capture(), any(), any(), any(), any(), any(),
+                any());
+        return volume.getValue();
     }
 
     private DbInstance beginStandaloneCreate(String id) {

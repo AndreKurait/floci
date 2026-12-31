@@ -105,6 +105,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
@@ -228,6 +229,8 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     private long instanceStartDeadline;
     private CountDownLatch instanceStartDrain;
     private volatile boolean discardLateInstanceStarts;
+    /** Set once Floci stops, which a reset does not do. */
+    private volatile boolean stopping;
     private final Ec2Service ec2Service;
     private final RegionResolver regionResolver;
     private final EmulatorConfig config;
@@ -243,6 +246,8 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     private final RdsEndpointAddresses endpointAddresses;
     private final Set<Integer> usedPorts = ConcurrentHashMap.newKeySet();
     private final Set<String> reportedMemberRelayFailures = ConcurrentHashMap.newKeySet();
+    /** Resource IDs of the instances this Floci has begun to set up again. */
+    private final Set<String> instancesSetUpAgain = ConcurrentHashMap.newKeySet();
     /**
      * Held while a cluster's endpoint names are worked out and published, so the last change to a cluster's instances
      * or custom endpoints is the one its names show: those changes hold different locks.
@@ -556,6 +561,11 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     }
 
     @Override
+    public void beginShutdown() {
+        stopping = true;
+    }
+
+    @Override
     public void beginTeardown() {
         if (!drainInstanceStarts()) {
             LOG.warn("RDS instance startup did not finish before teardown");
@@ -629,6 +639,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     public void clear() {
         usedPorts.clear();
         reportedMemberRelayFailures.clear();
+        instancesSetUpAgain.clear();
         subnetGroupsWithoutLegacyNames.clear();
     }
 
@@ -1154,6 +1165,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             instance.setVolumeId(instanceVolumeId);
             instance.setDockerVolumeName(instanceDockerVolumeName);
             instance.setContainerStorageResourceId(instanceStorageResourceId);
+            instance.setVolumeBeingSetUp(isBlank(dbClusterIdentifier) && !mock);
             instance.setTags(tags);
             instance.setVpcSecurityGroupIds(instanceSecurityGroupIds);
             instance.setDbSubnetGroupName(placement.dbSubnetGroupName());
@@ -1185,8 +1197,15 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         if (isBlank(dbClusterIdentifier) && !mock) {
             try {
                 startStandaloneInstanceContainer(instance, instanceImage, instanceEngineParameters);
+                if (!awaitListening(instance, instance) && stopping) {
+                    throw new AwsException("ServiceUnavailable",
+                            "Floci stopped while it set up DB instance " + id + ".", 503);
+                }
                 backendHost = instance.getContainerHost();
                 backendPort = instance.getContainerPort();
+                if (hasBackend(backendHost, backendPort)) {
+                    instance.setVolumeBeingSetUp(false);
+                }
             } catch (RuntimeException | Error failure) {
                 synchronized (instance) {
                     rollbackFailedStandaloneInstanceCreate(failure, instance, accountId,
@@ -1375,8 +1394,8 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             starting = creatingResponse(instance);
             standaloneStarts.put(instance, InstanceStartPhase.STARTING);
         }
-        startInstanceRuntime(instance, starting, account, region, image, parameters);
-        if (discardLateInstanceStarts) {
+        boolean cutOff = !startInstanceRuntime(instance, starting, account, region, image, parameters);
+        if (cutOff || discardLateInstanceStarts) {
             stopServingStoppedInVpc(starting);
             try {
                 proxyManager.stopProxy(rdsResourceRelayKey(starting.getDbInstanceArn(), id));
@@ -1399,17 +1418,64 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         }
     }
 
-    private void startInstanceRuntime(DbInstance instance, DbInstance starting, String account, String region,
-                                      String image, Map<String, String> parameters) {
+    /** False when Floci stops before the server is ready: the instance stays creating, for the next start. */
+    private boolean startInstanceRuntime(DbInstance instance, DbInstance starting, String account, String region,
+                                         String image, Map<String, String> parameters) {
         try {
             startStandaloneInstanceContainer(starting, image, parameters);
-            if (!discardLateInstanceStarts && instance.getStatus() == DbInstanceStatus.CREATING
-                    && hasBackend(starting.getContainerHost(), starting.getContainerPort())) {
+            if (!awaitListening(instance, starting) && stopping) {
+                return false;
+            }
+            if (!discardLateInstanceStarts && hasBackend(starting.getContainerHost(), starting.getContainerPort())
+                    && instance.getStatus() == DbInstanceStatus.CREATING) {
+                endVolumeSetUp(instance, account, region);
                 startCreatedInstanceProxy(starting, account, region);
             }
             starting.setStatus(DbInstanceStatus.AVAILABLE);
         } catch (RuntimeException failure) {
             stopFailedInstanceStart(starting, failure);
+        }
+        return true;
+    }
+
+    /**
+     * Waits for the started server, but holds up neither a deletion of the instance nor a reset, which gives running
+     * starts only 15 seconds. If another service then refuses that reset, the instance is available before its
+     * server accepts a connection.
+     *
+     * @return false when the wait ended for one of these, or because Floci stops
+     */
+    private boolean awaitListening(DbInstance instance, DbInstance started) {
+        AtomicBoolean wanted = new AtomicBoolean(true);
+        containerManager.awaitListening(started.getContainerId(), started.getEngine(), () -> {
+            synchronized (instanceCreationLock) {
+                wanted.set(instanceStartDrain == null && instance.getStatus() == DbInstanceStatus.CREATING);
+                return wanted.get();
+            }
+        });
+        return wanted.get();
+    }
+
+    /**
+     * Records that the volume is set up. This is on disk before the first client is let in, so that no later start
+     * takes a volume somebody may have written to for an unfinished one.
+     */
+    private void endVolumeSetUp(DbInstance instance, String account, String region) {
+        synchronized (instance) {
+            if (!instance.isVolumeBeingSetUp()) {
+                return;
+            }
+            if (findInstanceForScope(account, region, instance.getDbInstanceIdentifier()) != instance) {
+                throw new IllegalStateException("DB instance " + instance.getDbInstanceArn() + " is gone");
+            }
+            instance.setVolumeBeingSetUp(false);
+            try {
+                putInstanceForScope(account, region, instance.getDbInstanceIdentifier(), instance);
+                instances.checkpoint();
+            } catch (RuntimeException notWritten) {
+                instance.setVolumeBeingSetUp(true);
+                throw notWritten;
+            }
         }
     }
 
@@ -1450,11 +1516,12 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         try {
             containerManager.stopByRuntimeId(starting.getDbInstanceArn());
             starting.setContainerId(null);
-            starting.setContainerHost(null);
-            starting.setContainerPort(0);
         } catch (RuntimeException cleanup) {
             failure.addSuppressed(cleanup);
         }
+        // Even if its container still runs: whoever had its address could write to a volume the next start replaces.
+        starting.setContainerHost(null);
+        starting.setContainerPort(0);
         starting.setStatus(DbInstanceStatus.FAILED);
         LOG.errorv(failure, "Failed to start DB instance {0}", starting.getDbInstanceArn());
     }
@@ -5849,8 +5916,6 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             }
             return;
         }
-        String storageResourceId = resolvedInstanceStorageResourceId(instance);
-        String dockerVolumeName = resolvedInstanceDockerVolumeName(instance);
         RdsContainerHandle handle;
         try {
             handle = startInstanceContainer(instance);
@@ -5859,8 +5924,8 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             putInstanceForScope(currentAccountId(), effectiveRegion, id, instance);
             throw e;
         }
-        instance.setContainerStorageResourceId(storageResourceId);
-        instance.setDockerVolumeName(dockerVolumeName);
+        instance.setContainerStorageResourceId(resolvedInstanceStorageResourceId(instance));
+        instance.setDockerVolumeName(resolvedInstanceDockerVolumeName(instance));
         instance.setContainerId(handle != null ? handle.getContainerId() : null);
         instance.setContainerHost(handle != null ? handle.getHost() : null);
         instance.setContainerPort(handle != null ? handle.getPort() : 0);
@@ -6196,11 +6261,9 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                     }
                     throw e;
                 }
-                String storageResourceId = resolvedInstanceStorageResourceId(instance);
-                String dockerVolumeName = resolvedInstanceDockerVolumeName(instance);
                 RdsContainerHandle handle = startInstanceContainer(instance);
-                instance.setContainerStorageResourceId(storageResourceId);
-                instance.setDockerVolumeName(dockerVolumeName);
+                instance.setContainerStorageResourceId(resolvedInstanceStorageResourceId(instance));
+                instance.setDockerVolumeName(resolvedInstanceDockerVolumeName(instance));
                 instance.setContainerId(handle != null ? handle.getContainerId() : null);
                 instance.setContainerHost(handle != null ? handle.getHost() : null);
                 instance.setContainerPort(handle != null ? handle.getPort() : 0);
@@ -6356,11 +6419,17 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
      * soon as a daemon appears. Instances that already have a backend, and mock-mode instances,
      * are returned untouched. The record is only updated once both halves are up, so a proxy
      * failure leaves it retrying next time instead of pointing at a container nothing listens on.
+     * An unfinished first set-up is done again once only, because each time leaves a volume behind.
+     * After that it takes a reboot or start of the instance, or a restart of Floci.
      *
      * @return the instance, with its container fields populated when a backend became available
      */
     public DbInstance ensureInstanceBackend(String id, String region) {
-        return withInstancePublication(id, region, () -> doEnsureInstanceBackend(id, region));
+        return withInstancePublication(id, region, () -> {
+            DbInstance instance = getDbInstance(id, effectiveRegion(region));
+            return instance.isVolumeBeingSetUp() && instancesSetUpAgain.contains(instance.getDbiResourceId())
+                    ? instance : doEnsureInstanceBackend(id, region);
+        });
     }
 
     private synchronized DbInstance doEnsureInstanceBackend(String id, String region) {
@@ -6453,12 +6522,22 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         return instance;
     }
 
-    /** Records a possible database initialization before startup, even if its proxy later fails. */
+    /**
+     * Records a possible database initialization before startup, even if its proxy later fails. An instance whose
+     * first set-up did not end is set up again, and returned once its server is ready.
+     */
     private RdsContainerHandle startInstanceContainer(DbInstance instance) {
         boolean neverStarted = instance.isBackendNeverStarted();
         String accountId = accountIdFromArn(instance.getDbInstanceArn());
         String region = regionResolver.regionOf(instance.getDbInstanceArn());
         String id = instance.getDbInstanceIdentifier();
+        if (instance.isVolumeBeingSetUp() && !neverStarted) {
+            if (!containerManager.isDockerReachable()) {
+                return null;
+            }
+            placeOnNewVolume(instance);
+            putInstanceForScope(accountId, region, id, instance);
+        }
         if (neverStarted) {
             instance.setBackendNeverStarted(false);
             putInstanceForScope(accountId, region, id, instance);
@@ -6475,7 +6554,35 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             instance.setBackendNeverStarted(true);
             putInstanceForScope(accountId, region, id, instance);
         }
+        if (instance.isVolumeBeingSetUp() && started != null) {
+            try {
+                containerManager.awaitListening(started.getContainerId(), instance.getEngine(), () -> true);
+                endVolumeSetUp(instance, accountId, region);
+            } catch (RuntimeException failure) {
+                stopStartedBackend(started, failure);
+                throw failure;
+            }
+        }
         return started;
+    }
+
+    /**
+     * The images of MySQL, MariaDB and PostgreSQL take a volume whose set-up was cut off for a finished one, and
+     * nobody can sign in to it. Nobody was let into it either. It stays, for the user to remove.
+     */
+    private void placeOnNewVolume(DbInstance instance) {
+        String unfinished = resolvedInstanceDockerVolumeName(instance);
+        containerManager.stopForDelete(instance.getDbInstanceArn(), unfinished);
+        instancesSetUpAgain.add(instance.getDbiResourceId());
+        String volumeId = String.format("%06x", new SecureRandom().nextInt(0xFFFFFF));
+        // Also the name of the directory when Floci keeps its data in one on the host.
+        String storageResourceId = instance.getDbiResourceId() + "-" + volumeId;
+        instance.setVolumeId(volumeId);
+        instance.setContainerStorageResourceId(storageResourceId);
+        instance.setDockerVolumeName(newVolumeName(null, storageResourceId));
+        LOG.warnv("The set-up of DB instance {0} did not end. It is done again on the volume {1}; the volume {2} is"
+                + " not used any more and can be removed.", instance.getDbInstanceArn(),
+                instance.getDockerVolumeName(), unfinished);
     }
 
     /**

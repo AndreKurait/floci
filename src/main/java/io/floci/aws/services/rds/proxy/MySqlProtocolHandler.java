@@ -91,8 +91,13 @@ public class MySqlProtocolHandler {
                     + "(?:\\s+AS\\s+(?:'(?:\\\\.|''|[^'\\\\])*'|\"(?:\\\\.|\"\"|[^\"\\\\])*\"|0x[0-9A-Fa-f]+))?"
                     + "(?!\\s+AS\\b)",
             Pattern.CASE_INSENSITIVE);
-    private static final String IAM_AUTH_PLUGIN_REPLACEMENT =
+    /** What the proxy creates an IAM user with in place of {@code AWSAuthenticationPlugin}. */
+    static final String IAM_USER_CLAUSE =
             "IDENTIFIED WITH mysql_native_password AS '" + RdsMysqlIamLogins.NO_MATCHING_PASSWORD_HASH + "'";
+    /** {@link #IAM_USER_CLAUSE} for a server that {@link #readsPasswordColumn}, which only this form fills. */
+    static final String IAM_USER_CLAUSE_BEFORE_57 =
+            "IDENTIFIED BY PASSWORD '" + RdsMysqlIamLogins.NO_MATCHING_PASSWORD_HASH + "'";
+    private static final Pattern BEFORE_MYSQL_57 = Pattern.compile("5\\.[0-6]\\.(?!.*MariaDB).*");
 
     public static void handleAuth(Socket client, Socket backend,
                                   PostgresProtocolHandler.BackendConnector backendConnector,
@@ -125,6 +130,8 @@ public class MySqlProtocolHandler {
         // Extract the backend's nonce for our credential validation
         byte[] backendNonce = extractMysqlNonce(backendHandshakeRaw);
         String backendAuthPlugin = extractMysqlAuthPlugin(backendHandshakeRaw);
+        boolean passwordColumn = readsPasswordColumn(backendHandshakeRaw);
+        String iamUserClause = passwordColumn ? IAM_USER_CLAUSE_BEFORE_57 : IAM_USER_CLAUSE;
 
         // The proxy terminates TLS itself, so advertise CLIENT_SSL to the client even if the
         // (plaintext) backend didn't.
@@ -217,6 +224,9 @@ public class MySqlProtocolHandler {
                 // Non-master user: defer to backend — it knows their password.
                 valid = true;
             }
+            if (valid && !masterUser && passwordColumn) {
+                valid = iamUserLogins.fillPasswordColumn();
+            }
         } catch (Exception e) {
             LOG.warnv("MySQL auth error for instance: {0}", e.getMessage());
             valid = false;
@@ -244,7 +254,7 @@ public class MySqlProtocolHandler {
             }
             client.setSoTimeout(0);
             loggedIn.setSoTimeout(0);
-            bridge(client, loggedIn, parsed.capabilities());
+            bridge(client, loggedIn, parsed.capabilities(), iamUserClause);
             return;
         }
 
@@ -270,7 +280,8 @@ public class MySqlProtocolHandler {
                 closeQuietly(backend);
                 authenticateIamUserAfterAuthSwitch(
                         client, clientIn, clientOut, verdict[3] & 0xFF, clientResponseRaw, parsed,
-                        backendNonce, backendConnector, sigV4, handshakeTimeoutMillis, binding, iamUserLogins);
+                        backendNonce, backendConnector, sigV4, handshakeTimeoutMillis, binding, iamUserLogins,
+                        iamUserClause);
                 return;
             }
             clientOut.write(verdict);
@@ -280,7 +291,7 @@ public class MySqlProtocolHandler {
         // Authenticated: clear the handshake deadline so a long-lived idle session is never killed.
         client.setSoTimeout(0);
         backend.setSoTimeout(0);
-        bridge(client, backend, parsed.capabilities());
+        bridge(client, backend, parsed.capabilities(), iamUserClause);
     }
 
     /**
@@ -348,7 +359,8 @@ public class MySqlProtocolHandler {
             Socket client, InputStream clientIn, OutputStream clientOut, int switchSequence,
             byte[] clientResponseRaw, ParsedHandshakeResponse parsed, byte[] nonce,
             PostgresProtocolHandler.BackendConnector backendConnector, RdsSigV4Validator sigV4,
-            int handshakeTimeoutMillis, RdsProxyBinding binding, IamUserLogins iamUserLogins) throws IOException {
+            int handshakeTimeoutMillis, RdsProxyBinding binding, IamUserLogins iamUserLogins,
+            String iamUserClause) throws IOException {
         if (!(client instanceof SSLSocket ssl) || !ssl.getSession().isValid()) {
             closeQuietly(client);
             return;
@@ -387,7 +399,7 @@ public class MySqlProtocolHandler {
         }
         client.setSoTimeout(0);
         backend.setSoTimeout(0);
-        bridge(client, backend, parsed.capabilities());
+        bridge(client, backend, parsed.capabilities(), iamUserClause);
     }
 
     /**
@@ -620,6 +632,19 @@ public class MySqlProtocolHandler {
         if (i + 1 < raw.length) {
             raw[i + 1] |= (byte) (CLIENT_SSL >> 8);
         }
+    }
+
+    /**
+     * Whether the server of a raw Handshake V10 packet is a MySQL before 5.7, which checks a native password against
+     * {@code mysql.user.Password}, where later ones and MariaDB read {@code authentication_string}.
+     */
+    private static boolean readsPasswordColumn(byte[] raw) {
+        int start = 4 + 1; // skip 4-byte header + protocol version byte
+        int end = start;
+        while (end < raw.length && raw[end] != 0) {
+            end++;
+        }
+        return BEFORE_MYSQL_57.matcher(new String(raw, start, end - start, StandardCharsets.ISO_8859_1)).matches();
     }
 
     // ── Nonce extraction ──────────────────────────────────────────────────────
@@ -988,6 +1013,12 @@ public class MySqlProtocolHandler {
          * done.
          */
         boolean settle(String user);
+
+        /**
+         * On a server that {@link #readsPasswordColumn}, gives the accounts of IAM users whose hash stands only in
+         * {@code authentication_string} that hash as their password. False when that could not be done.
+         */
+        boolean fillPasswordColumn();
     }
 
     private static byte[] buildErrorPacket(int errorCode, String message) throws IOException {
@@ -1003,7 +1034,7 @@ public class MySqlProtocolHandler {
 
     // ── Bridge ────────────────────────────────────────────────────────────────
 
-    private static void bridge(Socket client, Socket backend, int capabilities) {
+    private static void bridge(Socket client, Socket backend, int capabilities, String iamUserClause) {
         InputStream clientIn, backendIn;
         OutputStream clientOut, backendOut;
         try {
@@ -1028,7 +1059,7 @@ public class MySqlProtocolHandler {
         };
         Thread t1 = RelayThreads.start("rds-mysql-c2b", () -> {
             try {
-                relayClientCommands(clientIn, backendOut, capabilities);
+                relayClientCommands(clientIn, backendOut, capabilities, iamUserClause);
             } finally {
                 closeBoth.run();
             }
@@ -1051,14 +1082,15 @@ public class MySqlProtocolHandler {
         }
     }
 
-    private static void relayClientCommands(InputStream from, OutputStream to, int capabilities) {
+    private static void relayClientCommands(InputStream from, OutputStream to, int capabilities,
+                                            String iamUserClause) {
         boolean compressed = (capabilities & (CLIENT_COMPRESS | CLIENT_ZSTD_COMPRESSION_ALGORITHM)) != 0;
         if (compressed) {
             try {
                 MySqlCompressedCommandRelay.relay(from, to,
                         (capabilities & CLIENT_ZSTD_COMPRESSION_ALGORITHM) != 0,
                         (capabilities & CLIENT_QUERY_ATTRIBUTES) != 0,
-                        (capabilities & CLIENT_MULTI_STATEMENTS) != 0);
+                        (capabilities & CLIENT_MULTI_STATEMENTS) != 0, iamUserClause);
             } catch (IOException e) {
                 LOG.debugv(e, "Compressed MySQL command relay ended");
             }
@@ -1071,7 +1103,7 @@ public class MySqlProtocolHandler {
                 byte[] rewritten = length == MAX_PACKET_PAYLOAD || raw.length < 5
                         || (raw[4] & 0xFF) != COM_QUERY
                         ? null
-                        : rewriteIamAuthPlugin(Arrays.copyOfRange(raw, 4, raw.length));
+                        : rewriteIamAuthPlugin(Arrays.copyOfRange(raw, 4, raw.length), iamUserClause);
                 if (rewritten == null) {
                     to.write(raw);
                 } else {
@@ -1082,7 +1114,7 @@ public class MySqlProtocolHandler {
         } catch (IOException ignored) {}
     }
 
-    static byte[] rewriteIamAuthPlugin(byte[] payload) {
+    static byte[] rewriteIamAuthPlugin(byte[] payload, String iamUserClause) {
         String text = new String(payload, StandardCharsets.ISO_8859_1);
         Matcher matcher = IAM_AUTH_PLUGIN.matcher(text);
         SqlContext context = new SqlContext();
@@ -1091,7 +1123,7 @@ public class MySqlProtocolHandler {
         while (matcher.find()) {
             context.advanceTo(text, matcher.start());
             if (context.inCode()) {
-                matcher.appendReplacement(rewritten, Matcher.quoteReplacement(IAM_AUTH_PLUGIN_REPLACEMENT));
+                matcher.appendReplacement(rewritten, Matcher.quoteReplacement(iamUserClause));
                 changed = true;
             }
         }
