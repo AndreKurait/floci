@@ -331,6 +331,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     private static final Pattern TRANSIT_GATEWAY_ID_PATTERN = wellFormedId("tgw");
     private static final Pattern TRANSIT_GATEWAY_ROUTE_TABLE_ID_PATTERN = wellFormedId("tgw-rtb");
     private static final Pattern TRANSIT_GATEWAY_ATTACHMENT_ID_PATTERN = wellFormedId("tgw-attach");
+    private static final Set<String> TRANSIT_GATEWAY_CONNECT_FILTER_NAMES = Set.of(
+            "options.protocol", "state", "tag-key", "tag-value", "transit-gateway-attachment-id",
+            "transit-gateway-id", "transport-transit-gateway-attachment-id");
     private static final Set<String> ROUTE_TABLE_MEMBERSHIP_FILTER_NAMES =
             Set.of("resource-id", "resource-type", "transit-gateway-attachment-id");
     /**
@@ -523,6 +526,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     // Serialises the choice of a partition of a placement group; taken before an instance's monitor.
     private final Object partitionLock = new Object();
     private final Set<String> seededAccountRegions = ConcurrentHashMap.newKeySet();
+    // AWS keeps a deleted gateway visible by id for a while, and deleting it again succeeds; persisted
+    // like the live gateways.
+    StorageBackend<String, TransitGateway> deletedTransitGateways = new InMemoryStorage<>();
     // References held while a group assignment applies firewall state before publishing its instance.
     private final Map<String, Integer> pendingSecurityGroupAssignments = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, RefCountedLock> instanceGroupLocks = new ConcurrentHashMap<>();
@@ -1433,6 +1439,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 new Ec2RunInstancesReplay(storageFactory),
                 storageFactory.create("ec2", "ec2-instance-connect-endpoints.json",
                         new TypeReference<Map<String, InstanceConnectEndpoint>>() {}), ramService);
+        this.deletedTransitGateways = storageFactory.create("ec2", "ec2-deleted-transit-gateways.json",
+                new TypeReference<Map<String, TransitGateway>>() {});
         this.replaceRootVolumeTasks = storageFactory.create("ec2", "ec2-replace-root-volume-tasks.json",
                 new TypeReference<Map<String, ReplaceRootVolumeTask>>() {});
     }
@@ -5259,9 +5267,17 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     List<TransitGateway> describeTransitGateways(String region, List<String> transitGatewayIds,
                                                  List<Map.Entry<String, List<String>>> filters) {
-        requireSupportedFilters(filterNames(filters), DESCRIBE_TRANSIT_GATEWAYS_FILTER_NAMES);
+        requireModeledTransitGatewayFilters(filters, DESCRIBE_TRANSIT_GATEWAYS_FILTER_NAMES);
         transitGatewayIds.forEach(Ec2Service::requireWellFormedTransitGatewayId);
-        List<TransitGateway> all = visibleTransitGateways(region);
+        List<TransitGateway> all = new ArrayList<>(visibleTransitGateways(region));
+        // A deleted gateway stays describable by id, in state deleted; unfiltered it is gone.
+        for (String transitGatewayId : transitGatewayIds) {
+            TransitGateway deleted =
+                    deletedTransitGateways.get(callerAccountId() + "::" + key(region, transitGatewayId)).orElse(null);
+            if (deleted != null && all.stream().noneMatch(g -> g.getTransitGatewayId().equals(transitGatewayId))) {
+                all.add(deleted);
+            }
+        }
 
         for (String transitGatewayId : transitGatewayIds) {
             if (all.stream().noneMatch(gateway -> gateway.getTransitGatewayId().equals(transitGatewayId))) {
@@ -5338,7 +5354,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 .map(TransitGateway::getTransitGatewayId).collect(Collectors.toSet());
     }
 
-    private static AwsException transitGatewayNotFound(String transitGatewayId) {
+    public static AwsException transitGatewayNotFound(String transitGatewayId) {
         return new AwsException("InvalidTransitGatewayID.NotFound",
                 "Transit Gateway " + transitGatewayId + " was deleted or does not exist.", 400);
     }
@@ -5572,6 +5588,16 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         // agree on who goes first.
         synchronized (attachmentTopologyLock(region)) {
         synchronized (lockFor(key(region, transitGatewayId))) {
+            TransitGateway alreadyDeleted =
+                    deletedTransitGateways.get(callerAccountId() + "::" + key(region, transitGatewayId)).orElse(null);
+            if (alreadyDeleted != null) {
+                // A repeat delete is still an operation DryRun must refuse to actually perform,
+                // even though there is nothing left for it to check.
+                if (dryRun) {
+                    throw dryRunOperation();
+                }
+                return alreadyDeleted;
+            }
             TransitGateway gateway = getRequiredTransitGateway(region, transitGatewayId);
             // AWS refuses while anything is still attached, naming the attachments in the message.
             List<String> attached = allTransitGatewayVpcAttachments().stream()
@@ -5623,6 +5649,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             transitGateways.delete(key(region, transitGatewayId));
             removeTags(region, transitGatewayId);
             gateway.setState("deleted");
+            deletedTransitGateways.put(callerAccountId() + "::" + key(region, transitGatewayId), gateway);
             updateTransitGatewayRouter(region, transitGatewayId);
             return gateway;
         }
@@ -5949,8 +5976,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      * would otherwise have answered it for every attachment.
      */
     static final Set<String> DESCRIBE_TRANSIT_GATEWAY_ATTACHMENTS_FILTER_NAMES = Set.of(
-            "association.state", "association.transit-gateway-route-table-id", "resource-id", "resource-owner-id",
-            "resource-type", "state", "tag-key", "tag-value", "transit-gateway-attachment-id", "transit-gateway-id",
+            "association.state", "association.transit-gateway-policy-table-id",
+            "association.transit-gateway-route-table-id", "resource-id", "resource-owner-id", "resource-type",
+            "state", "tag-key", "tag-value", "transit-gateway-attachment-id", "transit-gateway-id",
             "transit-gateway-owner-id", "vpc-id", "vpc-owner-id");
 
     public List<TransitGatewayVpcAttachment> describeTransitGatewayVpcAttachments(
@@ -5960,14 +5988,14 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     List<TransitGatewayVpcAttachment> describeTransitGatewayVpcAttachments(
             String region, List<String> attachmentIds, List<Map.Entry<String, List<String>>> filters) {
-        requireSupportedFilters(filterNames(filters), DESCRIBE_TRANSIT_GATEWAY_VPC_ATTACHMENTS_FILTER_NAMES);
+        requireModeledTransitGatewayFilters(filters, DESCRIBE_TRANSIT_GATEWAY_VPC_ATTACHMENTS_FILTER_NAMES);
         return matchingTransitGatewayVpcAttachments(region, attachmentIds, filters);
     }
 
     /** DescribeTransitGatewayAttachments: the same attachments, under the resource-agnostic call's filter names. */
     List<TransitGatewayVpcAttachment> describeTransitGatewayAttachments(
             String region, List<String> attachmentIds, List<Map.Entry<String, List<String>>> filters) {
-        requireSupportedFilters(filterNames(filters), DESCRIBE_TRANSIT_GATEWAY_ATTACHMENTS_FILTER_NAMES);
+        requireModeledTransitGatewayFilters(filters, DESCRIBE_TRANSIT_GATEWAY_ATTACHMENTS_FILTER_NAMES);
         return matchingTransitGatewayVpcAttachments(region, attachmentIds, filters);
     }
 
@@ -6015,6 +6043,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     void describeTransitGatewayConnects(
             String region, List<String> attachmentIds, List<Map.Entry<String, List<String>>> filters) {
+        requireModeledTransitGatewayFilters(filters, TRANSIT_GATEWAY_CONNECT_FILTER_NAMES);
         attachmentIds.forEach(Ec2Service::requireWellFormedAttachmentId);
         if (!attachmentIds.isEmpty()) {
             throw new AwsException("InvalidTransitGatewayConnectID.NotFound",
@@ -6223,10 +6252,11 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     // ─── Transit Gateway Peering Attachments ───────────────────────────────────
 
     /**
-     * Requests a peering between a local transit gateway and a peer one. The peer gateway is not
-     * resolved: it may live in another account this store cannot see, and AWS settles that
-     * asynchronously. AWS passes through {@code initiatingRequest}; nothing is slow locally, so
-     * the attachment is created already waiting for the peer.
+     * Requests a peering between a local transit gateway and a peer one. A peer gateway in the
+     * caller's own account must exist; one in another account is not resolved, since this store
+     * cannot see it, and AWS settles that asynchronously. AWS passes through
+     * {@code initiatingRequest}; nothing is slow locally, so the attachment is created already
+     * waiting for the peer.
      */
     public TransitGatewayPeeringAttachment createTransitGatewayPeeringAttachment(
             String region, String transitGatewayId, String peerTransitGatewayId, String peerAccountId,
@@ -6241,6 +6271,10 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         // Under the lock DeleteTransitGateway checks peerings under, so neither lands in between.
         synchronized (attachmentTopologyLock(region)) {
             TransitGateway gateway = getRequiredTransitGateway(region, transitGatewayId);
+            // Only the caller's own peer can be looked up; another account's is settled at accept.
+            if (callerAccountId().equals(peerAccountId)) {
+                getRequiredTransitGateway(peerRegion, peerTransitGatewayId);
+            }
             TransitGatewayPeeringAttachment attachment = new TransitGatewayPeeringAttachment();
             String attachmentId = "tgw-attach-" + randomHex(17);
             attachment.setTransitGatewayAttachmentId(attachmentId);
@@ -6275,7 +6309,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     List<TransitGatewayPeeringAttachment> describeTransitGatewayPeeringAttachments(
             String region, List<String> attachmentIds, List<Map.Entry<String, List<String>>> filters) {
-        requireSupportedFilters(filterNames(filters), DESCRIBE_TRANSIT_GATEWAY_PEERING_ATTACHMENTS_FILTER_NAMES);
+        requireModeledTransitGatewayFilters(filters, DESCRIBE_TRANSIT_GATEWAY_PEERING_ATTACHMENTS_FILTER_NAMES);
         attachmentIds.forEach(Ec2Service::requireWellFormedAttachmentId);
         String account = callerAccountId();
         List<TransitGatewayPeeringAttachment> visible = allPeeringAttachments().stream()
@@ -6305,6 +6339,10 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             TransitGatewayPeeringAttachment attachment = owned.attachment();
             if (!isGatewayOf(attachment.getAccepterTgwInfo(), callerAccountId(), region)) {
                 throw peeringAttachmentNotFound(attachmentId);
+            }
+            if (isGatewayOf(attachment.getRequesterTgwInfo(), callerAccountId(), region)) {
+                throw new AwsException("InvalidParameterValue",
+                        "Cannot accept " + attachmentId + " as the source of the peering request.", 400);
             }
             if (!"pendingAcceptance".equals(attachment.getState())) {
                 throw attachmentInInvalidState(attachmentId, attachment.getState());
@@ -6636,7 +6674,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     List<TransitGatewayRouteTable> describeTransitGatewayRouteTables(
             String region, List<String> routeTableIds, List<Map.Entry<String, List<String>>> filters) {
-        requireSupportedFilters(filterNames(filters), DESCRIBE_TRANSIT_GATEWAY_ROUTE_TABLES_FILTER_NAMES);
+        requireModeledTransitGatewayFilters(filters, DESCRIBE_TRANSIT_GATEWAY_ROUTE_TABLES_FILTER_NAMES);
         routeTableIds.forEach(Ec2Service::requireWellFormedRouteTableId);
         List<TransitGatewayRouteTable> all = transitGatewayRouteTables.scan(k -> true).stream()
                 .filter(routeTable -> region.equals(routeTable.getRegion()))
@@ -7116,8 +7154,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             getRequiredTransitGatewayRouteTable(region, routeTableId);
             TransitGatewayRoute route = transitGatewayRoutes
                     .get(routeKey(region, routeTableId, destinationCidrBlock))
-                    .orElseThrow(() -> new AwsException("InvalidRoute.NotFound", "The route "
-                            + destinationCidrBlock + " does not exist in Transit Gateway Route Table "
+                    .orElseThrow(() -> new AwsException("InvalidRoute.NotFound", "Route "
+                            + destinationCidrBlock + " does not exists in Transit Gateway Route Table "
                             + routeTableId + ".", 400));
             transitGatewayRoutes.delete(routeKey(region, routeTableId, destinationCidrBlock));
             updateTransitGatewayRouter(region, gatewayOfRouteTable(region, routeTableId));
@@ -14236,13 +14274,25 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     static void requireSupportedFilters(Collection<String> filterNames, Set<String> supportedFilters, String errorCode) {
+        requireSupportedFilters(filterNames, supportedFilters, errorCode, name -> "The filter '" + name + "' is invalid");
+    }
+
+    static void requireSupportedFilters(Collection<String> filterNames, Set<String> supportedFilters, String errorCode,
+            Function<String, String> message) {
         filterNames.stream()
                 .filter(name -> !supportedFilters.contains(name)
                         && !(supportedFilters.contains("tag-key") && name.startsWith("tag:")))
                 .findFirst()
                 .ifPresent(name -> {
-                    throw new AwsException(errorCode, "The filter '" + name + "' is invalid", 400);
+                    throw new AwsException(errorCode, message.apply(name), 400);
                 });
+    }
+
+    /** The transit gateway operations' refusal of a filter name, worded as EC2 words it. */
+    private static void requireModeledTransitGatewayFilters(
+            List<Map.Entry<String, List<String>>> filters, Set<String> modeled) {
+        requireSupportedFilters(filterNames(filters), modeled, "InvalidParameterValue",
+                name -> "Value (" + name + ") for parameter Filter is invalid. ");
     }
 
     public void deleteVpc(String region, String vpcId) {
