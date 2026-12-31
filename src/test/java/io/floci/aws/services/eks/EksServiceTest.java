@@ -91,6 +91,8 @@ import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.mockito.Mockito;
@@ -132,6 +134,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
@@ -1389,6 +1392,7 @@ class EksServiceTest {
 
         EksClusterManager clusterManager = mock(EksClusterManager.class);
         when(clusterManager.isDockerReachable()).thenReturn(false);
+        when(clusterManager.mayHaveDataWithoutCertificate(persisted)).thenReturn(true);
         doThrow(new RuntimeException("no docker")).when(clusterManager).restoreCluster(persisted);
         EksService restarted = track(new EksService(fixedStorageFactory(clusterStore), testConfig(false),
                 new RegionResolver("us-east-1", "000000000000"), clusterManager, null,
@@ -1400,6 +1404,7 @@ class EksServiceTest {
             // Same degradation as create: losing the daemon is not the cluster's fault.
             assertEquals(ClusterStatus.ACTIVE,
                     restarted.describeCluster("persisted-cluster").getStatus());
+            assertFalse(persisted.isFinalizePending(), "there is no node to finalize");
         } finally {
             restarted.shutdown();
         }
@@ -2928,6 +2933,30 @@ class EksServiceTest {
         verify(clusterManager).finalizeCluster(cluster);
     }
 
+    /** A node replaced or started again whose certificate data can't be read yet is finalized by a later poll. */
+    @Test
+    void aNodeWhoseCertificateDataIsNotReadIsFinalizedByALaterPoll() {
+        EksClusterManager clusterManager = capacitySwapManager(true);
+        EksService service = newService(clusterManager, false);
+        Cluster cluster = activeClusterWithRunningNode(service, "unread-data");
+        service.createNodeGroup("unread-data", nodeGroupRequest("first"));
+        when(clusterManager.nodeRestart(cluster)).thenReturn(7L);
+        when(clusterManager.isReady(cluster)).thenReturn(true);
+        when(clusterManager.finalizeCluster(cluster)).thenReturn(false, true);
+
+        service.pollClusterReadiness();
+
+        assertTrue(cluster.isFinalizePending());
+        verify(clusterManager, never()).restartedNodeFinalized(any(), anyLong());
+        assertEquals(NodegroupStatus.CREATING, service.describeNodeGroup("unread-data", "first").getStatus());
+
+        service.pollClusterReadiness();
+
+        assertFalse(cluster.isFinalizePending());
+        verify(clusterManager).restartedNodeFinalized(cluster, 7L);
+        assertEquals(NodegroupStatus.ACTIVE, service.describeNodeGroup("unread-data", "first").getStatus());
+    }
+
     @Test
     void firstNodeGroupStaysCreatingUntilItsReplacedNodeIsReady() {
         EksClusterManager clusterManager = capacitySwapManager(true);
@@ -3042,14 +3071,17 @@ class EksServiceTest {
         return serviceOverStores(stores, clusterManager);
     }
 
-    @Test
-    void nodeGroupLeftCreatingByARestartWaitsForTheRestoredNode() {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void nodeGroupLeftCreatingByARestartWaitsForTheRestoredNode(boolean activeWithoutCertificateData) {
         EksClusterManager clusterManager = capacitySwapManager(true);
+        when(clusterManager.mayHaveDataWithoutCertificate(any())).thenReturn(activeWithoutCertificateData);
         EksService restarted = restartAfterCapacitySwap(new HashMap<>(), clusterManager, "restored-waiting");
         try {
             restarted.init();
 
-            assertEquals(ClusterStatus.CREATING, restarted.describeCluster("restored-waiting").getStatus());
+            assertEquals(activeWithoutCertificateData ? ClusterStatus.ACTIVE : ClusterStatus.CREATING,
+                    restarted.describeCluster("restored-waiting").getStatus());
             assertEquals(NodegroupStatus.CREATING,
                     restarted.describeNodeGroup("restored-waiting", "first").getStatus());
 
@@ -3719,6 +3751,7 @@ class EksServiceTest {
         when(clusterManager.tryStartCluster(any())).thenReturn(true);
         when(clusterManager.selectNodeInstanceType("t3.medium")).thenReturn("t3.medium");
         when(clusterManager.restartForNodeCapacity(any(), anyString())).thenReturn(swapSucceeds);
+        when(clusterManager.finalizeCluster(any())).thenReturn(true);
         return clusterManager;
     }
 

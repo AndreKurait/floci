@@ -39,6 +39,7 @@ import io.floci.aws.services.rds.model.ClusterReadReplicaRequest;
 import io.floci.aws.services.rds.model.DatabaseEngine;
 import io.floci.aws.services.rds.model.DbCluster;
 import io.floci.aws.services.rds.model.DbClusterEndpoint;
+import io.floci.aws.services.rds.model.DbClusterEngineSettings;
 import io.floci.aws.services.rds.model.DbClusterMove;
 import io.floci.aws.services.rds.model.DbClusterNetworking;
 import io.floci.aws.services.rds.model.DbClusterParameterGroup;
@@ -145,6 +146,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.logging.LogRecord;
@@ -343,6 +345,87 @@ class RdsServiceTest {
             release.countDown();
             rdsService.checkReset();
         }
+    }
+
+    @Test
+    void anInstanceIsAvailableOnlyOnceItsServerListens() throws Exception {
+        when(rdsConfig.mock()).thenReturn(false);
+        CountDownLatch waiting = new CountDownLatch(1);
+        CountDownLatch listening = new CountDownLatch(1);
+        doAnswer(call -> {
+            waiting.countDown();
+            listening.await(10, TimeUnit.SECONDS);
+            return null;
+        }).when(containerManager).awaitListening(eq("cont-id"), eq(DatabaseEngine.POSTGRES), any());
+        try {
+            beginStandaloneCreate("not-listening");
+            assertTrue(waiting.await(5, TimeUnit.SECONDS));
+            assertEquals(DbInstanceStatus.CREATING, rdsService.getDbInstance("not-listening").getStatus());
+            listening.countDown();
+            await().atMost(Duration.ofSeconds(5)).until(() ->
+                    rdsService.getDbInstance("not-listening").getStatus() == DbInstanceStatus.AVAILABLE);
+        } finally {
+            listening.countDown();
+            rdsService.checkReset();
+        }
+    }
+
+    @Test
+    void anInstanceWhoseServerStopsWhileStartingFails() {
+        when(rdsConfig.mock()).thenReturn(false);
+        doThrow(new IllegalStateException("stopped")).when(containerManager).awaitListening(any(), any(), any());
+        try {
+            beginStandaloneCreate("stopped-server");
+            await().atMost(Duration.ofSeconds(5)).until(() ->
+                    rdsService.getDbInstance("stopped-server").getStatus() == DbInstanceStatus.FAILED);
+        } finally {
+            rdsService.checkReset();
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aResetOrADeletionDoesNotWaitForTheServer(boolean reset) throws Exception {
+        when(rdsConfig.mock()).thenReturn(false);
+        CountDownLatch waiting = new CountDownLatch(1);
+        CountDownLatch end = new CountDownLatch(1);
+        doAnswer(call -> {
+            BooleanSupplier wanted = call.getArgument(2);
+            while (wanted.getAsBoolean() && !end.await(20, TimeUnit.MILLISECONDS)) {
+                waiting.countDown();
+            }
+            return null;
+        }).when(containerManager).awaitListening(any(), any(), any());
+        try {
+            beginStandaloneCreate("never-listening");
+            assertTrue(waiting.await(5, TimeUnit.SECONDS));
+            if (reset) {
+                assertTimeoutPreemptively(Duration.ofSeconds(5), rdsService::checkReset);
+                assertEquals(DbInstanceStatus.AVAILABLE, rdsService.getDbInstance("never-listening").getStatus());
+            } else {
+                rdsService.deleteDbInstance("never-listening");
+                await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> assertEquals("DBInstanceNotFound",
+                        assertThrows(AwsException.class,
+                                () -> rdsService.getDbInstance("never-listening")).getErrorCode()));
+            }
+        } finally {
+            end.countDown();
+            rdsService.checkReset();
+        }
+    }
+
+    @Test
+    void aCreateThatReturnsAnAvailableInstanceWaitsForItsServer() {
+        when(rdsConfig.mock()).thenReturn(false);
+        doThrow(new IllegalStateException("stopped")).when(containerManager)
+                .awaitListening(eq("cont-id"), eq(DatabaseEngine.MYSQL), any());
+
+        assertEquals("stopped", assertThrows(IllegalStateException.class, () -> rdsService.createDbInstance(
+                "of-a-stack", "mysql", "8.0", "admin", "secret", "app", "db.t3.micro", 20, false, null, null, null))
+                .getMessage());
+
+        assertEquals("DBInstanceNotFound", assertThrows(AwsException.class,
+                () -> rdsService.getDbInstance("of-a-stack")).getErrorCode());
     }
 
     @ParameterizedTest
@@ -11383,15 +11466,94 @@ class RdsServiceTest {
         }
     }
 
+    /**
+     * An instance restored from a Multi-AZ DB cluster snapshot takes, as AWS's emulator restores one, the class of the
+     * cluster's instances where the request names none, the cluster's storage and storage type, and no Provisioned IOPS
+     * but the request's. A policy on the restore is checked with the same.
+     */
+    @Test
+    void anInstanceRestoredFromAMultiAzClusterSnapshotTakesWhatItHoldsOfTheClustersInstances() {
+        multiAzCluster("multi-az");
+        when(containerManager.createPostgresSnapshot(any(), eq("admin"))).thenReturn("CLUSTER_DUMP");
+        DbClusterSnapshot snapshot = rdsService.createDbClusterSnapshot("multi-snap", "multi-az", Map.of());
+        assertEquals(100, snapshot.getAllocatedStorage());
+        assertEquals("io1", snapshot.getStorageType());
+        rdsService.copyDbClusterSnapshot("multi-snap", "multi-copy", false, Map.of());
+
+        for (String name : List.of("multi-snap", "multi-copy")) {
+            DbInstance restored = rdsService.restoreDbInstanceFromDbClusterSnapshot("from-" + name, name, null, null,
+                    false, null, List.of(), Map.of(), "us-east-1", null, null, RequestedStorage.ofType(null), null,
+                    null, null, null, null);
+            assertEquals("db.m5d.large", restored.getDbInstanceClass());
+            assertEquals(100, restored.getAllocatedStorage());
+            assertEquals("io1", restored.getStorageType());
+            assertNull(restored.getIops());
+            assertEquals(Optional.of(new RdsService.InstanceSource("postgres", "db.m5d.large", "")),
+                    rdsService.instanceSource("DBClusterSnapshotIdentifier", name, "us-east-1"));
+        }
+
+        DbInstance named = rdsService.restoreDbInstanceFromDbClusterSnapshot("named-class", "multi-snap",
+                "db.t3.micro", null, false, null, List.of(), Map.of(), "us-east-1", null, null,
+                new RequestedStorage(null, null, 2000, null), null, null, null, null, null);
+        assertEquals("db.t3.micro", named.getDbInstanceClass());
+        assertEquals(2000, named.getIops());
+    }
+
+    /**
+     * A Multi-AZ DB cluster's storage type is io1 where no request gives one ("Default: ... Multi-AZ DB clusters -
+     * io1"), a later request changes only what it gives, and a cluster restored from its snapshot, or to a point in
+     * time, takes the class and storage of its source's instances: the IOPS too from a cluster, none from a snapshot,
+     * which keeps none. What the restore names goes over that. An Aurora cluster takes none of them.
+     */
+    @Test
+    void aMultiAzClusterKeepsItsInstancesThroughAResizeAndARestore() {
+        assertEquals("io1", rdsService.createDbCluster("multi-az", "postgres", "16.3",
+                "admin", "password", "dbname", false, null).getStorageType());
+        rdsService.setClusterEngineSettings("us-east-1", "multi-az",
+                new DbClusterEngineSettings(null, null, null, null, null, 100, 1000, "db.m6gd.large"));
+        DbCluster resized = rdsService.setClusterEngineSettings("us-east-1", "multi-az",
+                new DbClusterEngineSettings(null, null, null, null, null, null, null, "db.m6gd.xlarge"));
+        assertMultiAzInstances(resized, "db.m6gd.xlarge", "io1", 1000);
+
+        when(containerManager.createPostgresSnapshot(any(), eq("admin"))).thenReturn("CLUSTER_DUMP");
+        rdsService.createDbClusterSnapshot("multi-snap", "multi-az", Map.of());
+        rdsService.restoreDbClusterFromSnapshot("restored", "multi-snap", "postgres", null, null, null, null, null,
+                null, null, null, false, Map.of(), "us-east-1", null);
+        assertMultiAzInstances(rdsService.getDbCluster("restored", "us-east-1"), "db.m6gd.xlarge", "io1", null);
+        rdsService.restoreDbClusterToPointInTime("then", "multi-az", null, null, null, true, null, null, null, null,
+                null, false, Map.of(), "us-east-1", null);
+        assertMultiAzInstances(rdsService.getDbCluster("then", "us-east-1"), "db.m6gd.xlarge", "io1", 1000);
+        rdsService.setRestoredClusterInstances("us-east-1", "then", "db.m6gd.2xlarge", "io2", 3000);
+        assertMultiAzInstances(rdsService.getDbCluster("then", "us-east-1"), "db.m6gd.2xlarge", "io2", 3000);
+
+        assertNull(rdsService.createDbCluster("aurora-cluster", "aurora-postgresql", "16.3",
+                "admin", "password", "dbname", false, null).getStorageType());
+        DbCluster aurora = rdsService.setRestoredClusterInstances("us-east-1", "aurora-cluster", "db.r6g.large",
+                "io1", 1000);
+        assertNull(aurora.getDbClusterInstanceClass());
+        assertNull(aurora.getStorageType());
+        assertNull(aurora.getIops());
+    }
+
+    private static void assertMultiAzInstances(DbCluster cluster, String instanceClass, String storageType,
+                                               Integer iops) {
+        assertEquals(instanceClass, cluster.getDbClusterInstanceClass());
+        assertEquals(100, cluster.getAllocatedStorage());
+        assertEquals(storageType, cluster.getStorageType());
+        assertEquals(iops, cluster.getIops());
+    }
+
     /** "Can't be the identifier of an Aurora DB cluster snapshot", the API reference says. */
     @Test
     void anInstanceIsNotRestoredFromAnAuroraClustersSnapshotOrOneThatDoesNotExist() {
         createMysqlCluster("aurora-mysql");
         when(containerManager.createMysqlSnapshot(any(), any(), any(), any())).thenReturn("DUMP");
-        rdsService.createDbClusterSnapshot("csnap", "mysql-cluster", Map.of());
+        String foreign = rdsService.createDbClusterSnapshot("csnap", "mysql-cluster", Map.of())
+                .getDbClusterSnapshotArn().replaceFirst(":[0-9]{12}:", ":999999999999:");
 
         for (List<String> refused : List.of(List.of("csnap", "InvalidParameterValue"),
-                List.of("none", "DBClusterSnapshotNotFoundFault"))) {
+                List.of("none", "DBClusterSnapshotNotFoundFault"),
+                List.of(foreign, "DBClusterSnapshotNotFoundFault"))) {
             AwsException failure = assertThrows(AwsException.class,
                     () -> rdsService.restoreDbInstanceFromDbClusterSnapshot("restored", refused.getFirst(), null, null,
                             false, null, List.of(), Map.of(), "us-east-1", null, null, RequestedStorage.ofType(null),

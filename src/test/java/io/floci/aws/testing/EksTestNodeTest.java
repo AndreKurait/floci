@@ -178,10 +178,10 @@ class EksTestNodeTest {
     void aNodeThatKeepsExitingAfterItsApiServerAnsweredFailsItsStartWithItsLastLines() {
         AtomicBoolean exited = exitingNode(1L);
         when(manager.isReady(cluster)).thenAnswer(ignored -> !exited.get());
-        doAnswer(ignored -> {
+        when(manager.finalizeCluster(cluster)).thenAnswer(ignored -> {
             exited.set(true);
-            return null;
-        }).when(manager).finalizeCluster(cluster);
+            return true;
+        });
         when(manager.restartExitedNode(any(), any())).thenAnswer(ignored -> {
             exited.set(false);
             return EksClusterManager.NodeExitOutcome.RESTARTED;

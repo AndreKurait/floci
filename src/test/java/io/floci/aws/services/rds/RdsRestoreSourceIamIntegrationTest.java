@@ -280,16 +280,18 @@ class RdsRestoreSourceIamIntegrationTest {
     }
 
     @Test
-    void theSnapshotOfAClusterGivesItsEngine() {
+    void theSnapshotOfAClusterGivesItsEngineAndTheClassOfItsInstances() {
         String cluster = source + "-cluster";
         root.createDBCluster(request -> request.dbClusterIdentifier(cluster).engine("mysql").allocatedStorage(100)
-                .masterUsername("dbadmin").masterUserPassword("Password12345"));
+                .dbClusterInstanceClass("db.m5d.large").masterUsername("dbadmin").masterUserPassword("Password12345"));
         root.createDBClusterSnapshot(request -> request.dbClusterIdentifier(cluster)
                 .dbClusterSnapshotIdentifier(cluster));
         try {
             Runnable restore = () -> limited.restoreDBInstanceFromDBSnapshot(request -> request
                     .dbInstanceIdentifier(target).dbClusterSnapshotIdentifier(cluster));
             refuse(ENGINE, "mysql");
+            denied(restore);
+            refuse(CLASS, "db.m5d.large");
             denied(restore);
             refuse(ENGINE, "postgres");
             restore.run();

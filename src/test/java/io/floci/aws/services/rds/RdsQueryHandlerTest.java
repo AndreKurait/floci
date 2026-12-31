@@ -3308,6 +3308,29 @@ class RdsQueryHandlerTest {
                 null, null, null, enabled, null, false, Map.of(), null, null, false, null);
     }
 
+    /** A cluster restore gives a Multi-AZ DB cluster's instances what the request names, and asks for nothing else. */
+    @ParameterizedTest
+    @ValueSource(strings = {"RestoreDBClusterFromSnapshot", "RestoreDBClusterToPointInTime"})
+    void clusterRestoresGiveTheInstancesWhatTheyName(String action) {
+        MultivaluedMap<String, String> p = params();
+        p.putSingle("DBClusterIdentifier", "restored");
+        p.putSingle("SnapshotIdentifier", "multi-snap");
+        p.putSingle("SourceDBClusterIdentifier", "multi-az");
+        p.putSingle("UseLatestRestorableTime", "true");
+        p.putSingle("Engine", "postgres");
+        when(service.setDbClusterRequestSettings(eq("restored"), any(), any(), any(), any()))
+                .thenReturn(makeCluster("restored"));
+
+        assertEquals(200, handler.handle(action, p).getStatus());
+        verify(service, never()).setRestoredClusterInstances(any(), any(), any(), any(), any());
+
+        p.putSingle("DBClusterInstanceClass", "db.m6gd.2xlarge");
+        p.putSingle("StorageType", "io2");
+        p.putSingle("Iops", "3000");
+        assertEquals(200, handler.handle(action, p).getStatus());
+        verify(service).setRestoredClusterInstances(any(), eq("restored"), eq("db.m6gd.2xlarge"), eq("io2"), eq(3000));
+    }
+
     @Test
     void restoreDbInstanceFromDbSnapshot_success() {
         DbInstance instance = makeInstance("mydb");
@@ -3378,6 +3401,11 @@ class RdsQueryHandlerTest {
         assertTrue(((String) restored.getEntity()).contains("<DBInstanceIdentifier>mydb</DBInstanceIdentifier>"));
         assertEquals(400, both.getStatus());
         assertTrue(((String) both.getEntity()).contains("<Code>InvalidParameterCombination</Code>"));
+        MultivaluedMap<String, String> neither = params();
+        neither.add("DBInstanceIdentifier", "from-nothing");
+        Response none = handler.handle("RestoreDBInstanceFromDBSnapshot", neither);
+        assertEquals(400, none.getStatus());
+        assertTrue(((String) none.getEntity()).contains("<Code>InvalidParameterCombination</Code>"));
     }
 
     // ─────────────── NotFound faults for missing identifiers (AWS parity) ───────────────

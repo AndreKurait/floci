@@ -139,7 +139,7 @@ class DynamoDbStrongConsistencyIntegrationTest {
         refused(update(table, replicas("Create", "us-east-2", "us-west-2") + STRONG), "Unsupported TimeToLive");
 
         String strong = strongTable("ttl2");
-        refused(call("UpdateTimeToLive", "{\"TableName\":\"" + strong + "\"" + on), "Time to Live is not supported");
+        refused(call("UpdateTimeToLive", "{\"TableName\":\"" + strong + "\"" + on), "Unsupported TimeToLive");
     }
 
     @Test
@@ -160,11 +160,11 @@ class DynamoDbStrongConsistencyIntegrationTest {
         String named = "{\"TableName\":\"" + table + "\",";
 
         refused(call("TransactWriteItems", "{\"TransactItems\":[{\"Put\":" + named + "\"Item\":" + item + "}}]}"),
-                "A transaction is not supported");
+                "Unsupported transactions");
         refused(call("TransactGetItems", "{\"TransactItems\":[{\"Get\":" + named + "\"Key\":" + item + "}}]}"),
-                "A transaction is not supported");
+                "Unsupported transactions");
         refused(call("ExecuteTransaction", "{\"TransactStatements\":[{\"Statement\":\"INSERT INTO \\\"" + table
-                + "\\\" VALUE {'pk':'a','sk':'b'}\"}]}"), "A transaction is not supported");
+                + "\\\" VALUE {'pk':'a','sk':'b'}\"}]}"), "Unsupported transactions");
         call("GetItem", named + "\"Key\":" + item + "}").then().statusCode(200).body("Item", nullValue());
 
         call("PutItem", named + "\"Item\":" + item + "}").then().statusCode(200);
@@ -178,7 +178,7 @@ class DynamoDbStrongConsistencyIntegrationTest {
         String table = strongTable("apart");
 
         refused(update(table, ",\"DisassociationProtectionEnabled\":false"),
-                "Disassociation protection is not supported");
+                "Unsupported disassociation protection");
         refused(update(table, ",\"ReplicaUpdates\":[{\"Disassociate\":{\"RegionName\":\"us-east-1\","
                 + "\"DisassociationMode\":\"WAIT_FOR_REPLICATION\"}}]"), REPLICA_COUNT);
         describe(table).then().statusCode(200)

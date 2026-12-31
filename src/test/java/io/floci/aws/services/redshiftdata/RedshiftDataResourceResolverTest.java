@@ -189,9 +189,13 @@ class RedshiftDataResourceResolverTest {
     }
 
     private static RedshiftServerlessService.WorkgroupTarget workgroupTarget() {
+        return workgroupTarget("analytics");
+    }
+
+    private static RedshiftServerlessService.WorkgroupTarget workgroupTarget(String database) {
         return new RedshiftServerlessService.WorkgroupTarget(
                 "arn:aws:redshift-serverless:us-east-1:" + ACCOUNT + ":workgroup/wg-id", "wg-1",
-                "127.0.0.1", 55433, "analytics", "root", "Secret123", "root",
+                "127.0.0.1", 55433, database, "root", "Secret123", "root",
                 List.of("arn:aws:iam::" + ACCOUNT + ":role/Spectrum"));
     }
 
@@ -228,12 +232,14 @@ class RedshiftDataResourceResolverTest {
         when(secrets.getSecretValue(eq(secretArn), any(), any(), eq(REGION))).thenReturn(version);
         ObjectNode req = mapper.createObjectNode();
         req.put("WorkgroupName", "wg-1");
-        req.put("Database", "analytics");
+        req.put("Database", "dev");
         req.put("SecretArn", secretArn);
 
         RedshiftDataResourceResolver.DatabaseTarget target =
                 resolver(mock(RedshiftService.class), secrets).resolve(req, REGION, null, SIGNER);
 
+        assertEquals("dev", target.database());
+        assertEquals("dev", target.spectrum().databaseName());
         assertEquals("root", target.user());
         assertEquals("Secret123", target.password());
         assertEquals(55433, target.port());
@@ -321,7 +327,7 @@ class RedshiftDataResourceResolverTest {
     }
 
     @Test
-    void aWorkgroupRejectsAClusterIdentifierAndAWrongDatabase() {
+    void aWorkgroupRejectsAClusterIdentifier() {
         when(serverless.getWorkgroupTarget("wg-1", REGION)).thenReturn(workgroupTarget());
         RedshiftDataResourceResolver resolver = resolver(mock(RedshiftService.class), mock(SecretsManagerService.class));
 
@@ -332,12 +338,22 @@ class RedshiftDataResourceResolverTest {
         assertEquals("ValidationException",
                 assertThrows(AwsException.class, () -> resolver.resolve(both, REGION, null, SIGNER))
                 .getErrorCode());
+    }
 
-        ObjectNode wrongDatabase = mapper.createObjectNode();
-        wrongDatabase.put("WorkgroupName", "wg-1");
-        wrongDatabase.put("Database", "dev");
-        assertEquals("ValidationException", assertThrows(AwsException.class,
-                () -> resolver.resolve(wrongDatabase, REGION, null, SIGNER)).getErrorCode());
+    @Test
+    void aWorkgroupRoutesUserCreatedDatabasesWithoutChangingItsIdentity() {
+        when(serverless.getWorkgroupTarget("wg-1", REGION)).thenReturn(workgroupTarget());
+        RedshiftDataResourceResolver resolver = resolver(mock(RedshiftService.class), mock(SecretsManagerService.class));
+
+        ObjectNode request = mapper.createObjectNode().put("WorkgroupName", "wg-1").put("Database", "dev");
+        RedshiftDataResourceResolver.DatabaseTarget target = resolver.resolve(request, REGION, null, SIGNER);
+        assertEquals("dev", target.database());
+        assertEquals("dev", target.spectrum().databaseName());
+        assertEquals(workgroupTarget().arn(), target.arn());
+        assertEquals("wg-1", target.workgroupName());
+        assertEquals("root", target.user());
+        assertEquals("IAMR:floci", target.dbIdentity().role());
+        assertEquals(55433, target.port());
     }
 
     @Test
@@ -373,6 +389,70 @@ class RedshiftDataResourceResolverTest {
         assertEquals("ValidationException", refused.getErrorCode());
         assertEquals("Database cannot contain a null character.", refused.getMessage());
         verifyNoInteractions(redshift, serverless, secrets, credentials);
+    }
+
+    @Test
+    void rejectsNullCharacterInDatabaseBeforeLookingUpBackend() {
+        RedshiftDataResourceResolver resolver = resolver(mock(RedshiftService.class), mock(SecretsManagerService.class));
+        ObjectNode request = mapper.createObjectNode().put("WorkgroupName", "wg-1")
+                .put("Database", "analytics\0user");
+        assertEquals("ValidationException", assertThrows(AwsException.class,
+                () -> resolver.resolve(request, REGION, null, SIGNER)).getErrorCode());
+        verifyNoInteractions(serverless);
+    }
+
+    @Test
+    void acceptsTheExactInitialDatabaseNameEvenBeyondTheBackendByteLimit() {
+        RedshiftDataResourceResolver resolver = resolver(mock(RedshiftService.class), mock(SecretsManagerService.class));
+        for (int length : List.of(64, 127)) {
+            String database = "a".repeat(length);
+            when(serverless.getWorkgroupTarget("wg-1", REGION)).thenReturn(workgroupTarget(database));
+            ObjectNode request = mapper.createObjectNode().put("WorkgroupName", "wg-1").put("Database", database);
+            RedshiftDataResourceResolver.DatabaseTarget target = resolver.resolve(request, REGION, null, SIGNER);
+            assertEquals(database, target.database());
+            assertEquals(database, target.spectrum().databaseName());
+            // A different overlong name with the same PostgreSQL prefix must still be rejected.
+            request.put("Database", database.substring(0, length - 1) + "b");
+            AwsException error = assertThrows(AwsException.class,
+                    () -> resolver.resolve(request, REGION, null, SIGNER));
+            assertEquals("ValidationException", error.getErrorCode());
+            assertEquals("Database cannot exceed 63 UTF-8 bytes.", error.getMessage());
+        }
+    }
+
+    @Test
+    void rejectsOverlongAlternateServerlessDatabase() {
+        when(serverless.getWorkgroupTarget("wg-1", REGION)).thenReturn(workgroupTarget());
+        RedshiftDataResourceResolver resolver = resolver(mock(RedshiftService.class), mock(SecretsManagerService.class));
+        for (String database : List.of("a".repeat(64), "é".repeat(32))) {
+            ObjectNode request = mapper.createObjectNode().put("WorkgroupName", "wg-1").put("Database", database);
+            AwsException error = assertThrows(AwsException.class,
+                    () -> resolver.resolve(request, REGION, null, SIGNER));
+            assertEquals("ValidationException", error.getErrorCode());
+            assertEquals("Database cannot exceed 63 UTF-8 bytes.", error.getMessage());
+        }
+    }
+
+    @Test
+    void rejectsMalformedUtf16DatabaseBeforeLookingUpBackend() {
+        when(serverless.getWorkgroupTarget("wg-1", REGION)).thenReturn(workgroupTarget());
+        RedshiftDataResourceResolver resolver = resolver(mock(RedshiftService.class), mock(SecretsManagerService.class));
+        for (String database : List.of("db\ud800", "db\udc00")) {
+            ObjectNode request = mapper.createObjectNode().put("WorkgroupName", "wg-1").put("Database", database);
+            assertEquals("ValidationException", assertThrows(AwsException.class,
+                    () -> resolver.resolve(request, REGION, null, SIGNER)).getErrorCode());
+        }
+        verifyNoInteractions(serverless);
+    }
+
+    @Test
+    void acceptsLiteralServerlessDatabaseNamesWithinTheBackendByteLimit() {
+        when(serverless.getWorkgroupTarget("wg-1", REGION)).thenReturn(workgroupTarget());
+        RedshiftDataResourceResolver resolver = resolver(mock(RedshiftService.class), mock(SecretsManagerService.class));
+        for (String database : List.of(" ", "a".repeat(63), "é".repeat(31) + "a", "db\ud83d\ude00")) {
+            ObjectNode request = mapper.createObjectNode().put("WorkgroupName", "wg-1").put("Database", database);
+            assertEquals(database, resolver.resolve(request, REGION, null, SIGNER).database());
+        }
     }
 
     @Test
