@@ -92,6 +92,10 @@ jq -n --arg image "$guest_image" --arg architecture "$ec2_architecture" \
       description: "Check metadata before the guest entrypoint",
       creationDate: "2026-01-01T00:00:00.000Z", guestRuntime: "image"}]}' > "$work/catalog.json"
 
+scripts="$(dirname "${BASH_SOURCE[0]}")"
+python3 "$scripts/pull_image.py" "$image"
+# Without a login, as Floci would pull it: its users have none either.
+DOCKER_CONFIG="$work" python3 "$scripts/pull_image.py" "$helper_image"
 docker network create "$network" >/dev/null
 docker run --detach --name "$parent" --network "$network" \
     --volume "$docker_socket:/var/run/docker.sock" \
