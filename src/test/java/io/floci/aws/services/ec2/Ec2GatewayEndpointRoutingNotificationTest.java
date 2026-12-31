@@ -4,7 +4,12 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.InMemoryStorage;
+import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.cloudformation.provisioners.Ec2NetworkCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.ProvisionContexts;
 import io.floci.aws.services.ec2.model.NatGateway;
+import io.floci.aws.services.ec2.model.PrefixListEntry;
+import io.floci.aws.services.ec2.model.Route;
 import io.floci.aws.services.ec2.model.RouteTable;
 import io.floci.aws.services.ec2.model.Tag;
 import io.floci.aws.services.ec2.model.VpcEndpoint;
@@ -17,6 +22,7 @@ import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 import org.mockito.InOrder;
+import tools.jackson.core.type.TypeReference;
 
 import java.lang.reflect.Field;
 import java.time.Duration;
@@ -36,9 +42,11 @@ import java.util.stream.Stream;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
@@ -55,6 +63,7 @@ import static org.mockito.Mockito.when;
 class Ec2GatewayEndpointRoutingNotificationTest {
     private static final String ACCOUNT = "000000000000";
     private static final String REGION = "us-east-1";
+    private static final String ANOTHERS_VPC = "vpc-0123456789abcdef0";
 
     @Test
     void gatewayEndpointLifecycleReconcilesRoutingAndInterfaceEndpointsDoNot() throws Exception {
@@ -661,6 +670,127 @@ class Ec2GatewayEndpointRoutingNotificationTest {
         assertEquals(0, told.get(), "the listeners are told no state that was not read");
         verify(routing, times(1)).makeRoutedNats(Set.of(vpc));
         verify(routing, times(1)).reconcile();
+    }
+
+    /**
+     * Catches: a route to a prefix list that keeps the blocks the list had at the last pass, in the account of the
+     * list or in another one whose route names it.
+     */
+    @Test
+    void aChangeOfAPrefixListsEntriesIsOnePassForEveryRouteToIt() throws Exception {
+        VpcRoutingManager routing = mock(VpcRoutingManager.class);
+        InMemoryStorageFactory storage = new InMemoryStorageFactory(ACCOUNT);
+        Ec2Service service = service(routing, storage);
+        String list = prefixList(service);
+        String vpc = service.createVpc(REGION, "10.193.0.0/16", false).getVpcId();
+        String table = service.createRouteTable(REGION, vpc).getRouteTableId();
+        String gateway = service.createInternetGateway(REGION).getInternetGatewayId();
+        service.attachInternetGateway(REGION, gateway, vpc);
+        List<Optional<List<String>>> atPass = new ArrayList<>();
+        // Catches also: the owner's call failed by a NAT gateway of the other account.
+        doThrow(new IllegalStateException("no gateway")).when(routing).makeRoutedNats(argThat(vpcs ->
+                vpcs.contains(ANOTHERS_VPC)));
+        doAnswer(call -> atPass.add(service.blocksOfRoutedPrefixList(REGION, list))).when(routing).reconcile();
+        List<PrefixListEntry> second = List.of(new PrefixListEntry("198.51.100.0/24", null));
+
+        service.modifyManagedPrefixList(REGION, list, null, null, null, second, List.of());
+        assertEquals(List.of(), atPass, "no route names the list");
+        anothersRouteTo(list, storage);
+        service.modifyManagedPrefixList(REGION, list, null, null, null, List.of(), List.of("192.0.2.0/24"));
+        assertEquals(List.of(Optional.of(List.of("198.51.100.0/24"))), atPass, "another account's route does");
+        service.createRoute(REGION, table, null, null, list, gateway, null, null, null);
+        atPass.clear();
+        clearInvocations(routing);
+
+        service.modifyManagedPrefixList(REGION, list, null, "renamed", null, List.of(), List.of());
+        verify(routing, never()).reconcile();
+        service.modifyManagedPrefixList(REGION, list, null, null, null,
+                List.of(new PrefixListEntry("203.0.113.0/24", null)), List.of());
+
+        assertEquals(List.of(Optional.of(List.of("198.51.100.0/24", "203.0.113.0/24"))), atPass);
+        verify(routing).makeRoutedNats(Set.of(vpc));
+    }
+
+    /**
+     * Catches: the owner of a prefix list whose change fails as another account's namespace refuses its routes, and
+     * one who isn't told that a namespace of its own does.
+     */
+    @Test
+    void aNamespaceClosedByAPrefixListsChangeFailsItOnlyForTheListsOwner() throws Exception {
+        VpcRoutingManager routing = mock(VpcRoutingManager.class);
+        InMemoryStorageFactory storage = new InMemoryStorageFactory(ACCOUNT);
+        Ec2Service service = service(routing, storage);
+        String list = prefixList(service);
+        String vpc = service.createVpc(REGION, "10.193.0.0/16", false).getVpcId();
+        String table = service.createRouteTable(REGION, vpc).getRouteTableId();
+        String gateway = service.createInternetGateway(REGION).getInternetGatewayId();
+        service.attachInternetGateway(REGION, gateway, vpc);
+        service.createRoute(REGION, table, null, null, list, gateway, null, null, null);
+        anothersRouteTo(list, storage);
+
+        doThrow(closedIn(ANOTHERS_VPC)).when(routing).reconcile();
+        service.modifyManagedPrefixList(REGION, list, null, null, null,
+                List.of(new PrefixListEntry("198.51.100.0/24", null)), List.of());
+
+        VpcRoutingManager.ClosedNamespaceException own = closedIn(vpc);
+        doThrow(own).when(routing).reconcile();
+        assertSame(own, assertThrows(VpcRoutingManager.ClosedNamespaceException.class,
+                () -> service.modifyManagedPrefixList(REGION, list, null, null, null, List.of(),
+                        List.of("192.0.2.0/24"))));
+        assertEquals(Optional.of(List.of("198.51.100.0/24")), service.blocksOfRoutedPrefixList(REGION, list));
+    }
+
+    /**
+     * A stack changes an entry's description by two calls, the first of which takes the entry off. No pass sees the
+     * list without it, or its packets would take the next wider route for a moment.
+     */
+    @Test
+    void aChangedDescriptionTakesNoBlockOutOfTheRoutes() throws Exception {
+        VpcRoutingManager routing = mock(VpcRoutingManager.class);
+        InMemoryStorageFactory storage = new InMemoryStorageFactory(ACCOUNT);
+        Ec2Service service = service(routing, storage);
+        String list = prefixList(service);
+        anothersRouteTo(list, storage);
+        List<Optional<List<String>>> atPass = new ArrayList<>();
+        doAnswer(call -> atPass.add(service.blocksOfRoutedPrefixList(REGION, list))).when(routing).reconcile();
+        Ec2NetworkCfnProvisioner provisioner = new Ec2NetworkCfnProvisioner(service, mock(Ec2IpamService.class),
+                mock(Ec2AddressTransferService.class));
+        StackResource resource = ProvisionContexts.resource("AWS::EC2::PrefixList", "Routed");
+        resource.setPhysicalId(list);
+
+        provisioner.provision(resource, ProvisionContexts.json("""
+                {"PrefixListName": "routed", "AddressFamily": "IPv4", "MaxEntries": 3,
+                 "Entries": [{"Cidr": "192.0.2.0/24", "Description": "office"}]}
+                """), ProvisionContexts.standalone(list, null));
+        assertEquals("3", resource.getAttributes().get("Version"));
+        assertEquals(List.of(Optional.of(List.of("192.0.2.0/24"))), atPass);
+
+        assertTrue(provisioner.rollbackUpdate(resource));
+        assertEquals("5", resource.getAttributes().get("Version"));
+        assertEquals(List.of(Optional.of(List.of("192.0.2.0/24")), Optional.of(List.of("192.0.2.0/24"))), atPass);
+    }
+
+    private static VpcRoutingManager.ClosedNamespaceException closedIn(String vpc) {
+        return new VpcRoutingManager.ClosedNamespaceException(
+                Map.of("helper", new IllegalStateException("refused")), Set.of(vpc));
+    }
+
+    private static String prefixList(Ec2Service service) {
+        return service.createManagedPrefixList(REGION, "routed", "IPv4", 3,
+                List.of(new PrefixListEntry("192.0.2.0/24", null)), List.of()).getPrefixListId();
+    }
+
+    /** Stores a route table of account 222222222222 in {@link #ANOTHERS_VPC} with a route to {@code prefixList}. */
+    private static void anothersRouteTo(String prefixList, InMemoryStorageFactory storage) {
+        Route route = new Route();
+        route.setDestinationPrefixListId(prefixList);
+        route.setGatewayId("igw-0123456789abcdef0");
+        RouteTable table = new RouteTable();
+        table.setRouteTableId("rtb-0123456789abcdef0");
+        table.setVpcId(ANOTHERS_VPC);
+        table.setRoutes(new ArrayList<>(List.of(route)));
+        storage.create("ec2", "ec2-route-tables.json", new TypeReference<Map<String, RouteTable>>() {})
+                .putForAccount("222222222222", REGION + "::" + table.getRouteTableId(), table);
     }
 
     private static Ec2Service service(VpcRoutingManager routing) throws Exception {

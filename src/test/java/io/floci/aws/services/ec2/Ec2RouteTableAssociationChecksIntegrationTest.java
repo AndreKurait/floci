@@ -10,8 +10,8 @@ import java.util.Arrays;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
- * AssociateRouteTable refuses a subnet from another VPC, and DisassociateRouteTable refuses the
- * main association, both with InvalidParameterValue.
+ * AssociateRouteTable refuses a subnet from another VPC and one that has a route table of its own, and
+ * DisassociateRouteTable refuses the main association.
  */
 @QuarkusTest
 class Ec2RouteTableAssociationChecksIntegrationTest {
@@ -41,6 +41,50 @@ class Ec2RouteTableAssociationChecksIntegrationTest {
         XmlPath rt = call(200, "DescribeRouteTables", "RouteTableId.1", rtb);
         assertEquals(subnetA,
                 rt.getString("DescribeRouteTablesResponse.routeTableSet.item.associationSet.item.subnetId"));
+    }
+
+    /**
+     * As recorded from AWS:
+     * https://github.com/aws/aws-emulator-evaluation-suite/blob/f50b34c641b6bf6672ece25e44e6ac269475d276/behavioral/ec2/check_associate_route_table_subnet_already_explicitly_associated_rejected.py
+     * and check_associate_route_table_same_table_again_for_subnet_returns_existing_association.py beside it.
+     */
+    @Test
+    void aSubnetHasOneRouteTableOfItsOwn() {
+        String vpc = call(200, "CreateVpc", "CidrBlock", "10.207.0.0/16").getString("CreateVpcResponse.vpc.vpcId");
+        String subnet = call(200, "CreateSubnet", "VpcId", vpc, "CidrBlock", "10.207.1.0/24")
+                .getString("CreateSubnetResponse.subnet.subnetId");
+        String first = call(200, "CreateRouteTable", "VpcId", vpc)
+                .getString("CreateRouteTableResponse.routeTable.routeTableId");
+        String second = call(200, "CreateRouteTable", "VpcId", vpc)
+                .getString("CreateRouteTableResponse.routeTable.routeTableId");
+        String held = associate(first, subnet);
+
+        XmlPath refused = call(400, "AssociateRouteTable", "RouteTableId", second, "SubnetId", subnet);
+        assertEquals("Resource.AlreadyAssociated", refused.getString("Response.Errors.Error.Code"));
+        assertEquals("the specified association for route table " + second + " conflicts with an existing association",
+                refused.getString("Response.Errors.Error.Message"));
+        assertEquals(held, associate(first, subnet), "the table it has already");
+        assertEquals(first + held, tablesOf(subnet));
+
+        String moved = call(200, "ReplaceRouteTableAssociation", "AssociationId", held, "RouteTableId", second)
+                .getString("ReplaceRouteTableAssociationResponse.newAssociationId");
+        assertEquals(second + moved, tablesOf(subnet));
+        call(200, "DisassociateRouteTable", "AssociationId", moved);
+        assertEquals(first + associate(first, subnet), tablesOf(subnet));
+    }
+
+    private static String associate(String table, String subnet) {
+        return call(200, "AssociateRouteTable", "RouteTableId", table, "SubnetId", subnet)
+                .getString("AssociateRouteTableResponse.associationId");
+    }
+
+    /** Of the route tables associated with the subnet, their ids and those of all their associations. */
+    private static String tablesOf(String subnet) {
+        XmlPath tables = call(200, "DescribeRouteTables", "Filter.1.Name", "association.subnet-id",
+                "Filter.1.Value.1", subnet);
+        return tables.getString("DescribeRouteTablesResponse.routeTableSet.item.routeTableId")
+                + tables.getString("DescribeRouteTablesResponse.routeTableSet.item.associationSet.item"
+                        + ".routeTableAssociationId");
     }
 
     @Test
