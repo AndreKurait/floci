@@ -1927,6 +1927,8 @@ public class Ec2ContainerManager {
         // service, never the host's, so only its resolver decides whether it reaches AWS by name.
         if (WorkloadEndpointEnvironment.removesEndpointVariables(config, "EC2", withoutFlociResolver, () -> null)) {
             WorkloadEndpointEnvironment.strip(environment);
+        } else if (enforceSecurityGroups) {
+            WorkloadEndpointEnvironment.warnIfUnreachable(config, "EC2");
         }
         // Image runtime keeps the image's startup contract; minimal and systemd retain their commands.
         ContainerBuilder.Builder specBuilder = containerBuilder.newContainer(image.dockerImage())

@@ -1,7 +1,10 @@
 package io.floci.aws.services.common.container;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.testutil.LogCapture;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -116,6 +119,48 @@ class WorkloadEndpointEnvironmentTest {
             assertEquals(3, lines.size(), logged.toString());
             assertEquals(1, lines.stream().filter(line -> line.startsWith("INFO")).count(), logged.toString());
         }
+    }
+
+    // Catches: a call that times out with nothing in the log that says why, or a warning on every launch.
+    @Test
+    void anEndpointThatVpcRoutingCutsOffIsWarnedOfOncePerLauncher() {
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.network().vpcRouting().enabled()).thenReturn(true);
+
+        List<LogRecord> logged = LogCapture.captureFromThisThread(WorkloadEndpointEnvironment.class, () -> {
+            for (int launch = 0; launch < 3; launch++) {
+                WorkloadEndpointEnvironment.warnIfUnreachable(config, "UnreachableTest");
+            }
+        });
+
+        assertEquals(3, logged.size());
+        List<String> warnings = LogCapture.warnings(logged);
+        assertEquals(1, warnings.size(), warnings.toString());
+        String warning = warnings.getFirst();
+        assertTrue(warning.startsWith("UnreachableTest workloads in a VPC cannot reach the AWS_ENDPOINT_URL"), warning);
+        assertTrue(warning.contains("Floci's own address"), warning);
+        assertTrue(warning.contains("FLOCI_NETWORK_VPC_ROUTING_PUBLIC_AWS_API=true"), warning);
+        assertTrue(warning.contains("FLOCI_DNS_SPOOF_AWS_ENDPOINTS=true"), warning);
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "true, false, false, true",
+            "true, true, false, true",
+            "true, false, true, true",
+            "true, true, true, false",
+            "false, false, false, false",
+            "false, true, false, false"
+    })
+    void theEndpointIsWarnedOfUnlessBothSettingsOrNoRoutingAreOn(boolean routed, boolean publicApi, boolean spoofed,
+                                                                 boolean warned) {
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.network().vpcRouting().enabled()).thenReturn(routed);
+        when(config.network().vpcRouting().publicAwsApi()).thenReturn(publicApi);
+        when(config.dns().spoofAwsEndpoints()).thenReturn(spoofed);
+
+        assertEquals(warned ? 1 : 0, LogCapture.captureFromThisThread(WorkloadEndpointEnvironment.class,
+                () -> WorkloadEndpointEnvironment.warnIfUnreachable(config, "SettingsTest")).size());
     }
 
     @Test

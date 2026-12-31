@@ -3691,6 +3691,16 @@ class Ec2ContainerManagerTest {
                 || value.startsWith("AWS_SECRET_ACCESS_KEY=") || value.startsWith("AWS_SESSION_TOKEN=")));
     }
 
+    @Test
+    void anEndpointThatVpcRoutingCutsOffIsWarnedOfForAProtectedGuest() {
+        List<String> logged = LogCapture.formattedCalling(WorkloadEndpointEnvironment.class,
+                () -> launchGuestResolvedBy(Map.of("FLOCI_NETWORK_VPC_ROUTING_ENABLED", "true"),
+                        true, true, null, "172.29.0.2"));
+
+        assertTrue(logged.stream().anyMatch(line -> line.startsWith("EC2 workloads in a VPC cannot")),
+                logged.toString());
+    }
+
     @ParameterizedTest
     @ValueSource(booleans = {true, false})
     void spoofedAwsNamesKeepTheEndpointOfAGuestWithoutFlocisResolver(boolean protectedNamespace) throws Exception {
