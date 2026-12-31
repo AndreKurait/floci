@@ -2472,15 +2472,23 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
         return nodes;
     }
 
-    /** Null for a namespace without IPv6 in its VPC, and for a load balancer's node, which has its listeners' rules. */
+    /**
+     * Null for a namespace without IPv6 in its VPC, and for a load balancer's node, which has its listeners' rules. A
+     * guest that goes on without IPv6 after a restart may still hold its address, and the router carries its block for
+     * the VPC's other guests: it gets no way beyond its VPC.
+     */
     private VpcGuestIpv6Routes guestIpv6(Endpoint endpoint, Topology topology, PassReads reads) {
         SecurityGroupNftCompiler.Endpoint identity = endpoint.identity;
-        if (!identity.ipv6InVpc() || identity.ipv6InDns()) {
+        if (identity.ipv6InDns() || !identity.ipv6InVpc() && !mayStillHoldIpv6(identity)) {
             return null;
         }
         String region = identity.region();
         String vpc = identity.vpcId();
         Ipv6Blocks blocks = reads.ipv6Blocks(identity.accountId(), region, vpc);
+        if (!identity.ipv6InVpc()) {
+            return new VpcGuestIpv6Routes(endpoint.privateDevice, blocks.local(), List.of(), List.of(), List.of(),
+                    Map.of());
+        }
         List<String> within = ipv6Nodes(endpoint, topology);
         List<String> own = new ArrayList<>();
         Set<String> shared = reads.sharedIpv6Blocks();
@@ -2504,6 +2512,12 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
                 own.stream().sorted().toList(), closed.stream().distinct().sorted().toList(),
                 VpcGuestIpv6Routes.ways(vpc, VpcRouteSelection.subnetRoutes(vpc, endpoint.subnet, topology.tables),
                         topology.gateways, topology.egressOnly, prefix -> prefixList(region, prefix)));
+    }
+
+    /** An EC2 guest, as the instance metadata is for these alone, whose interface has IPv6 addresses. */
+    private boolean mayStillHoldIpv6(SecurityGroupNftCompiler.Endpoint identity) {
+        return config.services().ec2().guestIpv6() && identity.instanceMetadataAllowed()
+                && !identity.logicalIpv6Addresses().isEmpty();
     }
 
     private List<String> prefixList(String region, String id) {

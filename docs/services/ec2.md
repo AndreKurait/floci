@@ -4288,6 +4288,8 @@ address spaces. With it, Floci:
   The host gets no IPv6 address or route.
   It drops a packet whose sender is not where the route back leads. That needs nftables' `fib` expression in the
   kernel and in the helper image. Without it the router does not start, and neither do instances with guest IPv6.
+  An instance whose IPv6 cannot be set up again after a restart of Floci goes on without it, and takes in IPv6 from its
+  own VPC only.
 
 An instance can get no answer over IPv6 on a host that filters IPv6 on its bridges. A host does so while the kernel
 module `br_netfilter` is loaded and
