@@ -71,6 +71,7 @@ import io.floci.aws.services.iam.IamPolicyEvaluator.ResourcePolicyDecision;
 import io.floci.aws.services.lambda.LambdaArnUtils;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.LambdaTenancy;
+import io.floci.aws.services.lambda.launcher.HostStartFailure;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
 import io.floci.aws.services.sqs.SqsQueryHandler;
@@ -1263,11 +1264,21 @@ public class ApiGatewayExecuteController {
         return null;
     }
 
-    /** Runs a Lambda integration's function, for the tenant its mapping names or, with null, for none. */
+    /**
+     * Runs a Lambda integration's function, for the tenant its mapping names or, with null, for none. A start the host
+     * failed counts as an error of the function here, which the API's gateway responses and selection patterns cover.
+     */
     private InvokeResult invokeFunction(String region, String functionName, byte[] payload, String tenantId) {
-        return tenantId == null
-                ? lambdaService.invokeTarget(region, functionName, payload, InvocationType.RequestResponse)
-                : lambdaService.invokeTarget(region, functionName, payload, InvocationType.RequestResponse, tenantId);
+        try {
+            return tenantId == null
+                    ? lambdaService.invokeTarget(region, functionName, payload, InvocationType.RequestResponse)
+                    : lambdaService.invokeTarget(region, functionName, payload, InvocationType.RequestResponse, tenantId);
+        } catch (HostStartFailure failure) {
+            ObjectNode error = objectMapper.createObjectNode()
+                    .put("errorMessage", failure.getMessage())
+                    .put("errorType", "Lambda.InitError");
+            return new InvokeResult(200, "Unhandled", objectMapper.writeValueAsBytes(error), null, null);
+        }
     }
 
     private Response lambdaIntegrationPermission(GatewayResponseScope scope, LambdaIntegrationAuthorization authorization,

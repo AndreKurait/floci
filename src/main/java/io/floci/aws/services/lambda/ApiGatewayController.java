@@ -6,6 +6,7 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
 import io.floci.aws.services.iam.IamAuthorizedActions;
+import io.floci.aws.services.lambda.launcher.HostStartFailure;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
 import jakarta.inject.Inject;
@@ -135,6 +136,10 @@ public class ApiGatewayController {
         try {
             result = lambdaService.invoke(region, functionName, eventJson.getBytes(),
                     InvocationType.RequestResponse);
+        } catch (HostStartFailure failure) {
+            writeExecutionLog(logGroup, logStream, region, requestId,
+                    "Method completed with status: 502");
+            return Response.status(502).build();
         } catch (AwsException e) {
             writeExecutionLog(logGroup, logStream, region, requestId,
                     "Method completed with status: 404");

@@ -541,7 +541,9 @@ retries Lambda's service errors does so. A state machine's task fails with `Lamb
 invocation goes back to the queue without spending an attempt, until the event's maximum age; that of a stack's custom
 resource spends its attempts, so that the stack ends with the reason and not at its `ServiceTimeout`. The messages and
 records of an event source mapping are delivered again, those of a stream until they are older than
-`MaximumRecordAgeInSeconds`. Each case is logged as a warning.
+`MaximumRecordAgeInSeconds`. The client of a function URL, or of a REST API's proxy integration, gets 502 as for a
+function error, that of a REST API with the gateway response the API has for it, and is not told the reason. Each case is
+logged as a warning, with its reason.
 
 This holds only for the causes Floci knows to be the host's: Docker is not reachable, also while Floci no longer asks it
 after several such failures, or the container runtime lost its

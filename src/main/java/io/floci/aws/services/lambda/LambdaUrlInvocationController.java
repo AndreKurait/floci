@@ -7,6 +7,7 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.RequestSourceAddress;
+import io.floci.aws.services.lambda.launcher.HostStartFailure;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
 import io.floci.aws.services.lambda.model.LambdaAlias;
@@ -190,6 +191,9 @@ public class LambdaUrlInvocationController {
             }
             return withCors(buildResponse(lambdaService.invokeArn(
                     functionArn, event.getBytes(), InvocationType.RequestResponse)), cors, headers);
+        } catch (HostStartFailure failure) {
+            // Like an error of the function: its reason is in Floci's log and not for the client of the URL.
+            return withCors(Response.status(FUNCTION_ERROR_STATUS).build(), cors, headers);
         } catch (AwsException e) {
             return withCors(Response.status(e.getHttpStatus()).entity(e.getMessage()).build(), cors, headers);
         }

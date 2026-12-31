@@ -4,6 +4,7 @@ import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
+import io.floci.aws.services.lambda.launcher.HostStartFailure;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
 import jakarta.ws.rs.core.HttpHeaders;
@@ -20,6 +21,7 @@ import java.nio.charset.StandardCharsets;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
@@ -85,6 +87,18 @@ class ApiGatewayControllerTest {
                 + "\"body\":\"{}\"}").getMediaType().toString());
     }
 
+    @Test
+    void aStartTheHostFailedIsABadGatewayWithoutTheReason() {
+        LambdaService lambdaService = mock(LambdaService.class);
+        when(lambdaService.invoke(eq(REGION), eq(FUNCTION), any(byte[].class), eq(InvocationType.RequestResponse)))
+                .thenThrow(new HostStartFailure("Docker is not reachable"));
+
+        Response response = responseOf(lambdaService);
+
+        assertEquals(502, response.getStatus());
+        assertFalse(response.hasEntity());
+    }
+
     private Response responseFor(String functionPayload) {
         LambdaService lambdaService = mock(LambdaService.class);
         InvokeResult invokeResult = new InvokeResult();
@@ -92,6 +106,10 @@ class ApiGatewayControllerTest {
         invokeResult.setPayload(functionPayload.getBytes(StandardCharsets.UTF_8));
         when(lambdaService.invoke(eq(REGION), eq(FUNCTION), any(byte[].class), eq(InvocationType.RequestResponse)))
                 .thenReturn(invokeResult);
+        return responseOf(lambdaService);
+    }
+
+    private Response responseOf(LambdaService lambdaService) {
         HttpHeaders headers = mock(HttpHeaders.class);
         when(headers.getRequestHeaders()).thenReturn(new MultivaluedHashMap<>());
         UriInfo uriInfo = mock(UriInfo.class);

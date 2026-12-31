@@ -3,6 +3,7 @@ package io.floci.aws.services.lambda;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
+import io.floci.aws.services.lambda.launcher.HostStartFailure;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
 import io.floci.aws.services.lambda.model.LambdaAlias;
@@ -392,6 +393,25 @@ class LambdaUrlInvocationControllerTest {
         assertNull(response.getEntity());
     }
 
+    @Test
+    void aStartTheHostFailedMapsToBadGatewayWithoutTheReason() {
+        LambdaFunction fn = new LambdaFunction();
+        fn.setFunctionName("my-function");
+        fn.setFunctionArn(FUNCTION_ARN);
+        fn.setAccountId("100000000012");
+
+        LambdaService lambdaService = mock(LambdaService.class);
+        when(lambdaService.getTargetByUrlId("url-id")).thenReturn(fn);
+        when(lambdaService.invokeArn(eq(FUNCTION_ARN), any(byte[].class), eq(InvocationType.RequestResponse)))
+                .thenThrow(new HostStartFailure("Docker is not reachable"));
+
+        Response response = newController(lambdaService).handleGet("url-id", "", headersWith(null),
+                uriInfoFor("http://localhost/lambda-url/url-id/"));
+
+        assertEquals(502, response.getStatus());
+        assertNull(response.getEntity());
+    }
+
     private JsonNode eventFor(Function<LambdaUrlInvocationController, Response> call) {
         LambdaFunction fn = new LambdaFunction();
         fn.setFunctionName("my-function");
@@ -507,6 +527,16 @@ class LambdaUrlInvocationControllerTest {
         });
 
         assertEquals(502, response.getStatus());
+    }
+
+    @Test
+    void responseStreamUrlAnswers502WithoutTheReasonWhenTheHostFailedTheStart() throws Exception {
+        Response response = invokeResponseStreamUrl(listener -> {
+            throw new HostStartFailure("Docker is not reachable");
+        });
+
+        assertEquals(502, response.getStatus());
+        assertNull(response.getEntity());
     }
 
     @Test
