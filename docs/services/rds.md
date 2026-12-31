@@ -13,6 +13,10 @@ time, a read replica, a secondary cluster of a global database, the green side o
 before that, the database is `failed` from the next start on. It then has only a part of its data, so it can only be
 deleted, a cluster with deletion protection too, and the log names what it was filled from.
 
+An instance that a stack creates is `creating` until its database has started. If Floci stops before that, the next start
+starts the instance again. The stack had no ID for it yet, so its rollback leaves the instance: delete it before you
+create another one of that name.
+
 A state reset waits up to 15 seconds for instance startup. If startup is still running, reset returns
 HTTP 503 before stopping any managed containers or clearing stored data. A create refused during
 reset leaves its identifier free. Retry the create with the same name once the reset finishes or is refused.
