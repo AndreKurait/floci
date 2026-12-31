@@ -55,7 +55,13 @@ final class CopyJobRunner {
             backend.execute("ROLLBACK TO SAVEPOINT floci_job_row");
             return loadAsOwner(backend, name, job.get(5), firstInTransaction);
         }
-        CopyStatementParser.S3Statement parsed = CopyStatementParser.parse(job.get(1));
+        CopyStatementParser.S3Statement parsed;
+        try {
+            parsed = CopyStatementParser.parseWithOptionErrors(job.get(1), null);
+        } catch (CopyStatementParser.UnsupportedCopyOptions e) {
+            throw new S3TransferException("0A000", "Copy job " + name + ": " + e.getMessage()
+                    + ". Recreate the job without NULL AS.", e);
+        }
         if (!(parsed instanceof CopyStatementParser.S3CopyFrom copy)) {
             throw new S3TransferException("0A000", "Unsupported COPY options in job " + name, null);
         }
