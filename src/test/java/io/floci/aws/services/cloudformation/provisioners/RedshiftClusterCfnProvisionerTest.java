@@ -1601,6 +1601,33 @@ class RedshiftClusterCfnProvisionerTest {
     }
 
     @Test
+    void aNodeCountIsAppliedToAClusterWithAManagedPasswordAndToARestoredOne() {
+        RedshiftService service = service();
+        when(operationCaller.caller("us-east-1")).thenReturn(CALLER);
+        when(service.createClusterWithManagedMasterPassword(eq("managed-multi"), eq("ra3.large"), eq("admin"),
+                isNull(), anyList(), eq(List.of()), isNull(), eq("us-east-1"), isNull(), isNull(), isNull(),
+                eq(CALLER))).thenReturn(availableCluster("managed-multi"));
+        when(service.restoreFromClusterSnapshot("restored", "backup", null, null, "ra3.large", null, false, null,
+                "us-east-1", CALLER)).thenReturn(availableCluster("restored"));
+        when(service.applyClusterSettings(anyString(), any()))
+                .thenAnswer(call -> availableCluster(call.getArgument(0)));
+        RedshiftClusterCfnProvisioner provisioner = provisioner(service);
+
+        provisioner.provision(cluster("Managed"), json("""
+                {"ClusterIdentifier":"managed-multi","NodeType":"ra3.large","ClusterType":"multi-node",
+                 "NumberOfNodes":4,"MasterUsername":"admin","ManageMasterPassword":true}"""), ctx(null));
+        provisioner.provision(cluster("Restored"), json("""
+                {"ClusterIdentifier":"restored","SnapshotIdentifier":"backup","NodeType":"ra3.large",
+                 "NumberOfNodes":2}"""), ctx(null));
+
+        ArgumentCaptor<RedshiftClusterSettings> settings = ArgumentCaptor.forClass(RedshiftClusterSettings.class);
+        verify(service).applyClusterSettings(eq("managed-multi"), settings.capture());
+        assertEquals(4, settings.getValue().numberOfNodes());
+        verify(service).applyClusterSettings(eq("restored"), settings.capture());
+        assertEquals(2, settings.getValue().numberOfNodes());
+    }
+
+    @Test
     void aShapeAwsRefusesIsRefusedBeforeACluster() {
         // Catches: a cluster created and then deleted again for a type and count that AWS does not accept.
         RedshiftService service = service();
