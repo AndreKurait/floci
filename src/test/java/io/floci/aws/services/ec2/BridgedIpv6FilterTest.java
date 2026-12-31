@@ -7,6 +7,7 @@ import com.github.dockerjava.api.model.Network;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
+import io.floci.aws.services.ec2.net.VpcIpv6Blocks;
 import io.floci.aws.services.ec2.net.VpcNetworkManager;
 import io.floci.aws.testutil.LogCapture;
 import org.junit.jupiter.api.BeforeEach;
@@ -137,7 +138,7 @@ class BridgedIpv6FilterTest {
 
     private Ec2Ipv6VpcRouter router(VpcNetworkManager networks) {
         return new Ec2Ipv6VpcRouter(docker, mock(ContainerBuilder.class), mock(ContainerLifecycleManager.class),
-                mock(EmulatorConfig.class), networks, filter);
+                mock(EmulatorConfig.class), networks, () -> VpcIpv6Blocks.of(List.of()), filter);
     }
 
     /** Without a subnet nothing is started for the guest. */

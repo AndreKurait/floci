@@ -3,27 +3,36 @@ package io.floci.aws.services.ec2;
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.model.ContainerNetwork;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.CidrCanonicalizer;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.LocallyBuiltHelperImage;
+import io.floci.aws.services.ec2.net.VpcIpv6Blocks;
 import io.floci.aws.services.ec2.net.VpcNetworkManager;
 import io.floci.core.docker.ContainerExec;
 import org.jboss.logging.Logger;
 
 import java.net.InetAddress;
+import java.util.Collection;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.Set;
+import java.util.TreeMap;
+import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Supplier;
 
 /**
  * The IPv6 path between VPCs for guests with IPv6 (FLOCI_SERVICES_EC2_GUEST_IPV6): one helper namespace per Floci
  * that forwards IPv6 and joins each VPC network a dual-stack guest attaches to. On each it holds the VPC router's
  * link-local {@code fe80:ec2::1}, the guests' default IPv6 gateway, and routes that VPC's IPv6 block. It carries no
- * IPv4 (its VPC addresses are flushed and it leaves the network Floci starts helpers on) and has no default route,
- * so IPv6 reaches another VPC, a node of an internet-facing load balancer by its VPC interface, and nothing else.
+ * IPv4 (its VPC addresses are flushed and it leaves the network Floci starts helpers on).
+ *
+ * <p>It is the one gate between VPCs, as an instance's own rules name its routes and not the other VPCs. So it drops
+ * all but what it names: between public blocks that one VPC alone has, between such a block and a node of an
+ * internet-facing load balancer, and within one VPC. It remembers no connection, so what is no longer named stops.
  * The host gets no IPv6 address or route and its forwarding settings are unchanged.
  */
 final class Ec2Ipv6VpcRouter {
@@ -40,24 +49,30 @@ final class Ec2Ipv6VpcRouter {
     private final EmulatorConfig config;
     private final VpcNetworkManager networks;
     private final BridgedIpv6Filter hostFilter;
-    private final Set<String> joined = ConcurrentHashMap.newKeySet();
+    private final Supplier<VpcIpv6Blocks> vpcBlocks;
+    /** The network each VPC block is routed to, one for each block. Changed with the route, holding this monitor. */
+    private final Map<String, String> joined = new TreeMap<>();
+    /** The elements of the router's sets as last written, null when that is not certain. */
+    private String permitted;
     /** The helper of the load balancer node served at each IPv6 address. */
     private final Map<String, String> served = new ConcurrentHashMap<>();
     private volatile String containerId;
     private volatile String startNetwork;
 
     Ec2Ipv6VpcRouter(DockerClient docker, ContainerBuilder containers, ContainerLifecycleManager lifecycle,
-                     EmulatorConfig config, VpcNetworkManager networks) {
-        this(docker, containers, lifecycle, config, networks, new BridgedIpv6Filter(docker));
+                     EmulatorConfig config, VpcNetworkManager networks, Supplier<VpcIpv6Blocks> vpcBlocks) {
+        this(docker, containers, lifecycle, config, networks, vpcBlocks, new BridgedIpv6Filter(docker));
     }
 
     Ec2Ipv6VpcRouter(DockerClient docker, ContainerBuilder containers, ContainerLifecycleManager lifecycle,
-                     EmulatorConfig config, VpcNetworkManager networks, BridgedIpv6Filter hostFilter) {
+                     EmulatorConfig config, VpcNetworkManager networks, Supplier<VpcIpv6Blocks> vpcBlocks,
+                     BridgedIpv6Filter hostFilter) {
         this.docker = docker;
         this.containers = containers;
         this.lifecycle = lifecycle;
         this.config = config;
         this.networks = networks;
+        this.vpcBlocks = vpcBlocks;
         this.hostFilter = hostFilter;
     }
 
@@ -65,12 +80,75 @@ final class Ec2Ipv6VpcRouter {
     synchronized void join(String region, String subnetId, String network, String vpcIpv6Block) {
         // Asked each time, as Docker loads the module only when a network needs it.
         hostFilter.warnOnce(network);
-        if (joined.contains(network + "|" + vpcIpv6Block)) {
+        String block = CidrCanonicalizer.canonicalOrSelf(vpcIpv6Block);
+        if (!network.equals(joined.get(block))) {
+            route(region, subnetId, network, block, null);
+            // The network that had the block before has lost its route with this one.
+            joined.put(block, network);
+            LOG.infov("IPv6 VPC router joined {0} for {1}", network, block);
+        }
+        permit(vpcBlocks.get());
+    }
+
+    /** A VPC got or lost an IPv6 block: forgets one that no VPC has any more, and names anew what may cross. */
+    synchronized void blocksChanged() {
+        if (containerId == null) {
             return;
         }
-        route(region, subnetId, network, vpcIpv6Block, null);
-        joined.add(network + "|" + vpcIpv6Block);
-        LOG.infov("IPv6 VPC router joined {0} for {1}", network, vpcIpv6Block);
+        try {
+            VpcIpv6Blocks blocks = vpcBlocks.get();
+            for (String block : List.copyOf(joined.keySet())) {
+                if (!blocks.all().contains(block)) {
+                    runIn(containerId, withdrawCommand(block));
+                    joined.remove(block);
+                }
+            }
+            permit(blocks);
+        } catch (RuntimeException failure) {
+            // The next guest or change tries again. The instances' own rules follow the VPCs' blocks as well.
+            LOG.warnv(failure, "Could not tell the IPv6 VPC router which blocks the VPCs have");
+        }
+    }
+
+    /** Leaves {@code network}, also known as {@code name}, which is about to be removed, and its blocks with it. */
+    private synchronized void leave(String network, String name) {
+        if (containerId == null) {
+            return;
+        }
+        joined.values().removeIf(held -> held.equals(network) || held.equals(name));
+        try {
+            docker.disconnectFromNetworkCmd().withContainerId(containerId).withNetworkId(network).withForce(true).exec();
+        } catch (RuntimeException failure) {
+            // It was not on it, or Docker refuses the removal and is asked again.
+            LOG.debugv("The IPv6 VPC router did not leave {0}: {1}", network, failure.getMessage());
+        }
+        blocksChanged();
+    }
+
+    /** Writes the sets that the router's rules name, unless they are so already. */
+    private void permit(VpcIpv6Blocks blocks) {
+        TreeSet<String> own = new TreeSet<>(joined.keySet());
+        own.addAll(served.keySet());
+        String elements = elements("vpcs", own)
+                + elements("crossing", joined.keySet().stream().filter(blocks.crossing()::contains).toList())
+                + elements("nodes", new TreeSet<>(served.keySet()));
+        if (elements.equals(permitted)) {
+            return;
+        }
+        permitted = null;
+        runIn(containerId, "sh", "-c", "printf '%s' \"$1\" | nft -f -", "ipv6-router-permit", elements);
+        permitted = elements;
+    }
+
+    private static String elements(String set, Collection<String> elements) {
+        String name = "inet floci_ipv6_router " + set;
+        return "flush set " + name + "\n"
+                + (elements.isEmpty() ? "" : "add element " + name + " { " + String.join(", ", elements) + " }\n");
+    }
+
+    private static String[] withdrawCommand(String destination) {
+        return new String[] {"sh", "-c", "[ -z \"$(ip -6 route show \"$1\")\" ] || ip -6 route del \"$1\"",
+                "ipv6-router-withdraw", destination};
     }
 
     /**
@@ -87,6 +165,7 @@ final class Ec2Ipv6VpcRouter {
             runIn(helper, nodeCommand(privateAddress, nodeLinkLocal, ipv6Address));
             synchronized (this) {
                 route(region, subnetId, network, ipv6Address + "/128", nodeLinkLocal);
+                permit(vpcBlocks.get());
             }
             return true;
         } catch (RuntimeException failure) {
@@ -109,8 +188,8 @@ final class Ec2Ipv6VpcRouter {
             try {
                 synchronized (this) {
                     if (served.remove(ipv6Address, helper) && containerId != null) {
-                        runIn(containerId, "sh", "-c", "[ -z \"$(ip -6 route show \"$1\")\" ] || ip -6 route del \"$1\"",
-                                "ipv6-router-withdraw", ipv6Address + "/128");
+                        runIn(containerId, withdrawCommand(ipv6Address + "/128"));
+                        permit(vpcBlocks.get());
                     }
                 }
                 if (lifecycle.isContainerRunning(helper)) {
@@ -177,7 +256,8 @@ final class Ec2Ipv6VpcRouter {
         startNetwork = null;
         joined.clear();
         served.clear();
-        networks.setIpv6RouterContainer(null);
+        permitted = null;
+        networks.setIpv6RouterLeaves(null);
     }
 
     private String ensureStarted() {
@@ -198,6 +278,7 @@ final class Ec2Ipv6VpcRouter {
                 .withNetworkSysctl("net.ipv6.conf.all.disable_ipv6", "0")
                 .withNetworkSysctl("net.ipv6.conf.default.disable_ipv6", "0")
                 .withNetworkSysctl("net.ipv6.conf.all.forwarding", "1")
+                .withNetworkSysctl("net.ipv6.conf.default.ndisc_notify", "1")
                 .withNetworkSysctl("net.ipv4.ip_forward", "0")
                 .withIdleProcess()
                 .withLabels(Map.of(LABEL, "true",
@@ -206,14 +287,26 @@ final class Ec2Ipv6VpcRouter {
                 .build();
         id = lifecycle.createAndStart(spec).containerId();
         try {
+            // Written before it joins any VPC's network, while it may still have a default route on the one it starts on.
             // A sender must be where the route back to it leads: the groups at the other end judge by its address.
+            // An address that nobody has gets no answer, as on the internet, not one that says so.
             runIn(id, "sh", "-c", """
+                    set -eu
                     nft -f - <<'FLOCI_RULES'
                     add table inet floci_ipv6_router
-                    add chain inet floci_ipv6_router forward { type filter hook forward priority filter; }
+                    add set inet floci_ipv6_router vpcs { type ipv6_addr; flags interval; auto-merge; }
+                    add set inet floci_ipv6_router crossing { type ipv6_addr; flags interval; }
+                    add set inet floci_ipv6_router nodes { type ipv6_addr; }
+                    add chain inet floci_ipv6_router forward { type filter hook forward priority filter; policy drop; }
                     flush chain inet floci_ipv6_router forward
                     add rule inet floci_ipv6_router forward fib saddr . iif oif missing counter drop
+                    add rule inet floci_ipv6_router forward ip6 saddr @vpcs ip6 daddr @vpcs fib daddr . iif oif exists counter accept
+                    add rule inet floci_ipv6_router forward ip6 saddr @crossing ip6 daddr @crossing counter accept
+                    add rule inet floci_ipv6_router forward ip6 saddr @crossing ip6 daddr @nodes counter accept
+                    add rule inet floci_ipv6_router forward ip6 saddr @nodes ip6 daddr @crossing counter accept
+                    add rule inet floci_ipv6_router forward counter drop
                     FLOCI_RULES
+                    ip -6 route replace blackhole default
                     """, "ipv6-router-senders");
         } catch (RuntimeException failure) {
             lifecycle.stopAndRemove(id, null, 0);
@@ -221,7 +314,7 @@ final class Ec2Ipv6VpcRouter {
         }
         startNetwork = networkToLeave(spec.networkMode()).orElse(null);
         containerId = id;
-        networks.setIpv6RouterContainer(id);
+        networks.setIpv6RouterLeaves(this::leave);
         return id;
     }
 
@@ -247,7 +340,9 @@ final class Ec2Ipv6VpcRouter {
     /**
      * On the interface with {@code macAddress}: drop its IPv4 (no IPv4 between VPCs), hold the VPC router's link-local
      * {@code fe80:ec2::1} and route the VPC's IPv6 block on it. The MAC survives the IPv4 flush, so a retry
-     * or a second IPv6 block can configure the same interface.
+     * or a second IPv6 block can configure the same interface. Setting the MAC that the interface has makes the kernel
+     * announce the gateway, as {@code ndisc_notify} is on: a guest that knows the MAC of a router before this one would
+     * send there until it asks again, which it does only after half a minute or more.
      */
     static String[] joinCommand(String macAddress, String vpcIpv6Block) {
         return joinCommand(macAddress, vpcIpv6Block, null);
@@ -265,7 +360,8 @@ final class Ec2Ipv6VpcRouter {
                         + " || { echo \"IPv6 is not enabled on attached interface $dev\" >&2; exit 4; }",
                 "ip -4 addr flush dev \"$dev\"",
                 "ip -6 addr replace fe80:ec2::1/64 dev \"$dev\" nodad",
-                "ip -6 route replace \"$2\"" + (via == null ? "" : " via \"$3\"") + " dev \"$dev\"");
+                "ip -6 route replace \"$2\"" + (via == null ? "" : " via \"$3\"") + " dev \"$dev\"",
+                "ip link set dev \"$dev\" address \"$1\"");
         return via == null ? new String[] {"sh", "-c", script, "ipv6-router", macAddress, destination}
                 : new String[] {"sh", "-c", script, "ipv6-router", macAddress, destination, via};
     }

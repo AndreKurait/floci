@@ -4,6 +4,7 @@ import com.github.dockerjava.api.DockerClient;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
+import io.floci.aws.services.ec2.net.VpcIpv6Blocks;
 import io.floci.aws.services.ec2.net.VpcNetworkManager;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testing.RunnableFile;
@@ -174,7 +175,7 @@ class Ec2GuestIpv6CommandTest {
 
         List<String> changes = Files.readAllLines(calls).stream()
                 .filter(line -> line.startsWith("ip ") && !line.startsWith("ip -o ")).toList();
-        assertEquals(9, changes.size());
+        assertEquals(12, changes.size());
         assertEquals("0", Files.readString(dir.resolve("disabled")));
         List<String> allCalls = Files.readAllLines(calls);
         assertEquals(3, allCalls.stream().filter(line -> line.equals(
@@ -182,7 +183,10 @@ class Ec2GuestIpv6CommandTest {
         assertTrue(allCalls.indexOf("sysctl -n net.ipv6.conf.eth7.disable_ipv6")
                 < allCalls.indexOf("ip -4 addr flush dev eth7"), allCalls.toString());
         assertTrue(changes.stream().allMatch(line -> line.contains("dev eth7")), changes.toString());
-        assertEquals("ip -6 route replace 2001:db8:100::/56 dev eth7", changes.getLast());
+        // The kernel announces the addresses that the interface has when its MAC is set, so that comes last.
+        assertEquals(List.of("ip -6 addr replace fe80:ec2::1/64 dev eth7 nodad",
+                        "ip -6 route replace 2001:db8:100::/56 dev eth7", "ip link set dev eth7 address " + mac),
+                changes.subList(9, 12));
     }
 
     @Test
@@ -310,7 +314,8 @@ class Ec2GuestIpv6CommandTest {
     void retiringARouterThatNeverStartedTouchesNoContainer() {
         ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
         Ec2Ipv6VpcRouter router = new Ec2Ipv6VpcRouter(mock(DockerClient.class), mock(ContainerBuilder.class), lifecycle,
-                mock(EmulatorConfig.class), mock(VpcNetworkManager.class));
+                mock(EmulatorConfig.class), mock(VpcNetworkManager.class), () -> VpcIpv6Blocks.of(List.of()));
+        router.blocksChanged();
         router.retire();
         router.retire();
         verifyNoInteractions(lifecycle);

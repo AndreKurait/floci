@@ -2,6 +2,7 @@ package io.floci.aws.services.ec2.net;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.services.ec2.model.EgressOnlyInternetGateway;
 import io.floci.aws.services.ec2.model.InternetGateway;
 import io.floci.aws.services.ec2.model.NatGateway;
 import io.floci.aws.services.ec2.model.Route;
@@ -188,9 +189,12 @@ public final class VpcRouteSelection {
     }
 
     /** An egress-only internet gateway, which carries IPv6 that the VPC itself opens. */
-    static boolean egressOnly(Route route) {
+    static boolean egressOnly(Route route, String vpc, List<EgressOnlyInternetGateway> gateways) {
         return usable(route) && route.getEgressOnlyInternetGatewayId() != null
-                && !route.getEgressOnlyInternetGatewayId().isBlank();
+                && gateways.stream().anyMatch(gateway ->
+                        route.getEgressOnlyInternetGatewayId().equals(gateway.getEgressOnlyInternetGatewayId())
+                                && gateway.getAttachments().stream()
+                                        .anyMatch(attachment -> vpc.equals(attachment.getVpcId())));
     }
 
     public static Optional<NatGateway> nat(Route route, String vpc, List<NatGateway> gateways) {
