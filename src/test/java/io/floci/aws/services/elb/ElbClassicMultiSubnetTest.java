@@ -10,6 +10,7 @@ import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.acm.AcmService;
 import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.services.ec2.EndedShareFixture;
 import io.floci.aws.services.ec2.SecurityGroupFirewallManager;
 import io.floci.aws.services.ec2.model.NetworkInterface;
 import io.floci.aws.services.ec2.model.SecurityGroup;
@@ -45,6 +46,7 @@ class ElbClassicMultiSubnetTest {
     private final AccountAwareStorageBackend<ElbClassicFrontendManager.Ownership> store =
             AccountAwareStorageBackend.inMemory(ACCOUNT);
     private final ClassicLoadBalancer loadBalancer = new ClassicLoadBalancer();
+    private final SecurityGroup group = new SecurityGroup();
     private final ElbClassicFrontendManager manager;
     private final AtomicInteger allocations = new AtomicInteger();
     private volatile Consumer<String> onStart = helper -> { };
@@ -61,7 +63,6 @@ class ElbClassicMultiSubnetTest {
         when(docker.listContainersCmd().withShowAll(true).withLabelFilter(anyMap()).exec()).thenReturn(List.of());
         when(docker.listContainersCmd().withShowAll(true).exec()).thenReturn(List.of());
         doReturn(store).when(factory).create(eq("elb"), eq("elb-classic-frontends.json"), any());
-        SecurityGroup group = new SecurityGroup();
         group.setGroupId("sg");
         when(ec2.describeSecurityGroups(eq(REGION), anyList(), anyList(), anyMap())).thenReturn(List.of(group));
         when(ec2.createServiceNetworkInterface(eq(REGION), anyString(), anyString(), anyList(), anyString()))
@@ -110,6 +111,16 @@ class ElbClassicMultiSubnetTest {
         assertTrue(store.scanAllAccounts().isEmpty());
         verify(ec2).deleteNetworkInterface(REGION, "eni-1");
         verify(ec2).deleteNetworkInterface(REGION, "eni-2");
+    }
+
+    @Test
+    void aSecurityGroupMayNameAPrefixListWhoseShareHasEnded() {
+        EndedShareFixture.nameTheList(ec2, ACCOUNT, REGION, group);
+
+        assertTrue(manager.reconcile(loadBalancer));
+
+        verify(firewall).register(any(), eq("helper-eni-1"), eq(EndedShareFixture.RANGES));
+        verify(firewall).register(any(), eq("helper-eni-2"), eq(EndedShareFixture.RANGES));
     }
 
     // Catches: a load balancer in three subnets that takes three times as long to start as one in a single subnet.

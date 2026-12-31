@@ -17,6 +17,7 @@ import io.floci.aws.core.common.docker.LaunchImage;
 import io.floci.aws.core.common.docker.VpcNetworkOwner;
 import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
 import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.services.ec2.EndedShareFixture;
 import io.floci.aws.services.ec2.SecurityGroupDnsFixture;
 import io.floci.aws.services.ec2.SecurityGroupFirewallManager;
 import io.floci.aws.services.ec2.SecurityGroupNftCompiler;
@@ -138,7 +139,8 @@ class EcsContainerManagerSecurityGroupTest {
         protectedTaskNetwork(false);
     }
 
-    private void protectedTaskNetwork(boolean ipv6) {
+    /** Gives the security group the task has. */
+    private SecurityGroup protectedTaskNetwork(boolean ipv6) {
         when(firewallManager.enabled()).thenReturn(true);
         when(firewallManager.createNamespace(eq("ecs"), eq("abc123"), any(), any(), any(), any(), any(), any(),
                 any(), anyBoolean(), any(), eq(List.of())))
@@ -156,6 +158,7 @@ class EcsContainerManagerSecurityGroupTest {
         group.setGroupId("sg-1");
         when(ec2Service.describeSecurityGroups(any(), eq(List.of("sg-1")), any(), any()))
                 .thenReturn(List.of(group));
+        return group;
     }
 
     @Test
@@ -268,6 +271,17 @@ class EcsContainerManagerSecurityGroupTest {
         assertEquals("172.20.0.5", endpoint.getValue().transportAddress());
         assertEquals(Set.of(), endpoint.getValue().additionalTransportAddresses());
         verify(builder).withNetworkMode("container:helper-id");
+    }
+
+    @Test
+    void aSecurityGroupMayNameAPrefixListWhoseShareHasEnded() {
+        SecurityGroup group = protectedTaskNetwork(false);
+        EndedShareFixture.nameTheList(ec2Service, "000000000000", "us-east-1", group);
+
+        manager.startTask(awsvpcTaskWithoutEni(), awsvpcTaskDef(List.of()), List.of(), "us-east-1");
+
+        verify(firewallManager).register(any(), eq("helper-id"), eq(EndedShareFixture.RANGES));
+        verify(lifecycleManager).createAndStartEphemeral(any(), any());
     }
 
     @Test

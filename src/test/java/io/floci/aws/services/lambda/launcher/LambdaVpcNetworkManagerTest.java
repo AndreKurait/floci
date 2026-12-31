@@ -15,6 +15,7 @@ import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.DockerFlags;
 import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.services.ec2.EndedShareFixture;
 import io.floci.aws.services.ec2.SecurityGroupFirewallManager;
 import io.floci.aws.services.ec2.SecurityGroupNftCompiler;
 import io.floci.aws.services.ec2.model.NetworkInterface;
@@ -393,13 +394,27 @@ class LambdaVpcNetworkManagerTest {
         verify(firewall).register(controls("172.17.0.9:9003"), eq("helper"), anyMap());
     }
 
+    @Test
+    void aSecurityGroupMayNameAPrefixListWhoseShareHasEnded() {
+        SecurityGroup group = protectedLaunches(new AtomicReference<>("172.17.0.1"));
+        EndedShareFixture.nameTheList(ec2, "111111111111", "us-east-1", group);
+
+        assertTrue(manager.prepare(function(), "environment", "floci-host", 9001, DockerFlags.parse(""))
+                .isPresent());
+
+        verify(firewall).register(controls("172.17.0.1:9001"), eq("helper"), eq(EndedShareFixture.RANGES));
+    }
+
     private static SecurityGroupNftCompiler.Endpoint controls(String... expected) {
         return argThat(endpoint -> endpoint != null && Set.of(expected).equals(endpoint.controlConnections().stream()
                 .map(connection -> connection.address() + ":" + connection.port()).collect(Collectors.toSet())));
     }
 
-    /** Launches in a VPC whose Runtime API host is a name, resolved inside the namespace to {@code runtimeAddress}. */
-    private void protectedLaunches(AtomicReference<String> runtimeAddress) {
+    /**
+     * Launches in a VPC whose Runtime API host is a name, resolved inside the namespace to {@code runtimeAddress}.
+     * Gives the security group they have.
+     */
+    private SecurityGroup protectedLaunches(AtomicReference<String> runtimeAddress) {
         EmulatorConfig.ServicesConfig services = mock(EmulatorConfig.ServicesConfig.class, RETURNS_DEEP_STUBS);
         DockerClient docker = mock(DockerClient.class, RETURNS_DEEP_STUBS);
         when(config.services()).thenReturn(services);
@@ -430,6 +445,7 @@ class LambdaVpcNetworkManagerTest {
             return callback;
         });
         when(docker.inspectExecCmd("lookup").exec().getExitCodeLong()).thenReturn(0L);
+        return group;
     }
 
     private static LambdaFunction function() {

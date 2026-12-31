@@ -186,6 +186,7 @@ class ElbV2ManagedNamespacePacketTest {
                             .thenReturn(new NetworkInterfaceListResult(List.of(eni), null));
                     when(restoredEc2.describeSecurityGroups(anyString(), anyList(), anyList(), anyMap()))
                             .thenReturn(List.of(group));
+                    when(restoredEc2.policyPrefixLists(anyString(), anyString(), anyList())).thenReturn(Map.of());
                     ElbV2VpcNetworkManager restored = new ElbV2VpcNetworkManager(config, restoredEc2, firewall,
                             lifecycle, networks);
                     StorageFactory restoredStorage = new StorageFactory(config, storageConfig);

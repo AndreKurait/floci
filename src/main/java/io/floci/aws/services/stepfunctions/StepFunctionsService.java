@@ -92,6 +92,8 @@ public class StepFunctionsService
     private static final int LIST_EXECUTIONS_MAX_TOKEN_LENGTH = 3096;
 
     private static final Logger LOG = Logger.getLogger(StepFunctionsService.class);
+    /** What names the revision of a state machine that was never updated, which has no revision ID. */
+    public static final String INITIAL_REVISION = "INITIAL";
     private static final int HISTORY_PERSIST_CHECKPOINT = 100;
     private static final int DEFAULT_DATA_KEY_REUSE_SECONDS = 300;
     private static final Duration LIST_EXECUTIONS_TOKEN_LIFETIME = Duration.ofHours(24);
@@ -912,6 +914,16 @@ public class StepFunctionsService
                 token -> new AwsException("InvalidToken", "Invalid nextToken.", 400));
     }
 
+    /**
+     * The revision ID callers see: null for a state machine that was never updated, whose stored one
+     * only tells it from another of the same name. A version keeps the one it was published under.
+     */
+    public static String assignedRevisionId(StateMachine stateMachine) {
+        boolean initial = stateMachine.getUpdateDate() == null
+                && parseQualifiedStateMachineArn(stateMachine.getStateMachineArn()) == null;
+        return initial ? null : stateMachine.getRevisionId();
+    }
+
     // ── State machine versions ──────────────────────────────────────────────
 
     public StateMachineVersion publishStateMachineVersion(String stateMachineArn) {
@@ -929,7 +941,7 @@ public class StepFunctionsService
                         "StateMachineDoesNotExist", "State machine does not exist", 400));
         // INITIAL names the revision of a state machine that has never been updated, whether or not
         // an earlier publish has since given it an identifier.
-        boolean initialRevision = "INITIAL".equals(revisionId) && current.getUpdateDate() == null;
+        boolean initialRevision = INITIAL_REVISION.equals(revisionId) && current.getUpdateDate() == null;
         if (revisionId != null && !initialRevision && !Objects.equals(revisionId, current.getRevisionId())) {
             throw new AwsException(
                     "ConflictException",
@@ -1813,7 +1825,7 @@ public class StepFunctionsService
         started.setCreationDate(stateMachine.getCreationDate());
         started.setUpdateDate(stateMachine.getUpdateDate() != null
                 ? stateMachine.getUpdateDate() : stateMachine.getCreationDate());
-        started.setRevisionId(stateMachine.getRevisionId());
+        started.setRevisionId(assignedRevisionId(stateMachine));
         started.setLoggingConfiguration(copyNode(stateMachine.getLoggingConfiguration()));
         started.setTracingConfiguration(copyNode(stateMachine.getTracingConfiguration()));
         started.setEncryptionConfiguration(copyNode(stateMachine.getEncryptionConfiguration()));

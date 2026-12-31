@@ -293,7 +293,7 @@ public class StepFunctionsCfnProvisioner implements CfnResourceProvisioner {
                                     false,
                                     null));
                 }
-                restoredRevisionId = stepFunctionsService.describeStateMachine(previousArn).getRevisionId();
+                restoredRevisionId = revisionAttribute(stepFunctionsService.describeStateMachine(previousArn));
                 MovedTags.restore(resource, this::tagCalls);
             }
 
@@ -430,15 +430,20 @@ public class StepFunctionsCfnProvisioner implements CfnResourceProvisioner {
         r.setPhysicalId(sm.getStateMachineArn());
         r.getAttributes().put("Arn", sm.getStateMachineArn());
         r.getAttributes().put("Name", sm.getName());
-        r.getAttributes().put("StateMachineRevisionId", sm.getRevisionId());
+        r.getAttributes().put("StateMachineRevisionId", revisionAttribute(sm));
         r.getAttributes().put(SFN_NAME_MODE_ATTR, desiredNameMode);
     }
-
 
     private MovedTags.Calls tagCalls(String arn, String region) {
         return new MovedTags.Calls(() -> stepFunctionsService.listTags(arn),
                 keys -> stepFunctionsService.untagResource(arn, keys),
                 tags -> stepFunctionsService.tagResource(arn, tags));
+    }
+
+    /** What {@code Fn::GetAtt StateMachineRevisionId} answers: {@code INITIAL} until the first update. */
+    private static String revisionAttribute(StateMachine stateMachine) {
+        String revisionId = StepFunctionsService.assignedRevisionId(stateMachine);
+        return revisionId != null ? revisionId : StepFunctionsService.INITIAL_REVISION;
     }
 
     /**
@@ -451,14 +456,8 @@ public class StepFunctionsCfnProvisioner implements CfnResourceProvisioner {
         if (stateMachineArn == null || stateMachineArn.isBlank()) {
             return null;
         }
-        try {
-            return stepFunctionsService.describeStateMachine(stateMachineArn);
-        } catch (AwsException e) {
-            if ("StateMachineDoesNotExist".equals(e.getErrorCode())) {
-                return null;
-            }
-            throw e;
-        }
+        return CfnLookups.findOrNull("Step Functions state machine", stateMachineArn,
+                () -> stepFunctionsService.describeStateMachine(stateMachineArn), "StateMachineDoesNotExist");
     }
 
     /**
@@ -475,15 +474,11 @@ public class StepFunctionsCfnProvisioner implements CfnResourceProvisioner {
         if (physicalId == null || physicalId.isBlank()) {
             return null;
         }
-        try {
-            return stepFunctionsService.describeStateMachine(physicalId);
-        } catch (AwsException e) {
-            if ("StateMachineDoesNotExist".equals(e.getErrorCode())
-                    || ("InvalidArn".equals(e.getErrorCode()) && isStubPhysicalId(physicalId))) {
-                return null;
-            }
-            throw e;
-        }
+        return isStubPhysicalId(physicalId)
+                ? CfnLookups.findOrNull("Step Functions state machine", physicalId,
+                        () -> stepFunctionsService.describeStateMachine(physicalId),
+                        "StateMachineDoesNotExist", "InvalidArn")
+                : findStateMachine(physicalId);
     }
     private static boolean isStubPhysicalId(String physicalId) {
         return STUB_PHYSICAL_ID.matcher(physicalId).matches();
