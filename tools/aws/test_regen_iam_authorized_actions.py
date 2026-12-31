@@ -1961,6 +1961,9 @@ def test_a_web_identity_token_s_claims_are_the_keys_the_guide_maps_them_to():
     {"default": [{"key": "sub", "claim": "sub"}], "audience": ["aud", "aud"], "session": ["sub"]},
     {"default": [{"key": "sub", "claim": "sub", "inSession": True}], "audience": ["azp", "aud"],
      "session": ["sub"]},
+    {"default": [{"key": "sub", "claim": "sub", "session": False},
+                 {"key": "aud", "claim": "azp", "otherwise": "aud"}], "audience": ["azp", "aud"],
+     "session": ["sub"]},
     {"default": [{"key": "sub"}], "audience": ["azp", "aud"], "session": ["sub"]},
     {"default": [{"key": "sub", "claim": "Sub"}], "audience": ["azp", "aud"], "session": ["sub"]},
     {"default": [{"key": "sub", "claim": "sub"}, {"key": "sub", "claim": "aud"}], "audience": ["azp", "aud"],
@@ -2030,6 +2033,22 @@ def test_the_built_document_carries_the_saml_keys_and_malformed_ones_are_refused
     assert problem not in r.validate(dict(document, samlClaims=SAML_SECTION), [])
     section = {**SAML_SECTION, **broken} if broken else broken
     assert problem in r.validate(dict(document, samlClaims=section), [])
+
+
+# --------------------------------------------------------------------------- #
+# sharedOidcProviders: the condition keys a role trusting a shared provider has to evaluate
+# --------------------------------------------------------------------------- #
+@pytest.mark.parametrize("broken", [{}, {"b.example": ["b.example:sub"], "a.example": ["a.example:sub"]},
+                                    {"a.example": []}, {"a.example": ["sub"]}, {"a.example": "a.example:sub"}])
+def test_each_shared_issuer_carries_the_keys_required_of_it_and_a_malformed_one_is_refused(broken):
+    source = {"providers": [{"required": {"b.example": ["b.example:sub", "b.example:ref"]}},
+                            {"required": {"a.example": ["sts:RoleSessionName"]}}]}
+    assert list(r.shared_oidc_providers(source).items()) == [
+        ("a.example", ["sts:RoleSessionName"]), ("b.example", ["b.example:sub", "b.example:ref"])]
+    document = r.build(ANCHOR_SERVICES, "a test", [])
+    assert document["sharedOidcProviders"] == r.shared_oidc_providers(r.load_shared_oidc_providers())
+    assert ("sharedOidcProviders is not each issuer, sorted, with the condition keys required of it"
+            in r.validate(dict(document, sharedOidcProviders=broken), []))
 
 
 # --------------------------------------------------------------------------- #

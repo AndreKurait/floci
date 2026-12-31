@@ -360,4 +360,35 @@ class WebIdentityTrustPolicyEvaluatorTest {
         assertFalse(evaluator.allows(policy, PROVIDER_ARN, PREFIX, claims(SUBJECT), "other-session", Map.of()));
         assertFalse(allows(policy, claims("system:serviceaccount:my-namespace:other")));
     }
+
+    @Test
+    void aStatementCountsOnlyWithAConditionOnARequiredKey() {
+        List<String> required = List.of(PREFIX + ":AUD");
+        assertTrue(allowsRequiring(irsaTrustPolicy(SUBJECT), required));
+        assertFalse(allowsRequiring(irsaTrustPolicy(SUBJECT), List.of(PREFIX + ":email")));
+        // The key has to be in the statement that allows the request, not in another.
+        assertFalse(allowsRequiring("""
+                {"Statement":[
+                {"Effect":"Allow","Principal":{"Federated":"%1$s"},"Action":"sts:AssumeRoleWithWebIdentity"},
+                {"Effect":"Allow","Principal":{"Federated":"%1$s"},"Action":"sts:AssumeRoleWithWebIdentity",
+                "Condition":{"StringEquals":{"%2$s:aud":"other"}}}]}""".formatted(PROVIDER_ARN, PREFIX), required));
+    }
+
+    /** A negated condition and Null name the key, too, and admit every audience they do not list. */
+    @Test
+    void aConditionThatListsNoAllowedValueIsNoneOnARequiredKey() {
+        for (String condition : List.of("\"StringNotEquals\":{\"%s:aud\":\"other\"}",
+                "\"Null\":{\"%s:aud\":\"false\"}")) {
+            String policy = """
+                    {"Statement":[{"Effect":"Allow","Principal":{"Federated":"%s"},
+                    "Action":"sts:AssumeRoleWithWebIdentity","Condition":{%s}}]}"""
+                    .formatted(PROVIDER_ARN, condition.formatted(PREFIX));
+            assertTrue(allowsRequiring(policy, List.of()), condition);
+            assertFalse(allowsRequiring(policy, List.of(PREFIX + ":aud")), condition);
+        }
+    }
+
+    private boolean allowsRequiring(String policy, List<String> requiredKeys) {
+        return evaluator.allows(policy, PROVIDER_ARN, PREFIX, claims(SUBJECT), SESSION_NAME, Map.of(), requiredKeys);
+    }
 }

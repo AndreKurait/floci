@@ -579,19 +579,21 @@ class RdsInstanceSettingsCfnProvisionerTest {
                 (PointInTimeRestoreRequest) arguments("restoreDbInstanceToPointInTime").getFirst().getFirst();
         assertEquals(" ", request.sourceDbInstanceIdentifier());
         assertEquals("db-1", request.sourceDbiResourceId());
+        assertEquals("postgres", request.engine());
     }
 
     @Test
     void anInstanceWithASourceIsGivenTheSettingsItsRequestHasNoMemberFor() {
         StackResource created = create(SETTINGS.replace("\"Engine\":\"postgres\"", """
-                "DBSnapshotIdentifier":"snap","StorageEncrypted":true,"KmsKeyId":"key","EngineVersion":"16.4",
+                "Engine":"postgres","DBSnapshotIdentifier":"snap","StorageEncrypted":true,"KmsKeyId":"key",
+                "EngineVersion":"16.4",
                 "MasterUserPassword":"password2","DeletionProtection":true,"PubliclyAccessible":false,
                 "DBParameterGroupName":"params","EnableIAMDatabaseAuthentication":true,
                 "VPCSecurityGroups":["sg-1"]"""));
 
         assertEquals(Arrays.asList(created.getPhysicalId(), "snap", null, "us-east-1b", true, null, List.of("sg-1"),
                 Map.of(), "us-east-1", 6000, true, new RequestedStorage(50, "gp3", 12000, 500), null, false, null,
-                null), arguments("restoreDbInstanceFromDbSnapshot").getFirst());
+                null, "postgres"), arguments("restoreDbInstanceFromDbSnapshot").getFirst());
         assertEquals(Arrays.asList(created.getPhysicalId(), "password2", null, null, null, "options", "us-east-1", false,
                 new DbInstanceSettings(null, null, 7, "01:00-02:00", "sun:03:00-sun:04:00", true, 60, ROLE, true, 31,
                         "open-source-rds-extended-support-disabled", List.of("postgresql", "upgrade"), null, 200, "gp3",

@@ -668,8 +668,6 @@ public class SqsQueryHandler {
             if (key == null) break;
             tags.put(key, value);
         }
-        sqsService.requireQueue(queueUrl, region);
-        SqsQueueTags.checkAny(tags);
         sqsService.tagQueue(queueUrl, tags, region);
         return Response.ok(AwsQueryResponse.envelopeNoResult("TagQueue", null)).build();
     }

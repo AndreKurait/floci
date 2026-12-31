@@ -125,7 +125,7 @@ class SqsQueueAttributesTest {
         sqs.setFormerQueueAttributes(fifoUrl, new HashMap<>(throughput), REGION);
         sqs.setFormerQueueAttributes(standardUrl, Map.of("Policy", policy(21, 11)), REGION);
         String created = sqs.recreateQueue("created.fifo", Map.of("FifoQueue", "true", "FifoThroughputLimit",
-                "perMessageGroupId", "Policy", policy(21, 11)), REGION).getQueueUrl();
+                "perMessageGroupId", "Policy", policy(21, 11)), null, REGION).getQueueUrl();
 
         assertEquals(throughput, sqs.getQueueAttributes(fifoUrl, List.copyOf(throughput.keySet()), REGION));
         assertEquals(policy(21, 11), attribute("Policy"));

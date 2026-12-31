@@ -34,11 +34,17 @@ final class WorkerAwareStorageFactory extends StorageFactory {
 
     private final Set<Path> openJournalFiles = new HashSet<>();
     private final UnaryOperator<String> modeOfFile;
+    private final Runnable endSeeds;
 
     WorkerAwareStorageFactory(StorageSettings settings, StoreScoping scoping, StoreScoping globalScoping) {
         super(settings, scoping, globalScoping);
-        this.modeOfFile = settings instanceof EmulatorStorageSettings emulator
-                ? emulator::modeOfFile : name -> settings.mode();
+        if (settings instanceof EmulatorStorageSettings emulator) {
+            this.modeOfFile = emulator::modeOfFile;
+            this.endSeeds = emulator::endSeeds;
+        } else {
+            this.modeOfFile = name -> settings.mode();
+            this.endSeeds = () -> { };
+        }
     }
 
     @Override
@@ -70,6 +76,16 @@ final class WorkerAwareStorageFactory extends StorageFactory {
             kept.add(closed.getParent());
         }
         super.clearAll(kept);
+    }
+
+    /**
+     * A store that opens after a reset is as empty as those that the reset cleared: it reads no memory seed file.
+     * {@link #clearAll(Set)} comes through here too, once nothing can refuse it any more.
+     */
+    @Override
+    public synchronized void clearAll() {
+        super.clearAll();
+        endSeeds.run();
     }
 
     private Set<Path> filesOfServicesInMemory() {

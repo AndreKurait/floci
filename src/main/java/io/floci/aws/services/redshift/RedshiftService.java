@@ -19,6 +19,7 @@ import io.floci.aws.core.common.concurrent.ResetGate;
 import io.floci.aws.core.common.docker.ContainerRejectedException;
 import io.floci.aws.core.common.docker.VpcResource;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.core.storage.MemoryRunDirectory;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.core.storage.TagCommits;
 import io.floci.aws.services.dynamodb.DynamoDbResourceType;
@@ -59,7 +60,6 @@ import io.floci.aws.services.secretsmanager.model.Secret;
 import io.floci.core.docker.DockerHostResolver;
 import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.StorageJson;
-import io.floci.core.storage.StorageSettings;
 import io.quarkus.runtime.ShutdownEvent;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.annotation.PostConstruct;
@@ -2375,9 +2375,9 @@ public class RedshiftService implements ManagedSecretRotator, AccountPurgeable, 
      * run keeps in {@code <persistentPath>/redshift-dumps/<accountId>}.
      */
     private Path readDumpDir(String accountId, String storedPath) {
-        Path own = accountDumpDir(accountId);
-        return Paths.get(storedPath).toAbsolutePath().normalize().startsWith(own) ? own
-                : dumpRoot(false).resolve(accountId).normalize();
+        Path stored = Paths.get(storedPath).toAbsolutePath().normalize();
+        return MemoryRunDirectory.readFrom(accountDumpDir(accountId), dumpRoot(false).resolve(accountId).normalize(),
+                stored::startsWith);
     }
 
     private Path dumpRoot(boolean inMemory) {
@@ -2385,8 +2385,7 @@ public class RedshiftService implements ManagedSecretRotator, AccountPurgeable, 
     }
 
     private boolean inMemory() {
-        return StorageSettings.MEMORY.equals(config.storage().services().redshift().mode()
-                .orElseGet(() -> config.storage().mode()));
+        return MemoryRunDirectory.inMemory(config, config.storage().services().redshift().mode());
     }
 
     /**

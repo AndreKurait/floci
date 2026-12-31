@@ -53,6 +53,8 @@ class RdsZeroEtlInitialLoadDockerNightlyIntegrationTest {
 
             fixture.createIntegrationAndAwaitActive("include: appdb.*.*, exclude: appdb.public.left_out");
 
+            // A jsonb column arrives as SUPER, and Redshift casts a SUPER object to text as NULL ("Cast from
+            // non-scalar values (object and array) to string returns NULL ... use json_serialize").
             assertThat(fixture.queryTarget(
                             "SELECT id || ':' || line || ':' || COALESCE(note, '-') || ':' || total || ':' "
                                     + "|| CASE WHEN attrs IS NULL THEN '-' ELSE JSON_SERIALIZE(attrs) END "

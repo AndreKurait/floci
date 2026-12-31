@@ -12,8 +12,12 @@ class MySqlIamAuthPluginRewriteTest {
     private static final String HASH = "*0000000000000000000000000000000000000000";
 
     private static String rewrite(String sql) {
+        return rewrite(sql, MySqlProtocolHandler.IAM_USER_CLAUSE);
+    }
+
+    private static String rewrite(String sql, String iamUserClause) {
         byte[] rewritten = MySqlProtocolHandler.rewriteIamAuthPlugin(
-                sql.getBytes(StandardCharsets.ISO_8859_1));
+                sql.getBytes(StandardCharsets.ISO_8859_1), iamUserClause);
         return rewritten == null ? null : new String(rewritten, StandardCharsets.ISO_8859_1);
     }
 
@@ -21,6 +25,13 @@ class MySqlIamAuthPluginRewriteTest {
     void rewritesTheClauseTheTerraformProviderEmits() {
         assertEquals("CREATE USER 'app'@'%' IDENTIFIED WITH mysql_native_password AS '" + HASH + "'",
                 rewrite("CREATE USER 'app'@'%' IDENTIFIED WITH AWSAuthenticationPlugin as 'RDS'"));
+    }
+
+    @Test
+    void writesTheFormAServerBefore57KeepsTheHashOfInItsPasswordColumn() {
+        assertEquals("CREATE USER 'app'@'%' IDENTIFIED BY PASSWORD '" + HASH + "' REQUIRE SSL",
+                rewrite("CREATE USER 'app'@'%' IDENTIFIED WITH AWSAuthenticationPlugin AS 'RDS' REQUIRE SSL",
+                        MySqlProtocolHandler.IAM_USER_CLAUSE_BEFORE_57));
     }
 
     @Test
@@ -102,7 +113,7 @@ class MySqlIamAuthPluginRewriteTest {
         System.arraycopy(payload, 0, packet, 0, payload.length);
         System.arraycopy(sql, 0, packet, payload.length, sql.length);
 
-        byte[] rewritten = MySqlProtocolHandler.rewriteIamAuthPlugin(packet);
+        byte[] rewritten = MySqlProtocolHandler.rewriteIamAuthPlugin(packet, MySqlProtocolHandler.IAM_USER_CLAUSE);
 
         assertEquals(0x03, rewritten[0]);
         assertEquals(0x00, rewritten[1]);

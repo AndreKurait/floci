@@ -16,8 +16,7 @@ import com.github.dockerjava.api.model.Ports;
 import com.github.dockerjava.api.model.Volume;
 import com.github.dockerjava.core.DefaultDockerClientConfig;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
-import io.floci.aws.services.ec2.AmiImageResolver;
-import io.floci.aws.services.ec2.Ec2ImageCatalog;
+import io.floci.aws.testing.AlpineInstances;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.DockerAvailability;
 import io.floci.aws.testing.ParallelLocks;
@@ -36,8 +35,6 @@ import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ec2.Ec2Client;
-import software.amazon.awssdk.services.ec2.model.Instance;
-import software.amazon.awssdk.services.ec2.model.InstanceStateName;
 import software.amazon.awssdk.services.ec2.model.InstanceType;
 import software.amazon.awssdk.services.ec2.model.NetworkInterface;
 import software.amazon.awssdk.services.elasticloadbalancingv2.ElasticLoadBalancingV2Client;
@@ -61,7 +58,6 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
@@ -97,7 +93,6 @@ class ElbV2NodeIpv6FlociContainerNightlyIntegrationTest {
     private static final String ACCOUNT = "111111111111";
     private static final Region REGION = Region.US_EAST_1;
     private static final int FLOCI_PORT = 4566;
-    private static final String AMI = "ami-alpine";
     /** Of the network's IPv6 addresses Docker gives out these alone, after the gateway's. */
     private static final int LAST_ADDRESS = 63;
     private static final Duration LONGEST_PAUSE = Duration.ofSeconds(5);
@@ -171,11 +166,9 @@ class ElbV2NodeIpv6FlociContainerNightlyIntegrationTest {
         docker = TestDockerClients.local();
         cleanup.add(this::closeDocker);
         LOG.infov("Docker {0}", docker.versionCmd().exec().getVersion());
-        for (String needed : List.of(TestImages.PYTHON_ALPINE,
-                new AmiImageResolver(new Ec2ImageCatalog()).resolve(AMI))) {
-            assertTrue(docker.pullImageCmd(needed).exec(new PullImageResultCallback())
-                    .awaitCompletion(2, TimeUnit.MINUTES), needed);
-        }
+        assertTrue(docker.pullImageCmd(TestImages.PYTHON_ALPINE).exec(new PullImageResultCallback())
+                .awaitCompletion(2, TimeUnit.MINUTES), "the guest's image");
+        AlpineInstances.pullImage(docker);
         Map<String, String> options = new HashMap<>(Map.of("com.docker.network.bridge.enable_ip_masquerade", "false"));
         if (DockerAvailability.isDocker28OrLater(docker)) {
             options.put("com.docker.network.bridge.gateway_mode_ipv4", "nat-unprotected");
@@ -377,9 +370,9 @@ class ElbV2NodeIpv6FlociContainerNightlyIntegrationTest {
             ec2.authorizeSecurityGroupEgress(r -> r.groupId(group).ipPermissions(p -> p.ipProtocol("-1")
                     .ipv6Ranges(range -> range.cidrIpv6("::/0"))));
         }
-        String id = ec2.runInstances(r -> r.imageId(AMI).instanceType(InstanceType.T3_MICRO).minCount(1)
+        String id = ec2.runInstances(r -> r.imageId(AlpineInstances.AMI).instanceType(InstanceType.T3_MICRO).minCount(1)
                 .maxCount(1).subnetId(subnet).securityGroupIds(group)).instances().getFirst().instanceId();
-        awaitRunning(ec2, id);
+        AlpineInstances.awaitRunning(ec2, id, () -> log(floci, true));
         Map<String, String> helper = new HashMap<>(
                 ContainerStorageHelper.resourceIdentityLabels("ec2", id, ACCOUNT, REGION.id()));
         helper.put(ContainerStorageHelper.SECURITY_GROUP_HELPER_LABEL, "true");
@@ -388,24 +381,6 @@ class ElbV2NodeIpv6FlociContainerNightlyIntegrationTest {
         List<String> command = new ArrayList<>(List.of("python", "-c", GUEST, prefix, String.valueOf(LAST_ADDRESS)));
         command.addAll(privateAddresses);
         return container("guest", "container:" + holder, command.toArray(String[]::new));
-    }
-
-    private void awaitRunning(Ec2Client ec2, String id) {
-        AtomicReference<Instance> last = new AtomicReference<>();
-        try {
-            await("the instance to leave pending").atMost(Duration.ofMinutes(4)).pollInterval(Duration.ofSeconds(1))
-                    .until(() -> {
-                        last.set(ec2.describeInstances(r -> r.instanceIds(id)).reservations().getFirst().instances()
-                                .getFirst());
-                        return last.get().state().name() != InstanceStateName.PENDING;
-                    });
-        } catch (ConditionTimeoutException late) {
-            throw new AssertionError(late.getMessage() + flociLog(), late);
-        }
-        if (last.get().state().name() != InstanceStateName.RUNNING) {
-            throw new AssertionError("the instance is " + last.get().state().nameAsString() + ": "
-                    + last.get().stateReason() + flociLog());
-        }
     }
 
     private String container(String name, String mode, String... command) {
@@ -430,9 +405,7 @@ class ElbV2NodeIpv6FlociContainerNightlyIntegrationTest {
     }
 
     private String flociLog() {
-        List<String> lines = log(floci, true).lines().toList();
-        return "\nFloci's newest log lines:\n"
-                + String.join("\n", lines.subList(Math.max(0, lines.size() - 200), lines.size()));
+        return AlpineInstances.newest(log(floci, true));
     }
 
     private String log(String container, boolean errors) {

@@ -1431,7 +1431,7 @@ public class Ec2QueryHandler {
         // shape whenever private_ip or associate_public_ip_address is set. A spec with another device
         // index is a secondary interface, whose groups are not the instance's.
         Ec2LaunchTemplateInputs.validateInstanceGroups(!getList(p, "SecurityGroupId").isEmpty(),
-                networkInterfaceDeviceIndex == 0 && !getList(p, "NetworkInterface.1.SecurityGroupId").isEmpty());
+                Ec2LaunchTemplateInputs.suppliesInterfaces(p));
 
         // UserData is base64-encoded in the wire format
         String userDataEncoded = p.getFirst("UserData");
@@ -1852,6 +1852,7 @@ public class Ec2QueryHandler {
 
     private Response handleStopInstances(MultivaluedMap<String, String> p, String region) {
         List<String> ids = getList(p, "InstanceId");
+        Ec2Service.requireWellFormedInstanceIds(ids);
         List<Map<String, String>> changes = service.stopInstances(region, ids, dryRun(p));
         return xmlResponse(buildInstanceStateChangeXml("StopInstancesResponse", changes));
     }
@@ -2160,6 +2161,12 @@ public class Ec2QueryHandler {
                 && !dryRun && p.getFirst("Value") != null) {
             throw new AwsException("UnsupportedOperation", "Attribute with Value is not supported. Give the value in"
                     + " the attribute's own parameter, such as DisableApiTermination.Value.", 400);
+        }
+        // A dry run naming an instance is answered before the instance is looked up, as AWS answers one naming an
+        // instance that doesn't exist, or changing the type of a running one (measured). One naming no instance, or
+        // changing block device mappings, still runs the checks first (not measured).
+        if (dryRun && instanceId != null && !instanceId.isBlank() && blockDeviceMappings.isEmpty()) {
+            throw Ec2Service.dryRunOperation();
         }
         if (dryRun || !blockDeviceMappings.isEmpty()) {
             service.checkInstanceAttributeChange(region, instanceId, userDataEncoded != null, attrName, groupIds);
@@ -8889,6 +8896,7 @@ public class Ec2QueryHandler {
         String snapshotId = inputs.snapshotId();
 
         requireVolumeSize(inputs.sizeParameter(), size, snapshotId, volumeType, iops, throughput);
+        Ec2Service.requireVolumeZone(region, inputs.availabilityZone());
         List<Tag> volumeTags = parseTagsForResource(p, Ec2ResourceType.VOLUME.typeName());
         if (dryRun(p) && snapshotId != null && !snapshotId.isBlank()) {
             // A dry run naming a snapshot the Region does not hold, or making a volume outside its type's size range,

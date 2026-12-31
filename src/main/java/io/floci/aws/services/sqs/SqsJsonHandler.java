@@ -714,8 +714,6 @@ public class SqsJsonHandler {
     private Response handleTagQueue(JsonNode request, String region) {
         String queueUrl = JsonNodes.asText(request.path("QueueUrl"), null);
         Map<String, String> tags = jsonNodeToMap(request.path("Tags"));
-        sqsService.requireQueue(queueUrl, region);
-        SqsQueueTags.checkAny(tags);
         sqsService.tagQueue(queueUrl, tags, region);
         return Response.ok(objectMapper.createObjectNode()).build();
     }

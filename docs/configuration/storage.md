@@ -87,8 +87,10 @@ of them can have the same directory. What a [seeded record](shared-core.md) name
 | Timestream for InfluxDB | `FLOCI_STORAGE_PERSISTENT_PATH` | Backups |
 
 Redshift's dumps and saved databases go when the run stops, or at the next start in `memory` mode if it was killed. The
-next run uses the directory again, but does not clean up all of Lambda's files or InfluxDB's backups in it. You can delete
-`@memory` while no Floci in `memory` mode runs. A version of Floci from before this directory neither reads nor deletes it.
+next run uses the directory again, but does not clean up all of Lambda's files or InfluxDB's backups in it. Where Floci
+cannot lock a numbered directory, for example on a filesystem without file locks, it logs a warning and uses one with a
+random name, which no later run uses again or cleans up. You can delete `@memory` while no Floci in `memory` mode runs. A
+version of Floci from before this directory neither reads nor deletes it.
 
 ## Going back to an earlier version
 

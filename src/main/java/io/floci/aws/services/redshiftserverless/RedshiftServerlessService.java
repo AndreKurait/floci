@@ -11,6 +11,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.common.docker.VpcResource;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.core.storage.MemoryRunDirectory;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ec2.VpcResources;
 import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
@@ -29,7 +30,6 @@ import io.floci.aws.services.redshiftserverless.model.Workgroup;
 import io.floci.aws.services.secretsmanager.ManagedSecretRotator;
 import io.floci.aws.services.secretsmanager.model.Secret;
 import io.floci.core.lifecycle.Resettable;
-import io.floci.core.storage.StorageSettings;
 import io.quarkus.runtime.ShutdownEvent;
 import io.quarkus.runtime.StartupEvent;
 import io.quarkus.runtime.annotations.RegisterForReflection;
@@ -892,8 +892,8 @@ public class RedshiftServerlessService implements Resettable, AccountPurgeable, 
      * that another run keeps in {@code <persistentPath>/redshift-serverless-dumps/<accountId>/<region>}.
      */
     private Path readDumpDir(String accountId, String region, String stored) {
-        Path own = dumpDir(accountId, region);
-        return Paths.get(stored).toAbsolutePath().normalize().startsWith(own) ? own : dumpDir(false, accountId, region);
+        return MemoryRunDirectory.readFrom(dumpDir(accountId, region), dumpDir(false, accountId, region),
+                Paths.get(stored).toAbsolutePath().normalize()::startsWith);
     }
 
     private Path dumpRoot(boolean inMemory) {
@@ -901,7 +901,7 @@ public class RedshiftServerlessService implements Resettable, AccountPurgeable, 
     }
 
     private boolean inMemory() {
-        return StorageSettings.MEMORY.equals(config.storage().mode());
+        return MemoryRunDirectory.inMemory(config, Optional.empty());
     }
 
     private Path dumpFileOf(String snapshotName, String region) {

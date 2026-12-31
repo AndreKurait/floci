@@ -29,7 +29,6 @@ class IamUnmappedOperationsTest {
             "cloudtrail:ListInsightsMetricData",
             "dms:ModifyDataProvider", "dms:ModifyInstanceProfile", "dms:ModifyMigrationProject",
             "ecr:ListImageReferrers",
-            "lightsail:UpdateSubdomainAssociation",
             "route53:ListResourceRecordSetChanges",
             "sagemaker:MoveClusterNodes",
             "support:CompleteAttachmentUpload", "support:DescribeAttachmentUploadStatus",

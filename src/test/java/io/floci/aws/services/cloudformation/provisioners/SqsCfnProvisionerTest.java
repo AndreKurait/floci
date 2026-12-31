@@ -37,6 +37,7 @@ import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -131,7 +132,7 @@ class SqsCfnProvisionerTest {
 
     @Test
     void queueSetsPhysicalIdAndGetAttAttributes() {
-        when(sqs.createQueue(eq("the-queue"), any(), eq("us-east-1")))
+        when(sqs.createQueue(eq("the-queue"), any(), any(), eq("us-east-1")))
                 .thenReturn(new Queue("the-queue", "http://localhost:4566/000000000000/the-queue"));
         StackResource r = resource("AWS::SQS::Queue", "MyQueue");
         ObjectNode props = mapper.createObjectNode().put("QueueName", "the-queue");
@@ -146,7 +147,7 @@ class SqsCfnProvisionerTest {
 
     @Test
     void queueWithoutNameGeneratesPhysicalName() {
-        when(sqs.createQueue(anyString(), any(), eq("us-east-1")))
+        when(sqs.createQueue(anyString(), any(), any(), eq("us-east-1")))
                 .thenAnswer(inv -> new Queue(inv.getArgument(0), "http://q/" + inv.getArgument(0)));
         StackResource r = resource("AWS::SQS::Queue", "MyQueue");
 
@@ -160,7 +161,7 @@ class SqsCfnProvisionerTest {
     void queuePassesFifoScalarAttributesToCreateQueue() {
         // Reproduces #1907: DeduplicationScope and FifoThroughputLimit from the template must
         // reach SqsService.createQueue — the engine already persists them (issue Control 2).
-        when(sqs.createQueue(eq("orders.fifo"), any(), eq("us-east-1")))
+        when(sqs.createQueue(eq("orders.fifo"), any(), any(), eq("us-east-1")))
                 .thenReturn(new Queue("orders.fifo", "http://localhost:4566/000000000000/orders.fifo"));
         StackResource r = resource("AWS::SQS::Queue", "MyQueue");
         ObjectNode props = mapper.createObjectNode()
@@ -185,7 +186,7 @@ class SqsCfnProvisionerTest {
     void queueSerializesRedrivePolicyWithResolvedDlqArn() {
         // Reproduces #1907: RedrivePolicy is a JSON object in the template (with an intrinsic
         // for the DLQ ARN) and must reach createQueue as the JSON string SqsService parses.
-        when(sqs.createQueue(eq("orders.fifo"), any(), eq("us-east-1")))
+        when(sqs.createQueue(eq("orders.fifo"), any(), any(), eq("us-east-1")))
                 .thenReturn(new Queue("orders.fifo", "http://localhost:4566/000000000000/orders.fifo"));
         StackResource r = resource("AWS::SQS::Queue", "MyQueue");
         ObjectNode getAtt = mapper.createObjectNode();
@@ -209,7 +210,7 @@ class SqsCfnProvisionerTest {
         // Reported on #1939: CDK commonly emits RedrivePolicy via Fn::Join, which resolveNode
         // collapses to an already-JSON-encoded TextNode. TextNode#toString() re-encodes it (quotes
         // and escapes the string), double-serializing the policy so SqsService can't parse it.
-        when(sqs.createQueue(eq("orders.fifo"), any(), eq("us-east-1")))
+        when(sqs.createQueue(eq("orders.fifo"), any(), any(), eq("us-east-1")))
                 .thenReturn(new Queue("orders.fifo", "http://localhost:4566/000000000000/orders.fifo"));
         StackResource r = resource("AWS::SQS::Queue", "MyQueue");
         String serializedRedrive =
@@ -254,7 +255,7 @@ class SqsCfnProvisionerTest {
     void fifoQueueWithoutNameGetsGeneratedFifoNameAndFifoAttribute() {
         // Like real CloudFormation, a FifoQueue: true resource without a QueueName must get a
         // generated physical name ending in .fifo — SqsService rejects FifoQueue=true otherwise.
-        when(sqs.createQueue(anyString(), any(), eq("us-east-1")))
+        when(sqs.createQueue(anyString(), any(), any(), eq("us-east-1")))
                 .thenAnswer(inv -> new Queue(inv.getArgument(0), "http://q/" + inv.getArgument(0)));
         StackResource r = resource("AWS::SQS::Queue", "MyDlq");
         ObjectNode props = mapper.createObjectNode().put("FifoQueue", true);
@@ -267,14 +268,14 @@ class SqsCfnProvisionerTest {
         assertTrue(queueName.length() <= 80, "queue name must stay within the 80-char limit");
         @SuppressWarnings("unchecked")
         ArgumentCaptor<Map<String, String>> captor = ArgumentCaptor.forClass(Map.class);
-        verify(sqs).createQueue(eq(queueName), captor.capture(), eq("us-east-1"));
+        verify(sqs).createQueue(eq(queueName), captor.capture(), any(), eq("us-east-1"));
         assertEquals("true", captor.getValue().get("FifoQueue"));
     }
 
     private Map<String, String> capturedCreateQueueAttributes(String queueName) {
         @SuppressWarnings("unchecked")
         ArgumentCaptor<Map<String, String>> captor = ArgumentCaptor.forClass(Map.class);
-        verify(sqs).createQueue(eq(queueName), captor.capture(), eq("us-east-1"));
+        verify(sqs).createQueue(eq(queueName), captor.capture(), any(), eq("us-east-1"));
         return captor.getValue();
     }
 
@@ -283,7 +284,7 @@ class SqsCfnProvisionerTest {
         // QueueName is createOnly in the registry schema. The physical id is the queue URL, so the
         // prior name is read from the QueueName attribute recorded at create time, not derived
         // from the id; generating a fresh name would create a second queue and orphan the first.
-        when(sqs.createQueue(anyString(), any(), eq("us-east-1")))
+        when(sqs.createQueue(anyString(), any(), any(), eq("us-east-1")))
                 .thenAnswer(inv -> new Queue(inv.getArgument(0), "http://q/" + inv.getArgument(0)));
         StackResource created = resource("AWS::SQS::Queue", "MyQueue");
         provisioner.provision(created, mapper.createObjectNode(), ctx());
@@ -296,7 +297,7 @@ class SqsCfnProvisionerTest {
 
         assertEquals(queueUrl, updated.getPhysicalId());
         assertEquals(generatedName, updated.getAttributes().get("QueueName"));
-        verify(sqs, times(1)).createQueue(anyString(), any(), anyString());
+        verify(sqs, times(1)).createQueue(anyString(), any(), any(), anyString());
     }
 
     @Test
@@ -313,7 +314,7 @@ class SqsCfnProvisionerTest {
 
         provisioner.provision(r, props, updateCtx("http://localhost:4566/000000000000/orders.fifo"));
 
-        verify(sqs, never()).createQueue(anyString(), any(), anyString());
+        verify(sqs, never()).createQueue(anyString(), any(), any(), anyString());
         @SuppressWarnings("unchecked")
         ArgumentCaptor<Map<String, String>> captor = ArgumentCaptor.forClass(Map.class);
         verify(sqs).setQueueAttributes(eq("http://localhost:4566/000000000000/orders.fifo"),
@@ -326,7 +327,7 @@ class SqsCfnProvisionerTest {
 
     @Test
     void everyMutableQueuePropertyReachesCreateQueue() {
-        when(sqs.createQueue(eq("jobs"), any(), eq("us-east-1")))
+        when(sqs.createQueue(eq("jobs"), any(), any(), eq("us-east-1")))
                 .thenReturn(new Queue("jobs", "http://localhost:4566/000000000000/jobs"));
         ObjectNode props = mapper.createObjectNode()
                 .put("QueueName", "jobs")
@@ -343,7 +344,7 @@ class SqsCfnProvisionerTest {
 
         @SuppressWarnings("unchecked")
         ArgumentCaptor<Map<String, String>> captor = ArgumentCaptor.forClass(Map.class);
-        verify(sqs).createQueue(eq("jobs"), captor.capture(), eq("us-east-1"));
+        verify(sqs).createQueue(eq("jobs"), captor.capture(), any(), eq("us-east-1"));
         assertEquals(Map.of(
                 "DelaySeconds", "5",
                 "MessageRetentionPeriod", "86400",
@@ -358,7 +359,7 @@ class SqsCfnProvisionerTest {
     @Test
     void aPropertyThatResolvesToNoValueIsAbsentOnCreate() {
         // The engine resolves AWS::NoValue to blank; the mocked engine does the same for an object.
-        when(sqs.createQueue(eq("jobs"), any(), eq("us-east-1")))
+        when(sqs.createQueue(eq("jobs"), any(), any(), eq("us-east-1")))
                 .thenReturn(new Queue("jobs", "http://localhost:4566/000000000000/jobs"));
         ObjectNode props = mapper.createObjectNode().put("QueueName", "jobs").put("DelaySeconds", 5);
         props.putObject("MessageRetentionPeriod").put("Ref", "AWS::NoValue");
@@ -368,7 +369,7 @@ class SqsCfnProvisionerTest {
 
         @SuppressWarnings("unchecked")
         ArgumentCaptor<Map<String, String>> captor = ArgumentCaptor.forClass(Map.class);
-        verify(sqs).createQueue(eq("jobs"), captor.capture(), eq("us-east-1"));
+        verify(sqs).createQueue(eq("jobs"), captor.capture(), any(), eq("us-east-1"));
         assertEquals(Map.of("DelaySeconds", "5"), captor.getValue());
     }
 
@@ -437,7 +438,7 @@ class SqsCfnProvisionerTest {
     void flippingFifoQueueIsAReplacingUpdate() {
         // FifoQueue is createOnly too: a prior plain name cannot serve a queue that is now FIFO, so
         // the update derives a fresh .fifo name and creates, as a replacing update should.
-        when(sqs.createQueue(anyString(), any(), eq("us-east-1")))
+        when(sqs.createQueue(anyString(), any(), any(), eq("us-east-1")))
                 .thenAnswer(inv -> new Queue(inv.getArgument(0), "http://q/" + inv.getArgument(0)));
         StackResource r = resource("AWS::SQS::Queue", "MyQueue");
         r.setAttributes(new HashMap<>(Map.of("QueueName", "my-stack-MyQueue-0123456789ab")));
@@ -447,7 +448,7 @@ class SqsCfnProvisionerTest {
 
         String queueName = r.getAttributes().get("QueueName");
         assertTrue(queueName.endsWith(".fifo"), "expected a fresh FIFO name but was: " + queueName);
-        verify(sqs).createQueue(eq(queueName), any(), eq("us-east-1"));
+        verify(sqs).createQueue(eq(queueName), any(), any(), eq("us-east-1"));
         verify(sqs, never()).setQueueAttributes(anyString(), any(), anyString());
     }
 
@@ -465,7 +466,7 @@ class SqsCfnProvisionerTest {
                 () -> provisioner.provision(r, props, updateCtx("http://q/orders")));
 
         assertEquals("ValidationError", failure.getErrorCode());
-        verify(sqs, never()).createQueue(anyString(), any(), anyString());
+        verify(sqs, never()).createQueue(anyString(), any(), any(), anyString());
         verify(sqs, never()).setQueueAttributes(anyString(), any(), anyString());
     }
 
@@ -486,25 +487,24 @@ class SqsCfnProvisionerTest {
         assertEquals("AlreadyExists", refused.getErrorCode());
         assertEquals("Queue creation failed because the queue already exists", refused.getMessage());
         assertEquals(renamed ? "http://q/old" : null, r.getPhysicalId());
-        verify(sqs, never()).createQueue(anyString(), any(), anyString());
+        verify(sqs, never()).createQueue(anyString(), any(), any(), anyString());
         verify(sqs, never()).tagQueue(anyString(), any(), anyString());
         verify(sqs, never()).deleteQueue(anyString(), anyString());
     }
 
     // Catches: a new queue left behind under its name, which the next create of the stack is then refused.
     @Test
-    void aNewQueueWhoseTagsAreRefusedIsDeletedAgain() {
-        Queue made = new Queue("orders", "http://q/orders");
-        when(sqs.createQueue(eq("orders"), any(), eq("us-east-1"))).thenReturn(made);
+    void aNewQueueWhoseTagsAreRefusedIsNotMade() {
         AwsException failure = new AwsException("InvalidParameterValue", "bad tag", 400);
-        doThrow(failure).when(sqs).tagQueue(eq("http://q/orders"), any(), eq("us-east-1"));
+        when(sqs.createQueue(eq("orders"), any(), eq(Map.of("team", "a")), eq("us-east-1"))).thenThrow(failure);
         ObjectNode props = mapper.createObjectNode().put("QueueName", "orders");
-        props.putArray("Tags").addObject().put("Key", "aws:x").put("Value", "1");
+        props.putArray("Tags").addObject().put("Key", "team").put("Value", "a");
+        StackResource r = resource("AWS::SQS::Queue", "Orders");
 
-        assertSame(failure, assertThrows(AwsException.class,
-                () -> provisioner.provision(resource("AWS::SQS::Queue", "Orders"), props, ctx())));
+        assertSame(failure, assertThrows(AwsException.class, () -> provisioner.provision(r, props, ctx())));
 
-        verify(sqs).deleteCreated(made, "us-east-1");
+        assertNull(r.getPhysicalId());
+        verify(sqs, never()).deleteQueue(anyString(), anyString());
     }
 
     @Test
@@ -1296,9 +1296,8 @@ class SqsCfnProvisionerTest {
     void queueTagsFromTheTemplateReachTheQueue() {
         // The registry schema declares Tags on AWS::SQS::Queue, but the provisioner never read the
         // property, so a tagged template produced an untagged queue and nothing reported it.
-        when(sqs.createQueue(eq("the-queue"), any(), eq("us-east-1")))
+        when(sqs.createQueue(eq("the-queue"), any(), any(), eq("us-east-1")))
                 .thenReturn(new Queue("the-queue", "http://q/the-queue"));
-        when(sqs.listQueueTags("http://q/the-queue", "us-east-1")).thenReturn(Map.of());
         StackResource r = resource("AWS::SQS::Queue", "MyQueue");
         ObjectNode props = mapper.createObjectNode().put("QueueName", "the-queue");
         props.putArray("Tags")
@@ -1307,9 +1306,7 @@ class SqsCfnProvisionerTest {
 
         provisioner.provision(r, props, ctx());
 
-        verify(sqs).tagQueue("http://q/the-queue", Map.of("env", "prod", "team", "platform"),
-                "us-east-1");
-        verify(sqs, never()).untagQueue(anyString(), any(), anyString());
+        verify(sqs).createQueue(eq("the-queue"), any(), eq(Map.of("env", "prod", "team", "platform")), eq("us-east-1"));
     }
 
     @Test

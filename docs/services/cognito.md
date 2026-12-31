@@ -1561,7 +1561,7 @@ CLIENT_SECRET=$(aws cognito-idp describe-user-pool-client \
   --query UserPoolClient.ClientSecret --output text \
   --endpoint-url $AWS_ENDPOINT_URL)
 
-# Create an app client for users who sign in with a password
+# Create an app client without a secret for users who sign in with a password
 USER_CLIENT_ID=$(aws cognito-idp create-user-pool-client \
   --user-pool-id $POOL_ID \
   --client-name my-user-client \

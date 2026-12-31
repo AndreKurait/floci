@@ -20,6 +20,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestClient;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.StripedLocks;
+import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.core.common.XmlCharacters;
 import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
@@ -973,9 +974,10 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
      * Creates a queue again for a stack that goes back to its last stable state. Its attributes are taken as
      * {@link #setFormerQueueAttributes} takes them.
      */
-    public Queue recreateQueue(String queueName, Map<String, String> attributes, String region) {
+    public Queue recreateQueue(String queueName, Map<String, String> attributes, Map<String, String> tags,
+                               String region) {
         try (Operation operation = resetAdmission.enter()) {
-            return createQueueAdmitted(queueName, attributes, null, region, AttributeValues.FORMER);
+            return createQueueAdmitted(queueName, attributes, tags, region, AttributeValues.FORMER);
         }
     }
 
@@ -1045,7 +1047,7 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
                     if (storedValue != null && !storedValue.equals(requested)
                             && !("Policy".equals(entry.getKey())
                                     && SqsQueueAttributes.samePolicy(storedValue, requested))) {
-                        throw queueExistsWithOther("attribute " + entry.getKey());
+                        throw queueExistsWithOther("attribute " + XmlBuilder.cleaned(entry.getKey()));
                     }
                 }
             }
@@ -1148,34 +1150,10 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
 
     public void deleteQueue(String queueUrl, String region) {
         try (Operation operation = resetAdmission.enter()) {
-            deleteQueueAdmitted(queueUrl, null, region);
-        }
-    }
-
-    /**
-     * Deletes a queue that whoever created it can't finish, unless it has gone by now. It goes by the time of its
-     * create: someone may have deleted it meanwhile and made another one of its name.
-     */
-    public void deleteCreated(Queue created, String region) {
-        try (Operation operation = resetAdmission.enter()) {
-            deleteQueueAdmitted(created.getQueueUrl(), created, region);
-        }
-    }
-
-    /** Whether {@code created} has gone since its create, whether or not another one has its name. */
-    public boolean hasGone(Queue created, String region) {
-        return queueStore.get(regionKey(region, created.getQueueUrl()))
-                .filter(stored -> created.getCreatedTimestamp().equals(stored.getCreatedTimestamp())).isEmpty();
-    }
-
-    /** Deletes the queue of that URL, or, where {@code created} is given, that one alone. */
-    private void deleteQueueAdmitted(String queueUrl, Queue created, String region) {
-        String storageKey = regionKey(region, queueUrl);
-        try (Lease lease = queueLifecycle.enter(storageKey)) {
-            if (created != null && hasGone(created, region)) {
-                return;
+            String storageKey = regionKey(region, queueUrl);
+            try (Lease lease = queueLifecycle.enter(storageKey)) {
+                deleteQueueLeased(queueUrl, storageKey);
             }
-            deleteQueueLeased(queueUrl, storageKey);
         }
     }
 
@@ -2131,7 +2109,7 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
         if (ids.groupId() == null || ids.groupId().isEmpty()) {
             String message = "The request must contain the parameter MessageGroupId.";
             if (!inBatch && ids.groupId() == null) {
-                throw new MissingGroupIdException(message);
+                throw new MissingRequiredParameterException(message);
             }
             throw new AwsException(inBatch ? "InvalidParameterValue" : "MissingParameter", message, 400);
         }
@@ -2139,7 +2117,7 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
         if (ids.deduplicationId() != null) {
             checkFifoId("MessageDeduplicationId", ids.deduplicationId(), inBatch);
         } else if (!"true".equalsIgnoreCase(queue.getAttributes().get("ContentBasedDeduplication"))) {
-            throw new InvalidSendParameterException("The queue should either have ContentBasedDeduplication enabled or "
+            throw new InvalidParameterValueException("The queue should either have ContentBasedDeduplication enabled or "
                     + "MessageDeduplicationId provided explicitly");
         }
     }
@@ -2178,8 +2156,8 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
 
     private static final String WRONG_QUEUE_TYPE = "The request include parameter that is not valid for this queue type";
 
-    private static final class MissingGroupIdException extends AwsException {
-        private MissingGroupIdException(String message) {
+    private static final class MissingRequiredParameterException extends AwsException {
+        private MissingRequiredParameterException(String message) {
             super("MissingParameter", message, 400);
         }
 
@@ -2189,8 +2167,8 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
         }
     }
 
-    private static class InvalidSendParameterException extends AwsException {
-        private InvalidSendParameterException(String message) {
+    static class InvalidParameterValueException extends AwsException {
+        InvalidParameterValueException(String message) {
             super("InvalidParameterValue", message, 400);
         }
 
@@ -2200,7 +2178,7 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
         }
     }
 
-    private static final class StandardQueueDeduplicationIdException extends InvalidSendParameterException {
+    private static final class StandardQueueDeduplicationIdException extends InvalidParameterValueException {
         private StandardQueueDeduplicationIdException(String id) {
             super(invalidSendParameter("MessageDeduplicationId", id, WRONG_QUEUE_TYPE));
         }
@@ -2208,7 +2186,7 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
 
     private static AwsException invalidFifoSendParameter(String message, boolean inBatch) {
         return inBatch ? new AwsException("InvalidParameterValue", message, 400)
-                : new InvalidSendParameterException(message);
+                : new InvalidParameterValueException(message);
     }
 
     static String batchFailureMessage(AwsException failure) {
@@ -3336,56 +3314,52 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
         return results;
     }
 
-    public synchronized void tagQueue(String queueUrl, Map<String, String> tags, String region) {
-        writeQueueTags(queueUrl, tags, region, false);
-    }
-
-    /** Gives a queue back the tags it had before a stack update that failed, more or longer ones than it may get. */
-    public synchronized void restoreQueueTags(String queueUrl, Map<String, String> tags, String region) {
-        writeQueueTags(queueUrl, tags, region, true);
-    }
-
-    private void writeQueueTags(String queueUrl, Map<String, String> tags, String region, boolean restoring) {
-        try (Operation operation = resetAdmission.enter()) {
-            writeQueueTagsAdmitted(queueUrl, tags, region, restoring);
-        }
-    }
-
-    private void writeQueueTagsAdmitted(String queueUrl, Map<String, String> tags, String region, boolean restoring) {
-        String storageKey = regionKey(region, queueUrl);
-        Queue queue = queueStore.get(storageKey)
-                .orElseThrow(() -> new AwsException("AWS.SimpleQueueService.NonExistentQueue",
-                        "The specified queue does not exist.", 400));
-        // A store that refuses the write leaves the queue the tags it had: IAM reads them for aws:ResourceTag.
-        Map<String, String> previous = queue.getTags();
-        if (!restoring) {
-            SqsQueueTags.checkAdded(queue.getQueueName(), previous == null ? Map.of() : previous, tags);
-        }
-        if (tags != null) {
-            queue.setTags(TagCommits.with(previous, tags));
-        }
-        TagCommits.put(queueStore, storageKey, queue, previous, queue::setTags);
+    /** Adds {@code tags} to the queue's. */
+    public void tagQueue(String queueUrl, Map<String, String> tags, String region) {
+        changeTags(queueUrl, region, queue -> {
+            if (tags == null || tags.isEmpty()) {
+                throw new MissingRequiredParameterException("The request must contain the parameter Tags.");
+            }
+            SqsQueueTags.checkAdded(queue.getQueueName(), heldTags(queue), tags);
+            return TagCommits.with(queue.getTags(), tags);
+        });
         LOG.infov("Tagged queue: {0}", queueUrl);
     }
 
-    public synchronized void untagQueue(String queueUrl, List<String> tagKeys, String region) {
-        try (Operation operation = resetAdmission.enter()) {
-            untagQueueAdmitted(queueUrl, tagKeys, region);
-        }
+    /** Takes {@code tagKeys} off the queue. */
+    public void untagQueue(String queueUrl, List<String> tagKeys, String region) {
+        changeTags(queueUrl, region, queue -> {
+            if (tagKeys == null) {
+                return queue.getTags();
+            }
+            SqsQueueTags.checkRemoved(heldTags(queue), tagKeys);
+            return TagCommits.without(queue.getTags(), tagKeys);
+        });
+        LOG.infov("Untagged queue: {0}", queueUrl);
     }
 
-    private void untagQueueAdmitted(String queueUrl, List<String> tagKeys, String region) {
-        String storageKey = regionKey(region, queueUrl);
-        Queue queue = queueStore.get(storageKey)
-                .orElseThrow(() -> new AwsException("AWS.SimpleQueueService.NonExistentQueue",
-                        "The specified queue does not exist.", 400));
-        Map<String, String> previous = queue.getTags();
-        SqsQueueTags.checkRemoved(previous == null ? Map.of() : previous, tagKeys);
-        if (tagKeys != null) {
-            queue.setTags(TagCommits.without(previous, tagKeys));
+    /** Gives a queue back tags it had before a stack update that failed, more or longer ones than it may get. */
+    public void restoreQueueTags(String queueUrl, Map<String, String> tags, String region) {
+        changeTags(queueUrl, region, queue -> TagCommits.with(queue.getTags(), tags));
+    }
+
+    private static Map<String, String> heldTags(Queue queue) {
+        return queue.getTags() == null ? Map.of() : queue.getTags();
+    }
+
+    /**
+     * Gives the queue the new map {@code change} makes of its tags. Tag calls run one at a time, so two of them never
+     * lose one's tags, and a lookup reads one whole set.
+     */
+    private synchronized void changeTags(String queueUrl, String region, Function<Queue, Map<String, String>> change) {
+        try (Operation operation = resetAdmission.enter()) {
+            String storageKey = regionKey(region, queueUrl);
+            Queue queue = queueStore.get(storageKey).orElseThrow(SqsService::nonExistentQueue);
+            // A store that refuses the write leaves the queue the tags it had: IAM reads them for aws:ResourceTag.
+            Map<String, String> previous = queue.getTags();
+            queue.setTags(change.apply(queue));
+            TagCommits.put(queueStore, storageKey, queue, previous, queue::setTags);
         }
-        TagCommits.put(queueStore, storageKey, queue, previous, queue::setTags);
-        LOG.infov("Untagged queue: {0}", queueUrl);
     }
 
     /**
