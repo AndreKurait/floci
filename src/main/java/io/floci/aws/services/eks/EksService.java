@@ -424,7 +424,8 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
      * readiness poller re-verifies the API server and re-extracts the certificate authority
      * before marking them ACTIVE again. One left ACTIVE without its certificate data stays ACTIVE
      * and the poller finalizes it, as {@link EksClusterManager#mayHaveDataWithoutCertificate} says.
-     * One whose version update was interrupted stays UPDATING until the poller ends the update.
+     * One whose version update was interrupted stays UPDATING until the poller ends the update. One that is FAILED
+     * since its last version update failed is tried again in the same way, with the k3s version on its record.
      */
     private void restorePersistedClusters() {
         for (AccountAwareStorageBackend.AccountEntry<Cluster> entry : allClusterEntries()) {
@@ -432,7 +433,8 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
             if (cluster.getContainerId() != null
                     || (cluster.getStatus() != ClusterStatus.ACTIVE
                             && cluster.getStatus() != ClusterStatus.CREATING
-                            && cluster.getStatus() != ClusterStatus.UPDATING)) {
+                            && cluster.getStatus() != ClusterStatus.UPDATING
+                            && !resumesFailedVersionUpdate(entry.accountId(), cluster))) {
                 continue;
             }
             // Cluster.accountId is @JsonIgnore, so a reloaded record carries none — the owning
@@ -459,6 +461,7 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
             boolean interruptedUpdate = versionUpdateInProgress(entry.accountId(), cluster).isPresent();
             if (interruptedUpdate) {
                 cluster.setStatus(ClusterStatus.UPDATING);
+                cluster.setHealth(null);
             } else if (cluster.getStatus() == ClusterStatus.UPDATING) {
                 // Its update had ended when Floci stopped, and only this record did not say so yet.
                 cluster.setStatus(ClusterStatus.ACTIVE);
@@ -510,6 +513,21 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
     List<AccountAwareStorageBackend.AccountEntry<Cluster>> runningClusters() {
         return allClusterEntries().stream().filter(entry -> entry.value() != null
                 && entry.value().getStatus() == ClusterStatus.ACTIVE && entry.value().getContainerId() != null).toList();
+    }
+
+    /**
+     * Whether a FAILED cluster's last version update failed and goes on now: its data volume, which the newer k3s may
+     * have written to, is kept, and what kept that k3s from running may be gone. Without Docker nothing is tried.
+     */
+    private boolean resumesFailedVersionUpdate(String accountId, Cluster cluster) {
+        if (cluster.getStatus() != ClusterStatus.FAILED || addons == null || cluster.getArn() == null
+                || !clusterManager.isDockerReachable()
+                || !RequestScopes.callAs(accountId, clusterRegion(cluster),
+                        () -> addons.resumeFailedVersionUpdate(cluster))) {
+            return false;
+        }
+        LOG.infov("EKS cluster {0} is FAILED since its last version update; trying its node again", cluster.getName());
+        return true;
     }
 
     /** The clusters, in every account, whose nodes and pods go on: ACTIVE ones, and UPDATING ones between two nodes. */

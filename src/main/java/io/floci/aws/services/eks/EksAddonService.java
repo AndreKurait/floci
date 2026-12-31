@@ -514,11 +514,27 @@ public class EksAddonService {
         List<ErrorDetail> errors = failure == null ? List.of()
                 : List.of(new ErrorDetail("Unknown", failure, List.of(cluster.getName())));
         for (StoredUpdate stored : versionUpdatesInProgress(cluster).toList()) {
-            Update update = stored.update();
-            updatesStorage.put(prefix(cluster) + update.id(), new StoredUpdate(new Update(update.id(),
-                    failure == null ? "Successful" : FAILED, update.type(), update.params(), update.createdAt(),
-                    errors), null, null, null, stored.kept()));
+            putVersionUpdate(cluster, stored, failure == null ? "Successful" : FAILED, errors);
         }
+    }
+
+    /**
+     * Puts the cluster's newest version update back {@code InProgress} when it is {@code Failed}, for a start of Floci
+     * that tries the node of its cluster again. False when no update failed last; an update that is still in progress,
+     * as when such a start was stopped, goes on.
+     */
+    public boolean resumeFailedVersionUpdate(Cluster cluster) {
+        Optional<StoredUpdate> newest = versionUpdates(cluster)
+                .max(Comparator.comparingDouble(stored -> stored.update().createdAt()));
+        newest.filter(stored -> FAILED.equals(stored.update().status()))
+                .ifPresent(stored -> putVersionUpdate(cluster, stored, IN_PROGRESS, List.of()));
+        return newest.isPresent() && versionUpdateInProgress(cluster).isPresent();
+    }
+
+    private void putVersionUpdate(Cluster cluster, StoredUpdate stored, String status, List<ErrorDetail> errors) {
+        Update update = stored.update();
+        updatesStorage.put(prefix(cluster) + update.id(), new StoredUpdate(new Update(update.id(), status,
+                update.type(), update.params(), update.createdAt(), errors), null, null, null, stored.kept()));
     }
 
     private Stream<StoredUpdate> versionUpdatesInProgress(Cluster cluster) {

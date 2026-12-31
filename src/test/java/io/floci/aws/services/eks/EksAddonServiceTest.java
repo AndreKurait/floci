@@ -540,6 +540,28 @@ class EksAddonServiceTest {
         assertEquals(made, fixture.service.listUpdateIds(fixture.cluster, null, "arn:ng", null, null).items());
     }
 
+    /** A cluster is FAILED by its last version update alone, so an older one that failed isn't put back. */
+    @Test
+    void onlyTheNewestVersionUpdateIsPutBackInProgressAndOnlyWhenItFailed() {
+        Fixture fixture = fixture();
+        List<UpdateParam> next = List.of(new UpdateParam("Version", "1.36"));
+        assertFalse(fixture.service.resumeFailedVersionUpdate(fixture.cluster), "never updated");
+        Update failed = fixture.service.startVersionUpdate(fixture.cluster, next, null);
+        fixture.service.finishVersionUpdate(fixture.cluster, "no node");
+
+        assertTrue(fixture.service.resumeFailedVersionUpdate(fixture.cluster));
+
+        assertEquals(new Update(failed.id(), "InProgress", failed.type(), next, failed.createdAt(), List.of()),
+                fixture.service.describeUpdate(fixture.cluster, failed.id(), null, null));
+        assertTrue(fixture.service.resumeFailedVersionUpdate(fixture.cluster), "in progress still");
+        fixture.service.finishVersionUpdate(fixture.cluster, "no node again");
+        fixture.service.startVersionUpdate(fixture.cluster, next, null);
+        fixture.service.finishVersionUpdate(fixture.cluster, null);
+
+        assertFalse(fixture.service.resumeFailedVersionUpdate(fixture.cluster), "the last one succeeded");
+        assertEquals("Failed", fixture.service.describeUpdate(fixture.cluster, failed.id(), null, null).status());
+    }
+
     @Test
     void aVersionUpdateIsDescribedWhileTheClusterIsUpdatingAndEndsWithItsReason() {
         // Catches: an update nobody can poll until it has ended, and one whose failure says nothing.

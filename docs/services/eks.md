@@ -1634,7 +1634,8 @@ the swap, unlike on AWS, and the pods on the cluster's own node start again.
   and the cluster stays on its version.
 - Kubernetes cannot go back on data that a newer version has written, so no older k3s is started on the data volume
   once the new one ran. When the new node fails after that, or is not ready after 15 minutes, the update is `Failed`
-  and the cluster is `FAILED` with the reason in its `health.issues`. Its data volume is kept.
+  and the cluster is `FAILED` with the reason in its `health.issues`. Its data volume is kept, and each start of Floci
+  tries the new version's node on it again: the update is `InProgress` meanwhile, and ends in the same way.
 - When Floci stops while it replaces the container or waits for the new one, its next start goes on with the new version
   and ends the update. When it stops during the pull, the update is `Failed` and the cluster stays on its version.
 

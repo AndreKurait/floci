@@ -1321,6 +1321,95 @@ class EksServiceTest {
         assertEquals("1.35", cluster.getVersion());
     }
 
+    /**
+     * What an update left FAILED is tried again at a start, as an interrupted update is: with the k3s on its record,
+     * the new one unless that never ran, and UPDATING all the while, for a CREATING cluster's node may be made on
+     * fresh data. A start that was stopped while it tried left the update in progress.
+     */
+    @ParameterizedTest
+    @CsvSource({"1.36, false, Successful", "1.36, true, Successful", "1.35, false, Failed"})
+    void aClusterThatItsVersionUpdateLeftFailedIsTriedAgainAtAStart(String k3s, boolean triedBefore, String end) {
+        Cluster cluster = failedByItsUpdate();
+        cluster.setK3sVersion(k3s);
+        EksClusterManager nodes = nodesRunning(k3s);
+        when(nodes.isDockerReachable()).thenReturn(true);
+        when(nodes.isReady(any())).thenReturn(true);
+        AtomicReference<String> restoredAs = new AtomicReference<>();
+        doAnswer(call -> {
+            restoredAs.set(cluster.getStatus() + " " + cluster.runningVersion());
+            cluster.setContainerId("k3s-again");
+            return null;
+        }).when(nodes).restoreCluster(cluster);
+        EksAddonService addons = updatesStore();
+        Update failed = addons.startVersionUpdate(cluster, VERSION_1_36, null);
+        if (!triedBefore) {
+            addons.finishVersionUpdate(cluster, "not ready in time");
+        }
+        EksService restarted = versionService(clusterStoreWith(cluster), nodes, addons);
+
+        restarted.init();
+
+        Update ended = pollUntilEnded(restarted, addons, cluster, failed);
+        assertEquals(end, ended.status());
+        assertEquals("UPDATING " + k3s, restoredAs.get());
+        assertEquals(ClusterStatus.ACTIVE, cluster.getStatus());
+        assertEquals(k3s, cluster.getVersion());
+        assertEquals(List.of(), cluster.getHealth().issues());
+    }
+
+    @Test
+    void aClusterThatItsVersionUpdateLeftFailedStaysSoWhenItsNodeCannotStartAndIsTriedAtEachStart() {
+        Cluster cluster = failedByItsUpdate();
+        EksClusterManager nodes = nodesRunning("1.36");
+        when(nodes.isDockerReachable()).thenReturn(true);
+        doThrow(new IllegalStateException("no space left")).when(nodes).restoreCluster(cluster);
+        EksAddonService addons = updatesStore();
+        Update failed = addons.startVersionUpdate(cluster, VERSION_1_36, null);
+        addons.finishVersionUpdate(cluster, "not ready in time");
+
+        for (int start = 1; start <= 2; start++) {
+            versionService(clusterStoreWith(cluster), nodes, addons).init();
+
+            verify(nodes, times(start)).restoreCluster(cluster);
+            assertEquals("Failed", clusterUpdate(addons, cluster, failed).status());
+            assertEquals(ClusterStatus.FAILED, cluster.getStatus());
+            assertTrue(cluster.getHealth().issues().getFirst().message().contains("no space left"));
+            assertEquals("1.35", cluster.getVersion());
+            assertEquals("1.36", cluster.runningVersion());
+        }
+    }
+
+    /** Without Docker nothing can be tried, and a cluster that failed for another reason stays as it is. */
+    @ParameterizedTest
+    @CsvSource({"false, Failed", "true, Successful", "true, none"})
+    void aFailedClusterStaysAsItIsWithoutDockerOrWithoutAFailedVersionUpdate(boolean docker, String lastUpdate) {
+        Cluster cluster = failedByItsUpdate();
+        EksClusterManager nodes = nodesRunning("1.36");
+        when(nodes.isDockerReachable()).thenReturn(docker);
+        EksAddonService addons = updatesStore();
+        if (!"none".equals(lastUpdate)) {
+            addons.startVersionUpdate(cluster, VERSION_1_36, null);
+            addons.finishVersionUpdate(cluster, "Failed".equals(lastUpdate) ? "not ready in time" : null);
+        }
+
+        versionService(clusterStoreWith(cluster), nodes, addons).init();
+
+        verify(nodes, never()).restoreCluster(any());
+        assertEquals(ClusterStatus.FAILED, cluster.getStatus());
+        assertEquals("not ready in time", cluster.getHealth().issues().getFirst().message());
+        assertEquals(Optional.empty(), addons.versionUpdateInProgress(cluster));
+    }
+
+    /** As its record is after a restart: on its version, with the next one's k3s, which may have written its data. */
+    private static Cluster failedByItsUpdate() {
+        Cluster cluster = versionedCluster(ClusterStatus.UPDATING);
+        cluster.setContainerId(null);
+        cluster.setK3sVersion("1.36");
+        cluster.setExplicitVersion(true);
+        cluster.fail("not ready in time");
+        return cluster;
+    }
+
     /** Floci stopped between the end of the update and the cluster's own record of it: it is restored as ACTIVE was. */
     @ParameterizedTest
     @ValueSource(booleans = {true, false})
