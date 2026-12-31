@@ -17,6 +17,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -119,6 +120,19 @@ class BridgedIpv6FilterTest {
         List<String> atANode = warnings(() -> node(router(networks), OTHER_VPC));
         assertEquals(1, atANode.size(), atANode.toString());
         assertTrue(atANode.getFirst().contains("-i " + OTHER_BRIDGE + " -o " + OTHER_BRIDGE), atANode.getFirst());
+    }
+
+    @Test
+    void oneRuleIsNamedForAllBridgesThatFlociNamed() throws IOException {
+        Network network = docker.inspectNetworkCmd().withNetworkId(VPC).exec();
+        when(network.getOptions()).thenReturn(Map.of("com.docker.network.bridge.name", "br-floci0a1b2c3"));
+        interfaces("br-floci0a1b2c3");
+        everyBridge("1");
+        assertEquals(Optional.of("br-floci0a1b2c3"), filter.filteredBridge(VPC));
+        List<String> warnings = warnings(() -> filter.warnOnce(VPC));
+        assertEquals(1, warnings.size(), warnings.toString());
+        assertTrue(warnings.getFirst().contains("\"ip6tables -I DOCKER-USER -i br-floci+ -o br-floci+ -j ACCEPT\""),
+                warnings.getFirst());
     }
 
     private Ec2Ipv6VpcRouter router(VpcNetworkManager networks) {
