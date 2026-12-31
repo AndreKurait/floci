@@ -262,16 +262,6 @@ public interface StoredResourceArns {
     }
 
     /**
-     * What the caller's resource a request names as {@code value} in {@code source} gives the one the request makes
-     * from it, for {@code member}, a member the request leaves out (the {@code Engine} of the DB instance restored from
-     * the snapshot a {@code DBSnapshotIdentifier} names, a snapshot's own). Empty when there is no such resource, it
-     * records nothing for the member, or the members are not ones it reads.
-     */
-    default Optional<String> ofSource(String source, String value, String member, String region) {
-        return Optional.empty();
-    }
-
-    /**
      * What the resource stored under {@code arn}, in the account and Region the ARN names, records in {@code member},
      * as botocore names that member of the type's record (a Redshift Serverless snapshot's {@code kmsKeyId}, the key
      * it is encrypted with); empty when the service holds no such resource, it records nothing there, or the member
@@ -296,6 +286,17 @@ public interface StoredResourceArns {
     }
 
     /**
+     * The resources whose records {@code operation} takes what a request leaves out from, by the value {@code source}
+     * the request gives in {@code member}: those its handler finds in {@code region}, none where it finds none. By
+     * default {@code named}, the ARNs the table reads of the value; a service whose handler reads it otherwise answers
+     * with what the handler finds (an RDS read replica's source by an ARN that names no Region).
+     */
+    default List<String> sourceArns(String operation, String member, String source, String region,
+                                    List<String> named) {
+        return named;
+    }
+
+    /**
      * The record the service holds for the resource {@code arn} names, in the account and Region the ARN names, as the
      * handler acting on it for the request's caller finds it, read without changing what the service holds: its
      * fields named as botocore names the members of the resource's shape, letter case aside (a resource share's
@@ -306,9 +307,23 @@ public interface StoredResourceArns {
     }
 
     /**
+     * As {@link #recordedValues}, for the resource at {@code arn} this service found of {@code type} by the values
+     * {@code names} a request gives in {@code members} ({@link #findByMembers}): what the one it found records, where
+     * the ARN it answered with may name another as well (a DB instance found by its resource ID and kept only by the
+     * automated backup retained after its deletion, whose ARN a live instance of the same name may hold now). By
+     * default the record of {@code arn}.
+     */
+    default Map<String, List<String>> foundRecordedValues(String arn, String type, List<String> members,
+                                                          List<String> names, String region,
+                                                          Collection<String> recorded) {
+        return recordedValues(arn, recorded);
+    }
+
+    /**
      * As {@link #recorded}, for several members of one resource, each of which may hold a list of values (an EKS
      * access entry's {@code kubernetesGroups}): each value the resource records in each member, in its order, by
-     * member, a member it records nothing in left out. A service reads the resource once for all of them, so the
+     * member, a member it records nothing in left out, and one it records without knowing its value (a record kept
+     * before its service kept that member) holding none. A service reads the resource once for all of them, so the
      * values are of one version of it; by default each value {@link #heldRecord} holds in each member, as botocore
      * names it ({@link RecordMembers#values}), else what {@link #recorded} gives each member.
      */
