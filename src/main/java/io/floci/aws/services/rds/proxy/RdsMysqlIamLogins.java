@@ -12,6 +12,7 @@ import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.sql.Connection;
+import java.sql.DatabaseMetaData;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -56,6 +57,15 @@ public class RdsMysqlIamLogins {
             + "AND JSON_VALUE(Priv, '$.authentication_string') = ?";
     static final String SETTLED = "SELECT 1 FROM mysql.user "
             + "WHERE User = ? AND plugin = 'mysql_native_password' AND authentication_string = ?";
+    /** {@link #MYSQL_SETTLE} for a MySQL before 5.7, which reads {@code Password}. */
+    static final String PASSWORD_COLUMN_SETTLE = "UPDATE mysql.user SET Password = ? "
+            + "WHERE User = ? AND plugin IN ('', 'mysql_native_password') AND Password = ?";
+    static final String PASSWORD_COLUMN_SETTLED = "SELECT 1 FROM mysql.user "
+            + "WHERE User = ? AND plugin IN ('', 'mysql_native_password') AND Password = ?";
+    /** Only a row an IAM user's hash stands in is changed, so an account made without a password keeps none. */
+    static final String FILL_PASSWORD_COLUMN = "UPDATE mysql.user "
+            + "SET Password = authentication_string, authentication_string = '' "
+            + "WHERE plugin = 'mysql_native_password' AND Password = '' AND authentication_string IN (?, ?)";
 
     private final AccountAwareStorageBackend<String> passwordStore;
     private final SecureRandom random = new SecureRandom();
@@ -105,16 +115,19 @@ public class RdsMysqlIamLogins {
      */
     public boolean settle(Connection master, DatabaseEngine engine, String user) throws SQLException {
         String hash = nativePasswordHash(password());
+        boolean passwordColumn = engine == DatabaseEngine.MYSQL && readsPasswordColumn(master);
+        String mysqlSettle = passwordColumn ? PASSWORD_COLUMN_SETTLE : MYSQL_SETTLE;
         boolean settled;
         try (PreparedStatement update = master.prepareStatement(
-                engine == DatabaseEngine.MARIADB ? MARIADB_SETTLE : MYSQL_SETTLE)) {
+                engine == DatabaseEngine.MARIADB ? MARIADB_SETTLE : mysqlSettle)) {
             update.setString(1, hash);
             update.setString(2, user);
             update.setString(3, NO_MATCHING_PASSWORD_HASH);
             settled = update.executeUpdate() > 0;
         }
         if (!settled) {
-            try (PreparedStatement accounts = master.prepareStatement(SETTLED)) {
+            try (PreparedStatement accounts = master.prepareStatement(
+                    passwordColumn ? PASSWORD_COLUMN_SETTLED : SETTLED)) {
                 accounts.setString(1, user);
                 accounts.setString(2, hash);
                 try (ResultSet rows = accounts.executeQuery()) {
@@ -123,12 +136,36 @@ public class RdsMysqlIamLogins {
             }
         }
         if (settled) {
-            // The server checks a login against its in-memory copy of the grant tables, which this reloads.
-            try (Statement flush = master.createStatement()) {
-                flush.execute("FLUSH PRIVILEGES");
-            }
+            reloadGrants(master);
         }
         return settled;
+    }
+
+    /**
+     * Gives each account of a MySQL before 5.7 that has the hash of an IAM user in {@code authentication_string} alone
+     * that hash as its password, over {@code master}, a connection of the instance's master user. The proxy creates
+     * an IAM user of such a server with the hash in {@code Password}; one from before it did gets it here.
+     */
+    public void fillPasswordColumn(Connection master) throws SQLException {
+        try (PreparedStatement update = master.prepareStatement(FILL_PASSWORD_COLUMN)) {
+            update.setString(1, NO_MATCHING_PASSWORD_HASH);
+            update.setString(2, nativePasswordHash(password()));
+            update.executeUpdate();
+        }
+        // Also when no row changed: a call that changed one may have lost its connection before the reload.
+        reloadGrants(master);
+    }
+
+    private static boolean readsPasswordColumn(Connection master) throws SQLException {
+        DatabaseMetaData server = master.getMetaData();
+        return server.getDatabaseMajorVersion() == 5 && server.getDatabaseMinorVersion() < 7;
+    }
+
+    /** The server checks a login against its in-memory copy of the grant tables, which this reloads. */
+    private static void reloadGrants(Connection master) throws SQLException {
+        try (Statement flush = master.createStatement()) {
+            flush.execute("FLUSH PRIVILEGES");
+        }
     }
 
     /** What {@code mysql_native_password} stores for {@code password}: SHA-1 of its SHA-1, as upper-case hex. */
