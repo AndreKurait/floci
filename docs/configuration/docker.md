@@ -182,6 +182,9 @@ When you need individual stacks, `jcmd <pid> Thread.dump_to_file -format=json <f
 !!! warning "This dump can crash Floci"
     On a busy Floci, `Thread.dump_to_file` can crash the JVM, and Floci with it. It was seen once in 148 dumps, taken every 10 seconds in the plain format, with Temurin 25.0.5.1+2 while many EC2 instances launched and terminated. The fault is in the JVM. Do not take this dump of a Floci that has to keep running.
 
+!!! warning "This dump can crash Floci"
+    On a busy Floci, `Thread.dump_to_file` can crash the JVM, and Floci with it. It was seen once in 148 dumps, taken every 10 seconds in the plain format, with Temurin 25.0.5.1+2 while many EC2 instances launched and terminated. The fault is in the JVM. Do not take this dump of a Floci that has to keep running.
+
 A `pending` above 0 means calls are waiting for a connection, and a call that waits longer than `connection-request-timeout-seconds` fails. To turn the lines off, set the interval to 0:
 
 ```yaml
