@@ -87,8 +87,9 @@ class MskServiceTest {
     private EmulatorConfig.MskServiceConfig mskConfig;
     private RegionResolver regionResolver;
     // MskService's constructor creates the cluster backend first and the configuration backend
-    // second; captured here so tests can seed raw entries directly into the configuration store
-    // (e.g. to simulate a pre-revision-history persisted entry) without exposing it from MskService.
+    // second; captured here so tests can seed raw entries directly into them
+    // (e.g. to simulate a pre-revision-history persisted entry) without exposing them from MskService.
+    private StorageBackend<String, MskCluster> clusterStorage;
     private StorageBackend<String, MskConfiguration> configurationStorage;
     private StorageBackend<String, MskClusterPolicy> policyStorage;
 
@@ -97,11 +98,14 @@ class MskServiceTest {
         storageFactory = Mockito.mock(StorageFactory.class);
         // A fresh backend per call - MskService now creates two (clusters, configurations),
         // and a shared instance would let configuration scans see cluster entries and vice versa.
-        // The configuration backend is also captured by filename so tests can seed raw entries
-        // into it directly (e.g. to simulate a pre-revision-history persisted entry).
+        // They are also captured by filename so tests can seed raw entries into them directly
+        // (e.g. to simulate a pre-revision-history persisted entry).
         when(storageFactory.create(Mockito.anyString(), Mockito.anyString(), Mockito.any()))
                 .thenAnswer(invocation -> {
                     AccountAwareStorageBackend<?> backend = AccountAwareStorageBackend.inMemory("000000000000");
+                    if ("msk-clusters.json".equals(invocation.getArgument(1))) {
+                        clusterStorage = (StorageBackend<String, MskCluster>) backend;
+                    }
                     if ("msk-configurations.json".equals(invocation.getArgument(1))) {
                         configurationStorage = (StorageBackend<String, MskConfiguration>) backend;
                     }
@@ -1756,8 +1760,10 @@ class MskServiceTest {
     @Test
     void theContainerTeardownStopsEveryBrokerItsRelaysFirstWhileTheBackendNetworksAreStillThere() {
         brokersRun();
-        MskCluster cluster = mskService.createCluster("torn-down");
-        mskService.createCluster("torn-down-beside-it");
+        // Stored under fixed ARNs, which take two of the service's striped locks: created clusters have random ones, and
+        // two that share a lock stop one after the other.
+        MskCluster cluster = storedCluster("torn-down/1");
+        storedCluster("torn-down-beside-it/2");
         SideBySideStops stops = new SideBySideStops(2);
         Mockito.doAnswer(stops).when(redpandaManager).stopContainer(Mockito.any());
 
@@ -1943,6 +1949,13 @@ class MskServiceTest {
         assertEquals(mskService.putClusterPolicy(clusterArn, null, everyScraper),
                 mskService.getClusterPolicy(clusterArn).getCurrentVersion());
         assertEquals(everyScraper, mskService.getClusterPolicy(clusterArn).getPolicy());
+    }
+
+    private MskCluster storedCluster(String nameAndId) {
+        String arn = "arn:aws:kafka:us-east-1:000000000000:cluster/" + nameAndId;
+        MskCluster cluster = new MskCluster(arn, nameAndId.substring(0, nameAndId.indexOf('/')), "3.6.0");
+        clusterStorage.put(arn, cluster);
+        return cluster;
     }
 
     private void brokersRun() {
