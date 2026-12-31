@@ -725,11 +725,15 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         if ("sts:AssumeRole".equals(action) && callerArns.isPresent()) {
             Map<String, String> parameters = IamConditionContextResolver.formParameters(ctx);
             try {
+                boolean unknownIdentity = iamService.hasUnknownSourceIdentity(akid);
                 String sourceIdentity = StsSourceIdentity.resolve(parameters.get("SourceIdentity"),
-                        iamService.findSourceIdentity(akid, requestContext.getSessionToken()));
+                        iamService.findSourceIdentity(akid, requestContext.getSessionToken()), unknownIdentity);
                 if (sourceIdentity != null) {
                     conditionContext = conditionContext == null ? new HashMap<>() : new HashMap<>(conditionContext);
                     conditionContext.put("sts:SourceIdentity", List.of(sourceIdentity));
+                } else if (unknownIdentity) {
+                    conditionContext = conditionContext == null ? new HashMap<>() : new HashMap<>(conditionContext);
+                    IamPolicyEvaluator.addUnknownKeys(conditionContext, List.of("sts:SourceIdentity"));
                 }
                 StsSessionTags.readForm(parameters);
                 List<String> transitiveKeys = StsSessionTags.transitiveKeys(parameters);
@@ -3834,7 +3838,9 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                 if (conditionContext == null) {
                     conditionContext = new HashMap<>();
                 }
+                List<String> unknownKeys = conditionContext.getOrDefault(IamPolicyEvaluator.UNKNOWN_KEYS, List.of());
                 conditionContext.putAll(requestConditions);
+                IamPolicyEvaluator.addUnknownKeys(conditionContext, unknownKeys);
             }
             // The keys of the access point the resource is read through (a copy's source), or that it names.
             conditionContextResolver.putAccessPointKeys(requestContext.getS3AccessPointOperation(), resource, null,
@@ -4415,10 +4421,8 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
 
     /** Whether both accounts belong to one organization. */
     private boolean sameOrganization(String accountId, String otherAccountId) {
-        Optional<String> organization = iamService.organizationContextOf(accountId)
-                .map(PrincipalOrganization.OrganizationContext::organizationId);
-        return organization.isPresent() && organization.equals(iamService.organizationContextOf(otherAccountId)
-                .map(PrincipalOrganization.OrganizationContext::organizationId));
+        return PrincipalOrganization.OrganizationContext.ofOneOrganization(
+                iamService.organizationContextOf(accountId), iamService.organizationContextOf(otherAccountId));
     }
 
     /** The ARN a refusal names {@code caller} by: its principal's, or {@link #keyUserArn} when it has none. */

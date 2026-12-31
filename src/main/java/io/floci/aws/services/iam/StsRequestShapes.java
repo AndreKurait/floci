@@ -105,6 +105,15 @@ public final class StsRequestShapes {
         return CHECK.valueViolations(action, member, value);
     }
 
+    /**
+     * The largest session token, in bytes: the most the model lets a request ask of
+     * {@code MinimumSessionTokenSize}, which AWS documents as the limit of the token itself.
+     */
+    static int sessionTokenLimit() {
+        return CHECK.maximum("GetSessionToken", "MinimumSessionTokenSize").orElseThrow(
+                () -> new IllegalStateException(RESOURCE + " has no maximum for MinimumSessionTokenSize"));
+    }
+
     /** Every constraint the model declares for {@code action} that {@code params} breaks. */
     public static List<String> violations(String action, MultivaluedMap<String, String> params) {
         return CHECK.violations(action, params);
