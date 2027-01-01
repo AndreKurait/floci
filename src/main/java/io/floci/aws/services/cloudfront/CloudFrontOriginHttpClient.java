@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudfront;
 
+import io.floci.aws.core.common.ForwardedHeaderRelay;
 import io.floci.aws.core.common.SsrfProtection;
 import io.floci.aws.core.common.ValidatingDnsResolver;
 import org.apache.hc.client5.http.ConnectTimeoutException;
@@ -57,6 +58,7 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.function.LongSupplier;
+import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
 
 /**
@@ -90,6 +92,8 @@ final class CloudFrontOriginHttpClient implements AutoCloseable {
     private final DnsResolver resolver;
     /** The clock the completion budget reads, {@link System#nanoTime} unless a test supplies one. */
     private final LongSupplier nanoClock;
+    /** How a header of an origin request goes over the connection. */
+    private final UnaryOperator<CloudFrontOriginRequestBuilder.Header> wireHeader;
 
     CloudFrontOriginHttpClient(Collection<String> allowedPrivateOriginHosts) {
         this(SystemDefaultDnsResolver.INSTANCE, allowedPrivateOriginHosts, (SSLContext) null);
@@ -99,10 +103,14 @@ final class CloudFrontOriginHttpClient implements AutoCloseable {
         this(delegate, allowedPrivateOriginHosts, (SSLContext) null);
     }
 
-    /** Reaches Floci's own listener, whose address the private address check refuses. */
-    static CloudFrontOriginHttpClient toFloci() {
-        return new CloudFrontOriginHttpClient(SystemDefaultDnsResolver.INSTANCE, (SSLContext) null,
-                System::nanoTime);
+    /**
+     * Reaches Floci's own listener, whose address the private address check refuses. {@code relay} carries the
+     * forwarding headers there, so the listener takes none of them for a proxy's.
+     */
+    static CloudFrontOriginHttpClient toFloci(ForwardedHeaderRelay relay) {
+        return new CloudFrontOriginHttpClient(SystemDefaultDnsResolver.INSTANCE, null, System::nanoTime,
+                header -> relay.carries(header.name()) ? new CloudFrontOriginRequestBuilder.Header(
+                        ForwardedHeaderRelay.HEADER, relay.carried(header.name(), header.value())) : header);
     }
 
     CloudFrontOriginHttpClient(
@@ -125,12 +133,15 @@ final class CloudFrontOriginHttpClient implements AutoCloseable {
             Collection<String> allowedPrivateOriginHosts,
             SSLContext sslContext,
             LongSupplier nanoClock) {
-        this(validatingResolver(delegate, allowedPrivateOriginHosts), sslContext, nanoClock);
+        this(validatingResolver(delegate, allowedPrivateOriginHosts), sslContext, nanoClock,
+                UnaryOperator.identity());
     }
 
     private CloudFrontOriginHttpClient(
-            DnsResolver resolver, SSLContext sslContext, LongSupplier nanoClock) {
+            DnsResolver resolver, SSLContext sslContext, LongSupplier nanoClock,
+            UnaryOperator<CloudFrontOriginRequestBuilder.Header> wireHeader) {
         this.nanoClock = nanoClock;
+        this.wireHeader = wireHeader;
         this.resolver = resolver;
 
         ConnectionConfig connectionConfig = ConnectionConfig.custom()
@@ -619,9 +630,9 @@ final class CloudFrontOriginHttpClient implements AutoCloseable {
 
     /**
      * The headers an origin request carries: the forwarded headers, then the origin headers, each of
-     * which replaces every same-named forwarded header.
+     * which replaces every same-named forwarded header, as they go over a connection of this client.
      */
-    static List<CloudFrontOriginRequestBuilder.Header> originRequestHeaders(
+    List<CloudFrontOriginRequestBuilder.Header> originRequestHeaders(
             List<CloudFrontOriginRequestBuilder.Header> forwardedHeaders, Map<String, String> originHeaders) {
         Set<String> replaced = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
         replaced.addAll(originHeaders.keySet());
@@ -632,6 +643,7 @@ final class CloudFrontOriginHttpClient implements AutoCloseable {
             }
         }
         originHeaders.forEach((name, value) -> headers.add(new CloudFrontOriginRequestBuilder.Header(name, value)));
+        headers.replaceAll(wireHeader);
         return headers;
     }
 

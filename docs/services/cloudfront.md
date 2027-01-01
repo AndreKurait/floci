@@ -610,6 +610,11 @@ viewer field encryption and profile-reference deletion constraints are outside t
   it: behind a trusted reverse proxy set up as in [Behind a reverse proxy](#behind-a-reverse-proxy), the client
   address that proxy forwards. A forwarding header from anyone else, such as a viewer's own `X-Forwarded-For`,
   doesn't change it.
+- An `execute-api` or Lambda Web Function endpoint and Floci's own address as an origin see the request come from
+  Floci over plain HTTP, also behind a trusted reverse proxy: in a resource policy `aws:SourceIp` is the address the
+  viewer's request reached Floci at, such as `127.0.0.1`, and `aws:SecureTransport` is `false`. The viewer's address
+  is in `X-Forwarded-For`, which reaches an API's backend and a function as from any other caller. A presigned request
+  to an S3 origin is sent no forwarding header.
 - The eight AWS managed origin request policies are available by their AWS IDs through
   `GetOriginRequestPolicy` and `ListOriginRequestPolicies` (`Type` is `managed` or `custom`), and
   cannot be updated or deleted. The seven AWS managed cache policies with published settings
@@ -648,8 +653,8 @@ viewer field encryption and profile-reference deletion constraints are outside t
   setting on, Floci's S3 verifies no signature, so a presigned write through a distribution is no
   more checked than one sent to the bucket. The behavior has to forward the query string and the
   signed headers, for example with the managed `AllViewerExceptHostHeader` origin request policy.
-  Forwarded `X-Forwarded-Host`, `Forwarded`, `X-Forwarded-Port` and `X-Forwarded-Proto` are dropped,
-  since S3 routes on `Host` alone. Under a behavior that forwards no query string, S3 sees no
+  `Forwarded` and the `X-Forwarded-*` headers are dropped, since S3 routes on `Host` alone. Under a
+  behavior that forwards no query string, S3 sees no
   presigned URL, as on AWS: a write is refused with 403 and a read is served as an anonymous one.
   Floci answers 502 without sending the request on when the behavior forwards the viewer's `Host`,
   which names the distribution rather than the bucket, or when the origin's domain name is not a

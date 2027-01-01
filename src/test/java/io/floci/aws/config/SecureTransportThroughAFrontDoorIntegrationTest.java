@@ -11,6 +11,7 @@ import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.AwsCredentials;
@@ -23,6 +24,8 @@ import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.http.apache.ApacheHttpClient;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.apigateway.ApiGatewayClient;
+import software.amazon.awssdk.services.cloudfront.CloudFrontClient;
+import software.amazon.awssdk.services.cloudfront.model.OriginProtocolPolicy;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.sqs.SqsClient;
 import software.amazon.awssdk.services.sqs.model.QueueAttributeName;
@@ -44,6 +47,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 
+import static io.floci.aws.services.cloudfront.CloudFrontPresignedS3Fixtures.ALL_VIEWER_EXCEPT_HOST_HEADER;
+import static io.floci.aws.services.cloudfront.CloudFrontPresignedS3Fixtures.CACHING_DISABLED;
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -61,6 +66,9 @@ class SecureTransportThroughAFrontDoorIntegrationTest {
     private static final String ACCOUNT = "264190000011";
     private static final String FRONT_DOOR = "127.0.0.2";
     private static final String CLIENT = "127.0.0.3";
+    /** Where the requests come from that Floci makes to itself. Trusted too, as where a front door shares its host. */
+    private static final String FLOCI = "127.0.0.1";
+    private static final String NOT_OVER_TLS = "{\"Bool\":{\"aws:SecureTransport\":\"false\"}}";
 
     public static class Profile extends SelfSignedTlsProfile {
         @Override
@@ -73,7 +81,7 @@ class SecureTransportThroughAFrontDoorIntegrationTest {
             overrides.put("floci.services.iam.enforcement-enabled", "true");
             overrides.put("quarkus.http.proxy.proxy-address-forwarding", "true");
             overrides.put("quarkus.http.proxy.allow-forwarded", "true");
-            overrides.put("quarkus.http.proxy.trusted-proxies", FRONT_DOOR);
+            overrides.put("quarkus.http.proxy.trusted-proxies", FRONT_DOOR + "," + FLOCI);
             return overrides;
         }
     }
@@ -176,7 +184,7 @@ class SecureTransportThroughAFrontDoorIntegrationTest {
     @ParameterizedTest
     @EnumSource(RestCaller.class)
     void aRestApisResourcePolicyDecidesOnTheTransportTheFrontDoorNames(RestCaller caller) throws Exception {
-        String path = "/execute-api/" + restApi(caller != RestCaller.ANONYMOUS) + "/prod/";
+        String path = "/execute-api/" + restApi(caller != RestCaller.ANONYMOUS, NOT_OVER_TLS) + "/prod/";
         AwsCredentials credentials = switch (caller) {
             case ANONYMOUS -> null;
             case ROOT -> AwsBasicCredentials.create("test", "test");
@@ -196,14 +204,41 @@ class SecureTransportThroughAFrontDoorIntegrationTest {
         assertAll(checks);
     }
 
-    /** A deployed API of one method, whose policy lets everyone call it but refuses what came without TLS. */
-    private String restApi(boolean signed) throws Exception {
+    /** A distribution's request to an API here comes from Floci without TLS, whatever its viewer says of a proxy. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', value = {
+            NOT_OVER_TLS + "|200|403",
+            "{\"NotIpAddress\":{\"aws:SourceIp\":\"192.0.2.10/32\"}}|200|403",
+            "{\"NotIpAddress\":{\"aws:SourceIp\":\"" + FLOCI + "/32\"}}|403|200"})
+    void aRestApisResourcePolicySeesADistributionsRequestComeFromFloci(String refused, int throughTheFrontDoor,
+                                                                       int throughTheDistribution) throws Exception {
+        String api = restApi(false, refused);
+        CloudFrontClient cloudFront = client(CloudFrontClient.builder(), credentials(Caller.ROOT), Route.HTTPS);
+        String distribution = cloudFront.createDistribution(request -> request.distributionConfig(config -> config
+                .callerReference(api).comment("").enabled(true)
+                .origins(origins -> origins.quantity(1).items(origin -> origin.id("api")
+                        .domainName(api + ".execute-api.us-east-1.amazonaws.com").originPath("/prod")
+                        .customOriginConfig(custom -> custom.httpPort(80).httpsPort(443)
+                                .originProtocolPolicy(OriginProtocolPolicy.HTTPS_ONLY))))
+                .defaultCacheBehavior(behavior -> behavior.targetOriginId("api").viewerProtocolPolicy("allow-all")
+                        .cachePolicyId(CACHING_DISABLED).originRequestPolicyId(ALL_VIEWER_EXCEPT_HOST_HEADER))))
+                .distribution().domainName();
+        Map<String, String> forwarded = Map.of("forwarded", "for=192.0.2.10;proto=https");
+
+        assertEquals(throughTheFrontDoor, PlainHttp2.get(FRONT_DOOR, httpPort, PlainHttp2.Start.PRIOR_KNOWLEDGE,
+                "http", "localhost:" + httpPort, "/execute-api/" + api + "/prod/", forwarded).status());
+        assertEquals(throughTheDistribution, PlainHttp2.get(CLIENT, httpPort, PlainHttp2.Start.PRIOR_KNOWLEDGE,
+                "http", distribution, "/", forwarded).status());
+    }
+
+    /** A deployed API of one method, whose policy lets everyone call it but for what the condition names. */
+    private String restApi(boolean signed, String refused) throws Exception {
         ApiGatewayClient api = client(ApiGatewayClient.builder(), credentials(Caller.ROOT), Route.HTTPS);
         String id = api.createRestApi(request -> request.name(EnforcementFixtures.uniqueName("front-door")).policy("""
                 {"Version":"2012-10-17","Statement":[
                 {"Effect":"Allow","Principal":"*","Action":"execute-api:Invoke","Resource":"execute-api:/*"},
                 {"Effect":"Deny","Principal":"*","Action":"execute-api:Invoke","Resource":"execute-api:/*",
-                "Condition":{"Bool":{"aws:SecureTransport":"false"}}}]}""")).id();
+                "Condition":%s}]}""".formatted(refused))).id();
         cleanup.register(() -> api.deleteRestApi(request -> request.restApiId(id)));
         String root = api.getResources(request -> request.restApiId(id)).items().getFirst().id();
         api.putMethod(request -> request.restApiId(id).resourceId(root).httpMethod("GET")

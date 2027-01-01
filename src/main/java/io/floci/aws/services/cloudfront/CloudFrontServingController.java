@@ -7,6 +7,7 @@ import io.floci.aws.core.common.AccessKeyUseFilter;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.core.common.ForwardedHeaderRelay;
 import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.RequestHost;
 import io.floci.aws.core.common.RequestScopes;
@@ -136,15 +137,8 @@ public class CloudFrontServingController {
             java.util.Set.of("Expires", "Signature", "Key-Pair-Id", "Policy", "Hash-Algorithm");
     /** Viewer methods that can carry a request body and that CloudFront never caches. */
     private static final Set<String> BODY_METHODS = Set.of("POST", "PUT", "PATCH", "DELETE");
-    /**
-     * Viewer headers Floci's own listener reads as the request's host or scheme. S3 on AWS routes on
-     * {@code Host} alone, so a presigned request relayed to Floci's S3 drops them, or a viewer could
-     * steer it to another bucket or host than the origin's.
-     */
-    private static final Set<String> ROUTING_HINT_HEADERS = Set.of(
-            "x-forwarded-host", "forwarded", "x-forwarded-port", "x-forwarded-proto");
-    /** Headers an S3 website endpoint is not sent, besides the {@code X-Forwarded-*} ones. */
-    private static final Set<String> NON_WEBSITE_HEADERS = Set.of("authorization", "content-type", "forwarded");
+    /** Headers an S3 website endpoint is not sent, besides the forwarding ones. */
+    private static final Set<String> NON_WEBSITE_HEADERS = Set.of("authorization", "content-type");
     /** The 504 body CloudFront returns when the origin did not answer in time. */
     static final String ORIGIN_TIMEOUT_MESSAGE = "The origin didn't respond before the request expired.";
 
@@ -169,7 +163,7 @@ public class CloudFrontServingController {
     private final CloudFrontVpcOriginRoutes vpcOriginRoutes;
     private final String defaultAccountId;
     private final CloudFrontOriginHttpClient httpClient;
-    private final CloudFrontOriginHttpClient flociClient = CloudFrontOriginHttpClient.toFloci();
+    private final CloudFrontOriginHttpClient flociClient;
 
     @Inject
     public CloudFrontServingController(CloudFrontService service, S3Service s3Service,
@@ -181,7 +175,8 @@ public class CloudFrontServingController {
                                        S3PresignRelay presignRelay, S3HeaderSignatureFilter s3HeaderSignatures,
                                        AccessKeyUseFilter accessKeyUse, IamEnforcementFilter iamEnforcementFilter,
                                        ServiceReaderKeyAccess originKeys,
-                                       CloudFrontVpcOriginRoutes vpcOriginRoutes) {
+                                       CloudFrontVpcOriginRoutes vpcOriginRoutes,
+                                       ForwardedHeaderRelay forwardedHeaders) {
         this.service = service;
         this.vpcOriginRoutes = vpcOriginRoutes;
         this.presignRelay = presignRelay;
@@ -204,6 +199,7 @@ public class CloudFrontServingController {
         this.tlsProxyServer = tlsProxyServer;
         this.httpClient = new CloudFrontOriginHttpClient(
                 emulatorConfig.services().cloudfront().allowedPrivateOriginHosts().orElse(List.of()));
+        this.flociClient = CloudFrontOriginHttpClient.toFloci(forwardedHeaders);
     }
 
     @PreDestroy
@@ -612,10 +608,10 @@ public class CloudFrontServingController {
                     // request goes to Floci's S3 as it would reach the bucket's endpoint, reads included:
                     // an expired URL, or a tampered one when S3 verifies signatures, is refused there
                     // rather than served from here.
+                    // S3 reads no word of a proxy, and its bucket is the one the Host names.
                     CloudFrontOriginRequestBuilder.OriginRequest toS3 = new CloudFrontOriginRequestBuilder.OriginRequest(
                             originRequest.headers().stream()
-                                    .filter(header -> !ROUTING_HINT_HEADERS.contains(
-                                            header.name().toLowerCase(Locale.ROOT)))
+                                    .filter(header -> !ForwardedHeaderRelay.isForwardingHeader(header.name()))
                                     .toList(),
                             originRequest.rawQuery());
                     return fetchFromOrigin(origin, toS3, method, viewerBody,
@@ -1234,8 +1230,8 @@ public class CloudFrontServingController {
     }
 
     static boolean reachesWebsite(String headerName) {
-        String name = headerName.toLowerCase(Locale.ROOT);
-        return !name.startsWith("x-forwarded-") && !NON_WEBSITE_HEADERS.contains(name);
+        return !ForwardedHeaderRelay.isForwardingHeader(headerName)
+                && !NON_WEBSITE_HEADERS.contains(headerName.toLowerCase(Locale.ROOT));
     }
 
     /**
@@ -1293,7 +1289,8 @@ public class CloudFrontServingController {
         // headers; sent even when empty, they also replace a viewer's, since a forwarded header of a name the
         // origin headers carry is dropped.
         originHeaders.keySet().removeIf(name -> name.equalsIgnoreCase(S3PresignRelay.HEADER)
-                || name.equalsIgnoreCase(S3PresignRelay.VIEWER_PORT_HEADER));
+                || name.equalsIgnoreCase(S3PresignRelay.VIEWER_PORT_HEADER)
+                || ForwardedHeaderRelay.isForwardingHeader(name));
         originHeaders.put("Host", host);
         originHeaders.put(S3PresignRelay.HEADER, presignRelay.token());
         Integer viewerPort = viewerPort();
@@ -1421,7 +1418,7 @@ public class CloudFrontServingController {
                     : target.client().resolve(target.uri().getHost());
             CloudFrontOriginHttpClient.OriginTimeouts timeouts = originTimeouts(origin);
             return new WebSocketOrigin(target.uri(), address,
-                    CloudFrontOriginHttpClient.originRequestHeaders(originRequest.headers(), target.originHeaders()),
+                    target.client().originRequestHeaders(originRequest.headers(), target.originHeaders()),
                     timeouts.connectTimeout(), timeouts.responseTimeout(), timeouts.responseCompletionTimeout());
         } catch (IOException | RuntimeException e) {
             // The ordinary GET meets the same failure and answers it as CloudFront does.

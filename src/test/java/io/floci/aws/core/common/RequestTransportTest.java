@@ -138,14 +138,7 @@ class RequestTransportTest {
 
     /** A plain listener behind Quarkus's proxy handler, set as {@code settings}: 200 to a secure request, else 403. */
     private void serve(Map<String, String> settings) throws Exception {
-        String prefix = "quarkus.http.proxy";
-        ProxyConfig proxy = new SmallRyeConfigBuilder().addDefaultInterceptors()
-                .withMapping(ProxyConfig.class, prefix)
-                .withSources(new PropertiesConfigSource(settings.entrySet().stream().collect(
-                        Collectors.toMap(setting -> prefix + "." + setting.getKey(), Map.Entry::getValue)),
-                        "request-transport-test", 400))
-                .build().getConfigMapping(ProxyConfig.class, prefix);
-        RequestTransport transport = new OffTheApplication(proxy, vertx);
+        RequestTransport transport = new OffTheApplication(proxyConfig(settings), vertx);
         Router router = Router.router(vertx);
         router.route().handler(context -> context.response()
                 .setStatusCode(RequestTransport.isSecure(context.request(), transport) ? 200 : 403).end());
@@ -154,8 +147,19 @@ class RequestTransportTest {
                 .get(10, TimeUnit.SECONDS).actualPort();
     }
 
+    /** {@code quarkus.http.proxy} with the given settings and the defaults of the others. */
+    static ProxyConfig proxyConfig(Map<String, String> settings) {
+        String prefix = "quarkus.http.proxy";
+        return new SmallRyeConfigBuilder().addDefaultInterceptors()
+                .withMapping(ProxyConfig.class, prefix)
+                .withSources(new PropertiesConfigSource(settings.entrySet().stream().collect(
+                        Collectors.toMap(setting -> prefix + "." + setting.getKey(), Map.Entry::getValue)),
+                        "request-transport-test", 400))
+                .build().getConfigMapping(ProxyConfig.class, prefix);
+    }
+
     /** Quarkus asks the running application for a bean that picks the address of X-Forwarded-For; here is none. */
-    private static final class OffTheApplication extends RequestTransport {
+    static final class OffTheApplication extends RequestTransport {
 
         OffTheApplication(ProxyConfig proxy, Vertx vertx) {
             super(proxy, vertx);
