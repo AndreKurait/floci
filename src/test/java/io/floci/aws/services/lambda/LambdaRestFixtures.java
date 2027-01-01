@@ -1,57 +1,63 @@
 package io.floci.aws.services.lambda;
 
 import io.floci.aws.testing.EnforcementFixtures;
+import io.floci.aws.testing.IamTestPolicies;
 import io.floci.aws.testing.PartitionCleanup;
 import io.restassured.RestAssured;
 import io.restassured.path.json.JsonPath;
 import io.restassured.response.Response;
+import io.restassured.response.ValidatableResponse;
 import io.restassured.specification.RequestSpecification;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.UUID;
 
+import static io.floci.aws.testing.UniqueNames.Hex8.suffix;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.anyOf;
 import static org.hamcrest.Matchers.is;
 
-/** The Lambda REST calls integration tests set functions up with, each signed for an account. */
-public final class LambdaRestFixtures {
+/** The Lambda REST calls this package's integration tests set functions up with, each signed for an account. */
+final class LambdaRestFixtures {
 
-    private static final String REGION = "us-east-1";
+    static final String REGION = "us-east-1";
 
     private LambdaRestFixtures() {
     }
 
     /** A Lambda REST request signed with {@code accessKeyId}, an account id or an IAM user's access key. */
-    public static RequestSpecification lambda(String accessKeyId) {
+    static RequestSpecification lambda(String accessKeyId) {
         return given()
-                .header("Authorization", EnforcementFixtures.auth(accessKeyId, "lambda"))
+                .header("Authorization", authorization(accessKeyId, "lambda"))
                 .contentType("application/json");
     }
 
     /** Creates the function {@code name} of {@code account}, registering its deletion with {@code cleanup}; its ARN. */
     static String createFunction(PartitionCleanup cleanup, String account, String name) {
-        String functionArn = createFunction(account, name);
-        // 404 where the test deleted it itself.
-        cleanup.register(() -> lambda(account).delete("/2015-03-31/functions/{name}", name)
-                .then().statusCode(anyOf(is(204), is(404))));
-        return functionArn;
-    }
-
-    /** Creates the function {@code name} of {@code account}, which the caller deletes; its ARN. */
-    public static String createFunction(String account, String name) {
+        String role = createExecutionRole(cleanup, account);
         lambda(account)
                 .body("""
                         {"FunctionName":"%s","Runtime":"nodejs20.x","Handler":"index.handler",
-                         "Role":"arn:aws:iam::%s:role/lambda-role"}""".formatted(name, account))
+                         "Role":"%s"}""".formatted(name, role))
         .when()
                 .post("/2015-03-31/functions")
         .then()
                 .statusCode(201);
+        // 404 where the test deleted it itself.
+        cleanup.register(() -> lambda(account).delete("/2015-03-31/functions/{name}", name)
+                .then().statusCode(anyOf(is(204), is(404))));
         return "arn:aws:lambda:" + REGION + ":" + account + ":function:" + name;
+    }
+
+    /** A role Lambda can assume in {@code account}, as IAM enforcement wants of a function's role; its ARN. */
+    private static String createExecutionRole(PartitionCleanup cleanup, String account) {
+        String name = "lambda-exec-" + suffix();
+        iam(account, "CreateRole", Map.of("RoleName", name,
+                "AssumeRolePolicyDocument", IamTestPolicies.LAMBDA_TRUST_POLICY)).statusCode(200);
+        cleanup.register(() -> iam(account, "DeleteRole", Map.of("RoleName", name)).statusCode(200));
+        return "arn:aws:iam::" + account + ":role/" + name;
     }
 
     /** Every function ListFunctions lists, page by page. */
@@ -74,7 +80,7 @@ public final class LambdaRestFixtures {
     }
 
     /** Publishes version 1 of the function {@code name} of {@code account} and points the alias {@code alias} at it. */
-    public static void publishVersionAndAlias(String account, String name, String alias) {
+    static void publishVersionAndAlias(String account, String name, String alias) {
         lambda(account).body("{}").post("/2015-03-31/functions/{name}/versions", name).then().statusCode(201);
         lambda(account)
                 .body("{\"Name\":\"" + alias + "\",\"FunctionVersion\":\"1\"}")
@@ -83,9 +89,12 @@ public final class LambdaRestFixtures {
                 .statusCode(201);
     }
 
-    /** Puts {@code zip} at that bucket and key of {@code account}, registering the bucket's removal. */
+    /**
+     * Puts {@code zip} at that bucket and key of {@code account}, creating the bucket when it is missing and
+     * registering its removal.
+     */
     static void putCode(PartitionCleanup cleanup, String account, String bucket, String key, byte[] zip) {
-        String authorization = EnforcementFixtures.auth(account, "s3");
+        String authorization = authorization(account, "s3");
         int port = RestAssured.port;
         given().header("Authorization", authorization).put("/" + bucket).then().statusCode(200);
         cleanup.register(() -> EnforcementFixtures.removeBucket(port, authorization, bucket));
@@ -107,9 +116,9 @@ public final class LambdaRestFixtures {
     }
 
     /** Adds a statement granting {@code lambda:InvokeFunction} unless {@code grant} names another action. */
-    public static void addPermission(String account, String functionArn, String qualifier, Map<String, Object> grant) {
+    static void addPermission(String account, String functionArn, String qualifier, Map<String, Object> grant) {
         Map<String, Object> request = new LinkedHashMap<>();
-        request.put("StatementId", "s-" + UUID.randomUUID());
+        request.put("StatementId", "s-" + suffix());
         request.put("Action", "lambda:InvokeFunction");
         request.putAll(grant);
         RequestSpecification spec = lambda(account).body(request);
@@ -117,5 +126,38 @@ public final class LambdaRestFixtures {
             spec.queryParam("Qualifier", qualifier);
         }
         spec.post("/2015-03-31/functions/{name}/policy", functionArn).then().statusCode(201);
+    }
+
+    /** Creates the IAM user {@code userName} with that inline policy, registering its deletion; its access key. */
+    static String createUser(PartitionCleanup cleanup, String account, String userName, String policyDocument) {
+        iam(account, "CreateUser", Map.of("UserName", userName)).statusCode(200);
+        cleanup.register(() -> iam(account, "DeleteUser", Map.of("UserName", userName)).statusCode(200));
+        iam(account, "PutUserPolicy", Map.of(
+                "UserName", userName,
+                "PolicyName", "inline",
+                "PolicyDocument", policyDocument)).statusCode(200);
+        cleanup.register(() -> iam(account, "DeleteUserPolicy",
+                Map.of("UserName", userName, "PolicyName", "inline")).statusCode(200));
+        String accessKeyId = iam(account, "CreateAccessKey", Map.of("UserName", userName))
+                .statusCode(200)
+                .extract().path("CreateAccessKeyResponse.CreateAccessKeyResult.AccessKey.AccessKeyId");
+        cleanup.register(() -> iam(account, "DeleteAccessKey",
+                Map.of("UserName", userName, "AccessKeyId", accessKeyId)).statusCode(200));
+        return accessKeyId;
+    }
+
+    static ValidatableResponse iam(String account, String action, Map<String, String> params) {
+        RequestSpecification spec = given()
+                .header("Authorization", authorization(account, "iam"))
+                .contentType("application/x-www-form-urlencoded")
+                .formParam("Action", action)
+                .formParam("Version", "2010-05-08");
+        params.forEach(spec::formParam);
+        return spec.when().post("/").then();
+    }
+
+    static String authorization(String accessKeyId, String service) {
+        return "AWS4-HMAC-SHA256 Credential=" + accessKeyId + "/20261011/" + REGION + "/" + service
+                + "/aws4_request, SignedHeaders=host, Signature=abc";
     }
 }
