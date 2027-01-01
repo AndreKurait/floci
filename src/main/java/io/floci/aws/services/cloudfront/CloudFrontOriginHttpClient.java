@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudfront;
 
 import io.floci.aws.core.common.ForwardedHeaderRelay;
+import io.floci.aws.core.common.RelayingRequestExecutor;
 import io.floci.aws.core.common.SsrfProtection;
 import io.floci.aws.core.common.ValidatingDnsResolver;
 import org.apache.hc.client5.http.ConnectTimeoutException;
@@ -20,7 +21,6 @@ import org.apache.hc.client5.http.impl.routing.DefaultRoutePlanner;
 import org.apache.hc.client5.http.protocol.HttpClientContext;
 import org.apache.hc.client5.http.routing.RoutingSupport;
 import org.apache.hc.client5.http.ssl.ClientTlsStrategyBuilder;
-import org.apache.hc.core5.http.ClassicHttpRequest;
 import org.apache.hc.core5.http.ClassicHttpResponse;
 import org.apache.hc.core5.http.Header;
 import org.apache.hc.core5.http.HeaderElement;
@@ -30,8 +30,6 @@ import org.apache.hc.core5.http.HttpHost;
 import org.apache.hc.core5.http.HttpResponse;
 import org.apache.hc.core5.http.HttpVersion;
 import org.apache.hc.core5.http.impl.io.HttpRequestExecutor;
-import org.apache.hc.core5.http.io.HttpClientConnection;
-import org.apache.hc.core5.http.io.HttpResponseInformationCallback;
 import org.apache.hc.core5.http.io.entity.InputStreamEntity;
 import org.apache.hc.core5.http.message.MessageSupport;
 import org.apache.hc.core5.http.protocol.HttpContext;
@@ -41,14 +39,12 @@ import org.apache.hc.core5.util.Timeout;
 import org.jboss.logging.Logger;
 
 import javax.net.ssl.SSLContext;
-import javax.net.ssl.SSLSession;
 import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InterruptedIOException;
 import java.net.ConnectException;
 import java.net.InetAddress;
-import java.net.InetSocketAddress;
 import java.net.SocketTimeoutException;
 import java.net.URI;
 import java.net.UnknownHostException;
@@ -61,7 +57,6 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
@@ -185,7 +180,7 @@ final class CloudFrontOriginHttpClient implements AutoCloseable {
 
         this.client = HttpClients.custom()
                 .setConnectionManager(connectionManager)
-                .setRequestExecutor(relay == null ? new HttpRequestExecutor() : new RelayingExecutor(relay))
+                .setRequestExecutor(relay == null ? new HttpRequestExecutor() : new RelayingRequestExecutor(relay))
                 .setDefaultRequestConfig(requestConfig)
                 .setKeepAliveStrategy(new KeepAliveStrategy())
                 // A connection leaves the pool when its own keep-alive expires, so the evictor only
@@ -199,35 +194,6 @@ final class CloudFrontOriginHttpClient implements AutoCloseable {
                 .disableCookieManagement()
                 .setRoutePlanner(new DefaultRoutePlanner(DefaultSchemePortResolver.INSTANCE))
                 .build();
-    }
-
-    /** Sends a request's forwarding headers through the relay when its connection leads to Floci itself. */
-    private static final class RelayingExecutor extends HttpRequestExecutor {
-
-        private final ForwardedHeaderRelay relay;
-
-        RelayingExecutor(ForwardedHeaderRelay relay) {
-            this.relay = relay;
-        }
-
-        @Override
-        public ClassicHttpResponse execute(ClassicHttpRequest request, HttpClientConnection connection,
-                                           HttpResponseInformationCallback informationCallback, HttpContext context)
-                throws IOException, HttpException {
-            SSLSession tls = connection.getSSLSession();
-            if (connection.getRemoteAddress() instanceof InetSocketAddress remote && relay.reaches(
-                    remote.getAddress(), remote.getPort(),
-                    tls == null ? null : Objects.requireNonNullElse(tls.getPeerHost(), ""))) {
-                for (Header header : request.getHeaders()) {
-                    if (relay.carries(header.getName())) {
-                        request.removeHeader(header);
-                        request.addHeader(ForwardedHeaderRelay.HEADER,
-                                relay.carried(header.getName(), header.getValue()));
-                    }
-                }
-            }
-            return super.execute(request, connection, informationCallback, context);
-        }
     }
 
     /**

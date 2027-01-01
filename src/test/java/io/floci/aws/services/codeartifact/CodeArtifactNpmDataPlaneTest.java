@@ -10,6 +10,7 @@ import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.services.codeartifact.CodeArtifactService.AuthorizationTokenScope;
 import io.floci.aws.testing.ClientAnswers;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testing.VertxFutures;
 import io.vertx.core.Future;
 import io.vertx.core.Vertx;
 import io.vertx.core.http.HttpClient;
@@ -115,7 +116,7 @@ class CodeArtifactNpmDataPlaneTest {
         if (upstream != null) {
             upstream.close().toCompletionStage().toCompletableFuture().get(2, TimeUnit.SECONDS);
         }
-        vertx.close().toCompletionStage().toCompletableFuture().get(2, TimeUnit.SECONDS);
+        VertxFutures.close(vertx);
     }
 
     @Test

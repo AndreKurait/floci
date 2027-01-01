@@ -3,6 +3,7 @@ package io.floci.aws.services.elbv2;
 import io.floci.aws.config.AwsEndpointSpoofing;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.LoadBalancerProxySources.Backend;
+import io.floci.aws.config.NetworkExposureGuard;
 import io.floci.aws.config.ProxyPeerAddresses;
 import io.floci.aws.config.TlsProxyServer;
 import io.floci.aws.config.TlsProxyServer.PinnedRoute;
@@ -15,6 +16,7 @@ import io.floci.aws.core.common.CertificateReferenceResolver;
 import io.floci.aws.core.common.CertificateReferenceResolver.CertificateMaterial;
 import io.floci.aws.core.common.CidrCanonicalizer;
 import io.floci.aws.core.common.DomainNames;
+import io.floci.aws.core.common.ForwardedHeaderRelay;
 import io.floci.aws.core.common.HalfClose;
 import io.floci.aws.core.common.Pem;
 import io.floci.aws.core.common.RepeatedWarnings;
@@ -103,6 +105,7 @@ import javax.net.ssl.SSLSession;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.net.ConnectException;
+import java.net.InetAddress;
 import java.net.SocketTimeoutException;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -272,6 +275,10 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
     /** The VPCs of the load balancers, for the admission of their listeners; null in unit tests. */
     @Inject
     VpcResources vpcResources;
+
+    /** Carries the forwarding headers of a request to Floci itself; null in unit tests. */
+    @Inject
+    ForwardedHeaderRelay forwardedHeaders;
 
     /** Tells the client of a connection it relays to the API; null in unit tests. */
     @Inject
@@ -3679,15 +3686,16 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
                 .setPort(port)
                 .setURI(sent.uri(req))
                 .setMethod(req.method());
+        ElbV2ForwardedHeaders relayed = forwarded.through(relayTo(address, port, secure, backend));
         if (http2) {
-            http2Targets.forward(req, opts, sent.hostHeader() != null ? sent.hostHeader() : RequestHost.of(req), forwarded,
+            http2Targets.forward(req, opts, sent.hostHeader() != null ? sent.hostHeader() : RequestHost.of(req), relayed,
                     cookies, accessLog, forwardResets, error -> backendConnectionFailed(req, error), connection);
             return;
         }
         proxyClient.request(opts)
                 .onSuccess(clientReq -> {
                     connection.closeWith(clientReq::cancel);
-                    copyRequestHeaders(req, clientReq.headers(), forwarded);
+                    copyRequestHeaders(req, clientReq.headers(), relayed);
                     clientReq.putHeader(ElbV2TraceHeader.NAME, req.getHeader(ElbV2TraceHeader.NAME));
                     if (sent.hostHeader() != null) {
                         clientReq.putHeader("Host", sent.hostHeader());
@@ -3747,6 +3755,17 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
                     connection.done();
                     backendConnectionFailed(req, err);
                 });
+    }
+
+    /**
+     * The relay when {@code address} and {@code port} are Floci's own, or null. A target reached from a load balancer's
+     * node in its VPC is not asked about: an address there need not be this host's.
+     */
+    private ForwardedHeaderRelay relayTo(String address, int port, boolean secure, BackendProxy backend) {
+        return forwardedHeaders != null && BackendProxy.DIRECT.equals(backend)
+                && forwardedHeaders.reaches(NetworkExposureGuard.connectedTo(InetAddress.ofLiteral(address)), port,
+                        secure ? address : null)
+                ? forwardedHeaders : null;
     }
 
     /** Whether a target group asks for an HTTP/2 or GRPC target's RST_STREAM code to reach the client as it is. */
@@ -3888,10 +3907,11 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
                 .setPort(port)
                 .setURI(sent.uri(req))
                 .setMethod(req.method());
+        ElbV2ForwardedHeaders relayed = forwarded.through(relayTo(address, port, secure, backend));
         proxyClient.request(opts)
                 .onSuccess(clientReq -> {
                     connection.closeWith(clientReq::cancel);
-                    copyRequestHeaders(req, clientReq.headers(), forwarded);
+                    copyRequestHeaders(req, clientReq.headers(), relayed);
                     clientReq.putHeader("Connection", "Upgrade");
                     clientReq.putHeader("Upgrade", req.getHeader("Upgrade"));
                     if (sent.hostHeader() != null) {

@@ -1825,6 +1825,10 @@ Floci keeps it from reaching addresses that only make sense on the machine Floci
   cannot lead the request elsewhere. The `Host` header and, over HTTPS, the server name and
   certificate check still use the endpoint's name. The lookup counts against the task's
   `TimeoutSeconds`; one that outlasts it fails the task with `States.Http.Socket`.
+- An `ApiEndpoint` that leads to Floci's own port, or with [TLS](../configuration/tls.md) on to Floci under another
+  port of its TLS proxy, gets a request from Floci to itself. What answers it there gets the headers of the task and
+  the connection, but takes the source address and the scheme from that connection, also where Floci trusts a reverse
+  proxy.
 
 An endpoint whose certificate is issued by a private or corporate CA fails the task with
 `States.TaskFailed` until that CA is in the `FLOCI_TLS_EXTRA_CA_PATH` file. See

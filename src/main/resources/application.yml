@@ -1045,6 +1045,7 @@ floci:
     cloudwatchmetrics:
       enabled: true
       max-stored-datapoints: 100000
+      retention-days: 455
       pack-weighted-values: true
       max-insight-rules: 100
       # stored-insight-rule-schemas:         # FLOCI_SERVICES_CLOUDWATCHMETRICS_STORED_INSIGHT_RULE_SCHEMAS - schema names other than CloudWatchLogRule that PutInsightRule accepts, stored but never evaluated, comma-separated

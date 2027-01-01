@@ -587,6 +587,9 @@ failures use `HttpException`; invalid request mappings use `MappingTemplate`. Re
 are limited to 5 MiB, and transport work has a 30-second deadline. Redirects and automatic retries
 are disabled. Supported response charsets are respected; a missing, blank, or unrecognized charset
 falls back to UTF-8. HTTPS keeps certificate and hostname verification enabled.
+An endpoint that leads to Floci's own port, or with [TLS](../configuration/tls.md) on to Floci under another port of
+its TLS proxy, gets a request from Floci to itself. What answers it there gets the resolver's headers, but takes the
+source address and the scheme from that connection, also where Floci trusts a reverse proxy.
 HTTP resolver callbacks use separate batches so independent query fields can run concurrently;
 root mutation fields retain their selection order.
 

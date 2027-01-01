@@ -29,6 +29,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
+import java.io.IOException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.util.List;
@@ -38,6 +39,7 @@ import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.function.Supplier;
@@ -55,6 +57,7 @@ import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.RETURNS_SELF;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -210,12 +213,7 @@ class SageMakerEndpointManagerTest {
     /** Two endpoints of one name in two accounts are tracked apart: stopping one leaves the other's container. */
     @Test
     void stoppingOneOfTwoSameNamedEndpointsLeavesTheOthersContainer() throws Exception {
-        HttpServer ping = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
-        ping.createContext("/ping", exchange -> {
-            exchange.sendResponseHeaders(200, -1);
-            exchange.close();
-        });
-        ping.start();
+        HttpServer ping = pingServer(200, new AtomicInteger());
         try {
             ContainerBuilder containerBuilder = mock(ContainerBuilder.class);
             ContainerBuilder.Builder specBuilder = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
@@ -254,6 +252,60 @@ class SageMakerEndpointManagerTest {
         } finally {
             ping.stop(0);
         }
+    }
+
+    /** A start whose endpoint is deleted or updated asks its container no more, and removes it. */
+    @Test
+    void aSupersededStartStopsWaitingForItsContainer() throws Exception {
+        AtomicInteger asked = new AtomicInteger();
+        HttpServer ping = pingServer(503, asked);
+        try {
+            PurgeFixture fixture = new PurgeFixture();
+            fixture.serveAt(ping, "former");
+            when(fixture.service.endpointStartSuperseded(any())).thenAnswer(call -> asked.get() > 0);
+            EndpointResource endpoint = fixture.endpoint(ACCOUNT);
+
+            fixture.start(endpoint, false);
+
+            assertEquals("Failed", endpoint.endpointStatus);
+            assertEquals(1, asked.get());
+            verify(fixture.lifecycle, atLeastOnce()).stopAndRemove("former", null);
+            fixture.manager.stopManagedContainers();
+        } finally {
+            ping.stop(0);
+        }
+    }
+
+    /** A superseded start that brought up no container leaves the one of the start that took its place. */
+    @Test
+    void aSupersededStartLeavesTheNewerStartsContainer() throws Exception {
+        HttpServer ping = pingServer(200, new AtomicInteger());
+        try {
+            PurgeFixture fixture = new PurgeFixture();
+            fixture.serveAt(ping, "newer");
+            fixture.start(fixture.endpoint(ACCOUNT), true);
+            when(fixture.lifecycle.create(any())).thenThrow(new IllegalStateException("no such image"));
+
+            fixture.start(fixture.endpoint(ACCOUNT), false);
+
+            verify(fixture.lifecycle, never()).stopAndRemove(anyString(), any());
+            fixture.manager.stopManagedContainers();
+            verify(fixture.lifecycle).stopAndRemove("newer", null);
+        } finally {
+            ping.stop(0);
+        }
+    }
+
+    /** Answers {@code /ping} with {@code status} on a port of its own, and counts the requests in {@code asked}. */
+    private static HttpServer pingServer(int status, AtomicInteger asked) throws IOException {
+        HttpServer ping = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+        ping.createContext("/ping", exchange -> {
+            asked.incrementAndGet();
+            exchange.sendResponseHeaders(status, -1);
+            exchange.close();
+        });
+        ping.start();
+        return ping;
     }
 
     /** The stored record of an endpoint named "shared" while it starts, before a container is recorded on it. */
@@ -643,12 +695,26 @@ class SageMakerEndpointManagerTest {
             when(docker.listContainersCmd()).thenReturn(command);
         }
 
-        /** Starts the endpoint and waits until its start has ended, which is just after it publishes its outcome. */
+        /** The next container, {@code containerId}, is reached at {@code server}. */
+        private void serveAt(HttpServer server, String containerId) {
+            when(lifecycle.create(any())).thenReturn(containerId);
+            when(lifecycle.startCreated(eq(containerId), any())).thenReturn(new ContainerInfo(containerId,
+                    Map.of(8080, new EndpointInfo("127.0.0.1", server.getAddress().getPort()))));
+        }
+
         private void start(EndpointResource endpoint) throws InterruptedException {
+            start(endpoint, true);
+        }
+
+        /**
+         * Starts the endpoint and waits until its start has ended, which is just after the service took its outcome or,
+         * with {@code current} false, refused it.
+         */
+        private void start(EndpointResource endpoint, boolean current) throws InterruptedException {
             CountDownLatch published = new CountDownLatch(1);
             doAnswer(invocation -> {
                 published.countDown();
-                return true;
+                return current;
             }).when(service).finalizeEndpointStart(endpoint);
             manager.startEndpointAsync(endpoint, service);
             assertTrue(published.await(5, TimeUnit.SECONDS));
