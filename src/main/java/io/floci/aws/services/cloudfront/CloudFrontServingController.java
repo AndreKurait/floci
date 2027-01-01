@@ -1547,11 +1547,14 @@ public class CloudFrontServingController {
 
     /**
      * The plain HTTP port at the address the viewer reached Floci at, which also serves the Web
-     * Function endpoints. A viewer over TLS reached the HTTPS port instead.
+     * Function endpoints. A viewer over TLS reached the HTTPS port instead. With Floci's TLS on, it is
+     * the public port of the proxy the listener is behind.
      */
     private URI flociListenerUri(SocketAddress local, String forwardUri, String rawQuery) {
         String host = local.hostAddress().indexOf(':') >= 0 ? "[" + local.hostAddress() + "]" : local.hostAddress();
-        return buildCustomOriginUri("http", host, httpServer.getPort(), forwardUri, rawQuery);
+        URI direct = URI.create("http://" + host + ":" + httpServer.getPort());
+        URI listener = Objects.requireNonNullElse(tlsProxyServer.localApiEndpoint(direct), direct);
+        return buildCustomOriginUri("http", listener.getHost(), listener.getPort(), forwardUri, rawQuery);
     }
 
     /**

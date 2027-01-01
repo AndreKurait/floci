@@ -363,7 +363,7 @@ public class TlsProxyServer {
 
     /** In-process API calls must enter the proxy that supplies the private listener's PROXY preface. */
     public URI localApiEndpoint(URI directListener) {
-        if (directListener == null || !config.tls().enabled()) {
+        if (directListener == null || !config.tls().enabled() || directListener.getPort() != httpBackendPort) {
             return directListener;
         }
         return localApiUri;

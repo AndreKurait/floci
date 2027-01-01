@@ -596,7 +596,7 @@ class TlsProxyServerTest {
         httpBackend = startMarkerBackend("PLAIN");
         proxy = new TlsProxyServer(vertx, config, bindHost, httpBackend.actualPort(), 4511, new ProxyPeerAddresses());
 
-        URI endpoint = proxy.localApiEndpoint(URI.create("http://127.0.0.1:4510/"));
+        URI endpoint = proxy.localApiEndpoint(URI.create("http://127.0.0.1:" + httpBackend.actualPort() + "/"));
 
         assertEquals("http", endpoint.getScheme());
         assertEquals(InetAddress.getByName(expectedHost), InetAddress.getByName(endpoint.getHost()));
@@ -606,6 +606,8 @@ class TlsProxyServerTest {
             socket.getOutputStream().write('G');
             assertEquals("PLAIN", new String(socket.getInputStream().readNBytes(5), StandardCharsets.UTF_8));
         }
+        URI elsewhere = URI.create("http://127.0.0.1:4512/");
+        assertEquals(elsewhere, proxy.localApiEndpoint(elsewhere), "a listener without the proxy is called directly");
     }
 
     // ---- helpers ----
