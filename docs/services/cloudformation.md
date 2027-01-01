@@ -4450,7 +4450,9 @@ changed outside the stack before, and for some types more than the template says
 
 - An `AWS::EC2::Instance` gets its instance type, user data, security groups, monitoring, source/destination check,
   EBS optimization, shutdown behavior, tenancy, Dedicated Host, affinity, kernel, RAM disk and tags back. Where the
-  update had to stop a running instance for one of them, the rollback stops and starts it again.
+  update had to stop a running instance for one of them, the rollback stops and starts it again. When that start fails
+  too, `ContinueUpdateRollback`, `RollbackStack` or the next update starts it, unless its user has started and stopped
+  it since.
 - An `AWS::SecretsManager::Secret` whose value changed has its earlier version as `AWSCURRENT` again. The version the
   update made stays as `AWSPREVIOUS`, as a secret's versions are not deleted. The stack's record of the update has no
   secret value.

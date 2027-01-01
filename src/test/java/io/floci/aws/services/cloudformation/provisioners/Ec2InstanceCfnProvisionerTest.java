@@ -90,6 +90,7 @@ class Ec2InstanceCfnProvisionerTest {
             new Ec2InstanceCfnProvisioner(ec2, ssm, stateManager, CfnResourceAccesses.unchecked(), time::nanoTime,
                     time::sleepAdvancing);
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
+    private int startsToFail;
 
     @Test
     void primaryInterfacePlacementUsesDeviceIndexRatherThanListOrder() throws Exception {
@@ -768,28 +769,205 @@ class Ec2InstanceCfnProvisionerTest {
     }
 
     @Test
-    void anInstanceThatDidNotStartAgainIsStartedByTheUndo() throws Exception {
-        Instance i1 = reusable("i-1");
-        i1.setUserData("old");
-        i1.setState(InstanceState.running());
-        when(ec2.stopInstances("us-east-1", List.of("i-1"))).thenAnswer(stop -> {
-            i1.setState(InstanceState.stopped());
-            return List.of();
-        });
-        when(ec2.startInstances("us-east-1", List.of("i-1")))
-                .thenThrow(new AwsException("InsufficientInstanceCapacity", "No capacity", 500))
-                .thenAnswer(start -> {
-                    i1.setState(InstanceState.running());
-                    return List.of();
-                });
-        StackResource r = resource("Server");
-        r.setPhysicalId("i-1");
+    void anInstanceThatDidNotStartAgainIsStartedByTheUndo() {
+        Instance i1 = runningInstance();
 
-        AwsException failure = assertThrows(AwsException.class, () -> provisioner.provision(r,
-                props("{\"ImageId\": \"ami-1\", \"UserData\": \"bmV3\"}"), ctx("i-1")));
+        StackResource r = afterAFailedRestart(1);
 
-        assertEquals("No capacity", failure.getMessage());
         assertEquals("running", i1.getState().getName());
+        assertFalse(r.getAttributes().containsKey("__FlociPriorInPlaceUpdate"));
+    }
+
+    @Test
+    void aRollbackStartsAnInstanceThatTheUndoCouldNotStart() {
+        Instance i1 = runningInstance();
+        StackResource r = afterAFailedRestart(2);
+        assertEquals("stopped", i1.getState().getName());
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        assertEquals("running", i1.getState().getName());
+        assertEquals("old", i1.getUserData());
+    }
+
+    /** {@code update} is what a skipped rollback leaves to say: other user data, or the same again. */
+    @ParameterizedTest
+    @ValueSource(strings = {"bmV3", "b2xk"})
+    void anUpdateStartsAnInstanceThatTheUndoCouldNotStart(String update) {
+        Instance i1 = runningInstance();
+        StackResource r = afterAFailedRestart(2);
+
+        provisioner.provision(r, withUserData(update), ctx("i-1"));
+
+        assertEquals("running", i1.getState().getName());
+        assertEquals(update, i1.getEncodedUserData());
+        verify(ec2, times(1)).stopInstances(anyString(), anyList());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void anInstanceItsUserStartedAndStoppedSinceStaysStopped(boolean rollback) {
+        Instance i1 = runningInstance();
+        StackResource r = afterAFailedRestart(2);
+        startAgain(i1);
+        i1.setState(InstanceState.stopped());
+
+        if (rollback) {
+            assertTrue(provisioner.rollbackUpdate(r));
+        } else {
+            provisioner.provision(r, withUserData("bmV3"), ctx("i-1"));
+        }
+
+        assertEquals("stopped", i1.getState().getName());
+    }
+
+    /** Each start gives the instance another launch time, so what the update's first stop found says nothing later. */
+    @ParameterizedTest
+    @ValueSource(ints = {1, 2})
+    void anInstanceThatALaterRestartLeftStoppedIsStartedByTheUndoOrElseByTheRollback(int failures) {
+        Instance i1 = runningInstance();
+        doAnswer(call -> {
+            i1.setKernelId("aki-2");
+            startsToFail = failures;
+            return null;
+        }).when(ec2).modifyInstanceAttribute("us-east-1", "i-1", "kernel", "aki-2");
+
+        StackResource r = afterAFailedUpdate(withUserData("bmV3").put("KernelId", "aki-2"), "No capacity");
+        if (failures == 2) {
+            assertEquals("stopped", i1.getState().getName());
+            assertTrue(provisioner.rollbackUpdate(r));
+        }
+
+        assertEquals("running", i1.getState().getName());
+        assertEquals("old", i1.getUserData());
+        assertFalse(r.getAttributes().containsKey("__FlociPriorInPlaceUpdate"));
+    }
+
+    @Test
+    void aRollbackStartsAnInstanceThatTheUndoStoppedAndCouldNotStart() {
+        Instance i1 = runningInstance();
+        doAnswer(call -> {
+            startsToFail = 1;
+            throw new AwsException("InternalError", "No monitoring", 500);
+        }).when(ec2).setInstanceMonitoring("us-east-1", List.of("i-1"), true);
+        StackResource r = afterAFailedUpdate(withUserData("bmV3").put("Monitoring", true), "No monitoring");
+        assertEquals("stopped", i1.getState().getName());
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        assertEquals("running", i1.getState().getName());
+        assertEquals("old", i1.getUserData());
+    }
+
+    /** The update would have restarted the instance, and failed before it did. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void anInstanceItsUserStoppedAfterAnUpdateThatDidNotStaysStopped(boolean rollback) {
+        Instance i1 = runningInstance();
+        doAnswer(call -> {
+            i1.setInstanceType("t3.small");
+            return null;
+        }).when(ec2).modifyInstanceAttribute("us-east-1", "i-1", "instanceType", "t3.small");
+        doThrow(new AwsException("UnauthorizedOperation", "You are not authorized.", 403))
+                .when(ec2).modifyInstanceGroups("us-east-1", "i-1", List.of("sg-2"));
+        doThrow(new AwsException("UnauthorizedOperation", "Nor for the undo.", 403)).doAnswer(call -> {
+            i1.setInstanceType("t3.micro");
+            return null;
+        }).when(ec2).modifyInstanceAttribute("us-east-1", "i-1", "instanceType", "t3.micro");
+        ObjectNode update = withUserData("bmV3").put("InstanceType", "t3.small");
+        update.putArray("SecurityGroupIds").add("sg-2");
+        StackResource r = afterAFailedUpdate(update, "You are not authorized.");
+        assertTrue(r.getAttributes().containsKey("__FlociPriorInPlaceUpdate"));
+        i1.setState(InstanceState.stopped());
+
+        if (rollback) {
+            assertTrue(provisioner.rollbackUpdate(r));
+        } else {
+            provisioner.provision(r, withUserData("bmV3"), ctx("i-1"));
+        }
+
+        assertEquals("stopped", i1.getState().getName());
+        verify(ec2, never()).startInstances(anyString(), anyList());
+    }
+
+    /** A skipped rollback leaves the instance stopped, and the next update changes its tags alone. */
+    @Test
+    void theUndoOfAnUpdateOfTheTagsAloneStartsAnInstanceThatIsOwedAStart() {
+        Instance i1 = runningInstance();
+        StackResource r = afterAFailedRestart(2);
+        startsToFail = 1;
+        ObjectNode before = withUserData("b2xk");
+        ObjectNode after = before.deepCopy();
+        after.putArray("Tags").addObject().put("Key", "env").put("Value", "test");
+        ProvisionContext update = new ProvisionContext(ctx().engine(), "us-east-1", "000000000000", "my-stack", "i-1",
+                event -> { }, before, PropertyChanges.between(TYPE, true, before, after));
+
+        assertThrows(AwsException.class, () -> provisioner.provision(r, after, update));
+
+        assertEquals("running", i1.getState().getName());
+    }
+
+    @Test
+    void userDataIsWrittenOnceTheContainerHasStopped() {
+        Instance i1 = runningInstance();
+        doAnswer(call -> {
+            i1.setState(InstanceState.stopping());
+            return List.of();
+        }).when(ec2).stopInstances("us-east-1", List.of("i-1"));
+        when(ec2.describeInstances("us-east-1", List.of("i-1"), null)).thenAnswer(call -> {
+            if (time.now().isAfter(TestTime.DEFAULT_START)) {
+                i1.setState(InstanceState.stopped());
+            }
+            return List.of(reservationOf(i1));
+        });
+
+        provisioner.provision(resource("Server"), withUserData("bmV3"), ctx("i-1"));
+
+        assertEquals("new", i1.getUserData());
+        assertEquals(TestTime.DEFAULT_START.plusMillis(250), time.now());
+    }
+
+    /** Instance i-1, which runs with the user data "old" and takes other user data only while it is stopped. */
+    private Instance runningInstance() {
+        Instance instance = reusable("i-1");
+        instance.setUserData("old");
+        instance.setEncodedUserData("b2xk");
+        instance.setState(InstanceState.running());
+        doAnswer(call -> {
+            if (!"stopped".equals(instance.getState().getName())) {
+                throw new AwsException("IncorrectInstanceState",
+                        "The instance 'i-1' is not in the 'stopped' state.", 400);
+            }
+            instance.setUserData(call.getArgument(2));
+            instance.setEncodedUserData(call.getArgument(3));
+            return null;
+        }).when(ec2).modifyInstanceUserData(eq("us-east-1"), eq("i-1"), any(), any());
+        return instance;
+    }
+
+    /**
+     * The resource of {@link #runningInstance} as the engine keeps it after an update to the user data "new", of
+     * which the first {@code failures} starts fail.
+     */
+    private StackResource afterAFailedRestart(int failures) {
+        startsToFail = failures;
+        return afterAFailedUpdate(withUserData("bmV3"), "No capacity");
+    }
+
+    private StackResource afterAFailedUpdate(ObjectNode update, String message) {
+        StackResource attempted = resource("Server");
+        attempted.setPhysicalId("i-1");
+        AwsException failure = assertThrows(AwsException.class,
+                () -> provisioner.provision(attempted, update, ctx("i-1")));
+        assertEquals(message, failure.getMessage());
+        StackResource kept = resource("Server");
+        kept.setPhysicalId("i-1");
+        provisioner.mergeFailedUpdateResourceTracking(kept, attempted);
+        return kept;
+    }
+
+    private ObjectNode withUserData(String encoded) {
+        return mapper.createObjectNode().put("ImageId", "ami-1").put("UserData", encoded);
     }
 
     @Test
@@ -1904,7 +2082,25 @@ class Ec2InstanceCfnProvisionerTest {
         instance.setInstanceType("t3.micro");
         when(ec2.describeInstances("us-east-1", List.of(instanceId), null))
                 .thenReturn(List.of(reservationOf(instance)));
+        instance.setLaunchTime(time.now());
+        when(ec2.stopInstances("us-east-1", List.of(instanceId))).thenAnswer(call -> {
+            instance.setState(InstanceState.stopped());
+            return List.of();
+        });
+        when(ec2.startInstances("us-east-1", List.of(instanceId))).thenAnswer(call -> {
+            if (startsToFail > 0) {
+                startsToFail--;
+                throw new AwsException("InsufficientInstanceCapacity", "No capacity", 500);
+            }
+            startAgain(instance);
+            return List.of();
+        });
         return instance;
+    }
+
+    private static void startAgain(Instance instance) {
+        instance.setState(InstanceState.running());
+        instance.setLaunchTime(instance.getLaunchTime().plusSeconds(1));
     }
 
     /** A reusable instance that already carries the instance profile {@code profileArn}. */
