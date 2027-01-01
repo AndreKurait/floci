@@ -25,7 +25,11 @@ final class UniversalTargetInput {
     private UniversalTargetInput() {
     }
 
-    static void requireValid(Target scheduleTarget) {
+    /**
+     * Checks a universal target as AWS does. {@code stored} is the target the schedule has already, or null: an earlier
+     * version stored an Input it did not read against the action, and an update may keep that one.
+     */
+    static void requireValid(Target scheduleTarget, Target stored) {
         String targetArn = scheduleTarget.getArn();
         String input = scheduleTarget.getInput();
         AwsArnUtils.Arn target = AwsArnUtils.parse(targetArn);
@@ -57,7 +61,8 @@ final class UniversalTargetInput {
         if (refused.isPresent()) {
             throw invalidRequest(refused.get() + " is not supported.");
         }
-        if (SdkActionCaller.supports(service, action)) {
+        boolean kept = stored != null && targetArn.equals(stored.getArn()) && input.equals(stored.getInput());
+        if (!kept && SdkActionCaller.supports(service, action)) {
             requireReadable(service, action, request);
         }
         if ("lambda".equals(service) && "invoke".equals(action)

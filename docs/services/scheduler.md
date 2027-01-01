@@ -20,6 +20,8 @@
 | `UntagResource` | `DELETE` | `/tags/{ResourceArn}?TagKeys=...` | Remove tags from a schedule group |
 | `ListTagsForResource` | `GET` | `/tags/{ResourceArn}` | List tags on a schedule group |
 
+The ARN of a tag call has to name a schedule group of the request's own account and Region; any other finds no group.
+
 ## Schedule Invocation
 
 When `floci.services.scheduler.invocation-enabled` is `true` (the default), a
@@ -35,14 +37,16 @@ background dispatcher fires schedule targets on time. Supported expressions:
   honors `ScheduleExpressionTimezone`. Day-of-week is `1-7` or `SUN-SAT`, so
   `2` is Monday and `cron(30 2 ? * 2#1 *)` is the first Monday of the month.
 
-`CreateSchedule` and `UpdateSchedule` check the whole request against the API model, including when a Step
-Functions task calls Scheduler. A value of the wrong JSON type returns a `SerializationException`. A missing member
-or a value outside the model's limits returns a `ValidationException` that names up to ten of them. An expression
-that Scheduler cannot read returns a `ValidationException` too.
+`CreateSchedule` and `UpdateSchedule` check the whole request against the API model, including when a Step Functions
+task calls Scheduler. A value of the wrong JSON type returns a `SerializationException`, except that Floci takes a
+number or a boolean a task gives for a string as its text, and an integer it gives as text as a number, but not in a
+list of strings. A missing member or a value outside the model's limits returns a `ValidationException` that names up
+to ten of them. An expression that Scheduler cannot read returns a `ValidationException` too.
 A `Target.RoleArn` of another account returns HTTP 403 with `AccessDeniedException`.
 A `Target.RoleArn` of another partition than the schedule's Region returns a `ValidationException`. With IAM
 enforcement on, so does a role that does not exist or that does not trust `scheduler.amazonaws.com`. An
-`UpdateSchedule` that keeps the schedule's role does not check it again.
+`UpdateSchedule` that keeps the schedule's role does not check it again. A `KmsKeyArn` is checked too: see
+[Customer managed keys](#kms-keys).
 
 An error names its type in the `x-amzn-ErrorType` header, such as
 `ValidationException:http://internal.amazon.com/coral/com.amazonaws.chronos/`, and gives its text in the
@@ -68,8 +72,8 @@ fires again at that time. Past dates, post-dispatch updates and re-enable timing
 have not been verified against live AWS. Fixed-anchor recurrence is not implemented.
 
 Supported target types: SQS, Lambda, SNS, ECS `RunTask`, EventBridge
-`PutEvents`, EventBridge V2 custom event buses, Kinesis streams, Firehose streams, and unqualified Step Functions
-state machine ARNs. Templated
+`PutEvents`, EventBridge V2 custom event buses, Kinesis streams, Firehose streams, and Step Functions
+state machines, their versions and aliases. Templated
 targets receive the schedule target's `Input`. When `Input` is absent, Floci
 delivers the default notification AWS sends: an EventBridge-style event with
 `detail-type` `Scheduled Event`, `source` `aws.scheduler`, the schedule's
@@ -77,28 +81,43 @@ account, region, and ARN (in `resources`), the occurrence time, and `detail`
 set to the string `"{}"`. The event `id` is the execution id.
 An EventBridge target without
 `Input` gets the detail `{}` instead, and an ECS target runs its task without
-overrides. An ECS target's `Input` is the RunTask `overrides`, in the ECS API's
+overrides. An EventBridge target's event goes to the bus its ARN names, in another account too when the
+schedule's role and that bus's policy allow it. A bus of another Region fails the delivery, since
+Scheduler reaches a bus of another account "only if the event bus is in the same AWS Region as the
+schedule" ([user guide](https://docs.aws.amazon.com/scheduler/latest/UserGuide/managing-targets-templated.html)).
+An ECS target's `Input` is the RunTask `overrides`, in the ECS API's
 camelCase form. Its tasks are started by `chronos-schedule/<schedule name>`, cut
 to its first 36 characters, in the configured `Group`. A Kinesis target puts `Input` as one record under
 `KinesisParameters.PartitionKey`, or under the execution id when the target has no `KinesisParameters`. A Firehose
 target puts `Input` as one record without a newline. An EventBridge V2 bus (`event-busv2/<name>/<id>`) gets `Input` as
 the `Detail` of a `PutEvents` entry with `EventBridgePutEventsV2Parameters`, or as the JSON `Data` of a `PutRawEvents`
 entry with `EventBridgePutRawEventsParameters`. The entry's `DeduplicationId` is the execution id, and its
-`EventGroupId` stays the same for one schedule. With IAM enforcement on, every templated target is called
-as the schedule's `RoleArn`, which must be allowed the operation the
-[Scheduler guide](https://docs.aws.amazon.com/scheduler/latest/UserGuide/managing-targets-templated.html) says the
-target calls, as the same request made directly would be: `sqs:SendMessage`, `lambda:InvokeFunction` (on the
+`EventGroupId` stays the same for one schedule. With IAM enforcement on, every target is called as the
+schedule's `RoleArn`, which must be allowed the target's request as the same request made directly would be. A
+templated target calls the operation the
+[Scheduler guide](https://docs.aws.amazon.com/scheduler/latest/UserGuide/managing-targets-templated.html) gives it:
+`sqs:SendMessage`, `lambda:InvokeFunction` (on the
 function its ARN names, qualified by the version or alias it names), `sns:Publish`,
 `states:StartExecution`, `kinesis:PutRecord`, `firehose:PutRecord`, `events:PutEvents` (each entry with its own
 `events:source` and `events:detail-type`) or `events:PutRawEvents` on the target. A `kinesis:PutRecord` to a stream
 encrypted under a customer managed key also needs the role's `kms:GenerateDataKey` on that key, as the direct request
-does. `tools/aws/fetch_scheduler_templated_targets.py` vendors
-those operations from the guide, with the `Target` parameters member the guide lists under each, which picks an EventBridge bus's `PutEvents` (`EventBridgeParameters`)
-and a V2 bus's `PutEvents` or `PutRawEvents` among the templated targets of the `events` namespace. An ECS target
-needs `ecs:RunTask`, `iam:PassRole` on the roles the task runs with, and `ecs:TagResource` when it has `Tags`. A refusal carries the target service's access
-denied code, as a universal target's does, and is not retried. A role that does not trust
-`scheduler.amazonaws.com`, with the schedule group's ARN as `aws:SourceArn`,
-delivers nothing and leaves nothing in the dead-letter queue. A Step Functions target starts
+does, a `firehose:PutRecord` to a stream with one the role's `kms:GenerateDataKey` and `kms:Decrypt`, and a `PutEvents`
+or `PutRawEvents` to a V2 bus with one the role's `kms:Decrypt`. `tools/aws/fetch_scheduler_templated_targets.py`
+vendors those operations from the guide, with the `Target` parameters member the guide lists under each, which picks an EventBridge bus's `PutEvents` (`EventBridgeParameters`)
+and a V2 bus's `PutEvents` or `PutRawEvents` among the templated targets of the `events` namespace. A universal target needs its `sns:Publish`,
+`sqs:SendMessage`, `lambda:InvokeFunction`, `states:StartExecution`, `cloudwatch:PutMetricData`,
+`sns:TagResource`, `batch:TagResource` or `fis:TagResource` (on the resource it tags, with the tags it sets),
+`fis:StartExperiment` (on the experiment template and the experiment), `cloudfront:CreateInvalidation` (on the
+distribution), `redshift-data:ExecuteStatement` or `redshift-data:BatchExecuteStatement` request. An ECS target
+needs `ecs:RunTask`, `iam:PassRole` on the roles the task runs with, and `ecs:TagResource` when it has `Tags`.
+A refusal carries the target service's access
+denied code, as a universal target's does (below), and is
+not retried. `CreateSchedule`, and `UpdateSchedule` when it names another role than the schedule has, refuse
+a role that does not exist or does not trust `scheduler.amazonaws.com`, with the schedule group's ARN as
+`aws:SourceArn`, with a `ValidationException` and store nothing. An update that keeps the role is not asked
+about it, so a schedule whose role was deleted can still be updated. A role that stops trusting it after that
+delivers nothing and leaves nothing in the
+dead-letter queue. A Step Functions target starts
 an asynchronous execution with that payload as its input. Scheduler delivery
 succeeds when `StartExecution` is accepted; a later workflow failure does not
 trigger Scheduler retries.
@@ -151,8 +170,10 @@ Universal targets (`arn:aws:scheduler:::aws-sdk:<service>:<action>`) deliver `sn
 `sns:tagResource`, `batch:tagResource`, `fis:tagResource`, `fis:startExperiment`,
 `cloudfront:createInvalidation`, `redshiftdata:executeStatement` and `redshiftdata:batchExecuteStatement` with
 code of their own. Any other action of a service Floci serves, such as `dynamodb:putItem`, `s3:deleteObject` or
-`ec2:startInstances`, is sent to Floci's own endpoint as that service's request, signed by a session of the
-schedule's `RoleArn`. `Input` names the members as the AWS SDK for Java does, so
+`ec2:startInstances`, is sent to Floci's own endpoint as that service's request, signed by a session of the schedule's
+`RoleArn`. It counts as sent over TLS, as Scheduler's calls are on AWS, so a policy sees `aws:SecureTransport` as
+`true`, and it runs in the schedule's account, as the calls with code of their own do. A role of another account is
+refused when the schedule is created or updated, as on AWS. `Input` names the members as the AWS SDK for Java does, so
 `SseSpecification` for DynamoDB's `SSESpecification`, and writes a timestamp as ISO-8601 text. An action of a
 service Floci does not serve fails when the schedule fires. `lambda:invoke` invokes the function asynchronously with
 `Payload` as the event. A `Payload` that is not JSON fails with the same `InvalidRequestContentException` as a
@@ -162,7 +183,7 @@ or a UUID when `Name` is absent.
 target service's error code and message. With IAM enforcement on, each call must be allowed to the
 schedule's `RoleArn` as the same request made directly would be. A refusal carries the target service's
 access denied code (`AuthorizationError` for SNS, `AccessDenied` for SQS, CloudWatch and CloudFront,
-`AccessDeniedException` for the others) and is not retried. A role that does not trust
+`AccessDeniedException` for the others) and is not retried. A role that no longer trusts
 `scheduler.amazonaws.com` makes no call and leaves nothing in the dead-letter queue.
 `sns:tagResource`, `batch:tagResource` and `fis:tagResource` tag the resource named by `ResourceArn` with `Tags`. `fis:startExperiment` starts an experiment from
 `ExperimentTemplateId`. `cloudfront:createInvalidation` creates the `InvalidationBatch` on `DistributionId`.
@@ -171,7 +192,8 @@ request, so SQS checks it as it checks any `SendMessage` request. A refused requ
 carries the SQS error code and message. The Redshift Data targets take the Data API request
 as `Input` (PascalCase) and run the SQL against a provisioned cluster (`ClusterIdentifier`) or a
 Serverless workgroup (`WorkgroupName`), as the target's role: without `SecretArn`, on a workgroup or on a
-cluster without `DbUser`, the database user is `IAMR:<role name>`. The SQL runs on the shared bounded Data API worker pool, so a slow statement does not
+cluster without `DbUser`, the database user is `IAMR:<role name>`. With IAM enforcement on, the role needs the
+action that issues the [temporary credentials](redshift-data.md#authentication-modes) it then connects with. The SQL runs on the shared bounded Data API worker pool, so a slow statement does not
 delay other schedules. Pool saturation rejects admission and follows Scheduler retries.
 `WithEvent=true` emits a terminal EventBridge event in the schedule account and region,
 with the target role ARN as `principal`. Delivery succeeds once the Data API accepts the request;
@@ -202,8 +224,9 @@ queue with the message attributes
 `EXECUTION_ID`, `EXHAUSTED_RETRY_CONDITION`, `IS_PAYLOAD_TRUNCATED`,
 `RETRY_ATTEMPTS`, `SCHEDULED_TIME`, `SCHEDULE_ARN`, and `TARGET_ARN`. When SQS refused the
 target's message with `InvalidMessageContents`, or would refuse the request as a message body, the
-body is `{}` and `CONTAINS_INVALID_PAYLOAD` and `IS_PAYLOAD_TRUNCATED` are `true`. They are `false`
-otherwise. `EXHAUSTED_RETRY_CONDITION` is left out for a refused request unless
+body is `{}` and `CONTAINS_INVALID_PAYLOAD` and `IS_PAYLOAD_TRUNCATED` are `true`. When the schedule's
+[customer managed key](#kms-keys) could not decrypt its payload, the body is `{}` and `IS_PAYLOAD_TRUNCATED` alone is
+`true`. They are `false` otherwise. `EXHAUSTED_RETRY_CONDITION` is left out for a refused request unless
 `MaximumRetryAttempts` is 0, as
 [AWS documents](https://docs.aws.amazon.com/scheduler/latest/UserGuide/configuring-schedule-dlq.html#configuring-schedule-dlq-dead-letter-event)
 for permanent errors. FIFO queues and non-SQS ARNs are logged and skipped. With IAM enforcement on, the message
@@ -223,6 +246,39 @@ ARN as `EventBusName`, and ECS `Cluster`, `Count`, `StartedBy` and
 capitalized and in alphabetical order. Non-JSON input of
 a universal target is encoded as a JSON string field.
 
+## Customer managed keys {#kms-keys}
+
+`CreateSchedule` and `UpdateSchedule` store the `KmsKeyArn` a schedule is encrypted under, and `GetSchedule` returns it.
+An `UpdateSchedule` without `KmsKeyArn` takes the key away. The key has to be an enabled symmetric encryption key of the
+schedule's Region. One that is disabled, is asymmetric or is for message authentication codes is a
+`ValidationException` that says so, and one that does not exist, is pending deletion or is of another Region is a
+`ValidationException` that begins `Unable to access the KMS key`. While a schedule's key is disabled or pending
+deletion, `GetSchedule` is refused the same way and no occurrence reaches its target. All of this holds with IAM
+enforcement on or off.
+
+With IAM enforcement enabled, the [user guide](https://docs.aws.amazon.com/scheduler/latest/UserGuide/encryption-rest.html)
+says who needs which permission on the key:
+
+| Operation | Who | Needs on the key |
+|---|---|---|
+| `CreateSchedule`, `UpdateSchedule` with a `KmsKeyArn` | the caller | `kms:DescribeKey` and `kms:GenerateDataKey` |
+| `GetSchedule` of a schedule with a key | the caller | `kms:Decrypt` |
+| Each delivery | the target's `RoleArn` | `kms:Decrypt` |
+
+- `kms:GenerateDataKey` and `kms:Decrypt` carry the schedule's ARN as the encryption context, under
+  `kms:EncryptionContext:aws:scheduler:schedule:arn`.
+- The caller's requests have `kms:ViaService` `scheduler.<Region>.amazonaws.com` and `aws:CalledVia`
+  `scheduler.amazonaws.com`. A delivery's has neither, as Scheduler makes it with the role's own session: the guide's
+  AWS CloudTrail event of one names no service that invoked it.
+- A caller who may not use the key gets the text of a key that does not exist, and nothing is stored or changed.
+- `ListSchedules` returns nothing the key encrypts and asks for no permission on it.
+- A role that may not decrypt fails the delivery with KMS's error, such as `AccessDeniedException`. It is not retried.
+  The dead-letter message gives that error with an empty body, as neither the target nor the queue may get a payload the
+  role cannot read. AWS does not document that body, so it is Floci's choice.
+- A Step Functions task that calls Scheduler is checked as the state machine's role.
+- A schedule stored before Floci checked its key can name one that does not exist. With IAM enforcement off it can still
+  be read and delivered.
+
 ## CloudFormation
 
 `AWS::Scheduler::Schedule` creates a real schedule. `Ref` returns its name and
@@ -234,7 +290,9 @@ The group must already exist or be declared as an `AWS::Scheduler::ScheduleGroup
 
 The displaced schedule stays until the stack update commits, then is deleted.
 `UpdateReplacePolicy: Retain` keeps a schedule displaced by a name replacement;
-it does not retain the old address of a group move. A failed stack update restores
+it does not retain the old address of a group move. A `KmsKeyArn` is [checked](#kms-keys) as the caller of the stack
+operation, or as the stack's service role when it has one. Putting a schedule back after a failed update asks nobody for
+its former key. A failed stack update restores
 the original schedule configuration and removes a replacement or group-move destination.
 During a group move the old schedule is disabled before creating the destination,
 so the stored schedules are not both enabled. A rollback disables the destination

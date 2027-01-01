@@ -10,6 +10,7 @@ import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Api;
 import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Call;
 import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Reply;
 import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Scope;
+import io.floci.aws.services.dynamodb.backend.DynamoDbTableAccess.PointInTimeRecovery;
 import io.floci.aws.services.dynamodb.backend.DynamoDbTableAccess.TimeToLive;
 import io.floci.aws.services.dynamodb.model.AttributeDefinition;
 import io.floci.aws.services.dynamodb.model.GlobalSecondaryIndex;
@@ -625,6 +626,24 @@ class DynamoDbLocalBackendTest {
     }
 
     @Test
+    void onlyTheTableThatWasMadeIsDeletedAgain() throws Exception {
+        answer("DescribeTable", 200, "{\"Table\":{\"TableName\":\"orders\",\"TableId\":\"there\"}}");
+        answer("DeleteTable", 200, "{\"TableDescription\":{\"TableName\":\"orders\"}}");
+        TableDefinition made = new TableDefinition();
+        made.setTableName("orders");
+
+        made.setTableId("gone");
+        assertTrue(backend.hasGone(SCOPE, made));
+        backend.deleteCreated(SCOPE, made);
+        neverSent("DeleteTable");
+
+        made.setTableId("there");
+        assertFalse(backend.hasGone(SCOPE, made));
+        backend.deleteCreated(SCOPE, made);
+        assertEquals(json("{\"TableName\":\"orders\"}"), sent("DeleteTable"));
+    }
+
+    @Test
     void wireTagRoundTrip() throws Exception {
         answerOrdersTable();
 
@@ -651,16 +670,12 @@ class DynamoDbLocalBackendTest {
                 "{\"TableName\":\"orders\",\"ReplicaUpdates\":[{\"Create\":{\"RegionName\":\"us-east-1\"}}]}"));
         AwsException typed = assertThrows(AwsException.class,
                 () -> backend.applyReplicaUpdates(SCOPE, "orders", List.of("us-east-1"), List.of()));
-        AwsException strong = assertThrows(AwsException.class,
-                () -> backend.addStrongReplicas(SCOPE, "orders", List.of("us-east-1"), "us-east-2"));
-        AwsException regional = assertThrows(AwsException.class,
-                () -> backend.removeStrongReplicas(SCOPE, "orders"));
         AwsException protection = assertThrows(AwsException.class,
                 () -> backend.setDisassociationProtection(SCOPE, "orders", false));
         AwsException disassociation = assertThrows(AwsException.class,
                 () -> backend.disassociateReplica(SCOPE, "orders"));
 
-        for (AwsException error : List.of(wire, typed, strong, regional, protection, disassociation)) {
+        for (AwsException error : List.of(wire, typed, protection, disassociation)) {
             assertEquals("ValidationException", error.getErrorCode());
             assertEquals(REPLICAS_UNSUPPORTED, error.getMessage());
             assertEquals(400, error.getHttpStatus());
@@ -863,6 +878,15 @@ class DynamoDbLocalBackendTest {
         answer("DescribeTimeToLive", 200, "{\"TimeToLiveDescription\":{\"TimeToLiveStatus\":\"DISABLED\"}}");
 
         assertEquals(new TimeToLive(false, null), backend.timeToLive(SCOPE, "orders"));
+    }
+
+    @Test
+    void pointInTimeRecoveryStaysOffWithoutACall() throws Exception {
+        backend.updatePointInTimeRecovery(SCOPE, "orders", true, 7);
+
+        assertEquals(new PointInTimeRecovery(false, null), backend.pointInTimeRecovery(SCOPE, "orders"));
+        neverSent("UpdateContinuousBackups");
+        neverSent("DescribeContinuousBackups");
     }
 
     @Test

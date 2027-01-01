@@ -1,5 +1,6 @@
 package io.floci.aws.services.elasticache;
 
+import io.floci.aws.core.common.ArnResourcePrefix;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsNamespaces;
@@ -26,6 +27,7 @@ import io.floci.aws.services.elasticache.model.ReplicationGroup;
 import io.floci.aws.services.elasticache.model.ReplicationGroupSettings;
 import io.floci.aws.services.elasticache.model.ReplicationGroupStatus;
 import io.floci.aws.services.elasticache.proxy.SigV4Validator;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.MultivaluedMap;
@@ -37,9 +39,12 @@ import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Query-protocol handler for all ElastiCache actions (form-encoded POST, XML response).
@@ -56,24 +61,41 @@ public class ElastiCacheQueryHandler {
     private final ElastiCacheMemcachedService memcachedService;
     private final RegionResolver regionResolver;
     private final ElastiCacheServerlessQueryHandler serverlessHandler;
+    private final ElastiCacheKeyAccess keyAccess;
 
     @Inject
     public ElastiCacheQueryHandler(SigV4Validator sigV4Validator, ElastiCacheService service,
                                    ElastiCacheMemcachedService memcachedService,
                                    RegionResolver regionResolver,
-                                   ElastiCacheServerlessQueryHandler serverlessHandler) {
+                                   ElastiCacheServerlessQueryHandler serverlessHandler,
+                                   ElastiCacheKeyAccess keyAccess) {
         this.sigV4Validator = sigV4Validator;
         this.service = service;
         this.memcachedService = memcachedService;
         this.regionResolver = regionResolver;
         this.serverlessHandler = serverlessHandler;
+        this.keyAccess = keyAccess;
     }
 
+    /**
+     * A request that gives its names as they are stored, of nobody known: with IAM enforcement on, one that names an
+     * AWS KMS key is refused.
+     */
     public Response handle(String action, MultivaluedMap<String, String> params, String region) {
+        return handle(action, params, params, region, null);
+    }
+
+    /**
+     * The request {@code params} gives with its names as they are stored, and {@code sent} in the letters it came.
+     *
+     * @param caller who sent it, asked for the permissions on an AWS KMS key it names ({@link ElastiCacheKeyAccess})
+     */
+    public Response handle(String action, MultivaluedMap<String, String> params, MultivaluedMap<String, String> sent,
+                           String region, Caller caller) {
         LOG.debugv("ElastiCache action: {0}", action);
         return switch (action) {
-            case "ValidateIamAuthToken"       -> handleValidateIamAuthToken(params);
-            case "CreateReplicationGroup"     -> handleCreateReplicationGroup(params, region);
+            case "ValidateIamAuthToken"       -> handleValidateIamAuthToken(params, region);
+            case "CreateReplicationGroup"     -> handleCreateReplicationGroup(params, region, caller);
             case "DescribeReplicationGroups"  -> handleDescribeReplicationGroups(params);
             case "ModifyReplicationGroup"     -> handleModifyReplicationGroup(params);
             case "IncreaseReplicaCount"       -> handleReplicaCount(params, true);
@@ -89,10 +111,11 @@ public class ElastiCacheQueryHandler {
             case "ModifyUserGroup"            -> handleModifyUserGroup(params);
             case "DeleteUserGroup"            -> handleDeleteUserGroup(params);
             case "CreateCacheCluster"         -> handleCreateCacheCluster(params, region);
-            case "CreateServerlessCache", "DescribeServerlessCaches", "ModifyServerlessCache", "DeleteServerlessCache" ->
-                    serverlessHandler.handle(action, params);
-            case "DescribeCacheClusters"      -> handleDescribeCacheClusters(params);
-            case "DeleteCacheCluster"         -> handleDeleteCacheCluster(params);
+            case "CreateServerlessCache", "DescribeServerlessCaches", "ModifyServerlessCache", "DeleteServerlessCache",
+                 "CreateServerlessCacheSnapshot", "DescribeServerlessCacheSnapshots",
+                 "DeleteServerlessCacheSnapshot" -> serverlessHandler.handle(action, params, region, caller);
+            case "DescribeCacheClusters"      -> handleDescribeCacheClusters(params, sent);
+            case "DeleteCacheCluster"         -> handleDeleteCacheCluster(params, sent);
             case "CreateCacheSubnetGroup"     -> handleCreateCacheSubnetGroup(params);
             case "DescribeCacheSubnetGroups"  -> handleDescribeCacheSubnetGroups(params);
             case "ModifyCacheSubnetGroup"     -> handleModifyCacheSubnetGroup(params);
@@ -106,7 +129,7 @@ public class ElastiCacheQueryHandler {
             case "RemoveTagsFromResource" -> handleRemoveTagsFromResource(params, region);
             case "ListTagsForResource" -> handleListTagsForResource(params);
             case "DescribeCacheEngineVersions" -> handleDescribeCacheEngineVersions(params);
-            case "CreateSnapshot" -> handleCreateSnapshot(params);
+            case "CreateSnapshot" -> handleCreateSnapshot(params, region, caller);
             case "DescribeSnapshots" -> handleDescribeSnapshots(params);
             case "DeleteSnapshot" -> handleDeleteSnapshot(params);
             default -> AwsQueryResponse.error("UnsupportedOperation",
@@ -116,7 +139,8 @@ public class ElastiCacheQueryHandler {
 
     // ── Replication Groups ────────────────────────────────────────────────────
 
-    private Response handleCreateReplicationGroup(MultivaluedMap<String, String> params, String region) {
+    private Response handleCreateReplicationGroup(MultivaluedMap<String, String> params, String region,
+                                                  Caller caller) {
         String groupId = params.getFirst("ReplicationGroupId");
         String description = params.getFirst("ReplicationGroupDescription");
         String authToken = params.getFirst("AuthToken");
@@ -135,6 +159,8 @@ public class ElastiCacheQueryHandler {
         }
 
         try {
+            keyAccess.require("CreateReplicationGroup", caller, params.getFirst("KmsKeyId"),
+                    ElastiCacheResourceType.REPLICATION_GROUP, groupId, region);
             String snapshotName = params.getFirst("SnapshotName");
             ElastiCacheService.CreateReplicationGroupRequest request =
                     new ElastiCacheService.CreateReplicationGroupRequest(
@@ -159,15 +185,40 @@ public class ElastiCacheQueryHandler {
                             parseTags(params),
                             extractMemberList(params, "UserGroupIds.member."),
                             parseSecurityGroupIds(params),
-                            parseLogDeliveryConfigurations(params));
-            ReplicationGroup group = snapshotName != null && !snapshotName.isBlank()
-                    ? service.createReplicationGroupFromSnapshot(request, snapshotName)
-                    : service.createReplicationGroup(request);
+                            parseLogDeliveryConfigurations(params),
+                            boolParam(params, "DataTieringEnabled"),
+                            AwsQueryLists.values(params, "PreferredCacheClusterAZs", "AvailabilityZone"),
+                            parseNodeGroupConfiguration(params));
+            List<String> snapshotArns = AwsQueryLists.values(params, "SnapshotArns", "SnapshotArn");
+            ReplicationGroup group;
+            if (snapshotName != null && !snapshotName.isBlank()) {
+                group = service.createReplicationGroupFromSnapshot(request, snapshotName);
+            } else if (!snapshotArns.isEmpty()) {
+                group = service.createReplicationGroupFromSnapshotArns(request, snapshotArns);
+            } else {
+                group = service.createReplicationGroup(request);
+            }
             String result = replicationGroupXml(group);
             return Response.ok(AwsQueryResponse.envelope("CreateReplicationGroup", AwsNamespaces.EC, result)).build();
         } catch (AwsException e) {
             return AwsQueryResponse.error(e.getErrorCode(), e.getMessage(), AwsNamespaces.EC, e.getHttpStatus());
         }
+    }
+
+    private static List<ElastiCacheService.NodeGroupConfiguration> parseNodeGroupConfiguration(
+            MultivaluedMap<String, String> params) {
+        List<ElastiCacheService.NodeGroupConfiguration> nodeGroups = new ArrayList<>();
+        for (AwsQueryLists.IndexedMember entry
+                : AwsQueryLists.members(params, "NodeGroupConfiguration", "NodeGroupConfiguration")) {
+            String member = entry.prefix() + ".";
+            nodeGroups.add(new ElastiCacheService.NodeGroupConfiguration(
+                    params.getFirst(member + "NodeGroupId"),
+                    params.getFirst(member + "Slots"),
+                    intParam(params, member + "ReplicaCount"),
+                    params.getFirst(member + "PrimaryAvailabilityZone"),
+                    AwsQueryLists.values(params, member + "ReplicaAvailabilityZones", "AvailabilityZone")));
+        }
+        return nodeGroups;
     }
 
     private static ReplicationGroupSettings replicationGroupSettings(MultivaluedMap<String, String> params) {
@@ -179,12 +230,15 @@ public class ElastiCacheQueryHandler {
                 params.getFirst("KmsKeyId"),
                 optionalInt(params.getFirst("SnapshotRetentionLimit")),
                 params.getFirst("SnapshotWindow"), params.getFirst("TransitEncryptionMode"),
-                boolParam(params, "TransitEncryptionEnabled"));
+                boolParam(params, "TransitEncryptionEnabled"),
+                boolParam(params, "AutoMinorVersionUpgrade"), params.getFirst("PreferredMaintenanceWindow"),
+                params.getFirst("NotificationTopicArn"), params.getFirst("IpDiscovery"),
+                params.getFirst("NetworkType"));
     }
 
-    private static final List<String> LOG_TYPES = List.of("slow-log", "engine-log");
-    private static final List<String> LOG_DESTINATION_TYPES = List.of("cloudwatch-logs", "kinesis-firehose");
-    private static final List<String> LOG_FORMATS = List.of("text", "json");
+    private static final List<String> LOG_TYPES = LogDeliveryConfiguration.LOG_TYPES;
+    private static final List<String> LOG_DESTINATION_TYPES = LogDeliveryConfiguration.DESTINATION_TYPES;
+    private static final List<String> LOG_FORMATS = LogDeliveryConfiguration.LOG_FORMATS;
 
     private static List<LogDeliveryConfiguration> parseLogDeliveryConfigurations(
             MultivaluedMap<String, String> params) {
@@ -204,6 +258,42 @@ public class ElastiCacheQueryHandler {
                     "active", null));
         }
         return configurations;
+    }
+
+    private static Set<String> disabledLogTypes(MultivaluedMap<String, String> params) {
+        Set<String> logTypes = new LinkedHashSet<>();
+        for (AwsQueryLists.IndexedMember entry
+                : AwsQueryLists.members(params, "LogDeliveryConfigurations", "LogDeliveryConfigurationRequest")) {
+            String member = entry.prefix() + ".";
+            if ("false".equalsIgnoreCase(params.getFirst(member + "Enabled"))) {
+                logTypes.add(oneOf(params, member + "LogType", "LogType", LOG_TYPES));
+            }
+        }
+        return logTypes;
+    }
+
+    /**
+     * ModifyReplicationGroup names the log types it changes: a request entry replaces the group's
+     * configuration of that type, or ends it when Enabled is false, and the other types stay.
+     * Null when the request names none.
+     */
+    private List<LogDeliveryConfiguration> modifiedLogDelivery(MultivaluedMap<String, String> params,
+                                                               String groupId) {
+        List<LogDeliveryConfiguration> requested = parseLogDeliveryConfigurations(params);
+        Set<String> disabled = disabledLogTypes(params);
+        if (requested.isEmpty() && disabled.isEmpty()) {
+            return null;
+        }
+        Set<String> replaced = new HashSet<>(disabled);
+        requested.forEach(c -> replaced.add(c.logType()));
+        List<LogDeliveryConfiguration> merged = new ArrayList<>();
+        for (LogDeliveryConfiguration current : service.getReplicationGroup(groupId).getLogDeliveryConfigurations()) {
+            if (!replaced.contains(current.logType())) {
+                merged.add(current);
+            }
+        }
+        merged.addAll(requested);
+        return merged;
     }
 
     private static String oneOf(MultivaluedMap<String, String> params, String param, String field,
@@ -264,6 +354,16 @@ public class ElastiCacheQueryHandler {
         }
     }
 
+    /** The snapshot a delete of a cache takes first, or null for none. */
+    private static String finalSnapshotName(MultivaluedMap<String, String> params) {
+        String name = params.getFirst("FinalSnapshotIdentifier");
+        if (name != null && name.isBlank()) {
+            throw new AwsException("InvalidParameterValue",
+                    "FinalSnapshotIdentifier is empty. Name the snapshot, or leave it out to delete without one.", 400);
+        }
+        return name;
+    }
+
     private Response handleDeleteReplicationGroup(MultivaluedMap<String, String> params) {
         String groupId = params.getFirst("ReplicationGroupId");
         if (groupId == null || groupId.isBlank()) {
@@ -272,7 +372,11 @@ public class ElastiCacheQueryHandler {
         }
         try {
             ReplicationGroup group = service.getReplicationGroup(groupId);
-            service.deleteReplicationGroup(groupId);
+            if (Boolean.TRUE.equals(boolParam(params, "RetainPrimaryCluster"))) {
+                throw new AwsException("InvalidParameterValue", "Floci cannot keep the primary of a deleted replication"
+                        + " group: RetainPrimaryCluster=true would delete its data.", 400);
+            }
+            service.deleteReplicationGroup(groupId, finalSnapshotName(params));
             String result = replicationGroupXml(group);
             return Response.ok(AwsQueryResponse.envelope("DeleteReplicationGroup", AwsNamespaces.EC, result)).build();
         } catch (AwsException e) {
@@ -289,21 +393,27 @@ public class ElastiCacheQueryHandler {
         List<String> userGroupIdsToAdd = extractMemberList(params, "UserGroupIdsToAdd.member.");
         List<String> userGroupIdsToRemove = extractMemberList(params, "UserGroupIdsToRemove.member.");
         try {
-            // AtRestEncryptionEnabled and KmsKeyId are fixed at create and not in the modify shape
+            // AtRestEncryptionEnabled, KmsKeyId and NetworkType are fixed at create and not in the modify shape
             ReplicationGroupSettings settings = new ReplicationGroupSettings(null, null,
                     optionalInt(params.getFirst("SnapshotRetentionLimit")), params.getFirst("SnapshotWindow"),
                     params.getFirst("TransitEncryptionMode"),
                     params.containsKey("TransitEncryptionEnabled")
                             ? Boolean.parseBoolean(params.getFirst("TransitEncryptionEnabled")) : null,
+                    boolParam(params, "AutoMinorVersionUpgrade"), params.getFirst("PreferredMaintenanceWindow"),
+                    params.getFirst("NotificationTopicArn"), params.getFirst("IpDiscovery"), null,
                     ParameterGroupChange.of(params.getFirst("CacheParameterGroupName"), params.getFirst("Engine"),
                             params.getFirst("EngineVersion")));
+            if (!userGroupIdsToAdd.isEmpty()) {
+                service.requireTakesUserGroups(groupId);
+            }
             ReplicationGroup group = service.modifyReplicationGroup(groupId,
                     userGroupIdsToAdd.isEmpty() ? null : userGroupIdsToAdd,
                     userGroupIdsToRemove.isEmpty() ? null : userGroupIdsToRemove,
                     Boolean.parseBoolean(params.getFirst("RemoveUserGroups")),
                     AuthTokenUpdate.of(params.getFirst("AuthToken"), params.getFirst("AuthTokenUpdateStrategy")),
                     settings,
-                    optionalSecurityGroupIds(params));
+                    optionalSecurityGroupIds(params),
+                    modifiedLogDelivery(params, groupId));
             String result = replicationGroupXml(group);
             return Response.ok(AwsQueryResponse.envelope("ModifyReplicationGroup", AwsNamespaces.EC, result)).build();
         } catch (AwsException e) {
@@ -564,7 +674,13 @@ public class ElastiCacheQueryHandler {
                             region,
                             parseTags(params),
                             boolParam(params, "AutoMinorVersionUpgrade"),
-                            boolParam(params, "TransitEncryptionEnabled"));
+                            boolParam(params, "TransitEncryptionEnabled"),
+                            params.getFirst("NotificationTopicArn"),
+                            parseLogDeliveryConfigurations(params),
+                            params.getFirst("AZMode"),
+                            AwsQueryLists.values(params, "PreferredAvailabilityZones", "PreferredAvailabilityZone"),
+                            params.getFirst("SnapshotName"),
+                            AwsQueryLists.values(params, "SnapshotArns", "SnapshotArn"));
             CacheCluster cluster = "memcached".equalsIgnoreCase(engine)
                     ? memcachedService.createCacheCluster(request)
                     : service.createCacheCluster(request);
@@ -585,24 +701,19 @@ public class ElastiCacheQueryHandler {
         return AuthMode.NO_AUTH;
     }
 
-    private Response handleDescribeCacheClusters(MultivaluedMap<String, String> params) {
+    private Response handleDescribeCacheClusters(MultivaluedMap<String, String> params,
+                                                 MultivaluedMap<String, String> sent) {
         String filterId = params.getFirst("CacheClusterId");
         boolean showNodeInfo = "true".equalsIgnoreCase(params.getFirst("ShowCacheNodeInfo"));
         boolean filtered = filterId != null && !filterId.isBlank();
         try {
             // Cache clusters are stored per account; like AWS, only the request's Region's are listed.
             List<ElastiCacheService.MemberCacheCluster> members = service.listMemberCacheClusters(filterId);
-            List<CacheCluster> clusterList = new ArrayList<>(service.findCacheClusters(filterId).stream()
-                    .filter(c -> regionResolver.inRequestRegion(c.getArn())).toList());
+            List<CacheCluster> clusterList = new ArrayList<>(service.findCacheClusters(filterId));
             // The Memcached lookup is the one that raises CacheClusterNotFound for an unknown id,
             // which is the right answer only once no other source has answered.
             if (!filtered || (members.isEmpty() && clusterList.isEmpty())) {
-                memcachedService.listCacheClusters(filterId).stream()
-                        .filter(c -> regionResolver.inRequestRegion(c.getArn()))
-                        .forEach(clusterList::add);
-                if (filtered && clusterList.isEmpty()) {
-                    throw new AwsException("CacheClusterNotFound", "Cache cluster " + filterId + " not found.", 404);
-                }
+                clusterList.addAll(memcachedService.listCacheClusters(filterId));
             }
             XmlBuilder xml = new XmlBuilder().start("CacheClusters");
             for (CacheCluster c : clusterList) {
@@ -614,8 +725,15 @@ public class ElastiCacheQueryHandler {
             xml.end("CacheClusters");
             return Response.ok(AwsQueryResponse.envelope("DescribeCacheClusters", AwsNamespaces.EC, xml.build())).build();
         } catch (AwsException e) {
-            return AwsQueryResponse.error(e.getErrorCode(), e.getMessage(), AwsNamespaces.EC, e.getHttpStatus());
+            return cacheClusterError(e, sent);
         }
+    }
+
+    /** {@code e}, a missing cluster named in the letters of the request, as ElastiCache answers. */
+    private static Response cacheClusterError(AwsException e, MultivaluedMap<String, String> sent) {
+        String message = "CacheClusterNotFound".equals(e.getErrorCode())
+                ? "CacheCluster not found: " + sent.getFirst("CacheClusterId") : e.getMessage();
+        return AwsQueryResponse.error(e.getErrorCode(), message, AwsNamespaces.EC, e.getHttpStatus());
     }
 
     private String memberCacheClusterXml(ElastiCacheService.MemberCacheCluster member, boolean showNodeInfo) {
@@ -627,10 +745,22 @@ public class ElastiCacheQueryHandler {
                   .elem("CacheClusterStatus", memberCacheClusterStatus(g))
                   .elem("NumCacheNodes", 1L)
                   .elem("ReplicationGroupId", g.getReplicationGroupId())
-                  .elem("AutoMinorVersionUpgrade", true)
+                  .elem("AutoMinorVersionUpgrade", g.isAutoMinorVersionUpgrade())
                   .elem("AuthTokenEnabled", authTokenEnabled)
                   .elem("TransitEncryptionEnabled", transitEncryptionEnabled(g))
-                  .elem("AtRestEncryptionEnabled", g.isAtRestEncryptionEnabled());
+                  .elem("AtRestEncryptionEnabled", g.isAtRestEncryptionEnabled())
+                  .elem("PreferredMaintenanceWindow", g.getPreferredMaintenanceWindow())
+                  .elem("NetworkType", g.getNetworkType())
+                  .elem("IpDiscovery", g.getIpDiscovery());
+        if (member.availabilityZone() != null) {
+            xml.elem("PreferredAvailabilityZone", member.availabilityZone());
+        }
+        if (g.getNotificationTopicArn() != null) {
+            xml.start("NotificationConfiguration")
+               .elem("TopicArn", g.getNotificationTopicArn())
+               .elem("TopicStatus", "active")
+               .end("NotificationConfiguration");
+        }
         appendPendingAuthToken(xml, g);
         if (g.getTransitEncryptionMode() != null) {
             xml.elem("TransitEncryptionMode", g.getTransitEncryptionMode());
@@ -680,7 +810,8 @@ public class ElastiCacheQueryHandler {
         return g.getStatus().wireName();
     }
 
-    private Response handleDeleteCacheCluster(MultivaluedMap<String, String> params) {
+    private Response handleDeleteCacheCluster(MultivaluedMap<String, String> params,
+                                              MultivaluedMap<String, String> sent) {
         String clusterId = params.getFirst("CacheClusterId");
         if (clusterId == null || clusterId.isBlank()) {
             return AwsQueryResponse.error("InvalidParameterValue",
@@ -689,13 +820,19 @@ public class ElastiCacheQueryHandler {
         try {
             // Standalone redis/valkey clusters are stored apart from Memcached ones, so the id is
             // looked for there first and the Memcached delete keeps raising the not-found fault.
-            CacheCluster cluster = service.findCacheClusters(clusterId).isEmpty()
-                    ? memcachedService.deleteCacheCluster(clusterId)
-                    : service.deleteCacheCluster(clusterId);
+            String finalSnapshotName = finalSnapshotName(params);
+            boolean memcached = service.findCacheClusters(clusterId).isEmpty();
+            if (memcached && finalSnapshotName != null) {
+                memcachedService.getCacheCluster(clusterId);
+                throw new AwsException("SnapshotFeatureNotSupportedFault",
+                        "Snapshots are not supported for the Memcached cluster " + clusterId + ".", 400);
+            }
+            CacheCluster cluster = memcached ? memcachedService.deleteCacheCluster(clusterId)
+                    : service.deleteCacheCluster(clusterId, finalSnapshotName);
             return Response.ok(AwsQueryResponse.envelope("DeleteCacheCluster", AwsNamespaces.EC,
                     cacheClusterXml(cluster, false))).build();
         } catch (AwsException e) {
-            return AwsQueryResponse.error(e.getErrorCode(), e.getMessage(), AwsNamespaces.EC, e.getHttpStatus());
+            return cacheClusterError(e, sent);
         }
     }
 
@@ -716,8 +853,10 @@ public class ElastiCacheQueryHandler {
         }
     }
 
-    private Response handleCreateSnapshot(MultivaluedMap<String, String> params) {
+    private Response handleCreateSnapshot(MultivaluedMap<String, String> params, String region, Caller caller) {
         try {
+            keyAccess.require("CreateSnapshot", caller, params.getFirst("KmsKeyId"),
+                    ElastiCacheResourceType.SNAPSHOT, params.getFirst("SnapshotName"), region);
             ElastiCacheSnapshot snapshot = service.createSnapshot(params.getFirst("SnapshotName"),
                     params.getFirst("ReplicationGroupId"), params.getFirst("CacheClusterId"), parseTags(params));
             XmlBuilder xml = new XmlBuilder();
@@ -770,11 +909,11 @@ public class ElastiCacheQueryHandler {
                 .elem("CacheNodeType", s.getCacheNodeType())
                 .elem("Engine", s.getEngine())
                 .elem("EngineVersion", s.getEngineVersion())
-                .elem("NumNodeGroups", 1)
+                .elem(s.getReplicationGroupId() == null ? "NumCacheNodes" : "NumNodeGroups", 1)
                 .elem("ARN", s.getArn())
                 .start("NodeSnapshots")
                 .start("NodeSnapshot")
-                .elem("NodeGroupId", "0001")
+                .elem(s.getReplicationGroupId() == null ? "CacheNodeId" : "NodeGroupId", "0001")
                 .elem("CacheSize", s.getSizeBytes() + " bytes")
                 .elem("SnapshotCreateTime", created)
                 .end("NodeSnapshot")
@@ -833,7 +972,7 @@ public class ElastiCacheQueryHandler {
         xml.end("Subnets")
                 .start("SupportedNetworkTypes").elem("member", "ipv4").end("SupportedNetworkTypes")
                 .elem("ARN", AwsArnUtils.Arn.of("elasticache", regionResolver.getRegion(),
-                        regionResolver.getAccountId(), "subnetgroup:" + group.getName()).toString())
+                        regionResolver.getAccountId(), ElastiCacheResourceType.SUBNET_GROUP.prefix() + group.getName()).toString())
                 .end("CacheSubnetGroup");
     }
 
@@ -972,64 +1111,69 @@ private Response handleCreateCacheParameterGroup(MultivaluedMap<String, String> 
                         "The resource ARN does not belong to the caller's account.", 400);
             }
 
-            Map<String, String> tags = Map.of();
-            if ("serverlesscache".equals(arn[5])) {
-                tags = serverlessHandler.getTags(arn[6]);
+            if (ArnResourcePrefix.forStem(ElastiCacheResourceType.values(), arn[5]) == null) {
+                throw ElastiCacheTagResourceArn.invalid(resourceName);
             }
-            if ("replicationgroup".equals(arn[5])) {
+
+            Map<String, String> tags = Map.of();
+            if (ElastiCacheResourceType.SERVERLESS_CACHE.stem().equals(arn[5])
+                    || ElastiCacheResourceType.SERVERLESS_CACHE_SNAPSHOT.stem().equals(arn[5])) {
+                tags = serverlessHandler.listTagsForResource(resourceName, regionResolver.getRegion());
+            }
+            if (ElastiCacheResourceType.REPLICATION_GROUP.stem().equals(arn[5])) {
                 // the store keys groups by id alone; the record must be the one the ARN names
                 ReplicationGroup group = service.getReplicationGroup(arn[6]);
-                if (group.getArn() != null && !group.getArn().equalsIgnoreCase(resourceName)) {
+                if (group.getArn() != null && !group.getArn().equals(resourceName)) {
                     throw new AwsException("ReplicationGroupNotFoundFault",
                             "Replication group " + arn[6] + " not found.", 404);
                 }
                 tags = group.getTags();
             }
-            if ("cluster".equals(arn[5])) {
+            if (ElastiCacheResourceType.CLUSTER.stem().equals(arn[5])) {
                 CacheCluster cluster = service.findCacheClusters(arn[6]).stream().findFirst().orElse(null);
                 if (cluster != null) {
                     // Same shape as the replicationgroup arm: the store keys clusters by id
                     // alone, so the record found must also be the one this ARN names.
-                    if (cluster.getArn() != null && !cluster.getArn().equalsIgnoreCase(resourceName)) {
+                    if (cluster.getArn() != null && !cluster.getArn().equals(resourceName)) {
                         throw new AwsException("CacheClusterNotFound",
                                 "Cache cluster " + arn[6] + " not found.", 404);
                     }
                     tags = cluster.getTags();
                 } else if (service.listMemberCacheClusters(arn[6]).isEmpty()) {
                     CacheCluster mcCluster = memcachedService.getCacheCluster(arn[6]);
-                    if (mcCluster.getArn() != null && !mcCluster.getArn().equalsIgnoreCase(resourceName)) {
+                    if (mcCluster.getArn() != null && !mcCluster.getArn().equals(resourceName)) {
                         throw new AwsException("CacheClusterNotFound",
                                 "Cache cluster " + arn[6] + " not found.", 404);
                     }
                     tags = mcCluster.getTags();
                 }
             }
-            if ("subnetgroup".equals(arn[5])) {
+            if (ElastiCacheResourceType.SUBNET_GROUP.stem().equals(arn[5])) {
                 tags = service.describeCacheSubnetGroups(arn[6]).getFirst().getTags();
             }
-            if ("parametergroup".equals(arn[5])) {
+            if (ElastiCacheResourceType.PARAMETER_GROUP.stem().equals(arn[5])) {
                 tags = service.findParameterGroup(arn[6])
                         .orElseThrow(() -> new AwsException("CacheParameterGroupNotFound",
                                 arn[6] + " is not present", 404))
                         .getTags();
             }
-            if ("user".equals(arn[5])) {
+            if (ElastiCacheResourceType.USER.stem().equals(arn[5])) {
                 ElastiCacheUser user = service.getUser(arn[6]);
-                if (user.getArn() != null && !user.getArn().equalsIgnoreCase(resourceName)) {
+                if (user.getArn() != null && !user.getArn().equals(resourceName)) {
                     throw new AwsException("UserNotFound", "User " + arn[6] + " not found.", 404);
                 }
                 tags = user.getTags();
             }
-            if ("snapshot".equals(arn[5])) {
+            if (ElastiCacheResourceType.SNAPSHOT.stem().equals(arn[5])) {
                 ElastiCacheSnapshot snapshot = service.getSnapshot(arn[6]);
-                if (snapshot.getArn() != null && !snapshot.getArn().equalsIgnoreCase(resourceName)) {
+                if (snapshot.getArn() != null && !snapshot.getArn().equals(resourceName)) {
                     throw new AwsException("SnapshotNotFoundFault", "Snapshot " + arn[6] + " not found.", 404);
                 }
                 tags = snapshot.getTags();
             }
-            if ("usergroup".equals(arn[5])) {
+            if (ElastiCacheResourceType.USER_GROUP.stem().equals(arn[5])) {
                 ElastiCacheUserGroup userGroup = service.getUserGroup(arn[6]);
-                if (userGroup.getArn() != null && !userGroup.getArn().equalsIgnoreCase(resourceName)) {
+                if (userGroup.getArn() != null && !userGroup.getArn().equals(resourceName)) {
                     throw new AwsException("UserGroupNotFound", "User group " + arn[6] + " not found.", 404);
                 }
                 tags = userGroup.getTags();
@@ -1099,7 +1243,9 @@ private Response handleCreateCacheParameterGroup(MultivaluedMap<String, String> 
             AwsArnUtils.Arn arn = AwsArnUtils.parse(resourceArn);
             String resource = arn.resource();
             int separator = resource.indexOf(':');
-            return separator > 0 && "serverlesscache".equals(resource.substring(0, separator));
+            String stem = separator > 0 ? resource.substring(0, separator) : "";
+            return ElastiCacheResourceType.SERVERLESS_CACHE.stem().equals(stem)
+                    || ElastiCacheResourceType.SERVERLESS_CACHE_SNAPSHOT.stem().equals(stem);
         } catch (IllegalArgumentException e) {
             return false;
         }
@@ -1126,7 +1272,7 @@ private Response handleCreateCacheParameterGroup(MultivaluedMap<String, String> 
 
     private String parameterGroupArn(String name) {
         return AwsArnUtils.Arn.of("elasticache", regionResolver.getRegion(),
-                regionResolver.getAccountId(), "parametergroup:" + name).toString();
+                regionResolver.getAccountId(), ElastiCacheResourceType.PARAMETER_GROUP.prefix() + name).toString();
     }
 
     /**
@@ -1184,13 +1330,14 @@ private Response handleCreateCacheParameterGroup(MultivaluedMap<String, String> 
 
     // ── IAM Token Validation ──────────────────────────────────────────────────
 
-    private Response handleValidateIamAuthToken(MultivaluedMap<String, String> params) {
+    private Response handleValidateIamAuthToken(MultivaluedMap<String, String> params, String region) {
         String token = params.getFirst("Token");
         if (token == null || token.isBlank()) {
             return AwsQueryResponse.error("InvalidParameter", "Token parameter is required.", AwsNamespaces.EC, 400);
         }
         try {
-            boolean valid = sigV4Validator.validate(token, null, null);
+            boolean valid = sigV4Validator.validate(token,
+                    new SigV4Validator.Cache("elasticache", region, null, null), null);
             if (!valid) {
                 return AwsQueryResponse.error("SignatureDoesNotMatch",
                         "The request signature does not match.", AwsNamespaces.EC, 403);
@@ -1258,7 +1405,17 @@ private Response handleCreateCacheParameterGroup(MultivaluedMap<String, String> 
             xml.elem("CacheClusterCreateTime", c.getCacheClusterCreateTime().toString());
         }
         if (c.getPreferredAvailabilityZone() != null) {
-            xml.elem("PreferredAvailabilityZone", c.getPreferredAvailabilityZone());
+            xml.elem("PreferredAvailabilityZone", c.getNodeAvailabilityZones().isEmpty()
+                    ? c.getPreferredAvailabilityZone() : "Multiple");
+        }
+        if (c.getNotificationTopicArn() != null) {
+            xml.start("NotificationConfiguration")
+               .elem("TopicArn", c.getNotificationTopicArn())
+               .elem("TopicStatus", "active")
+               .end("NotificationConfiguration");
+        }
+        if (!c.getLogDeliveryConfigurations().isEmpty()) {
+            xml.raw(logDeliveryConfigurationsXml(c.getLogDeliveryConfigurations()));
         }
         if (c.getNetworkType() != null) {
             xml.elem("NetworkType", c.getNetworkType());
@@ -1304,8 +1461,10 @@ private Response handleCreateCacheParameterGroup(MultivaluedMap<String, String> 
                      .elem("Port", (long) ep.port())
                    .end("Endpoint")
                    .elem("ParameterGroupStatus", "in-sync");
-                if (c.getPreferredAvailabilityZone() != null) {
-                    xml.elem("CustomerAvailabilityZone", c.getPreferredAvailabilityZone());
+                String nodeZone = memcached && node <= c.getNodeAvailabilityZones().size()
+                        ? c.getNodeAvailabilityZones().get(node - 1) : c.getPreferredAvailabilityZone();
+                if (nodeZone != null) {
+                    xml.elem("CustomerAvailabilityZone", nodeZone);
                 }
                 xml.end("CacheNode");
             }
@@ -1388,8 +1547,12 @@ private Response handleCreateCacheParameterGroup(MultivaluedMap<String, String> 
                   .elem("AtRestEncryptionEnabled", g.isAtRestEncryptionEnabled())
                   .elem("ClusterEnabled", g.isClusterEnabled())
                   .elem("ClusterMode", g.isClusterEnabled() ? "enabled" : "disabled")
+                  .elem("DataTiering", g.isDataTiering() ? "enabled" : "disabled")
                   .elem("MultiAZ", g.isMultiAzEnabled() ? "enabled" : "disabled")
                   .elem("AutomaticFailover", g.isAutomaticFailoverEnabled() ? "enabled" : "disabled")
+                  .elem("AutoMinorVersionUpgrade", g.isAutoMinorVersionUpgrade())
+                  .elem("NetworkType", g.getNetworkType())
+                  .elem("IpDiscovery", g.getIpDiscovery())
                   .elem("SnapshotRetentionLimit", (long) g.getSnapshotRetentionLimit());
         appendPendingAuthToken(xml, g);
         if (g.getTransitEncryptionMode() != null) {
@@ -1450,8 +1613,11 @@ private Response handleCreateCacheParameterGroup(MultivaluedMap<String, String> 
             for (ClusterNode node : nodes) {
                 xml.start("NodeGroupMember")
                         .elem("CacheClusterId", node.getMemberClusterId())
-                        .elem("CacheNodeId", "0001")
-                        .end("NodeGroupMember");
+                        .elem("CacheNodeId", "0001");
+                if (node.getAvailabilityZone() != null) {
+                    xml.elem("PreferredAvailabilityZone", node.getAvailabilityZone());
+                }
+                xml.end("NodeGroupMember");
             }
             xml.end("NodeGroupMembers").end("NodeGroup");
         });
@@ -1477,8 +1643,11 @@ private Response handleCreateCacheParameterGroup(MultivaluedMap<String, String> 
         for (ElastiCacheService.MemberCacheCluster member : members) {
             xml.start("NodeGroupMember")
                     .elem("CacheClusterId", member.cacheClusterId())
-                    .elem("CacheNodeId", "0001")
-                    .elem("CurrentRole", member.primary() ? "primary" : "replica");
+                    .elem("CacheNodeId", "0001");
+            if (member.availabilityZone() != null) {
+                xml.elem("PreferredAvailabilityZone", member.availabilityZone());
+            }
+            xml.elem("CurrentRole", member.primary() ? "primary" : "replica");
             if (ep != null) {
                 xml.start("ReadEndpoint")
                         .elem("Address", ep.address())

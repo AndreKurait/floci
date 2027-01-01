@@ -21,6 +21,10 @@ public final class SageMakerEntities {
         public Map<String, Object> primaryContainer = new LinkedHashMap<>();
         public List<Map<String, Object>> containers = new ArrayList<>();
         public String executionRoleArn;
+        /** The {@code VpcConfig} the request gave; null for none. */
+        public Map<String, Object> vpcConfig;
+        /** The other members the request gave, which change nothing for the endpoint's container. */
+        public Map<String, Object> settings = new LinkedHashMap<>();
         public long creationTime;
         public String region;
         public String accountId;
@@ -33,6 +37,9 @@ public final class SageMakerEntities {
         public String endpointConfigName;
         public String endpointConfigArn;
         public List<Map<String, Object>> productionVariants = new ArrayList<>();
+        /** The other members the request gave, which change nothing for the endpoint's container. */
+        public Map<String, Object> settings = new LinkedHashMap<>();
+
         /** The request's AsyncInferenceConfig; null for an endpoint that answers its invocations itself. */
         public Map<String, Object> asyncInferenceConfig;
         public long creationTime;
@@ -58,6 +65,8 @@ public final class SageMakerEntities {
         public int invokePort;
         /** The production variant whose model the running container serves, null while none runs. */
         public String hostedVariant;
+        /** The execution role of the model the running container serves, null while none runs or it has none. */
+        public String hostedRoleArn;
         /** The AsyncInferenceConfig the endpoint was last created or updated with; null for a synchronous one. */
         public Map<String, Object> asyncInferenceConfig;
         // Bumped every time a start (create or update) is kicked off; a start worker only
@@ -73,6 +82,8 @@ public final class SageMakerEntities {
     public static class TrainingJobResource {
         public String trainingJobName;
         public String trainingJobArn;
+        /** The execution role the job was created with, the identity its image is pulled with. */
+        public String roleArn;
         public String trainingJobStatus;
         public String secondaryStatus;
         public String failureReason;
@@ -87,9 +98,10 @@ public final class SageMakerEntities {
         public Map<String, String> environment = new LinkedHashMap<>();
         public Map<String, Object> resourceConfig = new LinkedHashMap<>();
         public Map<String, Object> stoppingCondition = new LinkedHashMap<>();
+        /** The {@code VpcConfig} the request gave; null for none. */
+        public Map<String, Object> vpcConfig;
         public Map<String, String> hyperParameters = new LinkedHashMap<>();
         public String modelArtifactsS3ModelArtifacts;
-        public boolean restartCleanupPending;
         public String containerId;
         public Map<String, String> tags = new LinkedHashMap<>();
     }

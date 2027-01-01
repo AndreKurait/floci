@@ -4,6 +4,7 @@ import io.floci.aws.services.dynamodb.DynamoDbService;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.CfnTestStack;
 import io.floci.aws.testing.RestAssuredJsonUtils;
+import io.floci.aws.testing.StubbedMocks;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.mockito.InjectSpy;
 import io.restassured.path.json.JsonPath;
@@ -39,8 +40,6 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.mockito.ArgumentMatchers.anyList;
-import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doCallRealMethod;
 import static org.mockito.Mockito.doThrow;
@@ -207,18 +206,15 @@ class CloudFormationDynamoDbGlobalTableIntegrationTest {
                 ]
                 """, CfnStackWaits.failingResourceAfter("Orders"));
 
-        doThrow(new IllegalStateException("simulated replica restore failure"))
-                .doCallRealMethod()
-                .when(dynamoDb).applyReplicaUpdates(eq(tableName), eq(List.of("us-west-2")), eq(List.of()),
-                        eq("us-east-1"));
-        try {
-            stack.update(failedRemoveReplica, "UPDATE_ROLLBACK_FAILED");
+        dynamoDb = StubbedMocks.installSpy(DynamoDbService.class, dynamoDb, spy ->
+                doThrow(new IllegalStateException("simulated replica restore failure"))
+                        .doCallRealMethod()
+                        .when(spy).applyReplicaUpdates(eq(tableName), eq(List.of("us-west-2")), eq(List.of()),
+                                eq("us-east-1")));
+        stack.update(failedRemoveReplica, "UPDATE_ROLLBACK_FAILED");
 
-            CfnStackWaits.continueUpdateRollback(tableName, null);
-            CfnStackWaits.awaitStatus(tableName, "UPDATE_ROLLBACK_COMPLETE");
-        } finally {
-            doCallRealMethod().when(dynamoDb).applyReplicaUpdates(anyString(), anyList(), anyList(), anyString());
-        }
+        CfnStackWaits.continueUpdateRollback(tableName, null);
+        CfnStackWaits.awaitStatus(tableName, "UPDATE_ROLLBACK_COMPLETE");
 
         assertGlobalTableState(ddb, tableName, originalStreamArn, Set.of("us-east-1", "us-west-2"),
                 "ENABLED", "expiresAt", "ENABLED", 7);

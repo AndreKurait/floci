@@ -10,16 +10,21 @@ import io.floci.aws.services.elasticache.model.CacheClusterStatus;
 import io.floci.aws.services.elasticache.model.ClusterNode;
 import io.floci.aws.services.elasticache.model.ElastiCacheUser;
 import io.floci.aws.services.elasticache.model.Endpoint;
+import io.floci.aws.services.elasticache.model.LogDeliveryConfiguration;
 import io.floci.aws.services.elasticache.model.ParameterGroupChange;
 import io.floci.aws.services.elasticache.model.ReplicationGroup;
 import io.floci.aws.services.elasticache.model.ReplicationGroupSettings;
 import io.floci.aws.services.elasticache.model.ReplicationGroupStatus;
 import io.floci.aws.services.elasticache.proxy.SigV4Validator;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
 import java.time.Instant;
@@ -42,6 +47,8 @@ class ElastiCacheQueryHandlerTest {
     private ElastiCacheQueryHandler handler;
     private ElastiCacheService service;
     private ElastiCacheMemcachedService memcachedService;
+    private final ElastiCacheServerlessService serverless = mock(ElastiCacheServerlessService.class);
+    private final ElastiCacheKeyAccess keyAccess = mock(ElastiCacheKeyAccess.class);
 
     @BeforeEach
     void setUp() {
@@ -55,7 +62,7 @@ class ElastiCacheQueryHandlerTest {
         when(regionResolver.getDefaultRegion()).thenReturn("us-east-1");
         when(regionResolver.getAccountId()).thenReturn("000000000000");
         handler = new ElastiCacheQueryHandler(sigV4Validator, service, memcachedService, regionResolver,
-                mock(ElastiCacheServerlessQueryHandler.class));
+                new ElastiCacheServerlessQueryHandler(serverless, keyAccess), keyAccess);
     }
 
     @Test
@@ -78,6 +85,15 @@ class ElastiCacheQueryHandlerTest {
         assertTrue(body.contains("<DescribeCacheParameterGroupsResult><CacheParameterGroups></CacheParameterGroups></DescribeCacheParameterGroupsResult>"),
                 "Expected empty CacheParameterGroups wrapper inside the Result element");
         assertFalse(body.contains("<Marker>"), "Empty list must omit Marker");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"DescribeReplicationGroups", "DescribeUsers", "DescribeCacheClusters"})
+    void unpagedListDescribes_omitMarker(String action) {
+        Response response = handler.handle(action, params(), "us-east-1");
+
+        assertEquals(200, response.getStatus(), (String) response.getEntity());
+        assertFalse(((String) response.getEntity()).contains("<Marker"), "A list with no next page must omit Marker");
     }
 
     @Test
@@ -291,6 +307,26 @@ class ElastiCacheQueryHandlerTest {
         assertEquals(Map.of("Name", "g1"), request.tags());
     }
 
+    // Catches: a cache or a backup made before its key is asked for, or its key asked for under another name.
+    @ParameterizedTest
+    @CsvSource({"CreateReplicationGroup, ReplicationGroupId, REPLICATION_GROUP",
+            "CreateSnapshot, SnapshotName, SNAPSHOT",
+            "CreateServerlessCache, ServerlessCacheName, SERVERLESS_CACHE",
+            "CreateServerlessCacheSnapshot, ServerlessCacheSnapshotName, SERVERLESS_CACHE_SNAPSHOT"})
+    void whatIsUnderAKeyItsCallerMayNotUseIsNotMade(String action, String named, ElastiCacheResourceType type) {
+        Caller caller = Caller.signer("a caller");
+        doThrow(new AwsException("AccessDenied", "not authorized", 403)).when(keyAccess)
+                .require(action, caller, "a-key", type, "one", "us-east-1");
+        MultivaluedMap<String, String> p = params();
+        p.add(named, "one");
+        p.add("ReplicationGroupDescription", "d");
+        p.add("KmsKeyId", "a-key");
+
+        assertEquals(403, handler.handle(action, p, p, "us-east-1", caller).getStatus());
+
+        verifyNoInteractions(service, serverless);
+    }
+
     @Test
     void createReplicationGroup_passesTheRequestedPortToService() {
         // Port is a modeled optional input on CreateReplicationGroup; the handler dropped it,
@@ -325,6 +361,209 @@ class ElastiCacheQueryHandlerTest {
         verify(service).createReplicationGroup(captor.capture());
         assertNull(captor.getValue().port(),
                 "An absent Port must stay null so the service allocates as before");
+    }
+
+    @Test
+    void createReplicationGroup_passesDataTieringAndTheZonesToService() {
+        when(service.createReplicationGroup(any(ElastiCacheService.CreateReplicationGroupRequest.class)))
+                .thenReturn(group("g1"));
+        MultivaluedMap<String, String> p = params();
+        p.add("ReplicationGroupId", "g1");
+        p.add("ReplicationGroupDescription", "d");
+        p.add("CacheNodeType", "cache.r6gd.xlarge");
+        p.add("DataTieringEnabled", "true");
+        p.add("NumCacheClusters", "2");
+        p.add("PreferredCacheClusterAZs.AvailabilityZone.2", "us-east-1c");
+        p.add("PreferredCacheClusterAZs.AvailabilityZone.1", "us-east-1b");
+
+        assertEquals(200, handler.handle("CreateReplicationGroup", p, "us-east-1").getStatus());
+
+        ArgumentCaptor<ElastiCacheService.CreateReplicationGroupRequest> captor =
+                ArgumentCaptor.forClass(ElastiCacheService.CreateReplicationGroupRequest.class);
+        verify(service).createReplicationGroup(captor.capture());
+        assertEquals(Boolean.TRUE, captor.getValue().dataTieringEnabled());
+        assertEquals(List.of("us-east-1b", "us-east-1c"), captor.getValue().preferredCacheClusterAzs());
+    }
+
+    @Test
+    void createReplicationGroup_leavesDataTieringAndZonesUnsetWhenAbsent() {
+        when(service.createReplicationGroup(any(ElastiCacheService.CreateReplicationGroupRequest.class)))
+                .thenReturn(group("g1"));
+        MultivaluedMap<String, String> p = params();
+        p.add("ReplicationGroupId", "g1");
+        p.add("ReplicationGroupDescription", "d");
+
+        assertEquals(200, handler.handle("CreateReplicationGroup", p, "us-east-1").getStatus());
+
+        ArgumentCaptor<ElastiCacheService.CreateReplicationGroupRequest> captor =
+                ArgumentCaptor.forClass(ElastiCacheService.CreateReplicationGroupRequest.class);
+        verify(service).createReplicationGroup(captor.capture());
+        assertNull(captor.getValue().dataTieringEnabled());
+        assertTrue(captor.getValue().preferredCacheClusterAzs().isEmpty());
+    }
+
+    @Test
+    void createReplicationGroup_passesTheNodeGroupConfigurationToService() {
+        when(service.createReplicationGroup(any(ElastiCacheService.CreateReplicationGroupRequest.class)))
+                .thenReturn(group("g1"));
+        MultivaluedMap<String, String> p = params();
+        p.add("ReplicationGroupId", "g1");
+        p.add("ReplicationGroupDescription", "d");
+        p.add("NumNodeGroups", "2");
+        p.add("NodeGroupConfiguration.NodeGroupConfiguration.2.NodeGroupId", "0007");
+        p.add("NodeGroupConfiguration.NodeGroupConfiguration.2.ReplicaCount", "0");
+        p.add("NodeGroupConfiguration.NodeGroupConfiguration.1.Slots", "0-8191");
+        p.add("NodeGroupConfiguration.NodeGroupConfiguration.1.ReplicaCount", "2");
+        p.add("NodeGroupConfiguration.NodeGroupConfiguration.1.PrimaryAvailabilityZone", "us-east-1a");
+        p.add("NodeGroupConfiguration.NodeGroupConfiguration.1.ReplicaAvailabilityZones.AvailabilityZone.2",
+                "us-east-1c");
+        p.add("NodeGroupConfiguration.NodeGroupConfiguration.1.ReplicaAvailabilityZones.AvailabilityZone.1",
+                "us-east-1b");
+
+        assertEquals(200, handler.handle("CreateReplicationGroup", p, "us-east-1").getStatus());
+
+        ArgumentCaptor<ElastiCacheService.CreateReplicationGroupRequest> captor =
+                ArgumentCaptor.forClass(ElastiCacheService.CreateReplicationGroupRequest.class);
+        verify(service).createReplicationGroup(captor.capture());
+        assertEquals(List.of(
+                new ElastiCacheService.NodeGroupConfiguration(null, "0-8191", 2, "us-east-1a",
+                        List.of("us-east-1b", "us-east-1c")),
+                new ElastiCacheService.NodeGroupConfiguration("0007", null, 0, null, List.of())),
+                captor.getValue().nodeGroupConfiguration());
+    }
+
+    @Test
+    void createReplicationGroup_leavesTheNodeGroupConfigurationEmptyWhenAbsent() {
+        when(service.createReplicationGroup(any(ElastiCacheService.CreateReplicationGroupRequest.class)))
+                .thenReturn(group("g1"));
+        MultivaluedMap<String, String> p = params();
+        p.add("ReplicationGroupId", "g1");
+        p.add("ReplicationGroupDescription", "d");
+
+        assertEquals(200, handler.handle("CreateReplicationGroup", p, "us-east-1").getStatus());
+
+        ArgumentCaptor<ElastiCacheService.CreateReplicationGroupRequest> captor =
+                ArgumentCaptor.forClass(ElastiCacheService.CreateReplicationGroupRequest.class);
+        verify(service).createReplicationGroup(captor.capture());
+        assertTrue(captor.getValue().nodeGroupConfiguration().isEmpty());
+        verify(service, never()).createReplicationGroupFromSnapshotArns(any(), anyList());
+    }
+
+    @Test
+    void createReplicationGroup_seedsTheGroupFromTheSnapshotArns() {
+        when(service.createReplicationGroupFromSnapshotArns(any(ElastiCacheService.CreateReplicationGroupRequest.class),
+                anyList())).thenReturn(group("g1"));
+        MultivaluedMap<String, String> p = params();
+        p.add("ReplicationGroupId", "g1");
+        p.add("ReplicationGroupDescription", "d");
+        p.add("SnapshotArns.SnapshotArn.1", "arn:aws:s3:::seed-bucket/dump.rdb");
+
+        assertEquals(200, handler.handle("CreateReplicationGroup", p, "us-east-1").getStatus());
+
+        verify(service).createReplicationGroupFromSnapshotArns(any(ElastiCacheService.CreateReplicationGroupRequest.class),
+                eq(List.of("arn:aws:s3:::seed-bucket/dump.rdb")));
+        verify(service, never()).createReplicationGroup(any(ElastiCacheService.CreateReplicationGroupRequest.class));
+    }
+
+    @Test
+    void createReplicationGroup_prefersTheSnapshotNameOverTheSnapshotArns() {
+        when(service.createReplicationGroupFromSnapshot(any(ElastiCacheService.CreateReplicationGroupRequest.class),
+                anyString())).thenReturn(group("g1"));
+        MultivaluedMap<String, String> p = params();
+        p.add("ReplicationGroupId", "g1");
+        p.add("ReplicationGroupDescription", "d");
+        p.add("SnapshotName", "snap-1");
+        p.add("SnapshotArns.SnapshotArn.1", "arn:aws:s3:::seed-bucket/dump.rdb");
+
+        assertEquals(200, handler.handle("CreateReplicationGroup", p, "us-east-1").getStatus());
+
+        verify(service).createReplicationGroupFromSnapshot(any(ElastiCacheService.CreateReplicationGroupRequest.class),
+                eq("snap-1"));
+        verify(service, never()).createReplicationGroupFromSnapshotArns(any(), anyList());
+    }
+
+    @Test
+    void createReplicationGroup_reportsASnapshotArnTheServiceRefuses() {
+        when(service.createReplicationGroupFromSnapshotArns(any(ElastiCacheService.CreateReplicationGroupRequest.class),
+                anyList())).thenThrow(new AwsException("InvalidARN", "The ARN is not valid", 400));
+        MultivaluedMap<String, String> p = params();
+        p.add("ReplicationGroupId", "g1");
+        p.add("ReplicationGroupDescription", "d");
+        p.add("SnapshotArns.SnapshotArn.1", "arn:aws:s3:::missing/dump.rdb");
+
+        Response response = handler.handle("CreateReplicationGroup", p, "us-east-1");
+
+        assertEquals(400, response.getStatus());
+        assertTrue(((String) response.getEntity()).contains("<Code>InvalidARN</Code>"), (String) response.getEntity());
+    }
+
+    @Test
+    void describeReplicationGroups_reportsTheZoneOfAClusterModeMember() {
+        ReplicationGroup group = new ReplicationGroup("grp", "d", ReplicationGroupStatus.AVAILABLE,
+                AuthMode.NO_AUTH, new Endpoint("localhost", 6379), Instant.now(), 6379);
+        group.setClusterEnabled(true);
+        group.setEngine("valkey");
+        ClusterNode placed = new ClusterNode("grp-0001-001", "0001", true, 6379, "0-16383");
+        placed.setAvailabilityZone("us-east-1b");
+        ClusterNode unplaced = new ClusterNode("grp-0001-002", "0001", false, 6380, "0-16383");
+        group.setClusterNodes(List.of(placed, unplaced));
+        when(service.listReplicationGroups("grp")).thenReturn(List.of(group));
+        when(service.memberCacheClusters(group)).thenReturn(List.of(
+                new ElastiCacheService.MemberCacheCluster(group, "grp-0001-001", 6379, true),
+                new ElastiCacheService.MemberCacheCluster(group, "grp-0001-002", 6380, false)));
+        MultivaluedMap<String, String> p = params();
+        p.putSingle("ReplicationGroupId", "grp");
+
+        String body = (String) handler.handle("DescribeReplicationGroups", p, "us-east-1").getEntity();
+
+        assertTrue(body.contains("<CacheClusterId>grp-0001-001</CacheClusterId><CacheNodeId>0001</CacheNodeId>"
+                + "<PreferredAvailabilityZone>us-east-1b</PreferredAvailabilityZone>"), body);
+        assertEquals(1, body.split("<PreferredAvailabilityZone>", -1).length - 1,
+                "A member the create placed in no zone reports none");
+    }
+
+    @Test
+    void describeReplicationGroups_reportsDataTieringAndTheMemberZones() {
+        ReplicationGroup g = group("tiered");
+        g.setDataTiering(true);
+        when(service.listReplicationGroups("tiered")).thenReturn(List.of(g));
+        when(service.memberCacheClusters(g)).thenReturn(List.of(
+                new ElastiCacheService.MemberCacheCluster(g, "tiered-001", 6379, true, "us-east-1b"),
+                new ElastiCacheService.MemberCacheCluster(g, "tiered-002", 6379, false, null)));
+        MultivaluedMap<String, String> p = params();
+        p.putSingle("ReplicationGroupId", "tiered");
+
+        String body = (String) handler.handle("DescribeReplicationGroups", p, "us-east-1").getEntity();
+
+        assertTrue(body.contains("<DataTiering>enabled</DataTiering>"), body);
+        assertTrue(body.contains("<PreferredAvailabilityZone>us-east-1b</PreferredAvailabilityZone>"), body);
+        assertEquals(1, body.split("<PreferredAvailabilityZone>", -1).length - 1,
+                "A member the create placed in no zone reports none");
+    }
+
+    @Test
+    void describeReplicationGroups_reportsDataTieringOffByDefault() {
+        ReplicationGroup g = group("plain");
+        when(service.listReplicationGroups("plain")).thenReturn(List.of(g));
+        MultivaluedMap<String, String> p = params();
+        p.putSingle("ReplicationGroupId", "plain");
+
+        String body = (String) handler.handle("DescribeReplicationGroups", p, "us-east-1").getEntity();
+
+        assertTrue(body.contains("<DataTiering>disabled</DataTiering>"), body);
+    }
+
+    @Test
+    void describeCacheClusters_reportsTheZoneOfAGroupMember() {
+        ReplicationGroup g = group("placed");
+        when(service.listMemberCacheClusters("placed-002")).thenReturn(List.of(
+                new ElastiCacheService.MemberCacheCluster(g, "placed-002", 6379, false, "us-east-1c")));
+        MultivaluedMap<String, String> p = params();
+        p.putSingle("CacheClusterId", "placed-002");
+
+        String body = (String) handler.handle("DescribeCacheClusters", p, "us-east-1").getEntity();
+
+        assertTrue(body.contains("<PreferredAvailabilityZone>us-east-1c</PreferredAvailabilityZone>"), body);
     }
 
     @Test
@@ -374,6 +613,149 @@ class ElastiCacheQueryHandlerTest {
         assertTrue(body.contains("<SnapshotRetentionLimit>7</SnapshotRetentionLimit>"), body);
         assertTrue(body.contains("<SnapshotWindow>06:30-07:30</SnapshotWindow>"), body);
         assertTrue(body.contains("<ARN>arn:aws:elasticache:us-east-1:000000000000:replicationgroup:g1</ARN>"), body);
+    }
+
+    private static final String TOPIC_ARN = "arn:aws:sns:us-east-1:000000000000:cache-alerts";
+
+    private static void addLogDelivery(MultivaluedMap<String, String> p, int index, String logType,
+                                       String destinationType, String enabled) {
+        String member = "LogDeliveryConfigurations.LogDeliveryConfigurationRequest." + index + ".";
+        p.add(member + "LogType", logType);
+        p.add(member + "DestinationType", destinationType);
+        p.add(member + "LogFormat", "json");
+        if ("cloudwatch-logs".equals(destinationType)) {
+            p.add(member + "DestinationDetails.CloudWatchLogsDetails.LogGroup", "/cache/" + logType);
+        } else {
+            p.add(member + "DestinationDetails.KinesisFirehoseDetails.DeliveryStream", "stream-" + logType);
+        }
+        p.add(member + "Enabled", enabled);
+    }
+
+    @Test
+    void createReplicationGroup_passesTheMaintenanceNotificationNetworkAndLogDeliverySettings() {
+        when(service.createReplicationGroup(any(ElastiCacheService.CreateReplicationGroupRequest.class)))
+                .thenReturn(group("g1"));
+        MultivaluedMap<String, String> p = params();
+        p.add("ReplicationGroupId", "g1");
+        p.add("ReplicationGroupDescription", "d");
+        p.add("AutoMinorVersionUpgrade", "false");
+        p.add("PreferredMaintenanceWindow", "sun:23:00-mon:01:30");
+        p.add("NotificationTopicArn", TOPIC_ARN);
+        p.add("IpDiscovery", "ipv6");
+        p.add("NetworkType", "dual_stack");
+        addLogDelivery(p, 1, "slow-log", "cloudwatch-logs", "true");
+        addLogDelivery(p, 2, "engine-log", "kinesis-firehose", "true");
+
+        assertEquals(200, handler.handle("CreateReplicationGroup", p, "us-east-1").getStatus());
+
+        ArgumentCaptor<ElastiCacheService.CreateReplicationGroupRequest> captor =
+                ArgumentCaptor.forClass(ElastiCacheService.CreateReplicationGroupRequest.class);
+        verify(service).createReplicationGroup(captor.capture());
+        assertEquals(new ReplicationGroupSettings(null, null, null, null, null, null, false, "sun:23:00-mon:01:30",
+                TOPIC_ARN, "ipv6", "dual_stack"), captor.getValue().settings());
+        assertEquals(List.of(
+                new LogDeliveryConfiguration("slow-log", "cloudwatch-logs", "/cache/slow-log", null, "json",
+                        "active", null),
+                new LogDeliveryConfiguration("engine-log", "kinesis-firehose", null, "stream-engine-log", "json",
+                        "active", null)), captor.getValue().logDeliveryConfigurations());
+    }
+
+    @Test
+    void modifyReplicationGroup_passesTheSettingsAndReplacesLogDeliveryByType() {
+        ReplicationGroup g = group("g1");
+        LogDeliveryConfiguration slow = new LogDeliveryConfiguration("slow-log", "cloudwatch-logs", "/cache/old",
+                null, "text", "active", null);
+        LogDeliveryConfiguration engine = new LogDeliveryConfiguration("engine-log", "kinesis-firehose", null,
+                "old-stream", "text", "active", null);
+        g.setLogDeliveryConfigurations(List.of(slow, engine));
+        when(service.getReplicationGroup("g1")).thenReturn(g);
+        when(service.modifyReplicationGroup(eq("g1"), any(), any(), anyBoolean(), any(AuthTokenUpdate.class), any(),
+                any(), any()))
+                .thenReturn(g);
+        MultivaluedMap<String, String> p = params();
+        p.add("ReplicationGroupId", "g1");
+        p.add("AutoMinorVersionUpgrade", "false");
+        p.add("PreferredMaintenanceWindow", "sun:23:00-mon:01:30");
+        p.add("NotificationTopicArn", TOPIC_ARN);
+        p.add("IpDiscovery", "ipv6");
+        addLogDelivery(p, 1, "slow-log", "cloudwatch-logs", "false");
+        addLogDelivery(p, 2, "engine-log", "kinesis-firehose", "true");
+
+        assertEquals(200, handler.handle("ModifyReplicationGroup", p, "us-east-1").getStatus());
+
+        verify(service).modifyReplicationGroup("g1", null, null, false, AuthTokenUpdate.NONE,
+                new ReplicationGroupSettings(null, null, null, null, null, null, false, "sun:23:00-mon:01:30",
+                        TOPIC_ARN, "ipv6", null),
+                null, List.of(new LogDeliveryConfiguration("engine-log", "kinesis-firehose", null,
+                        "stream-engine-log", "json", "active", null)));
+    }
+
+    @Test
+    void modifyReplicationGroup_leavesLogDeliveryAloneWhenItNamesNone() {
+        ReplicationGroup g = group("g1");
+        when(service.modifyReplicationGroup(eq("g1"), any(), any(), anyBoolean(), any(AuthTokenUpdate.class), any(),
+                any(), any()))
+                .thenReturn(g);
+        MultivaluedMap<String, String> p = params();
+        p.add("ReplicationGroupId", "g1");
+        p.add("NotificationTopicArn", "");
+
+        assertEquals(200, handler.handle("ModifyReplicationGroup", p, "us-east-1").getStatus());
+
+        verify(service).modifyReplicationGroup("g1", null, null, false, AuthTokenUpdate.NONE,
+                new ReplicationGroupSettings(null, null, null, null, null, null, null, null, "", null, null),
+                null, null);
+    }
+
+    @Test
+    void modifyReplicationGroup_refusesAnUnknownLogTypeBeforeTouchingTheGroup() {
+        MultivaluedMap<String, String> p = params();
+        p.add("ReplicationGroupId", "g1");
+        addLogDelivery(p, 1, "audit-log", "cloudwatch-logs", "true");
+
+        Response response = handler.handle("ModifyReplicationGroup", p, "us-east-1");
+
+        assertEquals(400, response.getStatus());
+        assertTrue(((String) response.getEntity()).contains("InvalidParameterValue"));
+        verify(service, never()).modifyReplicationGroup(any(), any(), any(), anyBoolean(), any(AuthTokenUpdate.class),
+                any(), any(),
+                any());
+    }
+
+    @Test
+    void describeReplicationGroups_emitsTheMaintenanceNotificationAndNetworkSettings() {
+        ReplicationGroup g = group("g1");
+        g.setEngine("valkey");
+        g.setEngineVersion("8.2");
+        g.setCacheNodeType("cache.t4g.micro");
+        g.setAutoMinorVersionUpgrade(false);
+        g.setPreferredMaintenanceWindow("sun:23:00-mon:01:30");
+        g.setNotificationTopicArn(TOPIC_ARN);
+        g.setIpDiscovery("ipv6");
+        g.setNetworkType("dual_stack");
+        when(service.listReplicationGroups("g1")).thenReturn(List.of(g));
+        when(service.memberCacheClusters(g)).thenReturn(List.of(
+                new ElastiCacheService.MemberCacheCluster(g, "g1-001", 6379, true)));
+        MultivaluedMap<String, String> p = params();
+        p.add("ReplicationGroupId", "g1");
+
+        String body = (String) handler.handle("DescribeReplicationGroups", p, "us-east-1").getEntity();
+
+        assertTrue(body.contains("<AutoMinorVersionUpgrade>false</AutoMinorVersionUpgrade>"), body);
+        assertTrue(body.contains("<NetworkType>dual_stack</NetworkType>"), body);
+        assertTrue(body.contains("<IpDiscovery>ipv6</IpDiscovery>"), body);
+
+        when(service.listMemberCacheClusters("g1-001")).thenReturn(List.of(
+                new ElastiCacheService.MemberCacheCluster(g, "g1-001", 6379, true)));
+        MultivaluedMap<String, String> clusters = params();
+        clusters.add("CacheClusterId", "g1-001");
+        String member = (String) handler.handle("DescribeCacheClusters", clusters, "us-east-1").getEntity();
+
+        assertTrue(member.contains("<AutoMinorVersionUpgrade>false</AutoMinorVersionUpgrade>"), member);
+        assertTrue(member.contains("<PreferredMaintenanceWindow>sun:23:00-mon:01:30</PreferredMaintenanceWindow>"),
+                member);
+        assertTrue(member.contains("<NotificationConfiguration><TopicArn>" + TOPIC_ARN
+                + "</TopicArn><TopicStatus>active</TopicStatus></NotificationConfiguration>"), member);
     }
 
     /**
@@ -462,9 +844,8 @@ class ElastiCacheQueryHandlerTest {
 
     @Test
     void modifyReplicationGroup_passesSnapshotSettingsOnly() {
-        when(service.modifyReplicationGroup(eq("g1"), isNull(), isNull(), eq(false),
-                eq(AuthTokenUpdate.NONE), any(), isNull()))
-                .thenReturn(group("g1"));
+        when(service.modifyReplicationGroup(eq("g1"), isNull(), isNull(), eq(false), eq(AuthTokenUpdate.NONE), any(),
+                isNull(), isNull())).thenReturn(group("g1"));
         MultivaluedMap<String, String> p = params();
         p.add("ReplicationGroupId", "g1");
         p.add("SnapshotRetentionLimit", "3");
@@ -474,13 +855,13 @@ class ElastiCacheQueryHandlerTest {
 
         assertEquals(200, handler.handle("ModifyReplicationGroup", p, "us-east-1").getStatus());
         verify(service).modifyReplicationGroup("g1", null, null, false, AuthTokenUpdate.NONE,
-                new ReplicationGroupSettings(null, null, 3, "01:00-02:00"), null);
+                new ReplicationGroupSettings(null, null, 3, "01:00-02:00"), null, null);
     }
 
     @Test
     void modifyReplicationGroup_passesTheParameterGroup() {
         when(service.modifyReplicationGroup(eq("g1"), isNull(), isNull(), eq(false),
-                eq(AuthTokenUpdate.NONE), any(), isNull()))
+                eq(AuthTokenUpdate.NONE), any(), isNull(), isNull()))
                 .thenReturn(group("g1"));
         MultivaluedMap<String, String> p = params();
         p.add("ReplicationGroupId", "g1");
@@ -489,14 +870,14 @@ class ElastiCacheQueryHandlerTest {
 
         assertEquals(200, handler.handle("ModifyReplicationGroup", p, "us-east-1").getStatus());
         verify(service).modifyReplicationGroup("g1", null, null, false, AuthTokenUpdate.NONE,
-                new ReplicationGroupSettings(null, null, null, null, null, null,
-                        new ParameterGroupChange("new-pg", null, "8.0")), null);
+                new ReplicationGroupSettings(null, null, null, null, null, null, null, null, null, null, null,
+                        new ParameterGroupChange("new-pg", null, "8.0")), null, null);
     }
 
     @Test
     void modifyReplicationGroup_passesRemoveUserGroupsAndAuthTokenDelete() {
-        when(service.modifyReplicationGroup(eq("g1"), any(), isNull(), eq(true),
-                eq(AuthTokenUpdate.DELETE), any(), isNull()))
+        when(service.modifyReplicationGroup(eq("g1"), any(), isNull(), eq(true), eq(AuthTokenUpdate.DELETE), any(),
+                isNull(), isNull()))
                 .thenReturn(group("g1"));
         MultivaluedMap<String, String> p = params();
         p.add("ReplicationGroupId", "g1");
@@ -506,14 +887,13 @@ class ElastiCacheQueryHandlerTest {
 
         assertEquals(200, handler.handle("ModifyReplicationGroup", p, "us-east-1").getStatus());
         verify(service).modifyReplicationGroup("g1", List.of("new-users"), null, true, AuthTokenUpdate.DELETE,
-                new ReplicationGroupSettings(null, null, null, null), null);
+                new ReplicationGroupSettings(null, null, null, null), null, null);
     }
 
     @Test
     void modifyReplicationGroup_passesNamedSecurityGroupIdsAndUnchangedOtherwise() {
-        when(service.modifyReplicationGroup(eq("g1"), isNull(), isNull(), eq(false),
-                eq(AuthTokenUpdate.NONE), any(), any()))
-                .thenReturn(group("g1"));
+        when(service.modifyReplicationGroup(eq("g1"), isNull(), isNull(), eq(false), eq(AuthTokenUpdate.NONE), any(),
+                any(), isNull())).thenReturn(group("g1"));
         MultivaluedMap<String, String> p = params();
         p.add("ReplicationGroupId", "g1");
         p.add("SecurityGroupIds.SecurityGroupId.1", "sg-1");
@@ -521,7 +901,7 @@ class ElastiCacheQueryHandlerTest {
 
         assertEquals(200, handler.handle("ModifyReplicationGroup", p, "us-east-1").getStatus());
         verify(service).modifyReplicationGroup("g1", null, null, false, AuthTokenUpdate.NONE,
-                new ReplicationGroupSettings(null, null, null, null), List.of("sg-1", "sg-2"));
+                new ReplicationGroupSettings(null, null, null, null), List.of("sg-1", "sg-2"), null);
     }
 
     @Test
@@ -622,6 +1002,128 @@ class ElastiCacheQueryHandlerTest {
         assertEquals("ipv4", request.networkType());
         assertEquals("ipv4", request.ipDiscovery());
         assertEquals(Boolean.TRUE, request.atRestEncryptionEnabled());
+    }
+
+    @Test
+    void createCacheCluster_passesTheTopicAndLogDeliveryToTheService() {
+        ArgumentCaptor<ElastiCacheService.CreateCacheClusterRequest> captor =
+                ArgumentCaptor.forClass(ElastiCacheService.CreateCacheClusterRequest.class);
+        when(service.createCacheCluster(captor.capture())).thenReturn(redisCacheCluster("tf-redis"));
+
+        MultivaluedMap<String, String> p = params();
+        p.add("CacheClusterId", "tf-redis");
+        p.add("Engine", "redis");
+        p.add("NotificationTopicArn", TOPIC_ARN);
+        addLogDelivery(p, 1, "slow-log", "cloudwatch-logs", "true");
+
+        assertEquals(200, handler.handle("CreateCacheCluster", p, "us-east-1").getStatus());
+
+        assertEquals(TOPIC_ARN, captor.getValue().notificationTopicArn());
+        assertEquals(List.of(new LogDeliveryConfiguration("slow-log", "cloudwatch-logs", "/cache/slow-log", null,
+                "json", "active", null)), captor.getValue().logDeliveryConfigurations());
+        assertTrue(captor.getValue().preferredAvailabilityZones().isEmpty());
+    }
+
+    @Test
+    void createCacheCluster_passesTheSnapshotNameAndTheSnapshotArnsToTheService() {
+        ArgumentCaptor<ElastiCacheService.CreateCacheClusterRequest> captor =
+                ArgumentCaptor.forClass(ElastiCacheService.CreateCacheClusterRequest.class);
+        when(service.createCacheCluster(captor.capture())).thenReturn(redisCacheCluster("tf-redis"));
+
+        MultivaluedMap<String, String> p = params();
+        p.add("CacheClusterId", "tf-redis");
+        p.add("Engine", "redis");
+        p.add("SnapshotName", "nightly");
+        p.add("SnapshotArns.SnapshotArn.1", "arn:aws:s3:::seeds/data.rdb");
+
+        assertEquals(200, handler.handle("CreateCacheCluster", p, "us-east-1").getStatus());
+
+        assertEquals("nightly", captor.getValue().snapshotName());
+        assertEquals(List.of("arn:aws:s3:::seeds/data.rdb"), captor.getValue().snapshotArns());
+    }
+
+    @Test
+    void createCacheCluster_withoutASnapshotPassesNoneToTheService() {
+        ArgumentCaptor<ElastiCacheService.CreateCacheClusterRequest> captor =
+                ArgumentCaptor.forClass(ElastiCacheService.CreateCacheClusterRequest.class);
+        when(service.createCacheCluster(captor.capture())).thenReturn(redisCacheCluster("tf-redis"));
+
+        MultivaluedMap<String, String> p = params();
+        p.add("CacheClusterId", "tf-redis");
+        p.add("Engine", "redis");
+
+        assertEquals(200, handler.handle("CreateCacheCluster", p, "us-east-1").getStatus());
+
+        assertNull(captor.getValue().snapshotName());
+        assertTrue(captor.getValue().snapshotArns().isEmpty());
+    }
+
+    @Test
+    void createCacheCluster_memcachedPassesTheZoneModeAndTheZonesItLists() {
+        ArgumentCaptor<ElastiCacheService.CreateCacheClusterRequest> captor =
+                ArgumentCaptor.forClass(ElastiCacheService.CreateCacheClusterRequest.class);
+        when(memcachedService.createCacheCluster(captor.capture())).thenReturn(new CacheCluster(
+                "mc", CacheClusterStatus.AVAILABLE, "memcached", "1.6.22",
+                new Endpoint("localhost", 11211), Instant.now()));
+
+        MultivaluedMap<String, String> p = params();
+        p.add("CacheClusterId", "mc");
+        p.add("Engine", "memcached");
+        p.add("NumCacheNodes", "2");
+        p.add("AZMode", "cross-az");
+        p.add("PreferredAvailabilityZones.PreferredAvailabilityZone.2", "us-east-1c");
+        p.add("PreferredAvailabilityZones.PreferredAvailabilityZone.1", "us-east-1a");
+        p.add("NotificationTopicArn", TOPIC_ARN);
+
+        assertEquals(200, handler.handle("CreateCacheCluster", p, "us-east-1").getStatus());
+
+        assertEquals("cross-az", captor.getValue().azMode());
+        assertEquals(List.of("us-east-1a", "us-east-1c"), captor.getValue().preferredAvailabilityZones());
+        assertEquals(TOPIC_ARN, captor.getValue().notificationTopicArn());
+    }
+
+    @Test
+    void describeCacheClusters_reportsTheTopicAndLogDeliveryOfACluster() {
+        CacheCluster cluster = redisCacheCluster("tf-redis");
+        cluster.setNotificationTopicArn(TOPIC_ARN);
+        cluster.setLogDeliveryConfigurations(List.of(
+                new LogDeliveryConfiguration("slow-log", "cloudwatch-logs", "/cache/slow-log", null, "json",
+                        "active", null)));
+        when(service.findCacheClusters("tf-redis")).thenReturn(List.of(cluster));
+
+        MultivaluedMap<String, String> p = params();
+        p.add("CacheClusterId", "tf-redis");
+        String body = (String) handler.handle("DescribeCacheClusters", p, "us-east-1").getEntity();
+
+        assertTrue(body.contains("<NotificationConfiguration><TopicArn>" + TOPIC_ARN
+                + "</TopicArn><TopicStatus>active</TopicStatus></NotificationConfiguration>"), body);
+        assertTrue(body.contains("<LogDeliveryConfigurations><LogDeliveryConfiguration><LogType>slow-log</LogType>"),
+                body);
+        assertTrue(body.contains("<LogGroup>/cache/slow-log</LogGroup>"), body);
+        assertTrue(body.contains("<PreferredAvailabilityZone>us-east-1b</PreferredAvailabilityZone>"), body);
+    }
+
+    @Test
+    void describeCacheClusters_reportsMultipleZonesAndTheZoneOfEachNode() {
+        CacheCluster mc = new CacheCluster("mc", CacheClusterStatus.AVAILABLE, "memcached", "1.6.22",
+                new Endpoint("localhost", 11211), Instant.parse("2026-01-01T00:00:00Z"));
+        mc.setNumCacheNodes(3);
+        mc.setPreferredAvailabilityZone("us-east-1a");
+        mc.setNodeAvailabilityZones(List.of("us-east-1a", "us-east-1b", "us-east-1c"));
+        when(service.findCacheClusters("mc")).thenReturn(List.of());
+        when(service.listMemberCacheClusters("mc")).thenReturn(List.of());
+        when(memcachedService.listCacheClusters("mc")).thenReturn(List.of(mc));
+
+        MultivaluedMap<String, String> p = params();
+        p.add("CacheClusterId", "mc");
+        p.add("ShowCacheNodeInfo", "true");
+        String body = (String) handler.handle("DescribeCacheClusters", p, "us-east-1").getEntity();
+
+        assertTrue(body.contains("<PreferredAvailabilityZone>Multiple</PreferredAvailabilityZone>"), body);
+        assertTrue(body.contains("<CacheNodeId>0001</CacheNodeId>"), body);
+        assertTrue(body.contains("<CustomerAvailabilityZone>us-east-1a</CustomerAvailabilityZone>"), body);
+        assertTrue(body.contains("<CustomerAvailabilityZone>us-east-1b</CustomerAvailabilityZone>"), body);
+        assertTrue(body.contains("<CustomerAvailabilityZone>us-east-1c</CustomerAvailabilityZone>"), body);
     }
 
     @Test
@@ -841,18 +1343,72 @@ class ElastiCacheQueryHandlerTest {
         assertEquals(404, handler.handle("DescribeCacheClusters", p, "us-east-1").getStatus());
     }
 
+    /** AWS names the cluster in the letters of the request, though it looks for it in lower case. */
+    @ParameterizedTest
+    @ValueSource(strings = {"DescribeCacheClusters", "DeleteCacheCluster"})
+    void aMissingCacheClusterIsNamedAsTheRequestNamesIt(String action) {
+        AwsException missing = new AwsException("CacheClusterNotFound", "Cache cluster absent not found.", 404);
+        when(memcachedService.listCacheClusters("absent")).thenThrow(missing);
+        when(memcachedService.deleteCacheCluster("absent")).thenThrow(missing);
+        MultivaluedMap<String, String> stored = params();
+        stored.add("CacheClusterId", "absent");
+        MultivaluedMap<String, String> sent = params();
+        sent.add("CacheClusterId", "Absent");
+
+        Response response = handler.handle(action, stored, sent, "us-east-1", null);
+
+        assertEquals(404, response.getStatus());
+        String body = (String) response.getEntity();
+        assertTrue(body.contains("<Message>CacheCluster not found: Absent</Message>"), body);
+    }
+
     @Test
     void deleteCacheCluster_routesToTheServiceThatHoldsTheCluster() {
         CacheCluster cluster = redisCacheCluster("tf-redis");
         when(service.findCacheClusters("tf-redis")).thenReturn(List.of(cluster));
-        when(service.deleteCacheCluster("tf-redis")).thenReturn(cluster);
+        when(service.deleteCacheCluster("tf-redis", "last")).thenReturn(cluster);
 
         MultivaluedMap<String, String> p = params();
         p.add("CacheClusterId", "tf-redis");
+        p.add("FinalSnapshotIdentifier", "last");
 
         assertEquals(200, handler.handle("DeleteCacheCluster", p, "us-east-1").getStatus());
-        verify(service).deleteCacheCluster("tf-redis");
+        verify(service).deleteCacheCluster("tf-redis", "last");
         verify(memcachedService, never()).deleteCacheCluster(anyString());
+    }
+
+    /** What a delete is asked to keep and Floci cannot keep refuses the delete. */
+    @Test
+    void aDeleteThatCannotKeepWhatItIsAskedToKeepIsRefused() {
+        when(service.findCacheClusters("sessions")).thenReturn(List.of());
+        MultivaluedMap<String, String> memcached = params();
+        memcached.add("CacheClusterId", "sessions");
+        memcached.add("FinalSnapshotIdentifier", "last");
+        when(service.getReplicationGroup("carts")).thenReturn(group("carts"));
+        MultivaluedMap<String, String> primary = params();
+        primary.add("ReplicationGroupId", "carts");
+        primary.add("RetainPrimaryCluster", "true");
+
+        MultivaluedMap<String, String> unnamed = params();
+        unnamed.add("ReplicationGroupId", "carts");
+        unnamed.add("FinalSnapshotIdentifier", "");
+
+        Response empty = handler.handle("DeleteReplicationGroup", unnamed, "us-east-1");
+        assertEquals(400, empty.getStatus());
+        assertTrue(((String) empty.getEntity()).contains("FinalSnapshotIdentifier is empty"));
+        Response snapshot = handler.handle("DeleteCacheCluster", memcached, "us-east-1");
+        Response retained = handler.handle("DeleteReplicationGroup", primary, "us-east-1");
+
+        assertEquals(400, snapshot.getStatus());
+        assertTrue(((String) snapshot.getEntity()).contains("<Code>SnapshotFeatureNotSupportedFault</Code>"));
+        assertEquals(400, retained.getStatus());
+        assertTrue(((String) retained.getEntity()).contains("RetainPrimaryCluster=true would delete its data"));
+        verify(memcachedService, never()).deleteCacheCluster(anyString());
+        verify(service, never()).deleteReplicationGroup(any(), any());
+
+        primary.putSingle("RetainPrimaryCluster", "false");
+        assertEquals(200, handler.handle("DeleteReplicationGroup", primary, "us-east-1").getStatus());
+        verify(service).deleteReplicationGroup("carts", null);
     }
 
     @Test

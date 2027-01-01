@@ -93,19 +93,19 @@ final class RdsDataSqlParameters {
         }
         String typeHint = text(parameter, "typeHint");
 
-        if (value.has("booleanValue")) {
+        if (value.hasNonNull("booleanValue")) {
             statement.setBoolean(index, JsonNodes.asBoolean(value.get("booleanValue"), false));
-        } else if (value.has("longValue")) {
+        } else if (value.hasNonNull("longValue")) {
             statement.setLong(index, JsonNodes.asLong(value.get("longValue"), 0L));
-        } else if (value.has("doubleValue")) {
+        } else if (value.hasNonNull("doubleValue")) {
             statement.setDouble(index, JsonNodes.asDouble(value.get("doubleValue"), 0.0));
-        } else if (value.has("blobValue")) {
+        } else if (value.hasNonNull("blobValue")) {
             statement.setBytes(index, blobBytes(name, value.get("blobValue")));
-        } else if (value.has("arrayValue")) {
+        } else if (value.hasNonNull("arrayValue")) {
             throw new AwsException("BadRequestException",
                     "arrayValue is not supported for parameter :" + name
                             + " by this local RDS Data API implementation.", 400);
-        } else if (value.has("stringValue")) {
+        } else if (value.hasNonNull("stringValue")) {
             bindString(statement, index, name, JsonNodes.asText(value.get("stringValue")), typeHint);
         } else {
             throw new AwsException("BadRequestException",

@@ -1,6 +1,7 @@
 package io.floci.aws.services.dynamodb.backend;
 
 import io.floci.aws.core.resource.ExplorerResource;
+import io.floci.aws.services.dynamodb.DynamoDbConsistencyChange;
 import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Scope;
 import io.floci.aws.services.dynamodb.model.AttributeDefinition;
 import io.floci.aws.services.dynamodb.model.GlobalSecondaryIndex;
@@ -140,6 +141,17 @@ public final class RecordingDynamoDbBackend implements DynamoDbItemAccess, Dynam
     }
 
     @Override
+    public void deleteCreated(Scope scope, TableDefinition created) {
+        record("deleteCreated", scope);
+    }
+
+    @Override
+    public boolean hasGone(Scope scope, TableDefinition created) {
+        record("hasGone", scope);
+        return false;
+    }
+
+    @Override
     public TableDefinition enableStream(Scope scope, String tableName, String viewType) {
         return record("enableStream", scope);
     }
@@ -172,12 +184,6 @@ public final class RecordingDynamoDbBackend implements DynamoDbItemAccess, Dynam
     }
 
     @Override
-    public TableDefinition updatePointInTimeRecovery(Scope scope, String tableName, boolean enabled,
-                                                     Integer recoveryPeriodInDays) {
-        return record("updatePointInTimeRecovery", scope);
-    }
-
-    @Override
     public TimeToLive timeToLive(Scope scope, String tableName) {
         record("timeToLive", scope);
         return new TimeToLive(false, null);
@@ -186,6 +192,18 @@ public final class RecordingDynamoDbBackend implements DynamoDbItemAccess, Dynam
     @Override
     public void updateTimeToLive(Scope scope, String tableName, String attributeName, boolean enabled) {
         record("updateTimeToLive", scope);
+    }
+
+    @Override
+    public PointInTimeRecovery pointInTimeRecovery(Scope scope, String tableName) {
+        record("pointInTimeRecovery", scope);
+        return new PointInTimeRecovery(false, null);
+    }
+
+    @Override
+    public void updatePointInTimeRecovery(Scope scope, String tableName, boolean enabled,
+                                          Integer recoveryPeriodInDays) {
+        record("updatePointInTimeRecovery", scope);
     }
 
     @Override
@@ -200,8 +218,34 @@ public final class RecordingDynamoDbBackend implements DynamoDbItemAccess, Dynam
     }
 
     @Override
+    public void restoreResourcePolicy(Scope scope, String tableName, String policy) {
+        record("restoreResourcePolicy", scope);
+    }
+
+    @Override
     public void deleteResourcePolicy(Scope scope, String tableName) {
         record("deleteResourcePolicy", scope);
+    }
+
+    @Override
+    public Optional<String> streamResourcePolicy(Scope scope, String streamArn) {
+        record("streamResourcePolicy", scope);
+        return Optional.empty();
+    }
+
+    @Override
+    public void putStreamResourcePolicy(Scope scope, String streamArn, String policy) {
+        record("putStreamResourcePolicy", scope);
+    }
+
+    @Override
+    public void restoreStreamResourcePolicy(Scope scope, String streamArn, String policy) {
+        record("restoreStreamResourcePolicy", scope);
+    }
+
+    @Override
+    public void deleteStreamResourcePolicy(Scope scope, String streamArn) {
+        record("deleteStreamResourcePolicy", scope);
     }
 
     @Override
@@ -239,14 +283,9 @@ public final class RecordingDynamoDbBackend implements DynamoDbItemAccess, Dynam
     }
 
     @Override
-    public TableDefinition addStrongReplicas(Scope scope, String tableName, List<String> replicaRegions,
-                                             String witnessRegion) {
-        return record("addStrongReplicas", scope);
-    }
-
-    @Override
-    public TableDefinition removeStrongReplicas(Scope scope, String tableName) {
-        return record("removeStrongReplicas", scope);
+    public TableDefinition applyReplicaUpdates(Scope scope, String tableName, List<String> addRegions,
+                                               List<String> removeRegions, DynamoDbConsistencyChange consistency) {
+        return record("applyReplicaUpdates", scope);
     }
 
     @Override

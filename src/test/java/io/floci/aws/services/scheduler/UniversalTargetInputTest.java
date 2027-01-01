@@ -158,7 +158,8 @@ class UniversalTargetInputTest {
             "ec2:allocateAddress|null",
             "ec2:allocateAddress|' '"})
     void aValidInputIsAccepted(String action, String input) {
-        assertDoesNotThrow(() -> UniversalTargetInput.requireValid(new Target(PREFIX + action, null, input, null)));
+        Target target = new Target(PREFIX + action, null, input, null);
+        assertDoesNotThrow(() -> UniversalTargetInput.requireValid(target, null));
     }
 
     @ParameterizedTest
@@ -181,6 +182,6 @@ class UniversalTargetInputTest {
     }
 
     private static void assertRefused(String message, Target target) {
-        assertValidationException(message, () -> UniversalTargetInput.requireValid(target));
+        assertValidationException(message, () -> UniversalTargetInput.requireValid(target, null));
     }
 }

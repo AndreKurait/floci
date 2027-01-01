@@ -33,6 +33,7 @@ import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
+import java.security.SecureRandom;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -195,6 +196,7 @@ public class EventBridgeV2Delivery {
 
     private final SqsService sqsService;
     private final SdkActionCaller sdkActions;
+    private final SecureRandom random = new SecureRandom();
     private final SnsService snsService;
     private final LambdaService lambdaService;
     private final String baseUrl;
@@ -454,25 +456,25 @@ public class EventBridgeV2Delivery {
         if (qualifier != null) {
             invoke.put("Qualifier", qualifier);
         }
-        if (!role.mayCall(subscriber, TargetType.FUNCTION.operation(), invoke)) {
-            return accessDenied(functionArn);
-        }
-        byte[] payload = batch.payload().getBytes(StandardCharsets.UTF_8);
-        if ("JSONATA".equals(transformerType(subscriber)) && payload.length > 0) {
-            try {
-                if (PAYLOAD_READER.readTree(payload).isMissingNode()) {
-                    return new Failure("CUSTOMER_VALIDATION", "Could not parse request body into json: Could not "
-                            + "parse payload into json: No payload content found", UUID.randomUUID().toString());
-                }
-            } catch (JacksonException e) {
-                return new Failure("CUSTOMER_VALIDATION", "Could not parse request body into json: Could not parse "
-                        + "payload into json: " + e.getOriginalMessage() + "\n at [Source: REDACTED "
-                        + "(`StreamReadFeature.INCLUDE_SOURCE_IN_LOCATION` disabled); line: "
-                        + e.getLocation().getLineNr() + ", column: " + e.getLocation().getColumnNr() + "]",
-                        UUID.randomUUID().toString());
-            }
-        }
         try {
+            if (!role.mayCall(subscriber, TargetType.FUNCTION.operation(), invoke)) {
+                return accessDenied(functionArn);
+            }
+            byte[] payload = batch.payload().getBytes(StandardCharsets.UTF_8);
+            if ("JSONATA".equals(transformerType(subscriber)) && payload.length > 0) {
+                try {
+                    if (PAYLOAD_READER.readTree(payload).isMissingNode()) {
+                        return new Failure("CUSTOMER_VALIDATION", "Could not parse request body into json: Could not "
+                                + "parse payload into json: No payload content found", UUID.randomUUID().toString());
+                    }
+                } catch (JacksonException e) {
+                    return new Failure("CUSTOMER_VALIDATION", "Could not parse request body into json: Could not parse "
+                            + "payload into json: " + e.getOriginalMessage() + "\n at [Source: REDACTED "
+                            + "(`StreamReadFeature.INCLUDE_SOURCE_IN_LOCATION` disabled); line: "
+                            + e.getLocation().getLineNr() + ", column: " + e.getLocation().getColumnNr() + "]",
+                            UUID.randomUUID().toString());
+                }
+            }
             AwsArnUtils.Arn arn = AwsArnUtils.parse(functionArn);
             InvokeResult result = RequestScopes.callAs(arn.accountId(), arn.region(), () -> lambdaService.invoke(
                     arn.region(), functionArn, qualifier, payload, type, null, durableExecutionName));
@@ -696,12 +698,17 @@ public class EventBridgeV2Delivery {
     }
 
     private boolean sendDeadLetter(SubscriberV2 subscriber, String queueArn, String queueUrl, Runnable send) {
-        if (!role.mayPerform(subscriber, IamAuthorizedActions.subscriberDelivery().deadLetter(), queueArn)) {
-            LOG.warnv("EventBridge V2 subscriber {0} has a delivery role that may not send to its dead-letter queue "
-                    + "{1}", subscriber.getArn(), queueArn);
-            return false;
-        }
         try {
+            if (!role.mayPerform(subscriber, IamAuthorizedActions.subscriberDelivery().deadLetter(), queueArn)) {
+                LOG.warnv("EventBridge V2 subscriber {0} has a delivery role that may not send to its dead-letter queue "
+                        + "{1}", subscriber.getArn(), queueArn);
+                return false;
+            }
+            if (!role.mayUseQueueKey(subscriber, queueArn)) {
+                LOG.warnv("EventBridge V2 subscriber {0} has a delivery role that may not use the key of its "
+                        + "dead-letter queue {1}", subscriber.getArn(), queueArn);
+                return false;
+            }
             send.run();
             return true;
         } catch (RuntimeException e) {
@@ -809,11 +816,11 @@ public class EventBridgeV2Delivery {
         if (!role.mayAssume(subscriber, action.toString())) {
             return accessDenied(targetArn);
         }
+        AwsArnUtils.Arn owner = AwsArnUtils.parse(subscriber.getArn());
         String roleArn = JsonNodes.asText(subscriber.getInvokeConfiguration().path("RoleArn"));
         try {
-            sdkActions.call(action.service(), action.name(), request,
-                    AwsArnUtils.parse(subscriber.getArn()).region(),
-                    new SdkActionCaller.Caller(roleArn, UUID.randomUUID().toString().replace("-", "")));
+            sdkActions.call(action.service(), action.name(), request, owner.region(),
+                    new SdkActionCaller.Caller(roleArn, sessionName(), owner.accountId()));
             return null;
         } catch (SdkActionCaller.ServiceException e) {
             return new Failure(errorCode(e), abbreviated(e.sdkMessage()), e.requestId());
@@ -869,6 +876,12 @@ public class EventBridgeV2Delivery {
     private static String abbreviated(String message) {
         return message.length() <= MAX_UNIVERSAL_MESSAGE_LENGTH ? message
                 : message.substring(0, MAX_UNIVERSAL_MESSAGE_LENGTH - 3) + "...";
+    }
+
+    private String sessionName() {
+        byte[] session = new byte[32];
+        random.nextBytes(session);
+        return "AssumedByEventBridge." + Base64.getUrlEncoder().withoutPadding().encodeToString(session);
     }
 
     private Entry transform(SubscriberV2 subscriber, PublishedEvent event) {
@@ -1021,7 +1034,7 @@ public class EventBridgeV2Delivery {
                     : Map.of("EventBusName", busArn);
             ObjectNode request = JsonNodeFactory.instance.objectNode();
             request.putArray("Entries").add(JacksonConfig.jsonMapper().<JsonNode>valueToTree(putEntry));
-            if (!role.mayCallWithRequestKeys(subscriber, TargetType.CLASSIC_BUS.operation(), request, region)) {
+            if (!role.mayCall(subscriber, TargetType.CLASSIC_BUS.operation(), request, region)) {
                 return accessDenied(busArn);
             }
             if (envelope) {
@@ -1156,6 +1169,9 @@ public class EventBridgeV2Delivery {
         if (!role.mayCall(subscriber, TargetType.QUEUE.operation(), queueRequest(queueUrl))) {
             return sqsService.queueExists(queueUrl, queue.region()) ? accessDenied(queueArn) : queueNotFound();
         }
+        if (!role.mayUseQueueKey(subscriber, queueArn)) {
+            return accessDenied(queueArn);
+        }
         try {
             checkRequest(entries, queue, queueUrl);
         } catch (AwsException e) {
@@ -1164,6 +1180,7 @@ public class EventBridgeV2Delivery {
             }
             return new Failure("CUSTOMER_VALIDATION", e.getMessage(), UUID.randomUUID().toString());
         }
+        boolean fifo = queue.resource().endsWith(".fifo");
         Set<String> refused = new LinkedHashSet<>();
         for (Entry entry : entries) {
             if (entry.body().isEmpty()) {
@@ -1177,8 +1194,10 @@ public class EventBridgeV2Delivery {
                             attribute.dataType(), attribute.stringValue(), attribute.binaryValue()));
                 }
                 MessageParameters parameters = entry.parameters();
+                // A standard queue refuses the ID. AWS's answer to a subscriber that has one for it is not recorded.
                 sqsService.sendMessage(queueUrl, entry.body(), parameters.delaySeconds(), parameters.groupId(),
-                        parameters.deduplicationId(), attributes.isEmpty() ? null : attributes, queue.region());
+                        fifo ? parameters.deduplicationId() : null, attributes.isEmpty() ? null : attributes,
+                        queue.region());
             } catch (AwsException e) {
                 refused.add(e.getErrorCode());
             } catch (RuntimeException e) {
@@ -1225,6 +1244,9 @@ public class EventBridgeV2Delivery {
             if (!role.mayCall(subscriber, TargetType.TOPIC.operation(),
                     JsonNodeFactory.instance.objectNode().put("TopicArn", topicArn))) {
                 snsService.checkBatchMembers(publishEntries);
+                return accessDenied(topicArn);
+            }
+            if (!role.mayUseTopicKey(subscriber, topicArn)) {
                 return accessDenied(topicArn);
             }
             result = snsService.publishBatch(topicArn, publishEntries, region);

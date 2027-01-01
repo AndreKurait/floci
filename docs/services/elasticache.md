@@ -18,6 +18,12 @@ on. AWS adds new TLS endpoints while a group is `preferred`; Floci serves both k
 endpoint. Serverless Redis/Valkey endpoints take TLS only. Unencrypted caches and Memcached
 retain their existing transport.
 
+A `preferred` group takes no user group and no AUTH token, as in AWS, since its clients could send
+their passwords unencrypted. `CreateReplicationGroup` answers `InvalidParameterCombination`.
+`ModifyReplicationGroup` answers `InvalidParameterValue` for a user group, also when the same call
+sets the mode to `required`: that takes a call of its own first. An update of a stack may do both
+at once; what AWS's CloudFormation does there is not documented.
+
 The cache listener uses a server certificate issued by Floci's shared local CA, including
 the default Floci endpoint names, IPv4 and IPv6 loopback, `host.docker.internal`,
 the `floci.base-url` host, and the configured Floci and cluster-announce hostnames.
@@ -39,9 +45,11 @@ transport. This does not add Memcached transit encryption.
 For Redis/Valkey replication groups, cluster-mode groups included, and serverless caches, the auth
 proxy applies each associated user's `AccessString` to a private backend ACL identity.
 Valkey enforces command, key and Pub/Sub channel permissions. Authenticating a
-subscribe-only user does not grant `SET` or `FLUSHALL`. The backend default account
-is disabled once RBAC is used, so another `AUTH` or `HELLO AUTH` cannot regain its
-unrestricted permissions.
+subscribe-only user does not grant `SET` or `FLUSHALL`. A cache with no users, open or
+with an auth token, runs each session as a private backend identity too, with every permission but
+the restricted commands below. The backend default account is disabled at the first session, so
+another `AUTH` or `HELLO AUTH` cannot regain its unrestricted permissions, and no session can have its
+backend replicate from, or migrate keys into, another cache's backend.
 
 Backend passwords are generated in memory separately from frontend passwords and IAM
 tokens. Even `+@all` users cannot manage ACLs or backend configuration, load modules,
@@ -60,10 +68,9 @@ node's proxy, as it does on AWS. Sessions on a cluster node also cannot run the 
 subcommands ElastiCache restricts, which change the cluster's topology, slots or failover state:
 `ADDSLOTS`, `ADDSLOTSRANGE`, `BUMPEPOCH`, `DELSLOTS`, `DELSLOTSRANGE`, `FAILOVER`, `FLUSHSLOTS`,
 `FORGET`, `LINKS`, `MEET`, `REPLICATE`, `RESET`, `SAVECONFIG`, `SET-CONFIG-EPOCH` and `SETSLOT`.
-Before the first node disables its `default` account, Floci gives every node a private replication
-user and sets `masteruser` and `masterauth` to it, so replication keeps authenticating. A
-cluster-mode group nobody signs in to with a user never gets that password, which its unrestricted
-sessions could otherwise read with `CONFIG GET masterauth`.
+Before the first node disables its `default` account, which its first session does, Floci gives every
+node a private replication user and sets `masteruser` and `masterauth` to it, so replication keeps
+authenticating. No session can read that password back, since `CONFIG` is denied to every one.
 
 `ModifyUser` with `AccessString` or `AppendAccessString` is installed on the backend at once
 for every replication group, every node of a cluster-mode group and every serverless cache that
@@ -115,13 +122,13 @@ a request with a token for a group that has user groups has to remove them (`Rem
 | Action | Description |
 | --- | --- |
 | `ValidateIamAuthToken` | Validate an IAM auth token (data-plane auth) |
-| `CreateReplicationGroup` | Start a new Redis/Valkey cluster; `AtRestEncryptionEnabled`, `KmsKeyId` (resolved to the key ARN), `SnapshotRetentionLimit`, `SnapshotWindow`, `Tags`, `UserGroupIds` and `LogDeliveryConfigurations` are kept and returned, with the group `ARN`. Each enabled log delivery configuration reads back as `active`, or as `error` with a `Message` when it names a CloudWatch Logs group that does not exist (the group is not created); Floci delivers no logs. `UserGroupIds` needs `TransitEncryptionEnabled` or an `AuthToken` |
+| `CreateReplicationGroup` | Start a new Redis/Valkey cluster; `AtRestEncryptionEnabled`, `KmsKeyId` (resolved to the key ARN, see [KMS keys](#kms-keys)), `SnapshotRetentionLimit`, `SnapshotWindow`, `Tags`, `UserGroupIds` and `LogDeliveryConfigurations` are kept and returned, with the group `ARN`. Each enabled log delivery configuration reads back as `active`, or as `error` with a `Message` when it names a CloudWatch Logs group that does not exist (the group is not created); Floci delivers no logs. `UserGroupIds` needs `TransitEncryptionEnabled` or an `AuthToken` |
 | `DescribeReplicationGroups` | List clusters and their connection info |
 | `ModifyReplicationGroup` | Modify `SnapshotRetentionLimit`, `SnapshotWindow` and `CacheParameterGroupName` (see [Cache Parameter Groups](#cache-parameter-groups)), and the associated user groups (`UserGroupIdsToAdd`, `UserGroupIdsToRemove`, `RemoveUserGroups`). A cache with user groups no longer takes its AUTH token, `AuthTokenUpdateStrategy=DELETE` removes the token when adding a user group, and removing the last user group leaves the cache without access control. `AuthToken` changes the AUTH token, see [Changing the AUTH token](#changing-the-auth-token) |
 | `IncreaseReplicaCount` | Raise a cluster-mode-disabled group's replicas to `NewReplicaCount` (up to 5), with `ApplyImmediately=true`. See [Replicas and failover](#replicas-and-failover) |
 | `DecreaseReplicaCount` | Lower a cluster-mode-disabled group's replicas to `NewReplicaCount`, with `ApplyImmediately=true`; `ReplicasToRemove` is not supported |
 | `TestFailover` | Promote the next member of node group `0001` of a cluster-mode-disabled group with automatic failover enabled |
-| `DeleteReplicationGroup` | Stop and remove a cluster |
+| `DeleteReplicationGroup` | Stop and remove a cluster, after a snapshot named `FinalSnapshotIdentifier` where the request gives one. `RetainPrimaryCluster=true` is refused |
 | `CreateUser` | Create a user with password, no-password-required or IAM authentication, set through `AuthenticationMode` or the top-level `Passwords` and `NoPasswordRequired` |
 | `DescribeUsers` | List ElastiCache users |
 | `ModifyUser` | Change a user's passwords and authentication mode, replace its access string with `AccessString` or add to it with `AppendAccessString` |
@@ -134,9 +141,12 @@ a request with a token for a group that has user groups has to remove them (`Rem
 | `CreateServerlessCache` | Create a local Valkey, Redis or Memcached runtime with serverless metadata |
 | `DescribeServerlessCaches` | List serverless caches, settings and endpoints |
 | `ModifyServerlessCache` | Update metadata and user-group association while retaining cache data |
-| `DeleteServerlessCache` | Delete serverless metadata and its backing runtime |
+| `DeleteServerlessCache` | Delete serverless metadata and its backing runtime; `FinalSnapshotName` takes a snapshot first, and one that cannot be taken keeps the cache. See [Serverless snapshots](#serverless-snapshots) |
+| `CreateServerlessCacheSnapshot` | Take a manual snapshot of a Valkey or Redis serverless cache: its RDB data, `available` as soon as the call returns. `Tags` and `KmsKeyId` are kept; Floci does not encrypt it, see [KMS keys](#kms-keys) |
+| `DescribeServerlessCacheSnapshots` | List snapshots by `ServerlessCacheName`, `ServerlessCacheSnapshotName` and `SnapshotType`, paged by `MaxResults` (1 to 50) and `NextToken` |
+| `DeleteServerlessCacheSnapshot` | Delete a serverless cache snapshot and its data |
 | `DescribeCacheClusters` | List cache clusters: Memcached, single-node Redis/Valkey, and replication group members |
-| `DeleteCacheCluster` | Stop and remove a cache cluster |
+| `DeleteCacheCluster` | Stop and remove a cache cluster, after a snapshot named `FinalSnapshotIdentifier` where the request gives one |
 | `CreateCacheSubnetGroup` | Create a cache subnet group |
 | `DescribeCacheSubnetGroups` | List cache subnet groups |
 | `ModifyCacheSubnetGroup` | Replace a group's description or subnets |
@@ -150,13 +160,18 @@ a request with a token for a group that has user groups has to remove them (`Rem
 | `RemoveTagsFromResource` | - |
 | `ListTagsForResource` | Read stored tags for supported ElastiCache resource ARNs |
 | `DescribeCacheEngineVersions` | A static catalogue of redis, valkey and memcached versions with their parameter group families, filtered by `Engine`, `EngineVersion`, `CacheParameterGroupFamily` and `DefaultOnly` |
-| `CreateSnapshot` | Take a manual snapshot of a cluster-mode-disabled replication group, named by `ReplicationGroupId` or by one of its `CacheClusterId`s: the RDB file of its backend, `available` as soon as the call returns. See [Snapshots](#snapshots) |
+| `CreateSnapshot` | Take a manual snapshot of a cluster-mode-disabled replication group, named by `ReplicationGroupId` or by one of its `CacheClusterId`s, or of a standalone Redis or Valkey cache cluster, named by `CacheClusterId`: the RDB file of its backend, `available` as soon as the call returns. See [Snapshots](#snapshots) |
 | `DescribeSnapshots` | List manual snapshots matching every one of `SnapshotName`, `ReplicationGroupId`, `CacheClusterId` and `SnapshotSource`, paged by `MaxRecords` and `Marker` |
 | `DeleteSnapshot` | Delete a snapshot and its RDB archive |
 <!-- floci:actions:end -->
 
 `DeleteReplicationGroup` also deletes the group's CloudWatch
 [resource metrics configuration](cloudwatch.md#resource-metrics-configuration), as AWS does.
+
+Replication groups, cache clusters, snapshots, users, user groups, subnet groups and parameter groups belong to
+the Region they were created in: a request signed for another Region neither finds nor changes them. The
+built-in `default` user is in every Region. Apart from parameter groups and serverless caches, a name is taken
+once per account in Floci, where AWS takes it once per Region.
 
 ### Serverless caches and user groups
 
@@ -177,21 +192,65 @@ is removed. IAM authentication validates tokens against the public serverless ca
 
 Descriptions, security groups, usage limits, snapshot schedules and user-group associations can
 be modified without recreating the runtime or dropping cached values. Supplied subnets, security
-groups and KMS keys must exist in the caller's account and region; network resources must belong
+groups and [KMS keys](#kms-keys) must exist in the caller's account and region; network resources must belong
 to one VPC. Names, settings, tags, owner account and runtime identity use the existing ElastiCache
 storage mode. Restart recovery reserves proxy ports and restores authentication and endpoints;
 the cache keyspace itself comes back empty, as for the other local cache runtimes.
 
-Tags on a serverless cache can be set at creation and changed afterwards with `AddTagsToResource` and
+Tags on a serverless cache are set at creation and changed with `AddTagsToResource` and
 `RemoveTagsFromResource`.
 
 Local serverless caches have fixed capacity and plaintext TCP endpoints. Usage limits, subnet and
 security-group placement, KMS encryption and snapshot schedules are metadata; they do not enable
-autoscaling, VPC networking, encryption or snapshot storage. Snapshot restore and final snapshots
-are rejected explicitly. Engine/version transitions are rejected; supported major versions are
+autoscaling, VPC networking, encryption or scheduled snapshots. Restoring a serverless cache from a snapshot
+(`SnapshotArnsToRestore`) is rejected explicitly. Engine/version transitions are rejected; supported major versions are
 Valkey 8, Redis 7 and Memcached 1.6. With Docker unavailable, metadata operations still work and
-connections require a reachable Docker daemon and a runtime restart. Serverless snapshot APIs and
-serverless pagination are not implemented.
+connections require a reachable Docker daemon and a runtime restart. Serverless cache pagination is not
+implemented.
+
+### Serverless snapshots
+
+`CreateServerlessCacheSnapshot` saves the data of a Valkey or Redis serverless cache and keeps it in a store of
+its own beside the snapshot record, named in lowercase (1 to 255 characters). The snapshot's ARN is
+`arn:aws:elasticache:<region>:<account>:serverlesscachesnapshot:<name>`, and `AddTagsToResource`,
+`RemoveTagsFromResource` and `ListTagsForResource` take it. A snapshot outlives its cache, and a name in use is
+refused with `ServerlessCacheSnapshotAlreadyExistsFault`. A Memcached serverless cache holds no data Floci can
+save, so it cannot be snapshotted and is refused with `InvalidServerlessCacheStateFault`. A snapshot cannot be
+restored into a serverless cache.
+
+With persistent storage the records are in `elasticache-serverless-snapshots.json` and the data in
+`elasticache-serverless-snapshot-data.json`, so that a tag change, which saves the record, does not rewrite the
+data. A snapshot writes its data before its record and a delete removes its record before its data, so a snapshot
+that is listed always has its data. An earlier build kept the data inside the record: the first start of this build
+moves it to the new file, once, and a record that is already moved is left as it is. A move that stops halfway
+leaves the data in both files, and the next start finishes it. Nothing reads the data back yet, so a start of an
+earlier build on the same files reads the records without their data and loses nothing it could use.
+
+`DeleteServerlessCache` with `FinalSnapshotName` takes that snapshot before it deletes anything, and deletes the
+cache only once the snapshot exists. A name in use, a Memcached cache or a cache whose data cannot be read
+fails the delete, and the cache stays as it was. A delete that fails after its snapshot was taken keeps that
+snapshot, because the delete may have destroyed the data before it failed, and the snapshot stays tied to that
+cache. The retry of the same delete takes the name again, replacing the snapshot only while the cache still runs
+in the container the snapshot was read from. When that container has changed (a restart of Floci gives the cache a
+new, empty one), the snapshot stands if the new container holds no key. A customer may have written keys there
+since, and no snapshot holds them, so the retry is then refused with `InvalidServerlessCacheStateFault`, as it is
+when the keys cannot be read, and the cache stays as it is; deleting it with another `FinalSnapshotName` takes the
+cache as it is. The same refusal applies to a container that still runs and cannot be read again, in the first
+container or another: what was written since is unknown, and deleting the cache without a `FinalSnapshotName` keeps
+the snapshot of the earlier attempt as it is. A cache whose container is gone keeps the snapshot of the earlier
+attempt, because nothing can write to it. The name is never taken over for another cache, not even a new cache of
+the same name: the delete is refused with `ServerlessCacheSnapshotAlreadyExistsFault`. Two requests that use one
+snapshot name at the same time cannot both succeed: the second is refused. With IAM enforcement on, a
+`FinalSnapshotName` also asks `elasticache:CreateServerlessCacheSnapshot`, as AWS does.
+
+A CloudFormation stack applies the `FinalSnapshotName` of an
+[`AWS::ElastiCache::ServerlessCache`](cloudformation.md) when it deletes the cache, and when an update replaces
+the cache under a new `ServerlessCacheName` (not under `UpdateReplacePolicy: Retain`, which deletes nothing). The
+snapshot's action is asked before the delete, and for a replacement before the new cache is made. A snapshot that
+cannot be taken leaves the cache and the resource in `DELETE_FAILED`. The name in force is the one of the last
+deployment that created or updated the cache: a stack made before this support has none recorded, and its
+cache is deleted without a snapshot until the stack next updates the resource. The rollback of a create or of a
+replacement deletes the cache it made without a snapshot.
 
 ### Single-node Redis/Valkey clusters
 
@@ -214,12 +273,17 @@ replication group cannot share one. Two of them would have `DescribeCacheCluster
 id twice, and for a cache cluster against a replication group it is worse, since Floci names both
 their containers `valkey-<id>` and keys both their proxies by it. Whichever create arrives second
 is refused, whether it is `CreateCacheCluster` or `CreateReplicationGroup`, rather than allowed to
-remove the first's container.
+remove the first's container. The nodes of a cluster-mode group (`<id>-0001-001` and so on) count too,
+each by its own id: no other cache can take one, and a group whose node would get the id of a cache
+that is there is refused with `ReplicationGroupAlreadyExists`.
 
-`CacheSubnetGroupName` must name a subnet group that exists, as on AWS, on the `Engine=redis` and
-`Engine=valkey` paths. `Engine=memcached` drops the parameter: it is neither checked nor echoed
-back. (`CreateReplicationGroup` does not check it either, so a replication group can still be
-created against a name nothing resolves.)
+Two accounts can each have a cache of the same id. The containers of every account but the default
+one have the account's id before the cache's: `valkey-111111111111_<id>`.
+
+`CacheSubnetGroupName` must name a subnet group that exists, as on AWS, in `CreateCacheCluster` for
+every engine and in `CreateReplicationGroup`; otherwise the create is refused with
+`CacheSubnetGroupNotFoundFault`. `default`, the group ElastiCache provides itself, is accepted
+without creating it.
 
 Each record re-reserves its proxy port as it is restored, before Floci serves anything, so a
 create is never handed a port a surviving cluster or replication group still advertises.
@@ -285,7 +349,7 @@ hostname as their preferred endpoint (`cluster-announce-hostname` with
 `cluster-preferred-endpoint-type hostname`, plus `cluster-announce-client-ipv4`/
 `cluster-announce-port`), so `CLUSTER SLOTS`, `CLUSTER SHARDS` and `MOVED`/`ASK` redirects hand
 clients the same name the `ConfigurationEndpoint` reports, while the cluster bus keeps using the
-container network. Any cluster-aware Redis/Valkey client works against the reported
+backend network. Any cluster-aware Redis/Valkey client works against the reported
 `ConfigurationEndpoint`.
 
 Because clients must resolve the announced name to follow redirects, a `FLOCI_HOSTNAME` that only
@@ -395,8 +459,24 @@ subnet group by its `CacheSubnetGroupName`, a snapshot by its `SnapshotName`, a 
 a user group by its `UserGroupId` (and, for `ModifyUserGroup`, each user its `UserIdsToAdd` and
 `UserIdsToRemove` name) and a serverless cache by its `ServerlessCacheName`, each as
 `arn:aws:elasticache:<region>:<account>:<type>:<name>`, the ARN ElastiCache mints. The tagging
-calls name their resource in `ResourceName`, which is not read, so they are checked on `*`, as is a
-Describe action naming no resource.
+calls are checked on the resource whose ARN their `ResourceName` gives, and find it by that whole ARN
+alone. A Describe action naming no resource is checked on `*`.
+
+A policy can limit what a caller creates and changes by ElastiCache's own condition keys, such as
+`elasticache:CacheNodeType`, `elasticache:NumNodeGroups`, `elasticache:EngineVersion` or
+`elasticache:TransitEncryptionEnabled`, as the
+[guide's example policies](https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/IAM.ConditionKeys.html) do. AWS
+gives them on the cluster, the replication group, the serverless cache and the user, so a statement with such a
+condition does not cover the parameter group and the subnet group of the request, which need a statement of their own.
+The caches and users of a CloudFormation stack are checked the same way. [IAM](iam.md) lists what each key is read from.
+
+Names are stored in lower case, as AWS stores them
+["as a lowercase string"](https://docs.aws.amazon.com/AmazonElastiCache/latest/APIReference/API_CreateReplicationGroup.html),
+and a request finds the resource whatever letters it gives. One saved by an older build under a name with
+capitals keeps it, in its ARN, its container and a stack that made it, and is found, changed and deleted by
+exactly it; the name in lower case is another resource. A request is checked on the ARN of the resource it finds.
+`DescribeCacheClusters` and `DeleteCacheCluster` name a cluster that does not exist as the request does:
+`CacheCluster not found: My-Cache`.
 
 A user whose authentication mode is IAM signs in only when the credential that signed its token may
 connect, as the ElastiCache guide says: "The IAM identity needs an associated policy to grant the
@@ -410,6 +490,29 @@ users) are supported". The guide gives a serverless cache reached through a VPC 
 `aws:VpcSourceIp`, `aws:SourceVpc` and `aws:SourceVpce` instead, which Floci does not set, as it
 reaches a serverless cache through no VPC endpoint.
 
+### KMS keys {#kms-keys}
+
+`CreateReplicationGroup`, `CreateServerlessCache`, `CreateSnapshot` and `CreateServerlessCacheSnapshot` take the key
+that encrypts what they make as `KmsKeyId`, by its ID, its ARN or an alias. Floci encrypts nothing with it.
+
+- **The caller's permissions.** With IAM enforcement on, a caller who names a customer managed key also needs
+  `kms:CreateGrant` and `kms:DescribeKey` on it, and one who lacks either is answered `AccessDenied` (403). The create
+  handlers of AWS's CloudFormation types for these caches and snapshots all need both, and
+  [At-Rest Encryption in ElastiCache](https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/at-rest-encryption.html)
+  says that a cache takes one grant on its key and a backup another. A cache or a snapshot of a stack needs them of
+  whoever the stack acts as. A request that names no key asks for nothing.
+- **The key itself.** With IAM enforcement on, a key that is disabled, pending deletion or asymmetric, or that does not
+  exist in the Region, is refused with `InvalidParameterValue` (400), and so nothing is made. With enforcement off
+  `CreateServerlessCache` refuses the same keys, `CreateReplicationGroup` takes an asymmetric one, and the two snapshot
+  operations take any.
+- **Conditions.** Each permission is asked for through both services the guide says a `kms:ViaService` condition has to
+  name, `elasticache.<region>.amazonaws.com` and `dax.<region>.amazonaws.com`. The grant carries
+  `kms:GrantIsForAWSResource` as `true`. AWS does not document what the grant holds, so a policy that limits it by
+  anything else, such as `kms:GrantOperations`, refuses the request.
+
+The handler of `AWS::ElastiCache::ReplicationGroup` lists `kms:Decrypt`, `kms:Encrypt` and `kms:GenerateDataKey` too.
+Floci asks for none of them, as no other source names them for the request. Floci creates no grant.
+
 ## Replicas and failover
 
 The members of a cluster-mode-disabled replication group share one backend, so a replica is a
@@ -421,6 +524,41 @@ highest-numbered replicas, never the primary. `TestFailover` with `NodeGroupId` 
 member the primary and the old primary a replica, as each `CurrentRole` then reports; the data and
 the endpoints stay as they are. It needs automatic failover enabled and at least one replica.
 Cluster-mode-enabled groups are refused with `InvalidParameterValue`.
+
+## Updates by a CloudFormation stack
+
+An update of an
+[`AWS::ElastiCache::ReplicationGroup`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-elasticache-replicationgroup.html)
+calls `ModifyReplicationGroup` for `UserGroupIds`, `SecurityGroupIds`, `SnapshotRetentionLimit`, `SnapshotWindow`,
+`TransitEncryptionEnabled`, `TransitEncryptionMode`, `AutoMinorVersionUpgrade`, `PreferredMaintenanceWindow`,
+`NotificationTopicArn`, `IpDiscovery` and `LogDeliveryConfigurations`, and `IncreaseReplicaCount` or
+`DecreaseReplicaCount` for `NumCacheClusters` while cluster mode is disabled. One of the first that the template drops
+goes back to what a created group has, so a group that drops its `UserGroupIds` has none; a dropped `NumCacheClusters`
+stays. Encryption in transit cannot be turned off, so an update that asks for it fails. When a later step of the
+update fails, the group gets back what it had, except that encryption in transit that was turned on stays on, in the
+mode `preferred`.
+
+Another `AuthToken` is a `ROTATE`, the default of `ModifyReplicationGroup`, as the resource type has no property for the
+strategy: the group [takes the new token](#changing-the-auth-token) beside the one before it, until the next change or a
+`SET`. AWS documents the default but not whether the stack takes the former token away afterwards. A group that cannot
+take the token fails the update, and one whose update fails later takes the tokens it took before, not the new one. A
+template that drops the token leaves it to the group, with a warning in the log.
+
+An update of an
+[`AWS::ElastiCache::CacheCluster`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-elasticache-cachecluster.html)
+calls `ModifyCacheCluster` for `VpcSecurityGroupIds`. A cluster whose template drops them has no groups of its own
+afterwards, and one gets its groups back when a later step of the update fails.
+
+As on AWS, these replace the group: an `AuthToken` where the template before had none or a blank one, even if the group
+kept a token that an earlier template dropped, other `NumNodeGroups` or `NodeGroupConfiguration` unless the
+`UpdatePolicy` says `UseOnlineResharding`, and another `ReplicasPerNodeGroup` beside a `NodeGroupConfiguration`. Another
+`NumCacheNodes` replaces an `AWS::ElastiCache::CacheCluster` that names no Availability Zone. A replaced cache starts
+empty and needs another name, so the update of one with a name of its own fails.
+
+Everything else that AWS changes in place is ignored with a warning in the log that names it: of a replication group
+its description, node type, engine version, parameter group, failover and Multi-AZ, and of a cache cluster everything
+but its security groups and tags. The cache keeps the parameter group it has, so one that the update replaces, as
+another `CacheParameterGroupFamily` does, stays behind, even when the stack is deleted.
 
 ## OpenTelemetry metrics
 
@@ -450,8 +588,8 @@ are read by polling each node's server with `INFO`.
 
 Only nodes with a running engine emit: every node of a cluster-mode group, and the primary of a group
 without cluster mode, whose replicas share its engine. Redis OSS groups, serverless caches and
-Memcached emit none, as on AWS. Once a user group's session has turned the backend's default user
-off, the metrics are read as the backend's administrator.
+Memcached emit none, as on AWS. Once a session has turned the backend's default user off, the metrics
+are read as the backend's administrator, as snapshots are taken.
 
 The `system.*` and `process.*` host metrics are read from the kernel's own files in the node's
 container whenever one is due:
@@ -499,10 +637,31 @@ must be one of that group's members. `CreateSnapshot` keeps its `Tags`, which
 snapshot's ARN. `DescribeSnapshots` returns snapshots in name order, `MaxRecords` (20 to 50, default
 50) at a time, with a `Marker` for the next page.
 
-Snapshots outlive the group they were taken from, as on AWS. They are taken of
-cluster-mode-disabled replication groups only: a cluster-mode-enabled group, a standalone cache
-cluster or a group without a running backend is refused, as is seeding a cluster-mode-enabled
-group. Automatic snapshots, `CopySnapshot` and `FinalSnapshotIdentifier` are not modeled.
+`SnapshotArns` seeds a cluster-mode-disabled group or a standalone cluster with one RDB file of S3. With IAM
+enforcement on, the file is read as ElastiCache reads it, as `<region>.elasticache-snapshot.amazonaws.com` for the
+cache's Region: the bucket's policy has to allow that principal `s3:GetObject`, `s3:ListBucket` and `s3:GetBucketAcl`,
+and the policy of the KMS key of an SSE-KMS file `kms:Decrypt`, as
+[Tutorial: Seeding a new node-based cluster with an externally created backup](https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/backups-seeding-redis.html)
+gives the grants. A file it may not read fails the create with `InvalidSnapshotState` before anything is created. With
+enforcement off, which is the default, any file is read.
+
+Snapshots outlive the cache they were taken from, as on AWS. They are taken of cluster-mode-disabled
+replication groups and of standalone Redis and Valkey cache clusters. A cluster-mode-enabled group and
+a cache without a running backend are refused, as is seeding a cluster-mode-enabled group. A Memcached
+cluster is refused with `SnapshotFeatureNotSupportedFault`, as on AWS. Automatic snapshots and
+`CopySnapshot` are not modeled.
+
+`DeleteReplicationGroup` and `DeleteCacheCluster` with `FinalSnapshotIdentifier` take that snapshot before they delete
+anything. One that cannot be taken fails the delete, and the cache stays as it was; a delete that fails later keeps the
+snapshot, and sending it again finishes it. `RetainPrimaryCluster=true` is refused, since Floci cannot make a cache cluster
+of the primary and would delete its data. A CloudFormation stack that deletes a
+cache under [`DeletionPolicy: Snapshot`](cloudformation.md#deletion-policies), or replaces one under
+`UpdateReplacePolicy: Snapshot`, takes a manual one first.
+
+[`AWS::ElastiCache::Snapshot`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-elasticache-snapshot.html)
+takes one in a CloudFormation stack, with the same limits. `Ref` returns its ARN, only `Tags` update in place, and it
+is deleted with the stack. `KmsKeyId` is checked as [KMS keys](#kms-keys) says and otherwise ignored: Floci doesn't
+encrypt snapshots.
 
 A group created from a snapshot starts with the snapshot file already in its backend's data
 directory (the image's working directory, where a server started without `--dir` keeps its data),
@@ -603,10 +762,19 @@ do not restore a snapshot taken from one engine into another.
 | `FLOCI_SERVICES_ELASTICACHE_ENABLED` | `true` | Enable or disable the service |
 | `FLOCI_SERVICES_ELASTICACHE_PROXY_BASE_PORT` | `6379` | First host port in the ElastiCache proxy range |
 | `FLOCI_SERVICES_ELASTICACHE_PROXY_MAX_PORT` | `6399` | Last host port in the ElastiCache proxy range |
-| `FLOCI_SERVICES_ELASTICACHE_DEFAULT_IMAGE` | `valkey/valkey:8` | Docker image for Redis/Valkey containers |
+| `FLOCI_SERVICES_ELASTICACHE_DEFAULT_IMAGE` | `valkey/valkey:8@sha256:77155c89fcd7fd7a2c129f308630ca0807dc152b913897c7b03e5cfc29197dc0` | Docker image for Redis/Valkey containers |
 | `FLOCI_SERVICES_ELASTICACHE_SHELL_LESS_BACKEND` | `false` | Start and snapshot the backend for an image with no shell or CLI: [see above](#images-with-no-shell-or-cli) |
 | `FLOCI_SERVICES_ELASTICACHE_SHELL_LESS_BACKEND_DBFILENAME` | `dump.rdb` | Snapshot file name the server loads at startup; a restore places the snapshot under it on either path |
 | `FLOCI_SERVICES_ELASTICACHE_OTEL_METRICS_ENABLED` | `false` | Emit Valkey replication groups' OpenTelemetry metrics to CloudWatch: [see above](#opentelemetry-metrics) |
+
+### Docker networks
+
+A Valkey or Redis backend runs with protected mode off and answers every connection that reaches it, since
+clients reach it only through Floci's auth proxy. It joins `floci-aws-backend-elasticache`, a network only these
+backends and Floci are on, never the network Lambda functions, ECS tasks or EC2 instances share; see
+[Backend networks](../configuration/docker.md#backend-networks). Clients connect to the proxy's endpoint, which
+`DescribeReplicationGroups` reports. A Memcached cluster, which clients reach directly, stays on Floci's network.
+`FLOCI_SERVICES_ELASTICACHE_DOCKER_NETWORK` places both on a network of your choice instead.
 
 ### Docker Compose
 
@@ -660,6 +828,11 @@ aws elasticache delete-replication-group \
 
 Floci supports ElastiCache IAM auth token validation. Create a user with access strings and validate tokens the same way real ElastiCache RBAC works.
 
+A token signs in only when it is signed as the ElastiCache guide says: "The signature uses the service
+name `elasticache`, the AWS Region of the cache, and an expiration of 900 seconds or less". The date in
+its credential has to be that of its `X-Amz-Date`. `ValidateIamAuthToken` takes a token for the Region
+the request is sent to.
+
 ```bash
 # Create an ElastiCache user
 aws elasticache create-user \
@@ -690,6 +863,5 @@ script.
 
 An explicit `TransitEncryptionMode` (`preferred` or `required`) on a replication group is
 persisted and returned by create, modify and describe responses, including the member entries
-in `DescribeCacheClusters`. An unrelated modification preserves it. This is control-plane
-metadata; it does not establish data-plane TLS or plaintext rejection. Legacy records and
+in `DescribeCacheClusters`. An unrelated modification preserves it. Legacy records and
 requests that omit the mode do not acquire an invented value.

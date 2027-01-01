@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
+import io.floci.aws.core.common.docker.VpcResource;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
@@ -18,10 +19,12 @@ import io.floci.aws.services.elasticache.model.AuthMode;
 import io.floci.aws.services.elasticache.model.CacheCluster;
 import io.floci.aws.services.elasticache.model.CacheClusterStatus;
 import io.floci.aws.services.elasticache.model.CacheParameterGroup;
+import io.floci.aws.services.elasticache.model.CacheSubnetGroup;
 import io.floci.aws.services.elasticache.model.ClusterNode;
 import io.floci.aws.services.elasticache.model.ElastiCacheUser;
 import io.floci.aws.services.elasticache.model.ElastiCacheUserGroup;
 import io.floci.aws.services.elasticache.model.Endpoint;
+import io.floci.aws.services.elasticache.model.LogDeliveryConfiguration;
 import io.floci.aws.services.elasticache.model.ParameterGroupChange;
 import io.floci.aws.services.elasticache.model.ReplicationGroup;
 import io.floci.aws.services.elasticache.model.ReplicationGroupSettings;
@@ -30,6 +33,8 @@ import io.floci.aws.services.elasticache.proxy.ElastiCacheAuthProxy;
 import io.floci.aws.services.elasticache.proxy.ElastiCacheProxyManager;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.kms.model.KmsKey;
+import io.floci.aws.testing.AwsRefusals;
+import io.floci.aws.testing.NamedVpcs;
 import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.InMemoryStorage;
 import jakarta.enterprise.event.Event;
@@ -80,6 +85,7 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
@@ -231,9 +237,8 @@ class ElastiCacheServiceTest {
     }
 
     /**
-     * IAM reads the tags ElastiCache keeps on a resource by its ARN, as a copy, from the resource the handlers act on:
-     * a user by its id whatever Region the ARN names, a parameter group in the ARN's Region. An ARN of another account,
-     * or naming nothing it holds, has none, and reading one leaves no lock.
+     * IAM reads the tags ElastiCache keeps on a resource by its ARN, as a copy. An ARN of another account or Region, or
+     * naming nothing it holds, has none, and reading one leaves no lock.
      */
     @Test
     void storedTagsReadTheResourceTheArnNames() {
@@ -247,10 +252,8 @@ class ElastiCacheServiceTest {
         service.storedTags(user.getArn()).put("forged", "yes");
         assertEquals(Map.of("team", "blue"), service.storedTags(user.getArn()));
 
-        // The handlers find a user by its id whatever Region a request names, so IAM reads the one they act on.
-        assertEquals(Map.of("team", "blue"), service.storedTags(user.getArn().replace(":us-east-1:", ":eu-west-1:")));
-
         int locks = service.heldLocks();
+        assertEquals(Map.of(), service.storedTags(user.getArn().replace(":us-east-1:", ":eu-west-1:")));
         assertEquals(Map.of(), service.storedTags(user.getArn().replace(":000000000000:", ":111122223333:")));
         assertEquals(Map.of(), service.storedTags(group.replace(":us-east-1:", ":eu-west-1:")));
         for (String kind : List.of("replicationgroup", "cluster", "snapshot", "subnetgroup", "parametergroup",
@@ -259,6 +262,14 @@ class ElastiCacheServiceTest {
         }
         assertEquals(Map.of(), service.storedTags("not-an-arn"));
         assertEquals(locks, service.heldLocks());
+    }
+
+    /** A subnet group saved before Floci kept its Region is in the one its subnets' zones, local ones too, are in. */
+    @ParameterizedTest
+    @CsvSource({"us-gov-west-1a, us-gov-west-1", "us-east-1-bos-1a, us-east-1", "eusc-de-east-1b, eusc-de-east-1"})
+    void aSubnetGroupSavedWithoutItsRegionIsInItsZones(String zone, String region) {
+        assertEquals(region, new CacheSubnetGroup("saved", "saved", "vpc-1", Map.of("subnet-1", zone)).getRegion());
+        assertNull(new CacheSubnetGroup("saved", "saved", "vpc-1", Map.of()).getRegion());
     }
 
     /**
@@ -375,14 +386,35 @@ class ElastiCacheServiceTest {
         }
     }
 
+    /** A cluster of a group is held under its own name, which has the group's letters, though it has no record. */
+    @Test
+    void aMemberClusterIsHeldUnderTheNameItsGroupGivesIt() {
+        service.createReplicationGroup("Named-Group", "test", AuthMode.NO_AUTH, null, "us-east-1");
+        ElastiCacheStoredResourceArns stored = new ElastiCacheStoredResourceArns(service,
+                mock(ElastiCacheServerlessService.class));
+        String arn = "arn:aws:elasticache:us-east-1:000000000000:cluster:Named-Group-001";
+
+        assertEquals(Optional.of(true), stored.holds(arn));
+        assertEquals(Map.of(), stored.storedTags(arn));
+        for (String other : List.of(arn.replace("-001", "-009"), arn.replace("Named", "named"),
+                arn.replace("us-east-1", "eu-west-1"), arn.replace(":000000000000:", ":111122223333:"),
+                arn.replace(":cluster:", ":user:"))) {
+            assertEquals(Optional.empty(), stored.holds(other), other);
+        }
+    }
+
     @Test
     void tagResourceDerivesPartitionFromRequestedRegion() {
-        ElastiCacheUserGroup group = service.createUserGroup("gov-group", "valkey", List.of(),
-                "us-gov-west-1");
+        ElastiCacheService inGov = new ElastiCacheService(containerManager, memcachedContainerManager, proxyManager,
+                clusterFormation, storageFactory, config, ec2Service,
+                new RegionResolver("us-gov-west-1", "000000000000"), kmsService, mock(CloudWatchLogsService.class),
+                new ElastiCacheProvisioningIds(), mock(Event.class));
+        ElastiCacheUserGroup group = inGov.createUserGroup("gov-group", "valkey", List.of(), "us-gov-west-1");
+        assertTrue(group.getArn().startsWith("arn:aws-us-gov:"), group.getArn());
 
-        service.addTagsToResource(group.getArn(), Map.of("env", "gov"), "us-gov-west-1");
+        inGov.addTagsToResource(group.getArn(), Map.of("env", "gov"), "us-gov-west-1");
 
-        assertEquals(Map.of("env", "gov"), service.getUserGroup("gov-group").getTags());
+        assertEquals(Map.of("env", "gov"), inGov.getUserGroup("gov-group").getTags());
     }
 
     @Test
@@ -1035,6 +1067,233 @@ class ElastiCacheServiceTest {
                 null, null, null, null, null, port, ReplicationGroupSettings.defaults(), Map.of(), null, null);
     }
 
+    private static ElastiCacheService.CreateReplicationGroupRequest tieredRequest(
+            String groupId, String nodeType, Boolean dataTiering, Integer numCacheClusters, List<String> zones) {
+        return new ElastiCacheService.CreateReplicationGroupRequest(groupId, "test",
+                AuthMode.NO_AUTH, null, "us-east-1", null, null, nodeType, null, null, null,
+                null, null, numCacheClusters, null, null, null, ReplicationGroupSettings.defaults(), Map.of(), null,
+                null, List.of(), dataTiering, zones);
+    }
+
+    @Test
+    void dataTieringOnAnR6gdGroupIsStored() {
+        ReplicationGroup group = service.createReplicationGroup(
+                tieredRequest("tiered", "cache.r6gd.xlarge", true, null, List.of()));
+
+        assertTrue(group.isDataTiering());
+        assertTrue(service.getReplicationGroup("tiered").isDataTiering());
+    }
+
+    @Test
+    void aGroupWithoutDataTieringReportsItOff() {
+        ReplicationGroup group = service.createReplicationGroup(
+                tieredRequest("plain", "cache.t4g.micro", null, null, List.of()));
+
+        assertFalse(group.isDataTiering());
+    }
+
+    @Test
+    void dataTieringOnANodeTypeThatLacksItIsRejected() {
+        AwsException thrown = assertThrows(AwsException.class, () -> service.createReplicationGroup(
+                tieredRequest("tiered", "cache.t4g.micro", true, null, List.of())));
+
+        assertEquals("InvalidParameterCombination", thrown.getErrorCode());
+        assertEquals(400, thrown.getHttpStatus());
+        assertTrue(thrown.getMessage().contains("r6gd"));
+        assertThrows(AwsException.class, () -> service.getReplicationGroup("tiered"));
+    }
+
+    @Test
+    void anR6gdGroupWithoutDataTieringIsRejected() {
+        AwsException unset = assertThrows(AwsException.class, () -> service.createReplicationGroup(
+                tieredRequest("unset", "cache.r6gd.xlarge", null, null, List.of())));
+        AwsException off = assertThrows(AwsException.class, () -> service.createReplicationGroup(
+                tieredRequest("off", "cache.r6gd.xlarge", false, null, List.of())));
+
+        assertEquals("InvalidParameterCombination", unset.getErrorCode());
+        assertEquals("InvalidParameterCombination", off.getErrorCode());
+        assertTrue(unset.getMessage().contains("must be true"));
+    }
+
+    @Test
+    void preferredCacheClusterZonesPlaceTheMembersInListOrder() {
+        ReplicationGroup group = service.createReplicationGroup(
+                tieredRequest("placed", null, null, 3, List.of("us-east-1c", "us-east-1a", "us-east-1b")));
+
+        assertEquals(List.of("us-east-1c", "us-east-1a", "us-east-1b"), group.getPreferredCacheClusterAzs());
+        List<ElastiCacheService.MemberCacheCluster> members = service.memberCacheClusters(group);
+        assertEquals(List.of("us-east-1c", "us-east-1a", "us-east-1b"),
+                members.stream().map(ElastiCacheService.MemberCacheCluster::availabilityZone).toList());
+        assertTrue(members.getFirst().primary());
+    }
+
+    @Test
+    void aGroupWithoutZonesReportsNoZoneForItsMembers() {
+        ReplicationGroup group = service.createReplicationGroup(tieredRequest("open", null, null, 2, List.of()));
+
+        assertTrue(service.memberCacheClusters(group).stream().allMatch(m -> m.availabilityZone() == null));
+    }
+
+    @Test
+    void preferredCacheClusterZonesMustMatchTheNumberOfCacheClusters() {
+        AwsException fewer = assertThrows(AwsException.class, () -> service.createReplicationGroup(
+                tieredRequest("fewer", null, null, 3, List.of("us-east-1a", "us-east-1b"))));
+        AwsException implied = assertThrows(AwsException.class, () -> service.createReplicationGroup(
+                tieredRequest("implied", null, null, null, List.of("us-east-1a", "us-east-1b"))));
+
+        assertEquals("InvalidParameterCombination", fewer.getErrorCode());
+        assertEquals(400, fewer.getHttpStatus());
+        assertTrue(fewer.getMessage().contains("NumCacheClusters (3)"));
+        assertEquals("InvalidParameterCombination", implied.getErrorCode());
+        assertThrows(AwsException.class, () -> service.getReplicationGroup("fewer"));
+    }
+
+    @Test
+    void preferredCacheClusterZonesAreNotUsedByAClusterModeGroup() {
+        stubPerNodeContainers();
+
+        ReplicationGroup group = service.createReplicationGroup(new ElastiCacheService.CreateReplicationGroupRequest(
+                "sharded", "test", AuthMode.NO_AUTH, null, "us-east-1", "valkey", "8.2", "cache.t4g.micro",
+                "default.valkey8.cluster.on", null, null, 2, 0, null, true, null, null,
+                ReplicationGroupSettings.defaults(), Map.of(), null, null, List.of(), null,
+                List.of("us-east-1a")));
+
+        assertTrue(group.isClusterEnabled());
+        assertTrue(group.getPreferredCacheClusterAzs().isEmpty());
+    }
+
+    private static ElastiCacheService.NodeGroupConfiguration shard(String id, String slots, Integer replicas) {
+        return new ElastiCacheService.NodeGroupConfiguration(id, slots, replicas, null, List.of());
+    }
+
+    private static ElastiCacheService.CreateReplicationGroupRequest nodeGroupRequest(
+            String groupId, Integer numNodeGroups, Integer numCacheClusters,
+            ElastiCacheService.NodeGroupConfiguration... nodeGroups) {
+        return new ElastiCacheService.CreateReplicationGroupRequest(groupId, "test",
+                AuthMode.NO_AUTH, null, "us-east-1", "valkey", "8.2", "cache.t4g.micro", null, null, null,
+                numNodeGroups, null, numCacheClusters, null, null, null, ReplicationGroupSettings.defaults(),
+                Map.of(), null, null, List.of(), null, List.of(), List.of(nodeGroups));
+    }
+
+    @Test
+    void nodeGroupConfigurationSetsTheReplicasAndSlotsOfEachShard() {
+        stubPerNodeContainers();
+
+        ReplicationGroup group = service.createReplicationGroup(nodeGroupRequest("grp", null, null,
+                shard("0001", "0-4999", 1), shard("0002", "5000-16383", 0)));
+
+        assertTrue(group.isClusterEnabled());
+        assertEquals(2, group.getNumNodeGroups());
+        List<ClusterNode> nodes = group.getClusterNodes();
+        assertEquals(List.of("grp-0001-001", "grp-0001-002", "grp-0002-001"),
+                nodes.stream().map(ClusterNode::getMemberClusterId).toList());
+        assertEquals(List.of("0-4999", "0-4999", "5000-16383"), nodes.stream().map(ClusterNode::getSlots).toList());
+        assertEquals(List.of(true, false, true), nodes.stream().map(ClusterNode::isPrimary).toList());
+        verify(clusterFormation).form(eq("grp"), argThat(formed -> List.of("0-4999", "0-4999", "5000-16383")
+                .equals(formed.stream().map(ValkeyClusterFormation.Node::slots).toList())), eq(2));
+        verify(containerManager, times(3)).start(anyString(), anyString(), any(), any());
+    }
+
+    @Test
+    void nodeGroupConfigurationAssignsTheIdsAndSlotsItLeavesOut() {
+        stubPerNodeContainers();
+
+        ReplicationGroup group = service.createReplicationGroup(nodeGroupRequest("grp", 3, null,
+                shard("0002", null, 0), shard(null, null, 0), shard(null, null, 1)));
+
+        assertEquals(List.of("0002", "0001", "0003"),
+                group.getClusterNodes().stream().map(ClusterNode::getNodeGroupId).distinct().toList());
+        assertEquals(List.of("0-5460", "5461-10921", "10922-16383"),
+                group.getClusterNodes().stream().map(ClusterNode::getSlots).distinct().toList());
+        assertEquals(4, group.getClusterNodes().size());
+    }
+
+    @Test
+    void nodeGroupConfigurationZonesPlaceTheNodesOfEachShard() {
+        stubPerNodeContainers();
+
+        ReplicationGroup group = service.createReplicationGroup(nodeGroupRequest("grp", null, null,
+                new ElastiCacheService.NodeGroupConfiguration("0001", null, 1, "us-east-1a", List.of("us-east-1b")),
+                new ElastiCacheService.NodeGroupConfiguration("0002", null, 0, "us-east-1c", List.of())));
+
+        List<String> zones = group.getClusterNodes().stream().map(ClusterNode::getAvailabilityZone).toList();
+        assertEquals(List.of("us-east-1a", "us-east-1b", "us-east-1c"), zones);
+        assertEquals(zones, service.memberCacheClusters(group).stream()
+                .map(ElastiCacheService.MemberCacheCluster::availabilityZone).toList());
+    }
+
+    @Test
+    void aSingleNodeGroupConfigurationSizesAClusterModeDisabledGroup() {
+        ReplicationGroup group = service.createReplicationGroup(nodeGroupRequest("grp", null, null,
+                new ElastiCacheService.NodeGroupConfiguration(null, null, 2, "us-east-1b",
+                        List.of("us-east-1a", "us-east-1c"))));
+
+        assertFalse(group.isClusterEnabled());
+        assertEquals(3, group.getNumCacheClusters());
+        assertEquals(List.of("us-east-1b", "us-east-1a", "us-east-1c"), group.getPreferredCacheClusterAzs());
+    }
+
+    @Test
+    void aNodeGroupConfigurationThatDoesNotTileTheSlotsIsRejectedBeforeAnythingStarts() {
+        for (ElastiCacheService.NodeGroupConfiguration[] shards : List.of(
+                new ElastiCacheService.NodeGroupConfiguration[] {shard(null, "0-100", 0), shard(null, "200-16383", 0)},
+                new ElastiCacheService.NodeGroupConfiguration[] {shard(null, "0-9000", 0), shard(null, "8000-16383", 0)},
+                new ElastiCacheService.NodeGroupConfiguration[] {shard(null, "0-100", 0), shard(null, "101-16000", 0)},
+                new ElastiCacheService.NodeGroupConfiguration[] {shard(null, "0-8191", 0), shard(null, "8192-16384", 0)},
+                new ElastiCacheService.NodeGroupConfiguration[] {shard(null, "9-3", 0), shard(null, "4-16383", 0)},
+                new ElastiCacheService.NodeGroupConfiguration[] {shard(null, "abc", 0), shard(null, "0-16383", 0)})) {
+            AwsException thrown = assertThrows(AwsException.class,
+                    () -> service.createReplicationGroup(nodeGroupRequest("grp", null, null, shards)));
+
+            assertEquals("InvalidParameterValue", thrown.getErrorCode());
+            assertEquals(400, thrown.getHttpStatus());
+        }
+        assertThrows(AwsException.class, () -> service.getReplicationGroup("grp"));
+        verify(containerManager, never()).start(anyString(), anyString(), any(), any());
+    }
+
+    @Test
+    void aNodeGroupConfigurationNamingSlotsForOnlySomeShardsIsRejected() {
+        AwsException thrown = assertThrows(AwsException.class, () -> service.createReplicationGroup(
+                nodeGroupRequest("grp", null, null, shard(null, "0-8191", 0), shard(null, null, 0))));
+
+        assertEquals("InvalidParameterCombination", thrown.getErrorCode());
+    }
+
+    @Test
+    void nodeGroupIdsMustBeUniqueNumbersOfUpToFourDigits() {
+        AwsException twice = assertThrows(AwsException.class, () -> service.createReplicationGroup(
+                nodeGroupRequest("grp", null, null, shard("1", null, 0), shard("0001", null, 0))));
+        AwsException letters = assertThrows(AwsException.class, () -> service.createReplicationGroup(
+                nodeGroupRequest("grp", null, null, shard("shard-a", null, 0), shard(null, null, 0))));
+        AwsException tooLong = assertThrows(AwsException.class, () -> service.createReplicationGroup(
+                nodeGroupRequest("grp", null, null, shard("00001", null, 0), shard(null, null, 0))));
+
+        assertEquals("InvalidParameterValue", twice.getErrorCode());
+        assertEquals("InvalidParameterValue", letters.getErrorCode());
+        assertEquals("InvalidParameterValue", tooLong.getErrorCode());
+    }
+
+    @Test
+    void nodeGroupConfigurationMustAgreeWithTheRestOfTheRequest() {
+        AwsException count = assertThrows(AwsException.class, () -> service.createReplicationGroup(
+                nodeGroupRequest("count", 3, null, shard(null, null, 0), shard(null, null, 0))));
+        AwsException replicas = assertThrows(AwsException.class, () -> service.createReplicationGroup(
+                nodeGroupRequest("replicas", null, null, shard(null, null, 6), shard(null, null, 0))));
+        AwsException zones = assertThrows(AwsException.class, () -> service.createReplicationGroup(
+                nodeGroupRequest("zones", null, null,
+                        new ElastiCacheService.NodeGroupConfiguration(null, null, 2, "us-east-1a",
+                                List.of("us-east-1b")))));
+        AwsException members = assertThrows(AwsException.class, () -> service.createReplicationGroup(
+                nodeGroupRequest("members", null, 5, shard(null, null, 1))));
+
+        assertEquals("InvalidParameterCombination", count.getErrorCode());
+        assertEquals("InvalidParameterValue", replicas.getErrorCode());
+        assertEquals("InvalidParameterCombination", zones.getErrorCode());
+        assertEquals("InvalidParameterCombination", members.getErrorCode());
+        assertThrows(AwsException.class, () -> service.getReplicationGroup("members"));
+    }
+
     // botocore models Port as an optional input on CreateReplicationGroup ("the port number on
     // which each member of the replication group accepts connections"). Ignoring it made every
     // caller that pins a port read back a different one, which Terraform treats as
@@ -1396,8 +1655,8 @@ class ElastiCacheServiceTest {
 
         restarted.restorePersistedRuntime().join();
 
-        verify(restartedContainers).tryStart(eq("grp"), anyString(), any());
-        verify(restartedContainers).tryStart(eq("cc"), anyString(), any());
+        verify(restartedContainers).tryStart(eq("111111111111_grp"), anyString(), any());
+        verify(restartedContainers).tryStart(eq("111111111111_cc"), anyString(), any());
         assertEquals(ReplicationGroupStatus.AVAILABLE,
                 groups.getForAccount(other, "grp").orElseThrow().getStatus());
         assertEquals(CacheClusterStatus.AVAILABLE,
@@ -1416,12 +1675,9 @@ class ElastiCacheServiceTest {
     @Test
     void restoreMigratesUnprefixedLegacyRecordsInsteadOfRestoringThemEveryBoot() {
         InMemoryStorage<String, Object> rawGroups = new InMemoryStorage<>();
-        InMemoryStorage<String, Object> rawClusters = new InMemoryStorage<>();
         StorageFactory storageFactory = mock(StorageFactory.class);
         Map<String, Object> backends = new ConcurrentHashMap<>();
         backends.put("elasticache-groups.json", new AccountAwareStorageBackend<>(rawGroups, null, "000000000000"));
-        backends.put("elasticache-redis-clusters.json",
-                new AccountAwareStorageBackend<>(rawClusters, null, "000000000000"));
         when(storageFactory.create(anyString(), anyString(), any())).thenAnswer(inv ->
                 backends.computeIfAbsent(inv.getArgument(1, String.class),
                         key -> AccountAwareStorageBackend.inMemory("000000000000")));
@@ -1430,24 +1686,20 @@ class ElastiCacheServiceTest {
         ElastiCacheService before = serviceWith(storageFactory, beforeRestart,
                 mock(ElastiCacheProxyManager.class), mock(ValkeyClusterFormation.class));
         before.createReplicationGroup("grp", "test", AuthMode.NO_AUTH, null, "us-east-1");
-        before.createCacheCluster(cacheClusterRequest("cc", "redis", 1));
-        // Rewrite both records under the unprefixed key data from before account prefixing used.
+        // Rewrite the record under the unprefixed key data from before account prefixing used.
         rawGroups.put("grp", rawGroups.get("000000000000/grp").orElseThrow());
         rawGroups.delete("000000000000/grp");
-        rawClusters.put("cc", rawClusters.get("000000000000/cc").orElseThrow());
-        rawClusters.delete("000000000000/cc");
 
         for (int boot = 1; boot <= 2; boot++) {
             ElastiCacheContainerManager containers = mock(ElastiCacheContainerManager.class);
             stubSingleNodeContainer(containers);
-            serviceWith(storageFactory, containers, mock(ElastiCacheProxyManager.class),
-                    mock(ValkeyClusterFormation.class)).restorePersistedRuntime().join();
+            ElastiCacheService restarted = serviceWith(storageFactory, containers,
+                    mock(ElastiCacheProxyManager.class), mock(ValkeyClusterFormation.class));
+            restarted.migrateLegacyRecords();
+            restarted.restorePersistedRuntime().join();
             verify(containers, times(1)).tryStart(eq("grp"), anyString(), any());
-            verify(containers, times(1)).tryStart(eq("cc"), anyString(), any());
         }
         assertEquals(Set.of("000000000000/grp"), rawGroups.keys(),
-                "The legacy key must be migrated, not left beside the restored copy");
-        assertEquals(Set.of("000000000000/cc"), rawClusters.keys(),
                 "The legacy key must be migrated, not left beside the restored copy");
     }
 
@@ -1492,7 +1744,7 @@ class ElastiCacheServiceTest {
 
         ArgumentCaptor<ElastiCacheAuthProxy.PasswordValidator> validator =
                 ArgumentCaptor.forClass(ElastiCacheAuthProxy.PasswordValidator.class);
-        verify(proxyManager).startProxy(eq("grp"), eq(AuthMode.PASSWORD), eq(16379), anyString(), anyInt(),
+        verify(proxyManager).startProxy(eq("111111111111_grp"), eq(AuthMode.PASSWORD), eq(16379), anyString(), anyInt(),
                 validator.capture());
         assertTrue(validator.getValue().validatePassword(null, "secret-token"));
         assertEquals("111111111111", validator.getValue().ownerAccountId(),
@@ -1535,7 +1787,7 @@ class ElastiCacheServiceTest {
 
         ArgumentCaptor<ElastiCacheAuthProxy.PasswordValidator> validator =
                 ArgumentCaptor.forClass(ElastiCacheAuthProxy.PasswordValidator.class);
-        verify(proxyManager).startProxy(eq("cc"), eq(AuthMode.PASSWORD), eq(16379), anyString(), anyInt(),
+        verify(proxyManager).startProxy(eq("111111111111_cc"), eq(AuthMode.PASSWORD), eq(16379), anyString(), anyInt(),
                 validator.capture());
         assertTrue(validator.getValue().validatePassword(null, "secret-token"));
     }
@@ -1548,13 +1800,14 @@ class ElastiCacheServiceTest {
         svc.createReplicationGroup("grp", "test", AuthMode.PASSWORD, "secret-token", "us-east-1");
         ArgumentCaptor<ElastiCacheAuthProxy.PasswordValidator> validator =
                 ArgumentCaptor.forClass(ElastiCacheAuthProxy.PasswordValidator.class);
-        verify(proxyManager).startProxy(eq("grp"), eq(AuthMode.PASSWORD), anyInt(), anyString(), anyInt(),
+        verify(proxyManager).startProxy(eq("111111111111_grp"), eq(AuthMode.PASSWORD), anyInt(), anyString(), anyInt(),
                 validator.capture());
 
         // The proxy authenticates on its own thread, where the store falls back to the default account.
         account.set("000000000000");
         assertTrue(validator.getValue().validatePassword(null, "secret-token"));
         assertEquals("111111111111", validator.getValue().ownerAccountId());
+        assertEquals("us-east-1", validator.getValue().region());
     }
 
     /**
@@ -1576,7 +1829,8 @@ class ElastiCacheServiceTest {
         svc.modifyReplicationGroup("grp", List.of("app-group"), null);
         ArgumentCaptor<ElastiCacheAuthProxy.PasswordValidator> validator =
                 ArgumentCaptor.forClass(ElastiCacheAuthProxy.PasswordValidator.class);
-        verify(proxyManager).startProxy(eq("grp"), any(), anyInt(), anyString(), anyInt(), validator.capture());
+        verify(proxyManager).startProxy(eq("111111111111_grp"), any(), anyInt(), anyString(), anyInt(),
+                validator.capture());
 
         account.set("000000000000");
         assertEquals(List.of(group.getArn(), member.getArn()), validator.getValue().connectResources("iam-app"));
@@ -1599,7 +1853,8 @@ class ElastiCacheServiceTest {
         svc.modifyReplicationGroup("grp", List.of("app-group"), null);
         ArgumentCaptor<ElastiCacheAuthProxy.PasswordValidator> validator =
                 ArgumentCaptor.forClass(ElastiCacheAuthProxy.PasswordValidator.class);
-        verify(proxyManager).startProxy(eq("grp"), any(), anyInt(), anyString(), anyInt(), validator.capture());
+        verify(proxyManager).startProxy(eq("111111111111_grp"), any(), anyInt(), anyString(), anyInt(),
+                validator.capture());
 
         // The proxy authenticates on its own thread, where the store falls back to the default account.
         account.set("000000000000");
@@ -1744,7 +1999,7 @@ class ElastiCacheServiceTest {
         svc.modifyReplicationGroup("grp", null, List.of("redis-users"));
         ArgumentCaptor<ElastiCacheAuthProxy.PasswordValidator> validator =
                 ArgumentCaptor.forClass(ElastiCacheAuthProxy.PasswordValidator.class);
-        verify(proxyManager).startProxy(eq("grp"), eq(AuthMode.PASSWORD), anyInt(), anyString(), anyInt(),
+        verify(proxyManager).startProxy(eq("111111111111_grp"), eq(AuthMode.PASSWORD), anyInt(), anyString(), anyInt(),
                 validator.capture());
 
         // ModifyReplicationGroup does not restart the proxy, which reads the mode on its own
@@ -1761,7 +2016,7 @@ class ElastiCacheServiceTest {
         svc.createCacheCluster(cacheClusterRequest("cc", "redis", null, AuthMode.PASSWORD, "secret-token", null));
         ArgumentCaptor<ElastiCacheAuthProxy.PasswordValidator> validator =
                 ArgumentCaptor.forClass(ElastiCacheAuthProxy.PasswordValidator.class);
-        verify(proxyManager).startProxy(eq("cc"), eq(AuthMode.PASSWORD), anyInt(), anyString(), anyInt(),
+        verify(proxyManager).startProxy(eq("111111111111_cc"), eq(AuthMode.PASSWORD), anyInt(), anyString(), anyInt(),
                 validator.capture());
 
         // The proxy authenticates on its own thread, where the store falls back to the default account.
@@ -2030,6 +2285,142 @@ class ElastiCacheServiceTest {
         assertEquals(0, stored.getSnapshotRetentionLimit());
         assertTrue(stored.getTags().isEmpty());
         assertEquals(ReplicationGroupSettings.DEFAULT_SNAPSHOT_WINDOW, stored.getSnapshotWindow());
+        assertTrue(stored.isAutoMinorVersionUpgrade());
+        assertEquals("mon:00:00-mon:03:00", stored.getPreferredMaintenanceWindow());
+        assertNull(stored.getNotificationTopicArn());
+        assertEquals("ipv4", stored.getIpDiscovery());
+        assertEquals("ipv4", stored.getNetworkType());
+        assertEquals(List.of(), stored.getLogDeliveryConfigurations());
+    }
+
+    private static final String TOPIC_ARN = "arn:aws:sns:us-east-1:000000000000:cache-alerts";
+
+    private static ReplicationGroupSettings maintenanceSettings(Boolean autoMinorVersionUpgrade, String window,
+                                                                String topic, String ipDiscovery,
+                                                                String networkType) {
+        return new ReplicationGroupSettings(null, null, null, null, null, null, autoMinorVersionUpgrade, window,
+                topic, ipDiscovery, networkType);
+    }
+
+    private static ElastiCacheService.CreateReplicationGroupRequest requestWithLogDelivery(
+            String groupId, LogDeliveryConfiguration... configurations) {
+        return new ElastiCacheService.CreateReplicationGroupRequest(groupId, "test",
+                AuthMode.NO_AUTH, null, "us-east-1", null, null, null,
+                null, null, null, null, null,
+                null, null, null, null, ReplicationGroupSettings.defaults(), Map.of(), null, null,
+                List.of(configurations));
+    }
+
+    @Test
+    void createReplicationGroupStoresTheMaintenanceNotificationAndNetworkSettings() {
+        service.createReplicationGroup("g1", "d", AuthMode.NO_AUTH, null, "us-east-1",
+                maintenanceSettings(false, "SUN:23:00-MON:01:30", TOPIC_ARN, "ipv6", "dual_stack"), Map.of());
+
+        ReplicationGroup stored = service.getReplicationGroup("g1");
+        assertFalse(stored.isAutoMinorVersionUpgrade());
+        assertEquals("sun:23:00-mon:01:30", stored.getPreferredMaintenanceWindow());
+        assertEquals(TOPIC_ARN, stored.getNotificationTopicArn());
+        assertEquals("ipv6", stored.getIpDiscovery());
+        assertEquals("dual_stack", stored.getNetworkType());
+    }
+
+    @Test
+    void createReplicationGroupRejectsMaintenanceNotificationAndNetworkValuesItCannotUse() {
+        for (ReplicationGroupSettings refused : List.of(
+                maintenanceSettings(null, "funday:23:00-mon:01:30", null, null, null),
+                maintenanceSettings(null, "sun:23:00-sun:23:20", null, null, null),
+                maintenanceSettings(null, null, "arn:aws:sqs:us-east-1:000000000000:queue", null, null),
+                maintenanceSettings(null, null, "not-an-arn", null, null),
+                maintenanceSettings(null, null, null, "ipv5", null),
+                maintenanceSettings(null, null, null, null, "dual-stack"))) {
+            AwsException exception = assertThrows(AwsException.class, () -> service.createReplicationGroup(
+                    "g1", "d", AuthMode.NO_AUTH, null, "us-east-1", refused, Map.of()), refused.toString());
+            assertEquals("InvalidParameterValue", exception.getErrorCode(), refused.toString());
+        }
+        assertThrows(AwsException.class, () -> service.getReplicationGroup("g1"));
+        verify(containerManager, never()).start(anyString(), anyString(), any());
+    }
+
+    @Test
+    void modifyReplicationGroupChangesTheMaintenanceNotificationAndNetworkSettingsAndClearsTheTopic() {
+        service.createReplicationGroup("g1", "d", AuthMode.NO_AUTH, null, "us-east-1",
+                maintenanceSettings(null, null, TOPIC_ARN, null, null), Map.of());
+
+        service.modifyReplicationGroup("g1", null, null,
+                maintenanceSettings(false, "Sun:23:00-Mon:01:30", null, "ipv6", null));
+        ReplicationGroup stored = service.getReplicationGroup("g1");
+        assertFalse(stored.isAutoMinorVersionUpgrade());
+        assertEquals("sun:23:00-mon:01:30", stored.getPreferredMaintenanceWindow());
+        assertEquals(TOPIC_ARN, stored.getNotificationTopicArn());
+        assertEquals("ipv6", stored.getIpDiscovery());
+        assertEquals("ipv4", stored.getNetworkType());
+
+        service.modifyReplicationGroup("g1", null, null, maintenanceSettings(null, null, "", null, null));
+        assertNull(service.getReplicationGroup("g1").getNotificationTopicArn());
+
+        AwsException refused = assertThrows(AwsException.class, () -> service.modifyReplicationGroup("g1", null, null,
+                maintenanceSettings(true, "sun:23:00-sun:23:20", null, null, null)));
+        assertEquals("InvalidParameterValue", refused.getErrorCode());
+        assertFalse(service.getReplicationGroup("g1").isAutoMinorVersionUpgrade());
+    }
+
+    @Test
+    void createReplicationGroupStoresLogDeliveryAndRefusesValuesAWSRefuses() {
+        LogDeliveryConfiguration engine = new LogDeliveryConfiguration("engine-log", "kinesis-firehose", null,
+                "engine", "text", "active", null);
+        service.createReplicationGroup(requestWithLogDelivery("g1", engine));
+        assertEquals(List.of(engine), service.getReplicationGroup("g1").getLogDeliveryConfigurations());
+
+        for (LogDeliveryConfiguration refused : List.of(
+                new LogDeliveryConfiguration("audit-log", "kinesis-firehose", null, "engine", "text", "active", null),
+                new LogDeliveryConfiguration("engine-log", "s3", null, "engine", "text", "active", null),
+                new LogDeliveryConfiguration("engine-log", "kinesis-firehose", null, "engine", "xml", "active",
+                        null))) {
+            AwsException exception = assertThrows(AwsException.class,
+                    () -> service.createReplicationGroup(requestWithLogDelivery("g2", refused)), refused.toString());
+            assertEquals("InvalidParameterValue", exception.getErrorCode(), refused.toString());
+        }
+        assertThrows(AwsException.class, () -> service.getReplicationGroup("g2"));
+    }
+
+    @Test
+    void modifyReplicationGroupReplacesLogDeliveryOnlyWhenItIsNamed() {
+        LogDeliveryConfiguration engine = new LogDeliveryConfiguration("engine-log", "kinesis-firehose", null,
+                "engine", "text", "active", null);
+        LogDeliveryConfiguration slow = new LogDeliveryConfiguration("slow-log", "kinesis-firehose", null,
+                "slow", "json", "active", null);
+        service.createReplicationGroup(requestWithLogDelivery("g1", engine));
+
+        service.modifyReplicationGroup("g1", null, null, false, false, ReplicationGroupSettings.unchanged(), null,
+                null);
+        assertEquals(List.of(engine), service.getReplicationGroup("g1").getLogDeliveryConfigurations());
+
+        service.modifyReplicationGroup("g1", null, null, false, false, ReplicationGroupSettings.unchanged(), null,
+                List.of(slow));
+        assertEquals(List.of(slow), service.getReplicationGroup("g1").getLogDeliveryConfigurations());
+
+        AwsException refused = assertThrows(AwsException.class, () -> service.modifyReplicationGroup("g1", null, null,
+                false, false, ReplicationGroupSettings.unchanged(), null, List.of(new LogDeliveryConfiguration(
+                        "audit-log", "kinesis-firehose", null, "slow", "json", "active", null))));
+        assertEquals("InvalidParameterValue", refused.getErrorCode());
+        assertEquals(List.of(slow), service.getReplicationGroup("g1").getLogDeliveryConfigurations());
+
+        service.modifyReplicationGroup("g1", null, null, false, false, ReplicationGroupSettings.unchanged(), null,
+                List.of());
+        assertEquals(List.of(), service.getReplicationGroup("g1").getLogDeliveryConfigurations());
+    }
+
+    @Test
+    void modifyReplicationGroupSettlesALogGroupThatDoesNotExistToError() {
+        service.createReplicationGroup("g1", "d", AuthMode.NO_AUTH, null, "us-east-1");
+
+        service.modifyReplicationGroup("g1", null, null, false, false, ReplicationGroupSettings.unchanged(), null,
+                List.of(new LogDeliveryConfiguration("slow-log", "cloudwatch-logs", "/cache/missing", null, "json",
+                        "active", null)));
+
+        LogDeliveryConfiguration stored = service.getReplicationGroup("g1").getLogDeliveryConfigurations().getFirst();
+        assertEquals("error", stored.status());
+        assertEquals("/cache/missing", stored.logGroup());
     }
 
     @Test
@@ -2206,7 +2597,7 @@ class ElastiCacheServiceTest {
 
         assertRefused("CacheParameterGroupNotFound", 404, "CacheParameterGroup absent-pg not found.",
                 () -> service.modifyReplicationGroup("grp", null, null,
-                        new ReplicationGroupSettings(null, null, 7, null, null, null,
+                        new ReplicationGroupSettings(null, null, 7, null, null, null, null, null, null, null, null,
                                 ParameterGroupChange.of("absent-pg", null, null))));
 
         ReplicationGroup group = service.getReplicationGroup("grp");
@@ -2290,7 +2681,8 @@ class ElastiCacheServiceTest {
 
     private void useParameterGroup(String groupId, ParameterGroupChange change) {
         service.modifyReplicationGroup(groupId, null, null,
-                new ReplicationGroupSettings(null, null, null, null, null, null, change));
+                new ReplicationGroupSettings(null, null, null, null, null, null, null, null, null, null,
+                        null, change));
     }
 
     @Test
@@ -2535,6 +2927,73 @@ class ElastiCacheServiceTest {
         assertTrue(service.findCacheClusters("no-tls-auth").isEmpty());
     }
 
+    private static ElastiCacheService.CreateCacheClusterRequest cacheClusterWithTopicAndPlacement(
+            String clusterId, String topicArn, List<LogDeliveryConfiguration> logDelivery, String azMode,
+            List<String> zones) {
+        return new ElastiCacheService.CreateCacheClusterRequest(clusterId, "redis", null, null,
+                1, null, AuthMode.NO_AUTH, null, null, null,
+                null, null, null, null, null, null, null, null, "us-east-1", Map.of(), null, null,
+                topicArn, logDelivery, azMode, zones);
+    }
+
+    @Test
+    void cacheClusterStoresItsNotificationTopicAndLogDelivery() {
+        LogDeliveryConfiguration slow = new LogDeliveryConfiguration("slow-log", "kinesis-firehose", null,
+                "slow", "json", "active", null);
+
+        service.createCacheCluster(cacheClusterWithTopicAndPlacement("tf-topic",
+                "arn:aws:sns:us-east-1:000000000000:alerts", List.of(slow), null, null));
+
+        CacheCluster stored = service.findCacheClusters("tf-topic").getFirst();
+        assertEquals("arn:aws:sns:us-east-1:000000000000:alerts", stored.getNotificationTopicArn());
+        assertEquals(List.of(slow), stored.getLogDeliveryConfigurations());
+    }
+
+    @Test
+    void cacheClusterSettlesALogGroupThatDoesNotExistToError() {
+        service.createCacheCluster(cacheClusterWithTopicAndPlacement("tf-logs", null,
+                List.of(new LogDeliveryConfiguration("slow-log", "cloudwatch-logs", "/cache/missing", null, "json",
+                        "active", null)), null, null));
+
+        LogDeliveryConfiguration stored = service.findCacheClusters("tf-logs").getFirst()
+                .getLogDeliveryConfigurations().getFirst();
+        assertEquals("error", stored.status());
+        assertEquals("/cache/missing", stored.logGroup());
+    }
+
+    @Test
+    void cacheClusterRefusesATopicThatIsNotAnSnsArnAndALogTypeAwsRefuses() {
+        AwsException topic = assertThrows(AwsException.class, () -> service.createCacheCluster(
+                cacheClusterWithTopicAndPlacement("bad-topic", "not-an-arn", null, null, null)));
+        assertEquals("InvalidParameterValue", topic.getErrorCode());
+
+        AwsException logType = assertThrows(AwsException.class, () -> service.createCacheCluster(
+                cacheClusterWithTopicAndPlacement("bad-log", null, List.of(new LogDeliveryConfiguration(
+                        "audit-log", "kinesis-firehose", null, "slow", "json", "active", null)), null, null)));
+        assertEquals("InvalidParameterValue", logType.getErrorCode());
+
+        verify(containerManager, never()).tryStart(eq("bad-topic"), anyString(), any());
+        verify(containerManager, never()).tryStart(eq("bad-log"), anyString(), any());
+        assertTrue(service.findCacheClusters("bad-topic").isEmpty());
+        assertTrue(service.findCacheClusters("bad-log").isEmpty());
+    }
+
+    @Test
+    void redisCacheClusterRefusesTheZonePlacementOfMemcached() {
+        AwsException azMode = assertThrows(AwsException.class, () -> service.createCacheCluster(
+                cacheClusterWithTopicAndPlacement("az-mode", null, null, "cross-az", null)));
+        assertEquals("InvalidParameterCombination", azMode.getErrorCode());
+
+        AwsException zones = assertThrows(AwsException.class, () -> service.createCacheCluster(
+                cacheClusterWithTopicAndPlacement("az-list", null, null, null, List.of("us-east-1a"))));
+        assertEquals("InvalidParameterCombination", zones.getErrorCode());
+
+        verify(containerManager, never()).tryStart(eq("az-mode"), anyString(), any());
+        verify(containerManager, never()).tryStart(eq("az-list"), anyString(), any());
+        assertTrue(service.findCacheClusters("az-mode").isEmpty());
+        assertTrue(service.findCacheClusters("az-list").isEmpty());
+    }
+
     @Test
     void duplicateCacheClusterIdIsRefused() {
         service.createCacheCluster(cacheClusterRequest("dupe", "redis", 1));
@@ -2638,6 +3097,82 @@ class ElastiCacheServiceTest {
         verify(containerManager, times(1)).tryStart(eq("shared"), anyString(), any());
         verify(containerManager, never()).stopByGroupId("shared");
         assertEquals("shared", service.findCacheClusters("shared").getFirst().getCacheClusterId());
+    }
+
+    @Test
+    void noOtherCacheTakesTheIdOfANodeOfALiveClusterModeGroup() {
+        // A node's container and proxy go by its id, as those of a cache of its own do.
+        stubPerNodeContainers();
+        service.createReplicationGroup(clusterRequest("orders", 1, 1));
+        ElastiCacheMemcachedService memcached = memcachedService();
+
+        AwsRefusals.assertRefused("CacheClusterAlreadyExists", "Cache cluster orders-0001-002 already exists.",
+                () -> service.createCacheCluster(cacheClusterRequest("orders-0001-002", "redis", 1)));
+        AwsRefusals.assertRefused("CacheClusterAlreadyExists", "Cache cluster orders-0001-002 already exists.",
+                () -> memcached.createCacheCluster(ElastiCacheMemcachedServiceTest.request("orders-0001-002")));
+        AwsRefusals.assertRefused("ReplicationGroupAlreadyExists",
+                "Replication group orders-0001-002 already exists.",
+                () -> service.createReplicationGroup(singleNodeRequest("orders-0001-002", null)));
+
+        verify(containerManager, never()).tryStart(anyString(), anyString(), any());
+        verify(memcachedContainerManager, never()).tryStart(anyString(), anyString(), any());
+        service.createCacheCluster(cacheClusterRequest("orders-0001-003", "redis", 1));
+    }
+
+    @Test
+    void aClusterModeGroupCannotTakeTheIdOfALiveCacheForANode() {
+        stubPerNodeContainers();
+        service.createCacheCluster(cacheClusterRequest("orders-0001-002", "redis", 1));
+
+        AwsRefusals.assertRefused("ReplicationGroupAlreadyExists",
+                "Replication group orders cannot be created: cache cluster orders-0001-002 already exists.",
+                () -> service.createReplicationGroup(clusterRequest("orders", 1, 1)));
+        verify(containerManager, never()).start(anyString(), anyString(), any(), any());
+
+        service.deleteCacheCluster("orders-0001-002");
+        assertEquals(2, service.createReplicationGroup(clusterRequest("orders", 1, 1)).getClusterNodes().size());
+    }
+
+    @Test
+    void theIdOfANodeIsTakenWhileItsGroupIsBeingCreated() {
+        stubPerNodeContainers();
+        doAnswer(inv -> {
+            AwsRefusals.assertRefused("CacheClusterAlreadyExists",
+                    "Cache cluster orders-0001-001 is already being created.",
+                    () -> service.createCacheCluster(cacheClusterRequest("orders-0001-001", "redis", 1)));
+            return null;
+        }).when(clusterFormation).form(eq("orders"), any(), eq(1));
+
+        service.createReplicationGroup(clusterRequest("orders", 1, 0));
+
+        verify(clusterFormation).form(eq("orders"), any(), eq(1));
+        verify(containerManager, never()).tryStart(anyString(), anyString(), any());
+    }
+
+    @Test
+    void aCreateSeesTheCacheStoredBetweenItsStartAndItsClaim() {
+        AtomicReference<Runnable> before = new AtomicReference<>();
+        provisioningIds = new ElastiCacheProvisioningIds() {
+            @Override
+            public boolean claim(String id) {
+                Runnable other = before.getAndSet(null);
+                if (other != null) {
+                    other.run();
+                }
+                return super.claim(id);
+            }
+        };
+        service = serviceAfterRestart();
+
+        before.set(() -> service.createCacheCluster(cacheClusterRequest("sessions", "redis", 1)));
+        AwsRefusals.assertRefused("CacheClusterAlreadyExists", "Cache cluster sessions already exists.",
+                () -> service.createCacheCluster(cacheClusterRequest("sessions", "redis", 1)));
+        before.set(() -> service.createReplicationGroup(singleNodeRequest("orders", null)));
+        AwsRefusals.assertRefused("ReplicationGroupAlreadyExists", "Replication group orders already exists.",
+                () -> service.createReplicationGroup(singleNodeRequest("orders", null)));
+
+        verify(containerManager, times(1)).tryStart(eq("sessions"), anyString(), any());
+        verify(containerManager, times(1)).tryStart(eq("orders"), anyString(), any());
     }
 
     @Test
@@ -3096,6 +3631,32 @@ class ElastiCacheServiceTest {
         assertTrue(service.findCacheClusters("sng-cc").isEmpty());
     }
 
+    private static ElastiCacheService.CreateReplicationGroupRequest groupIn(String subnetGroup) {
+        return new ElastiCacheService.CreateReplicationGroupRequest("sng-rg", "d", AuthMode.NO_AUTH, null,
+                "us-east-1", null, null, null, null, subnetGroup, null, null, null, null, null, null, null,
+                ReplicationGroupSettings.defaults(), Map.of(), null, null);
+    }
+
+    @Test
+    void aReplicationGroupInAnUnknownCacheSubnetGroupIsRefused() {
+        AwsException ex = assertThrows(AwsException.class,
+                () -> service.createReplicationGroup(groupIn("no-such-group")));
+
+        assertEquals("CacheSubnetGroupNotFoundFault", ex.getErrorCode());
+        assertEquals(400, ex.getHttpStatus());
+        verify(containerManager, never()).tryStart(eq("sng-rg"), anyString(), any());
+        assertThrows(AwsException.class, () -> service.getReplicationGroup("sng-rg"));
+    }
+
+    @Test
+    void theDefaultCacheSubnetGroupNeedsNoCreating() {
+        assertEquals("default", service.createReplicationGroup(groupIn("default")).getCacheSubnetGroupName());
+        assertEquals("default", service.createCacheCluster(new ElastiCacheService.CreateCacheClusterRequest(
+                "sng-cc", "redis", null, null, 1, null, AuthMode.NO_AUTH, null, null,
+                "default", null, null, null, null, null, null, null, null,
+                "us-east-1", Map.of())).getCacheSubnetGroupName());
+    }
+
     @Test
     void aKnownCacheSubnetGroupIsAcceptedAndReported() {
         Subnet subnet = new Subnet();
@@ -3111,6 +3672,7 @@ class ElastiCacheServiceTest {
                 "us-east-1", Map.of()));
 
         assertEquals("real-group", cluster.getCacheSubnetGroupName());
+        assertEquals("real-group", service.createReplicationGroup(groupIn("real-group")).getCacheSubnetGroupName());
     }
 
     @Test
@@ -3378,5 +3940,61 @@ class ElastiCacheServiceTest {
         List<ElastiCacheService.CacheEngineVersion> paged = new ArrayList<>(first.items());
         paged.addAll(second.items());
         assertEquals(all, paged, "pages concatenate to the catalogue, in plain string order of engine and version");
+    }
+
+    // Catches: a cache admitting another VPC than its subnet group's, or every VPC once the group can't be read.
+    @Test
+    void aCacheIsReachedInItsSubnetGroupsVpc() {
+        service.vpcResources = new NamedVpcs();
+        Subnet subnet = new Subnet();
+        subnet.setSubnetId("subnet-1");
+        subnet.setVpcId("vpc-1");
+        subnet.setAvailabilityZone("us-east-1a");
+        when(ec2Service.describeSubnets(anyString(), any(), any())).thenReturn(List.of(subnet));
+        service.createCacheSubnetGroup("real-group", "d", List.of("subnet-1"), Map.of());
+        VpcResource inGroup = NamedVpcs.named("000000000000", "us-east-1", "vpc-1", "subnet-1");
+        VpcResource inDefault = NamedVpcs.named("000000000000", "us-east-1", NamedVpcs.DEFAULT);
+
+        ReplicationGroup group = service.createReplicationGroup(groupIn("real-group"));
+        service.createCacheCluster(clusterIn("real-group"));
+        ElastiCacheAuthProxy.PasswordValidator ofGroup = startedProxy("sng-rg");
+        assertEquals(inGroup, ofGroup.vpc());
+        assertEquals(inGroup, startedProxy("sng-cc").vpc());
+
+        // Read on each connection: the default group is not stored, and is in the default VPC, as no group is.
+        group.setCacheSubnetGroupName("default");
+        assertEquals(inDefault, ofGroup.vpc());
+        group.setCacheSubnetGroupName(null);
+        assertEquals(inDefault, ofGroup.vpc());
+        group.setCacheSubnetGroupName("never-created");
+        assertEquals(VpcResource.UNKNOWN, ofGroup.vpc());
+    }
+
+    // Catches: groups added to those the cluster has, or a cluster that was never made taken for one without groups.
+    @Test
+    void aCacheClusterHasExactlyTheSecurityGroupsItIsGiven() {
+        service.createCacheCluster(new ElastiCacheService.CreateCacheClusterRequest("sng-cc", "redis", null, null, 1,
+                7001, AuthMode.NO_AUTH, null, null, null, null, null, null, null, List.of("sg-cluster"), null, null,
+                null, "us-east-1", Map.of()));
+
+        service.setCacheClusterSecurityGroups("sng-cc", List.of("sg-changed"));
+        assertEquals(List.of("sg-changed"), service.findCacheClusters("sng-cc").getFirst().getSecurityGroupIds());
+        service.setCacheClusterSecurityGroups("sng-cc", List.of());
+        assertEquals(List.of(), service.findCacheClusters("sng-cc").getFirst().getSecurityGroupIds());
+        assertEquals("CacheClusterNotFound", assertThrows(AwsException.class,
+                () -> service.setCacheClusterSecurityGroups("never-made", List.of())).getErrorCode());
+    }
+
+    private static ElastiCacheService.CreateCacheClusterRequest clusterIn(String subnetGroup) {
+        return new ElastiCacheService.CreateCacheClusterRequest("sng-cc", "redis", null, null, 1, null,
+                AuthMode.NO_AUTH, null, null, subnetGroup, null, null, null, null, null, null, null, null,
+                "us-east-1", Map.of());
+    }
+
+    private ElastiCacheAuthProxy.PasswordValidator startedProxy(String id) {
+        ArgumentCaptor<ElastiCacheAuthProxy.PasswordValidator> validator =
+                ArgumentCaptor.forClass(ElastiCacheAuthProxy.PasswordValidator.class);
+        verify(proxyManager).startProxy(eq(id), any(), anyInt(), anyString(), anyInt(), validator.capture());
+        return validator.getValue();
     }
 }

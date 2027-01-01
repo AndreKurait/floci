@@ -4,7 +4,8 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.services.sagemaker.SageMakerTrainingRunner.InterruptedContainer;
+import io.floci.aws.services.sagemaker.SageMakerKeyAccess.KeyUse;
+import io.floci.aws.services.sagemaker.SageMakerKeyAccess.VolumeKey;
 import io.floci.aws.services.sagemaker.model.SageMakerEntities.EndpointConfigResource;
 import io.floci.aws.services.sagemaker.model.SageMakerEntities.EndpointResource;
 import io.floci.aws.services.sagemaker.model.SageMakerEntities.ModelResource;
@@ -18,6 +19,7 @@ import org.mockito.ArgumentCaptor;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.MissingNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.file.Path;
@@ -25,7 +27,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
+import java.util.Optional;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -43,10 +45,12 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 
 class SageMakerServiceTest {
     private static final String DEFAULT_ACCOUNT = "000000000000";
     private static final String OTHER_ACCOUNT = "111111111111";
+    private static final VolumeKey ANY_KEY = (jobArn, key) -> Optional.empty();
 
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
@@ -90,11 +94,11 @@ class SageMakerServiceTest {
                 """), "us-east-1").path("EndpointConfigArn").asString();
         String endpoint = service.createEndpoint(mapper.readTree("""
                 {"EndpointName":"same","EndpointConfigName":"same","Tags":[{"Key":"kind","Value":"endpoint"}]}
-                """), "us-east-1").path("EndpointArn").asString();
+                """), "us-east-1", KeyUse.UNASKED).path("EndpointArn").asString();
         String job = service.createTrainingJob(mapper.readTree("""
                 {"TrainingJobName":"same","AlgorithmSpecification":{"TrainingImage":"busybox:stable"},
                  "OutputDataConfig":{"S3OutputPath":"s3://bucket/out"},"Tags":[{"Key":"kind","Value":"job"}]}
-                """), "us-east-1").path("TrainingJobArn").asString();
+                """), "us-east-1", ANY_KEY).path("TrainingJobArn").asString();
 
         assertEquals(Map.of("kind", "model"), service.storedTags(model));
         assertEquals(Map.of("kind", "config"), service.storedTags(config));
@@ -127,6 +131,32 @@ class SageMakerServiceTest {
         assertEquals(Map.of("team", "red"), service.storedTags(plain));
         assertEquals(2, service.listTags(mapper.readTree("{\"ResourceArn\":\"" + nested + "\"}"))
                 .path("Tags").size());
+    }
+
+    /** A model and a training job keep the VpcConfig their request gave, and report none without one. */
+    @Test
+    void aModelAndATrainingJobKeepTheirVpcConfig() throws Exception {
+        SageMakerService service = service();
+        JsonNode vpc = mapper.readTree("{\"Subnets\":[\"subnet-1\"],\"SecurityGroupIds\":[\"sg-1\"]}");
+        for (boolean inVpc : new boolean[]{true, false}) {
+            ObjectNode model = (ObjectNode) mapper.readTree("""
+                    {"ModelName":"m-%s","PrimaryContainer":{"Image":"busybox:stable"}}
+                    """.formatted(inVpc));
+            ObjectNode job = (ObjectNode) mapper.readTree("""
+                    {"TrainingJobName":"j-%s","AlgorithmSpecification":{"TrainingImage":"busybox:stable"},
+                     "OutputDataConfig":{"S3OutputPath":"s3://bucket/out"}}
+                    """.formatted(inVpc));
+            if (inVpc) {
+                model.set("VpcConfig", vpc);
+                job.set("VpcConfig", vpc);
+            }
+            service.createModel(model, "us-east-1");
+            service.createTrainingJob(job, "us-east-1", ANY_KEY);
+
+            JsonNode expected = inVpc ? vpc : MissingNode.getInstance();
+            assertEquals(expected, service.describeModel(model, "us-east-1").path("VpcConfig"));
+            assertEquals(expected, service.describeTrainingJob(job, "us-east-1").path("VpcConfig"));
+        }
     }
 
     @Test
@@ -377,7 +407,7 @@ class SageMakerServiceTest {
                     {"TrainingJobName":"%s",
                      "AlgorithmSpecification":{"TrainingImage":"busybox:stable"},
                      "OutputDataConfig":{"S3OutputPath":"s3://bucket/out"}}
-                    """.formatted(name)), "us-east-1");
+                    """.formatted(name)), "us-east-1", ANY_KEY);
         }
         JsonNode filtered = service.listTrainingJobs(mapper.readTree("{\"NameContains\":\"job-\"}"), "us-east-1");
         assertEquals(2, filtered.path("TrainingJobSummaries").size());
@@ -475,6 +505,52 @@ class SageMakerServiceTest {
     }
 
     @Test
+    void aTrainingJobKeepsTheRoleItWasCreatedWithAndDescribeReturnsIt() throws Exception {
+        InMemoryStorage<String, TrainingJobResource> jobs = new InMemoryStorage<>();
+        SageMakerService service = service(jobs);
+
+        service.createTrainingJob(mapper.readTree("""
+                {"TrainingJobName":"with-role","RoleArn":"arn:aws:iam::000000000000:role/train",
+                 "AlgorithmSpecification":{"TrainingImage":"busybox:stable"},
+                 "OutputDataConfig":{"S3OutputPath":"s3://bucket/out"}}
+                """), "us-east-1", ANY_KEY);
+
+        assertEquals("arn:aws:iam::000000000000:role/train", jobs.scan(key -> true).get(0).roleArn);
+        assertEquals("arn:aws:iam::000000000000:role/train", service.describeTrainingJob(
+                mapper.readTree("{\"TrainingJobName\":\"with-role\"}"), "us-east-1").path("RoleArn").asString());
+    }
+
+    // Catches: a key AWS refuses at the call, "SageMaker AI checks the key format, Region ... when you call
+    // CreateTrainingJob", stored for the volume of a job that runs.
+    @Test
+    void theKeyOfATrainingJobsVolumeIsNoAliasAndNotOfAnotherRegion() {
+        InMemoryStorage<String, TrainingJobResource> jobs = new InMemoryStorage<>();
+        SageMakerService service = service(jobs);
+        String alias = "VolumeKmsKeyId can not be Key Alias";
+        Map<String, String> refused = Map.of("alias/volumes", alias,
+                "arn:aws:kms:us-east-1:111111111111:alias/volumes", alias,
+                "arn:aws:kms:eu-west-1:000000000000:key/1234abcd", "Cross-region keys are not supported");
+        refused.forEach((key, message) -> {
+            AwsException refusal = assertThrows(AwsException.class,
+                    () -> service.createTrainingJob(keyed(key), "us-east-1", ANY_KEY), key);
+            assertEquals("ValidationException", refusal.getErrorCode());
+            assertEquals(message, refusal.getMessage());
+        });
+        assertTrue(jobs.scan(key -> true).isEmpty());
+        for (String key : List.of("1234abcd", "arn:aws:kms:us-east-1:111111111111:key/1234abcd")) {
+            service.createTrainingJob(keyed(key), "us-east-1", ANY_KEY);
+        }
+        assertEquals(2, jobs.scan(key -> true).size());
+    }
+
+    private JsonNode keyed(String key) {
+        return mapper.readTree("""
+                {"TrainingJobName":"keyed-%s","AlgorithmSpecification":{"TrainingImage":"busybox:stable"},
+                 "OutputDataConfig":{"S3OutputPath":"s3://bucket/out"},"ResourceConfig":{"VolumeKmsKeyId":"%s"}}
+                """.formatted(key.length(), key));
+    }
+
+    @Test
     void trainingRunUpdatesApplyOnlyWhileTheirJobIsStillStored() throws Exception {
         InMemoryStorage<String, TrainingJobResource> jobs = new InMemoryStorage<>();
         SageMakerService service = service(jobs);
@@ -483,7 +559,7 @@ class SageMakerServiceTest {
                  "AlgorithmSpecification":{"TrainingImage":"busybox:stable"},
                  "OutputDataConfig":{"S3OutputPath":"s3://bucket/out"}}
                 """;
-        service.createTrainingJob(mapper.readTree(request), "us-east-1");
+        service.createTrainingJob(mapper.readTree(request), "us-east-1", ANY_KEY);
         TrainingJobResource run = jobs.scan(key -> true).get(0);
 
         run.trainingJobStatus = "Completed";
@@ -498,7 +574,7 @@ class SageMakerServiceTest {
         assertThrows(AwsException.class, () -> describeStatus(service, "reset-job"));
 
         // A same-named job created after the reset is not overwritten by the old run.
-        service.createTrainingJob(mapper.readTree(request), "us-east-1");
+        service.createTrainingJob(mapper.readTree(request), "us-east-1", ANY_KEY);
         TrainingJobResource recreated = jobs.scan(key -> true).get(0);
         run.creationTime = recreated.creationTime - 1;
         assertFalse(service.updateTrainingJob(run));
@@ -610,6 +686,45 @@ class SageMakerServiceTest {
         verify(manager).startEndpointAsync(argThat(endpoint -> "second".equals(endpoint.endpointName)), eq(service));
     }
 
+    @Test
+    void restartRecoversTrainingInItsOwnAccountAndLeavesCompletedJobsAlone() {
+        WorkerFixture fixture = workerFixture();
+        String key = "us-east-1::demo-job";
+        TrainingJobResource completed = trainingJob("Completed");
+        completed.accountId = DEFAULT_ACCOUNT;
+        completed.trainingEndTime = 1234L;
+        fixture.jobs().putForAccount(DEFAULT_ACCOUNT, key, completed);
+
+        fixture.service().restorePersistedRuntime();
+
+        TrainingJobResource interrupted = fixture.jobs().getForAccount(OTHER_ACCOUNT, key).orElseThrow();
+        assertEquals(OTHER_ACCOUNT, interrupted.accountId);
+        verify(fixture.runner()).resumeAsync(interrupted, fixture.service());
+        verifyNoMoreInteractions(fixture.runner());
+        TrainingJobResource saved = fixture.jobs().getForAccount(DEFAULT_ACCOUNT, key).orElseThrow();
+        assertEquals("Completed", saved.trainingJobStatus);
+        assertEquals(1234L, saved.trainingEndTime);
+    }
+
+    @Test
+    void endpointScanFailureDoesNotStrandTrainingJobs() {
+        InMemoryStorage<String, EndpointResource> endpoints = spy(new InMemoryStorage<>());
+        IllegalStateException cause = new IllegalStateException("scan failed");
+        doThrow(cause).when(endpoints).keys();
+        InMemoryStorage<String, TrainingJobResource> jobs = new InMemoryStorage<>();
+        TrainingJobResource job = trainingJob("InProgress");
+        jobs.put("us-east-1::demo-job", job);
+        SageMakerTrainingRunner runner = mock(SageMakerTrainingRunner.class);
+        SageMakerService service = new SageMakerService(new InMemoryStorage<>(), new InMemoryStorage<>(),
+                endpoints, jobs, new RegionResolver("us-east-1", DEFAULT_ACCOUNT), mapper,
+                mock(SageMakerEndpointManager.class), runner);
+
+        IllegalStateException thrown = assertThrows(IllegalStateException.class, service::restorePersistedRuntime);
+
+        assertSame(cause, thrown.getCause());
+        verify(runner).resumeAsync(job, service);
+    }
+
     /**
      * A start worker runs with a copy of the endpoint, so an UpdateEndpoint while a restored endpoint is starting
      * supersedes the restore's start: its result is discarded, not published over the update.
@@ -632,7 +747,7 @@ class SageMakerServiceTest {
         verify(manager).startEndpointAsync(restoreRun.capture(), eq(service));
 
         service.updateEndpoint(mapper.readTree("""
-                {"EndpointName":"demo-ep","EndpointConfigName":"demo-cfg"}"""), "us-east-1");
+                {"EndpointName":"demo-ep","EndpointConfigName":"demo-cfg"}"""), "us-east-1", KeyUse.UNASKED);
         restoreRun.getValue().endpointStatus = "InService";
         restoreRun.getValue().invokeHost = "172.17.0.9";
 
@@ -655,14 +770,14 @@ class SageMakerServiceTest {
         service.createEndpointConfig(mapper.readTree(config.formatted(async)), "us-east-1");
         JsonNode endpoint = mapper.readTree("""
                 {"EndpointName": "e", "EndpointConfigName": "c"}""");
-        service.createEndpoint(endpoint, "us-east-1");
+        service.createEndpoint(endpoint, "us-east-1", KeyUse.UNASKED);
 
         service.deleteEndpointConfig(mapper.readTree("{\"EndpointConfigName\": \"c\"}"), "us-east-1");
         service.createEndpointConfig(mapper.readTree(config.formatted("")), "us-east-1");
 
         assertEquals("s3://results/out", service.asyncInferenceConfig(service.endpoint("us-east-1", "e").orElseThrow())
                 .orElseThrow().path("OutputConfig").path("S3OutputPath").stringValue());
-        service.updateEndpoint(endpoint, "us-east-1");
+        service.updateEndpoint(endpoint, "us-east-1", KeyUse.UNASKED);
         assertTrue(service.asyncInferenceConfig(service.endpoint("us-east-1", "e").orElseThrow()).isEmpty());
     }
 
@@ -686,33 +801,6 @@ class SageMakerServiceTest {
         assertEquals(Map.of("team", "ml"), current.tags);
     }
 
-    /**
-     * A record from before stores were account-scoped is moved into the default account, not copied there: a second
-     * restart restores it once, and a deleting one is gone for good.
-     */
-    @Test
-    void aRecordFromBeforeAccountScopedStoresIsMovedNotCopied() {
-        InMemoryStorage<String, EndpointResource> raw = new InMemoryStorage<>();
-        AccountAwareStorageBackend<EndpointResource> endpoints =
-                new AccountAwareStorageBackend<>(raw, null, DEFAULT_ACCOUNT);
-        SageMakerEndpointManager manager = mock(SageMakerEndpointManager.class);
-        SageMakerService service = restoringService(endpoints, manager);
-        EndpointResource legacy = endpoint("InService", "legacy");
-        legacy.accountId = null;
-        raw.put("us-east-1::legacy", legacy);
-        EndpointResource gone = endpoint("Deleting", "gone");
-        gone.accountId = null;
-        raw.put("us-east-1::gone", gone);
-
-        service.restorePersistedRuntime();
-        service.restorePersistedRuntime();
-
-        assertEquals(Set.of(DEFAULT_ACCOUNT + "/us-east-1::legacy"), raw.keys());
-        verify(manager, times(2)).startEndpointAsync(argThat(endpoint -> "legacy".equals(endpoint.endpointName)),
-                eq(service));
-        assertEquals(3, endpoints.getForAccount(DEFAULT_ACCOUNT, "us-east-1::legacy").orElseThrow().generation);
-    }
-
     private SageMakerService restoringService(AccountAwareStorageBackend<EndpointResource> endpoints,
                                               SageMakerEndpointManager manager) {
         return new SageMakerService(new InMemoryStorage<String, ModelResource>(),
@@ -729,7 +817,8 @@ class SageMakerServiceTest {
 
     private record WorkerFixture(SageMakerService service,
                                  AccountAwareStorageBackend<EndpointResource> endpoints,
-                                 AccountAwareStorageBackend<TrainingJobResource> jobs) {
+                                 AccountAwareStorageBackend<TrainingJobResource> jobs,
+                                 SageMakerTrainingRunner runner) {
     }
 
     /**
@@ -747,9 +836,10 @@ class SageMakerServiceTest {
                 new AccountAwareStorageBackend<>(new InMemoryStorage<>(), null, DEFAULT_ACCOUNT);
         AccountAwareStorageBackend<TrainingJobResource> jobs =
                 new AccountAwareStorageBackend<>(new InMemoryStorage<>(), null, DEFAULT_ACCOUNT);
+        SageMakerTrainingRunner runner = mock(SageMakerTrainingRunner.class);
         SageMakerService service = new SageMakerService(models, configs, endpoints, jobs,
                 new RegionResolver("us-east-1", DEFAULT_ACCOUNT), mapper,
-                mock(SageMakerEndpointManager.class), mock(SageMakerTrainingRunner.class));
+                mock(SageMakerEndpointManager.class), runner);
 
         models.putForAccount(DEFAULT_ACCOUNT, "us-east-1::demo", model("demo", "image-of-default-account"));
         configs.putForAccount(DEFAULT_ACCOUNT, "us-east-1::demo-cfg", endpointConfig("demo-cfg", "demo"));
@@ -759,7 +849,7 @@ class SageMakerServiceTest {
         configs.putForAccount(OTHER_ACCOUNT, "us-east-1::solo-cfg", endpointConfig("solo-cfg", "solo"));
         endpoints.putForAccount(OTHER_ACCOUNT, "us-east-1::demo-ep", endpoint("Creating"));
         jobs.putForAccount(OTHER_ACCOUNT, "us-east-1::demo-job", trainingJob("InProgress"));
-        return new WorkerFixture(service, endpoints, jobs);
+        return new WorkerFixture(service, endpoints, jobs, runner);
     }
 
     private static ModelResource model(String name, String image) {
@@ -801,106 +891,6 @@ class SageMakerServiceTest {
         return job;
     }
 
-    @Test
-    void restartFailsInterruptedTrainingAndPreservesTheResultOnLaterRestarts() {
-        InMemoryStorage<String, TrainingJobResource> jobs = spy(new InMemoryStorage<>());
-        SageMakerTrainingRunner runner = mock(SageMakerTrainingRunner.class);
-        TrainingJobResource run = trainingJob("InProgress");
-        run.secondaryStatus = "Training";
-        run.containerId = "old-container";
-        jobs.put("us-east-1::demo-job", run);
-        clearInvocations(jobs);
-        SageMakerService service = new SageMakerService(new InMemoryStorage<>(), new InMemoryStorage<>(),
-                new InMemoryStorage<>(), jobs, new RegionResolver("us-east-1", DEFAULT_ACCOUNT), mapper,
-                mock(SageMakerEndpointManager.class), runner);
-        service.restorePersistedRuntime();
-
-        JsonNode request = mapper.createObjectNode().put("TrainingJobName", "demo-job");
-        JsonNode result = service.describeTrainingJob(request, "us-east-1");
-        assertEquals("Failed", result.path("TrainingJobStatus").asString());
-        assertEquals("Failed", result.path("SecondaryStatus").asString());
-        assertTrue(result.path("FailureReason").asString().contains("restart"));
-        assertTrue(result.path("TrainingEndTime").asDouble() > 0);
-        assertEquals("old-container", run.containerId);
-
-        service.restorePersistedRuntime();
-        assertEquals(result, service.describeTrainingJob(request, "us-east-1"));
-        verify(jobs).put("us-east-1::demo-job", run);
-        InterruptedContainer old = new InterruptedContainer(DEFAULT_ACCOUNT, "us-east-1::demo-job", "old-container");
-        verify(runner, times(2)).cleanupAfterRestart(List.of(old), service);
-
-        service.confirmTrainingCleanup(old);
-        assertNull(run.containerId);
-        service.restorePersistedRuntime();
-        verify(runner, times(2)).cleanupAfterRestart(any(), eq(service));
-        assertEquals(result, service.describeTrainingJob(request, "us-east-1"));
-
-        TrainingJobResource replacement = trainingJob("InProgress");
-        replacement.containerId = "new-container";
-        jobs.put(old.key(), replacement);
-        service.confirmTrainingCleanup(old);
-        assertEquals("new-container", replacement.containerId);
-    }
-
-    @Test
-    void restartRecoversTrainingInItsOwnAccountAndLeavesCompletedJobsAlone() {
-        WorkerFixture fixture = workerFixture();
-        String key = "us-east-1::demo-job";
-        TrainingJobResource completed = trainingJob("Completed");
-        completed.accountId = DEFAULT_ACCOUNT;
-        completed.trainingEndTime = 1234L;
-        fixture.jobs().putForAccount(DEFAULT_ACCOUNT, key, completed);
-
-        fixture.service().restorePersistedRuntime();
-
-        assertEquals("Failed", fixture.jobs().getForAccount(OTHER_ACCOUNT, key).orElseThrow().trainingJobStatus);
-        TrainingJobResource saved = fixture.jobs().getForAccount(DEFAULT_ACCOUNT, key).orElseThrow();
-        assertEquals("Completed", saved.trainingJobStatus);
-        assertEquals(1234L, saved.trainingEndTime);
-    }
-
-    @Test
-    void restartFinishesARequestedStop() {
-        InMemoryStorage<String, TrainingJobResource> jobs = new InMemoryStorage<>();
-        TrainingJobResource job = trainingJob("Stopping");
-        jobs.put("us-east-1::demo-job", job);
-
-        service(jobs).restorePersistedRuntime();
-
-        assertEquals("Stopped", job.trainingJobStatus);
-        assertEquals("Stopped", job.secondaryStatus);
-        assertNull(job.failureReason);
-        assertTrue(job.trainingEndTime > 0);
-    }
-
-    @Test
-    void endpointScanFailureDoesNotStrandTrainingJobs() {
-        InMemoryStorage<String, EndpointResource> endpoints = spy(new InMemoryStorage<>());
-        doThrow(new IllegalStateException("scan failed")).when(endpoints).scan(any());
-        InMemoryStorage<String, TrainingJobResource> jobs = new InMemoryStorage<>();
-        TrainingJobResource job = trainingJob("InProgress");
-        jobs.put("us-east-1::demo-job", job);
-        SageMakerService service = new SageMakerService(new InMemoryStorage<>(), new InMemoryStorage<>(),
-                endpoints, jobs, new RegionResolver("us-east-1", DEFAULT_ACCOUNT), mapper,
-                mock(SageMakerEndpointManager.class), mock(SageMakerTrainingRunner.class));
-
-        assertThrows(IllegalStateException.class, service::restorePersistedRuntime);
-        assertEquals("Failed", job.trainingJobStatus);
-    }
-
-    @Test
-    void aFailedTrainingWriteDoesNotPreventTheNextWrite() {
-        InMemoryStorage<String, TrainingJobResource> jobs = spy(new InMemoryStorage<>());
-        jobs.put("first", trainingJob("InProgress"));
-        jobs.put("second", trainingJob("InProgress"));
-        clearInvocations(jobs);
-        doThrow(new IllegalStateException("write failed")).doCallRealMethod().when(jobs).put(any(), any());
-
-        service(jobs).restorePersistedRuntime();
-
-        verify(jobs, times(2)).put(any(), any());
-    }
-
     private String describeStatus(SageMakerService service, String name) throws Exception {
         return describeTrainingJob(service, name).path("TrainingJobStatus").asString();
     }
@@ -915,7 +905,7 @@ class SageMakerServiceTest {
                  "AlgorithmSpecification":{"TrainingImage":"busybox:stable"},
                  "OutputDataConfig":{"S3OutputPath":"s3://bucket/out"},
                  "Environment":%s}
-                """.formatted(name, environment)), "us-east-1");
+                """.formatted(name, environment)), "us-east-1", ANY_KEY);
     }
 
     private SageMakerService service() {

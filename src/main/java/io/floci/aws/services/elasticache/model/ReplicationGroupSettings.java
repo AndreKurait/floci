@@ -1,14 +1,19 @@
 package io.floci.aws.services.elasticache.model;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.BackupWindows;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
+import java.util.List;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * The encryption, snapshot and, on modify, parameter group settings of a replication group as a request carries them:
- * a null member is one the request left out, the AWS default on create and unchanged on modify.
+ * The encryption, snapshot, maintenance and, on modify, parameter group settings of a replication group as a
+ * request carries them: a null member is one the request left out, the AWS default on create and unchanged on modify.
+ * A blank {@code notificationTopicArn} on modify clears the topic.
  */
 @RegisterForReflection
 public record ReplicationGroupSettings(Boolean atRestEncryptionEnabled,
@@ -17,13 +22,28 @@ public record ReplicationGroupSettings(Boolean atRestEncryptionEnabled,
                                        String snapshotWindow,
                                        String transitEncryptionMode,
                                        Boolean transitEncryptionEnabled,
-                                       ParameterGroupChange parameterGroup) {
+                                       Boolean autoMinorVersionUpgrade,
+                                       String preferredMaintenanceWindow,
+                                       String notificationTopicArn,
+                                       String ipDiscovery,
+                                       String networkType,
+                                       @JsonInclude(JsonInclude.Include.NON_NULL) ParameterGroupChange parameterGroup) {
 
     public ReplicationGroupSettings(Boolean atRestEncryptionEnabled, String kmsKeyId,
-                                    Integer snapshotRetentionLimit, String snapshotWindow, String transitEncryptionMode,
-                                    Boolean transitEncryptionEnabled) {
+                                    Integer snapshotRetentionLimit, String snapshotWindow,
+                                    String transitEncryptionMode, Boolean transitEncryptionEnabled) {
         this(atRestEncryptionEnabled, kmsKeyId, snapshotRetentionLimit, snapshotWindow, transitEncryptionMode,
-                transitEncryptionEnabled, null);
+                transitEncryptionEnabled, null, null, null, null, null, null);
+    }
+
+    public ReplicationGroupSettings(Boolean atRestEncryptionEnabled, String kmsKeyId,
+                                    Integer snapshotRetentionLimit, String snapshotWindow,
+                                    String transitEncryptionMode, Boolean transitEncryptionEnabled,
+                                    Boolean autoMinorVersionUpgrade, String preferredMaintenanceWindow,
+                                    String notificationTopicArn, String ipDiscovery, String networkType) {
+        this(atRestEncryptionEnabled, kmsKeyId, snapshotRetentionLimit, snapshotWindow, transitEncryptionMode,
+                transitEncryptionEnabled, autoMinorVersionUpgrade, preferredMaintenanceWindow, notificationTopicArn,
+                ipDiscovery, networkType, null);
     }
 
     public ReplicationGroupSettings(Boolean atRestEncryptionEnabled, String kmsKeyId,
@@ -39,6 +59,8 @@ public record ReplicationGroupSettings(Boolean atRestEncryptionEnabled,
     private static final Pattern TIME = Pattern.compile("^([01]\\d|2[0-3]):([0-5]\\d)$");
     private static final int MINUTES_PER_DAY = 24 * 60;
     private static final int MINIMUM_WINDOW_MINUTES = 60;
+    private static final List<String> IP_DISCOVERY_VALUES = List.of("ipv4", "ipv6");
+    private static final List<String> NETWORK_TYPE_VALUES = List.of("ipv4", "ipv6", "dual_stack");
 
     /** Where AWS picks a random one-hour window, Floci picks this. */
     public static final String DEFAULT_SNAPSHOT_WINDOW = "00:00-01:00";
@@ -68,6 +90,28 @@ public record ReplicationGroupSettings(Boolean atRestEncryptionEnabled,
         }
         if (snapshotWindow != null) {
             parseWindow(snapshotWindow);
+        }
+        if (preferredMaintenanceWindow != null && !preferredMaintenanceWindow.isBlank()) {
+            BackupWindows.parseMaintenanceWindow(preferredMaintenanceWindow);
+        }
+        requireNotificationTopicArn(notificationTopicArn);
+        requireOneOf("IpDiscovery", ipDiscovery, IP_DISCOVERY_VALUES);
+        requireOneOf("NetworkType", networkType, NETWORK_TYPE_VALUES);
+    }
+
+    /** A topic, when one is named, is an SNS topic ARN: the one check every action that takes it shares. */
+    public static void requireNotificationTopicArn(String notificationTopicArn) {
+        if (notificationTopicArn != null && !notificationTopicArn.isBlank()
+                && !AwsArnUtils.isArnFor(notificationTopicArn, "sns")) {
+            throw new AwsException("InvalidParameterValue",
+                    "Invalid NotificationTopicArn: " + notificationTopicArn + ".", 400);
+        }
+    }
+
+    private static void requireOneOf(String name, String value, List<String> allowed) {
+        if (value != null && !allowed.contains(value)) {
+            throw new AwsException("InvalidParameterValue", "Invalid " + name + " " + value
+                    + ". Valid values are " + String.join(", ", allowed) + ".", 400);
         }
     }
 
@@ -105,6 +149,7 @@ public record ReplicationGroupSettings(Boolean atRestEncryptionEnabled,
     public ReplicationGroupSettings withKmsKeyId(String resolvedKmsKeyId) {
         return new ReplicationGroupSettings(atRestEncryptionEnabled, resolvedKmsKeyId,
                 snapshotRetentionLimit, snapshotWindow, transitEncryptionMode, transitEncryptionEnabled,
+                autoMinorVersionUpgrade, preferredMaintenanceWindow, notificationTopicArn, ipDiscovery, networkType,
                 parameterGroup);
     }
 
@@ -133,6 +178,21 @@ public record ReplicationGroupSettings(Boolean atRestEncryptionEnabled,
         }
         if (snapshotWindow != null && !snapshotWindow.isBlank()) {
             group.setSnapshotWindow(snapshotWindow);
+        }
+        if (autoMinorVersionUpgrade != null) {
+            group.setAutoMinorVersionUpgrade(autoMinorVersionUpgrade);
+        }
+        if (preferredMaintenanceWindow != null && !preferredMaintenanceWindow.isBlank()) {
+            group.setPreferredMaintenanceWindow(BackupWindows.lowerCase(preferredMaintenanceWindow));
+        }
+        if (notificationTopicArn != null) {
+            group.setNotificationTopicArn(notificationTopicArn.isBlank() ? null : notificationTopicArn);
+        }
+        if (ipDiscovery != null) {
+            group.setIpDiscovery(ipDiscovery);
+        }
+        if (networkType != null) {
+            group.setNetworkType(networkType);
         }
         if (parameterGroup != null) {
             group.setCacheParameterGroupName(parameterGroup.name());

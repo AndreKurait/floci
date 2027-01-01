@@ -276,17 +276,6 @@ class RedshiftDataApiIntegrationTest {
     }
 
     @Test
-    void executeStatementRefusesAParameterTheSqlDoesNotReference() {
-        RestAssuredJsonUtils.awsAction("RedshiftData", "ExecuteStatement", """
-                {"Sql": "SELECT :i AS i",
-                 "ClusterIdentifier": "%s", "DbUser": "admin", "Database": "dev",
-                 "Parameters": [{"name": "i", "value": "1"}, {"name": "x", "value": "2"}]}
-                """.formatted(clusterId)).then().statusCode(400)
-                .body("__type", equalTo("ValidationException"))
-                .body("message", equalTo("Parameters list contains unused parameters. Unused parameters: [x]"));
-    }
-
-    @Test
     void questionMarkOperatorIsNotABindPlaceholder() {
         String plain = executeAndWait("SELECT point '(1,1)' ?- point '(2,1)'");
         Object horizontal = RestAssuredJsonUtils.awsAction("RedshiftData", "GetStatementResult",
@@ -304,6 +293,17 @@ class RedshiftDataApiIntegrationTest {
                 "{\"Id\":\"" + bound + "\"}").then().statusCode(200).extract();
         assertEquals(Boolean.TRUE, result.path("Records[0][0].booleanValue"));
         assertEquals(2, asInt(result.path("Records[0][1].longValue")));
+    }
+
+    @Test
+    void executeStatementRefusesAParameterTheSqlDoesNotReference() {
+        RestAssuredJsonUtils.awsAction("RedshiftData", "ExecuteStatement", """
+                {"Sql": "SELECT :i AS i",
+                 "ClusterIdentifier": "%s", "DbUser": "admin", "Database": "dev",
+                 "Parameters": [{"name": "i", "value": "1"}, {"name": "x", "value": "2"}]}
+                """.formatted(clusterId)).then().statusCode(400)
+                .body("__type", equalTo("ValidationException"))
+                .body("Message", equalTo("Parameters list contains unused parameters. Unused parameters: [x]"));
     }
 
     @Test

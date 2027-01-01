@@ -17,18 +17,19 @@ import io.floci.aws.services.dynamodb.model.StreamDescription;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
 import io.floci.aws.services.dynamodb.model.VectorIndex;
 import io.floci.aws.services.kinesis.KinesisService;
+import io.floci.aws.services.kms.KmsResourceType;
 import io.floci.aws.services.kms.KmsService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
 
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
-import java.util.stream.Stream;
 
 /**
  * Table control operations on the native DynamoDB engine: CreateTable, UpdateTable, the table a
@@ -72,6 +73,11 @@ public class NativeDynamoDbTableService {
 
     record GsiThroughputUpdate(String indexName, Throughput provisionedThroughput,
                                OnDemandThroughput onDemandThroughput, WarmThroughput warmThroughput) {
+        GsiThroughputUpdate(String indexName, Throughput provisionedThroughput,
+                               OnDemandThroughput onDemandThroughput) {
+            this(indexName, provisionedThroughput, onDemandThroughput, null);
+        }
+
         boolean fitsOnDemandTable() {
             return provisionedThroughput == null
                     && (warmThroughput != null || onDemandThroughput != null && !onDemandThroughput.isEmpty());
@@ -81,10 +87,7 @@ public class NativeDynamoDbTableService {
     record TableSettings(String billingMode, Boolean deletionProtectionEnabled, String tableClass,
                          OnDemandThroughput onDemandThroughput,
                          Boolean streamEnabled, String streamViewType,
-                         Boolean sseEnabled, String sseType, String kmsMasterKeyId) {
-
-        static final TableSettings NONE = new TableSettings(null, null, null, null, null, null, null, null, null);
-    }
+                         Boolean sseEnabled, String sseType, String kmsMasterKeyId) {}
 
     record CreateTableRequest(String tableName, List<KeySchemaElement> keySchema,
                               List<AttributeDefinition> attributeDefinitions, Throughput provisionedThroughput,
@@ -92,7 +95,16 @@ public class NativeDynamoDbTableService {
                               List<LocalSecondaryIndex> localSecondaryIndexes,
                               List<DynamoDbService.VectorIndexCreate> vectorIndexes,
                               Map<String, String> tags, TableSettings settings, WarmThroughput warmThroughput,
-                              JsonNode resourcePolicy) {}
+                              JsonNode resourcePolicy) {
+        CreateTableRequest(String tableName, List<KeySchemaElement> keySchema,
+                              List<AttributeDefinition> attributeDefinitions, Throughput provisionedThroughput,
+                              List<GlobalSecondaryIndex> globalSecondaryIndexes,
+                              List<LocalSecondaryIndex> localSecondaryIndexes,
+                              List<DynamoDbService.VectorIndexCreate> vectorIndexes,
+                              Map<String, String> tags, TableSettings settings) {
+            this(tableName, keySchema, attributeDefinitions, provisionedThroughput, globalSecondaryIndexes, localSecondaryIndexes, vectorIndexes, tags, settings, null, null);
+        }
+    }
 
     record UpdateTableRequest(String tableName, Throughput provisionedThroughput,
                               List<AttributeDefinition> attributeDefinitions,
@@ -102,12 +114,41 @@ public class NativeDynamoDbTableService {
                               List<String> replicaAdds, List<String> replicaRemoves, List<String> replicaUpdates,
                               List<DynamoDbReplicaSettings> replicaSettings, TableSettings settings,
                               WarmThroughput warmThroughput, boolean indexWindows,
-                              ConsistencyChange consistency) {}
+                              DynamoDbConsistencyChange consistency) {
+        UpdateTableRequest(String tableName, Throughput provisionedThroughput,
+                              List<AttributeDefinition> attributeDefinitions,
+                              List<GlobalSecondaryIndex> gsiCreates, List<String> gsiDeletes,
+                              List<GsiThroughputUpdate> gsiUpdates,
+                              List<DynamoDbService.VectorIndexCreate> vectorCreates, List<String> vectorDeletes,
+                              List<String> replicaAdds, List<String> replicaRemoves, List<String> replicaUpdates,
+                              TableSettings settings) {
+            this(tableName, provisionedThroughput, attributeDefinitions, gsiCreates, gsiDeletes, gsiUpdates,
+                    vectorCreates, vectorDeletes, replicaAdds, replicaRemoves, replicaUpdates, settings, null, false);
+        }
 
-    /** What an UpdateTable changes about multi-Region strong consistency, beside its replicas. */
-    record ConsistencyChange(boolean strong, String witnessAdd, String witnessRemove) {
+        UpdateTableRequest(String tableName, Throughput provisionedThroughput,
+                           List<AttributeDefinition> attributeDefinitions,
+                           List<GlobalSecondaryIndex> gsiCreates, List<String> gsiDeletes,
+                           List<GsiThroughputUpdate> gsiUpdates,
+                           List<DynamoDbService.VectorIndexCreate> vectorCreates, List<String> vectorDeletes,
+                           List<String> replicaAdds, List<String> replicaRemoves, List<String> replicaUpdates,
+                           TableSettings settings, WarmThroughput warmThroughput, boolean indexWindows) {
+            this(tableName, provisionedThroughput, attributeDefinitions, gsiCreates, gsiDeletes, gsiUpdates,
+                    vectorCreates, vectorDeletes, replicaAdds, replicaRemoves, replicaUpdates, List.of(),
+                    settings, warmThroughput, indexWindows, DynamoDbConsistencyChange.NONE);
+        }
 
-        static final ConsistencyChange NONE = new ConsistencyChange(false, null, null);
+        UpdateTableRequest(String tableName, Throughput provisionedThroughput,
+                           List<AttributeDefinition> attributeDefinitions,
+                           List<GlobalSecondaryIndex> gsiCreates, List<String> gsiDeletes,
+                           List<GsiThroughputUpdate> gsiUpdates,
+                           List<DynamoDbService.VectorIndexCreate> vectorCreates, List<String> vectorDeletes,
+                           List<String> replicaAdds, List<String> replicaRemoves, List<String> replicaUpdates,
+                           TableSettings settings, WarmThroughput warmThroughput) {
+            this(tableName, provisionedThroughput, attributeDefinitions, gsiCreates, gsiDeletes, gsiUpdates,
+                    vectorCreates, vectorDeletes, replicaAdds, replicaRemoves, replicaUpdates, settings,
+                    warmThroughput, false);
+        }
     }
 
     /**
@@ -151,6 +192,13 @@ public class NativeDynamoDbTableService {
      *                      a table an ImportTable job is still loading
      */
     TableDefinition createTable(CreateTableRequest request, String initialStatus, String region) {
+        DynamoDbTableNames.requireShortName(request.tableName());
+        synchronized (dynamoDbService.tableControlLock(request.tableName(), region)) {
+            return createTableWithCapacityLock(request, initialStatus, region);
+        }
+    }
+
+    private TableDefinition createTableWithCapacityLock(CreateTableRequest request, String initialStatus, String region) {
         String tableName = request.tableName();
         TableSettings settings = request.settings();
         String billingMode = settings.billingMode();
@@ -167,58 +215,56 @@ public class NativeDynamoDbTableService {
         Throughput throughput = request.provisionedThroughput();
         requireNoThroughputOnDemand(billingMode, throughput != null);
 
-        // Held from the store, so no other call changes the new table before its settings are flushed.
-        synchronized (dynamoDbService.tableControlLock(tableName, region)) {
-            TableDefinition table = dynamoDbService.createTable(tableName, request.keySchema(),
-                    request.attributeDefinitions(),
-                    throughput != null ? throughput.readCapacityUnits() : null,
-                    throughput != null ? throughput.writeCapacityUnits() : null,
-                    request.globalSecondaryIndexes(), request.localSecondaryIndexes(), request.vectorIndexes(),
-                    billingMode, region, initialStatus,
-                    () -> {
-                        requireStreamViewTypeOfNewTable(settings);
-                        requireCreateWarmThroughput(request, "PAY_PER_REQUEST".equals(billingMode), region);
-                    });
+        TableDefinition table = dynamoDbService.createTable(tableName, request.keySchema(),
+                request.attributeDefinitions(),
+                throughput != null ? throughput.readCapacityUnits() : null,
+                throughput != null ? throughput.writeCapacityUnits() : null,
+                request.globalSecondaryIndexes(), request.localSecondaryIndexes(), request.vectorIndexes(),
+                billingMode, region, initialStatus,
+                () -> {
+                    requireStreamViewTypeOfNewTable(settings);
+                    requireCreateWarmThroughput(request, "PAY_PER_REQUEST".equals(billingMode), region);
+                });
 
-            table.setDeletionProtectionEnabled(Boolean.TRUE.equals(settings.deletionProtectionEnabled()));
+        table.setDeletionProtectionEnabled(Boolean.TRUE.equals(settings.deletionProtectionEnabled()));
 
-            if (!"PAY_PER_REQUEST".equals(billingMode)) {
-                table.setBillingMode("PROVISIONED");
-            }
-
-            if (settings.tableClass() != null) {
-                table.setTableClass(settings.tableClass());
-            }
-
-            applyOnDemandThroughput(table, settings.onDemandThroughput());
-
-            applyWarmThroughput(table, request.warmThroughput());
-
-            dynamoDbService.putCreationTags(table, request.tags(), region);
-
-            if (request.resourcePolicy() != null) {
-                dynamoDbService.attachCreationPolicy(table, request.resourcePolicy(), region);
-            }
-
-            if (Boolean.TRUE.equals(settings.streamEnabled())) {
-                enableStream(table, settings.streamViewType(), region);
-            }
-
-            if (sseEnabled) {
-                table.setSseEnabled(true);
-                table.setSseType(sseType);
-                if (SSE_TYPE_KMS.equals(sseType)) {
-                    table.setKmsMasterKeyArn(kmsMasterKeyArn(settings.kmsMasterKeyId(), table.getTableArn()));
-                }
-            }
-
-            // Everything above mutates the table AFTER createTable stored it, and a persistent
-            // backend serializes on write rather than holding the live object. Flush once so the
-            // stream, billing, class, tag and SSE settings survive a restart: stream state
-            // especially, since startup rebuilds streams from the persisted table.
-            dynamoDbService.persistTable(tableName, table, region);
-            return table;
+        if (!"PAY_PER_REQUEST".equals(billingMode)) {
+            table.setBillingMode("PROVISIONED");
         }
+
+        if (settings.tableClass() != null) {
+            table.setTableClass(settings.tableClass());
+        }
+
+        applyOnDemandThroughput(table, settings.onDemandThroughput());
+
+        applyWarmThroughput(table, request.warmThroughput());
+
+        dynamoDbService.putCreationTags(table, request.tags(), region);
+
+        if (request.resourcePolicy() != null) {
+            dynamoDbService.attachCreationPolicy(table, request.resourcePolicy(), region);
+        }
+
+        if (Boolean.TRUE.equals(settings.streamEnabled())) {
+            enableStream(table, settings.streamViewType(), region);
+        }
+
+        if (sseEnabled) {
+            table.setSseEnabled(true);
+            table.setSseType(sseType);
+            if (SSE_TYPE_KMS.equals(sseType)) {
+                table.setKmsMasterKeyArn(kmsMasterKeyArn(settings.kmsMasterKeyId(), table.getTableArn()));
+            }
+        }
+
+        // Everything above mutates the table AFTER createTable stored it, and a persistent
+        // backend serializes on write rather than holding the live object. Flush once so the
+        // stream, billing, class, tag and SSE settings survive a restart: stream state
+        // especially, since startup rebuilds streams from the persisted table.
+        table.retainWarmThroughput();
+        dynamoDbService.persistTable(tableName, table, region);
+        return table;
     }
 
     /**
@@ -252,9 +298,13 @@ public class NativeDynamoDbTableService {
         gsis.forEach(g -> g.getKeySchema().forEach(k -> usedAttributes.add(k.getAttributeName())));
         lsis.forEach(l -> l.getKeySchema().forEach(k -> usedAttributes.add(k.getAttributeName())));
         vectorIndexes.forEach(v -> usedAttributes.addAll(v.index().getSearchSchemaAttributeNames()));
+        // The table may be from before CreateTable checked the order of the keys and refused a second definition of an
+        // attribute, and its data has to stay restorable.
         List<AttributeDefinition> attributeDefinitions = source.getAttributeDefinitions().stream()
-                .filter(a -> usedAttributes.contains(a.getAttributeName()))
+                .filter(a -> usedAttributes.remove(a.getAttributeName()))
                 .toList();
+        gsis.forEach(g -> g.setKeySchema(hashKeysFirst(g.getKeySchema())));
+        lsis.forEach(l -> l.setKeySchema(hashKeysFirst(l.getKeySchema())));
 
         Boolean sseEnabled = overrides.sseEnabled() != null ? overrides.sseEnabled() : source.isSseEnabled();
         String sseType = overrides.sseEnabled() != null ? overrides.sseType() : source.getSseType();
@@ -263,7 +313,7 @@ public class NativeDynamoDbTableService {
                 source.getOnDemandMaxReadRequestUnits(), source.getOnDemandMaxWriteRequestUnits());
         TableSettings settings = new TableSettings(billingMode, false, null, onDemand, null, null,
                 sseEnabled, sseType, kmsMasterKeyId);
-        CreateTableRequest request = new CreateTableRequest(targetTableName, new ArrayList<>(source.getKeySchema()),
+        CreateTableRequest request = new CreateTableRequest(targetTableName, hashKeysFirst(source.getKeySchema()),
                 new ArrayList<>(attributeDefinitions), throughput, gsis, lsis, vectorIndexes, Map.of(), settings, null,
                 null);
         String backupArn = restore.sourceBackupArn();
@@ -276,6 +326,12 @@ public class NativeDynamoDbTableService {
             dynamoDbService.requireRestorableBackup(backupArn);
             return dynamoDbService.startRestore(createTable(request, "CREATING", region), restore, region);
         }
+    }
+
+    private static List<KeySchemaElement> hashKeysFirst(List<KeySchemaElement> keySchema) {
+        List<KeySchemaElement> ordered = new ArrayList<>(keySchema);
+        ordered.sort(Comparator.comparing(key -> !"HASH".equals(key.getKeyType())));
+        return ordered;
     }
 
     private static List<GlobalSecondaryIndex> restoredGlobalSecondaryIndexes(TableDefinition source,
@@ -466,9 +522,10 @@ public class NativeDynamoDbTableService {
         List<GsiThroughputUpdate> indexUpdates = new ArrayList<>();
         change.indexes().forEach((indexName, spec) -> indexUpdates.add(new GsiThroughputUpdate(indexName,
                 throughput(spec.capacity()), null, warm(spec.warm()))));
+        TableSettings settings = new TableSettings(null, null, null, null, null, null, null, null, null);
         return updateTable(new UpdateTableRequest(tableName, throughput(change.table().capacity()), List.of(),
-                List.of(), List.of(), indexUpdates, List.of(), List.of(), List.of(), List.of(), List.of(), List.of(),
-                TableSettings.NONE, warm(change.table().warm()), false, ConsistencyChange.NONE), region);
+                List.of(), List.of(), indexUpdates, List.of(), List.of(), List.of(), List.of(), List.of(), settings,
+                warm(change.table().warm()), false), region);
     }
 
     /** The UpdateTable that turns server-side encryption on, with the checks of the API. */
@@ -485,36 +542,10 @@ public class NativeDynamoDbTableService {
                 region);
     }
 
-    /** The UpdateTable that makes a regional table a strongly consistent global table, with the checks of the API. */
-    public TableDefinition addStrongReplicas(String tableName, List<String> replicaRegions, String witnessRegion,
-                                             String region) {
-        DynamoDbUpdateTableChecks.requireStrongGroup(replicaRegions, Stream.ofNullable(witnessRegion).toList(), region,
-                dynamoDbService.unknownRegionsAllowed());
-        return updateReplicas(tableName, replicaRegions, List.of(), new ConsistencyChange(true, witnessRegion, null),
-                region);
-    }
-
-    /** The UpdateTable that removes every other replica and the witness of a strongly consistent global table. */
-    public TableDefinition removeStrongReplicas(String tableName, String region) {
-        synchronized (dynamoDbService.tableControlLock(tableName, region)) {
-            TableDefinition table = dynamoDbService.describeTable(tableName, region);
-            return updateReplicas(tableName, List.of(), List.copyOf(table.getReplicaRegions()),
-                    new ConsistencyChange(false, null, table.getWitnessRegion()), region);
-        }
-    }
-
-    private TableDefinition updateReplicas(String tableName, List<String> adds, List<String> removes,
-                                           ConsistencyChange consistency, String region) {
-        return updateTable(new UpdateTableRequest(tableName, null, List.of(), List.of(), List.of(), List.of(),
-                List.of(), List.of(), adds, removes, List.of(), List.of(), TableSettings.NONE, null, false,
-                consistency), region);
-    }
-
     /** An UpdateTable that carries only {@code settings}. */
     private TableDefinition updateSettings(String tableName, TableSettings settings, String region) {
         return updateTable(new UpdateTableRequest(tableName, null, List.of(), List.of(), List.of(), List.of(),
-                List.of(), List.of(), List.of(), List.of(), List.of(), List.of(), settings, null, false,
-                ConsistencyChange.NONE), region);
+                List.of(), List.of(), List.of(), List.of(), List.of(), settings, null, false), region);
     }
 
     private static Throughput throughput(CapacityUnits capacity) {
@@ -543,18 +574,14 @@ public class NativeDynamoDbTableService {
         List<String> addRegions = request.replicaAdds();
         List<String> removeRegions = request.replicaRemoves();
         List<String> updateRegions = request.replicaUpdates();
-        boolean replicaUpdates = !addRegions.isEmpty() || !removeRegions.isEmpty() || !updateRegions.isEmpty();
+        DynamoDbConsistencyChange consistency = request.consistency();
+        boolean replicaUpdates = !addRegions.isEmpty() || !removeRegions.isEmpty() || !updateRegions.isEmpty()
+                || !consistency.none();
 
         if (replicaUpdates) {
             dynamoDbService.validateReplicaUpdates(
-                    tableName, addRegions, removeRegions, updateRegions, region);
+                    tableName, addRegions, removeRegions, updateRegions, consistency, region);
             TableDefinition current = dynamoDbService.describeTable(tableName, region);
-            if (request.consistency().strong()) {
-                DynamoDbUpdateTableChecks.requireStrongConsistencyToFit(current, region,
-                        request.consistency().witnessAdd());
-            }
-            DynamoDbService.requireWholeStrongGroup(current, addRegions, removeRegions,
-                    request.consistency().witnessRemove());
             request.replicaSettings().forEach(replica -> {
                 replica.requireToFit(current);
                 requireKeyTypeOfTable(replica, current, addRegions.contains(replica.region()));
@@ -590,6 +617,7 @@ public class NativeDynamoDbTableService {
                 request.vectorCreates(), request.vectorDeletes(),
                 settings.billingMode(), region, request.indexWindows());
 
+        table.retainWarmThroughput();
         for (GsiThroughputUpdate update : request.gsiUpdates()) {
             GlobalSecondaryIndex gsi = table.findGsi(update.indexName()).orElseThrow();
             Throughput gsiThroughput = update.provisionedThroughput();
@@ -657,21 +685,18 @@ public class NativeDynamoDbTableService {
             }
         }
 
-        if (request.consistency().strong()) {
-            table.setStronglyConsistent(true);
-            table.setWitnessRegion(request.consistency().witnessAdd());
-        }
-
         // Same flush as CreateTable: the stream and SSE mutations above land after updateTable's
         // write, so without this a new stream or SSE change is rebuilt from the stale
         // persisted value on restart. Must run before applyReplicaUpdates below, which re-fetches
         // the table from storage for its own persist. A persistent backend serializes on write
         // rather than holding the live object, so without this flush first, that re-fetch would
         // see neither the stream nor the SSE mutations above.
+        table.retainWarmThroughput();
         dynamoDbService.persistTable(tableName, table, region);
 
         if (replicaUpdates) {
-            table = dynamoDbService.applyReplicaUpdates(tableName, addRegions, removeRegions, updateRegions, region);
+            table = dynamoDbService.applyReplicaUpdates(tableName, addRegions, removeRegions, updateRegions,
+                    consistency, region);
             if (!request.replicaSettings().isEmpty()) {
                 table = dynamoDbService.updateReplicaSettings(tableName, region, stored -> request.replicaSettings()
                         .stream().filter(replica -> !replica.region().equals(stored.getGlobalTableHomeRegion()))
@@ -823,7 +848,7 @@ public class NativeDynamoDbTableService {
     static String defaultKmsMasterKeyArn(String tableArn) {
         AwsArnUtils.Arn table = AwsArnUtils.parse(tableArn);
         return new AwsArnUtils.Arn(table.partition(), "kms", table.region(), DEFAULT_ACCOUNT_ID,
-                "key/aws-managed-dynamodb").toString();
+                KmsResourceType.KEY.resource("aws-managed-dynamodb")).toString();
     }
 
     private void enableStream(TableDefinition table, String streamViewType, String region) {
