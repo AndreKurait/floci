@@ -1,5 +1,7 @@
 package io.floci.aws.services.stepfunctions;
 
+import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AwsArnShapes;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
@@ -10,6 +12,7 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.RequestClient;
 import io.floci.aws.core.common.SignedMarkers;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.resource.ExplorerResource;
@@ -17,11 +20,13 @@ import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.core.storage.TagCommits;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.stepfunctions.StepFunctionsKeyAuthorizer.RoleUse;
 import io.floci.aws.services.stepfunctions.model.Activity;
 import io.floci.aws.services.stepfunctions.model.ActivityTask;
 import io.floci.aws.services.stepfunctions.model.Execution;
+import io.floci.aws.services.stepfunctions.model.ExecutionConfiguration;
 import io.floci.aws.services.stepfunctions.model.HistoryEvent;
 import io.floci.aws.services.stepfunctions.model.MapRun;
 import io.floci.aws.services.stepfunctions.model.MockedTestCase;
@@ -49,10 +54,12 @@ import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -69,14 +76,19 @@ import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BiConsumer;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.IntConsumer;
+import java.util.function.LongSupplier;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 @ApplicationScoped
-public class StepFunctionsService implements Resettable, ResourceProvider, StoredResourceArns {
+public class StepFunctionsService
+        implements Resettable, AccountPurgeable, ResourceProvider, StoredResourceArns {
     private static final int LIST_EXECUTIONS_MAX_TOKEN_LENGTH = 3096;
 
     private static final Logger LOG = Logger.getLogger(StepFunctionsService.class);
@@ -95,16 +107,21 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
     private final AccountAwareStorageBackend<MapRun> mapRunStore;
     private final Map<String, ActiveMapRun> activeMapRuns = new ConcurrentHashMap<>();
     private final Map<String, ExecutionHistory> historyCache = new ConcurrentHashMap<>();
+    private final MapRunChildren mapRunChildren = new MapRunChildren();
     private final Map<String, BlockingQueue<ActivityTask>> activityQueues = new ConcurrentHashMap<>();
     private final Map<String, QueuedActivityTask> queuedActivityTasks = new HashMap<>();
     private final Map<String, PendingTask> pendingTaskTokens = new ConcurrentHashMap<>();
     private final Map<String, Set<String>> pendingTokensByExecution = new HashMap<>();
+    private record SyncExecutionKey(String accountId, String executionArn) {}
+    private final Map<SyncExecutionKey, Set<Execution>> activeSyncExecutions = new HashMap<>();
     private int tokenResetsInProgress;
     // Only recent closures are classified as TaskTimedOut: five minutes, at most 1,024 tokens.
     // Evicted/older tokens remain InvalidToken. No task payloads are retained.
     private final Map<String, ClosedTask> closedTaskTokens = new LinkedHashMap<>();
     private static final long CLOSED_TOKEN_RETENTION_NANOS = TimeUnit.MINUTES.toNanos(5);
     private static final int MAX_CLOSED_TOKENS = 1024;
+    // How long GetActivityTask holds its long poll open before answering with no task.
+    private static final long ACTIVITY_TASK_POLL_NANOS = TimeUnit.SECONDS.toNanos(60);
 
     private record PendingTask(String accountId, String resourceArn, String executionArn,
                                CompletableFuture<JsonNode> future, CompletableFuture<Long> activityPickup,
@@ -141,8 +158,11 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
     // between heartbeats instead of the whole wait.
     private final Map<String, Long> taskHeartbeatNanos = new ConcurrentHashMap<>();
     // Serializes the StartExecution check-and-create so two concurrent calls with the same name cannot
-    // both create and launch an execution; also enables AWS idempotent-success for STANDARD workflows.
+    // both create and launch an execution; also enables AWS idempotent-success for STANDARD workflows. An execution
+    // or a Map run is stored under it too, so none is once its account's purge has marked the account under it.
     private final Object executionStartLock = new Object();
+    // The accounts purged since the last reset, whose workers may still be ending.
+    private final Set<String> purgedAccounts = new HashSet<>();
     private final RegionResolver regionResolver;
     private final AslExecutor aslExecutor;
     private final ObjectMapper objectMapper;
@@ -151,6 +171,16 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
     private final KmsService kmsService;
     private final StepFunctionsKeyAuthorizer keyAuthorizer;
     private final Clock clock;
+    // The monotonic clock task-token heartbeats and closures are stamped on: the one the executor
+    // measures their deadlines against. Tests move it forward.
+    private final LongSupplier nanoTime;
+    private final BoundedWaits waits;
+    // null in unit tests that run without IAM enforcement
+    private final EmulatorConfig config;
+    // null in unit tests whose executions log nothing
+    private final ExecutionLogs executionLogs;
+    private final StepFunctionsExecutionActivity executionActivity;
+    private final StepFunctionsTraces traces;
     private final SignedMarkers listExecutionTokens = new SignedMarkers();
     private final SignedMarkers listVersionTokens = new SignedMarkers();
 
@@ -222,12 +252,101 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
                 keyAuthorizer, Clock.systemUTC());
     }
 
+    public StepFunctionsService(StorageFactory storageFactory, RegionResolver regionResolver,
+                                AslExecutor aslExecutor, ObjectMapper objectMapper,
+                                SfnMockLoader mockLoader, StepFunctionsEventPublisher eventPublisher,
+                                KmsService kmsService, StepFunctionsKeyAuthorizer keyAuthorizer,
+                                Clock clock) {
+        this(storageFactory, regionResolver, aslExecutor, objectMapper, mockLoader, eventPublisher, kmsService,
+                keyAuthorizer, clock, System::nanoTime, BoundedWaits.BLOCKING);
+    }
+
+    public StepFunctionsService(StorageFactory storageFactory, RegionResolver regionResolver,
+                                AslExecutor aslExecutor, ObjectMapper objectMapper,
+                                SfnMockLoader mockLoader, StepFunctionsEventPublisher eventPublisher,
+                                KmsService kmsService, StepFunctionsKeyAuthorizer keyAuthorizer,
+                                Clock clock, EmulatorConfig config, ExecutionLogs executionLogs) {
+        this(storageFactory, regionResolver, aslExecutor, objectMapper, mockLoader, eventPublisher,
+                kmsService, keyAuthorizer, clock, System::nanoTime, BoundedWaits.BLOCKING, config, executionLogs,
+                new StepFunctionsExecutionActivity());
+    }
+
     @Inject
     public StepFunctionsService(StorageFactory storageFactory, RegionResolver regionResolver,
                                 AslExecutor aslExecutor, ObjectMapper objectMapper,
                                 SfnMockLoader mockLoader, StepFunctionsEventPublisher eventPublisher,
                                 KmsService kmsService, StepFunctionsKeyAuthorizer keyAuthorizer,
-                         Clock clock) {
+                                Clock clock, EmulatorConfig config, ExecutionLogs executionLogs,
+                                StepFunctionsExecutionActivity executionActivity, StepFunctionsTraces traces) {
+        this(storageFactory, regionResolver, aslExecutor, objectMapper, mockLoader, eventPublisher,
+                kmsService, keyAuthorizer, clock, System::nanoTime, BoundedWaits.BLOCKING, config, executionLogs,
+                executionActivity, traces);
+    }
+
+    public StepFunctionsService(StorageFactory storageFactory, RegionResolver regionResolver,
+                                AslExecutor aslExecutor, ObjectMapper objectMapper,
+                                SfnMockLoader mockLoader, StepFunctionsEventPublisher eventPublisher) {
+        this(storageFactory, regionResolver, aslExecutor, objectMapper, mockLoader, eventPublisher,
+                Clock.systemUTC());
+    }
+
+    public StepFunctionsService(StorageFactory storageFactory, RegionResolver regionResolver,
+                                AslExecutor aslExecutor, ObjectMapper objectMapper,
+                                SfnMockLoader mockLoader, StepFunctionsEventPublisher eventPublisher, Clock clock) {
+        this(storageFactory, regionResolver, aslExecutor, objectMapper, mockLoader, eventPublisher,
+                null, null, clock, System::nanoTime, BoundedWaits.BLOCKING);
+    }
+
+    StepFunctionsService(StorageFactory storageFactory, RegionResolver regionResolver,
+                         AslExecutor aslExecutor, ObjectMapper objectMapper,
+                         SfnMockLoader mockLoader, StepFunctionsEventPublisher eventPublisher,
+                         Clock clock, LongSupplier nanoTime, BoundedWaits waits) {
+        this(storageFactory, regionResolver, aslExecutor, objectMapper, mockLoader, eventPublisher,
+                null, null, clock, nanoTime, waits);
+    }
+
+    StepFunctionsService(StorageFactory storageFactory, RegionResolver regionResolver,
+                         AslExecutor aslExecutor, ObjectMapper objectMapper,
+                         SfnMockLoader mockLoader, StepFunctionsEventPublisher eventPublisher,
+                         KmsService kmsService, StepFunctionsKeyAuthorizer keyAuthorizer,
+                         Clock clock, LongSupplier nanoTime, BoundedWaits waits) {
+        this(storageFactory, regionResolver, aslExecutor, objectMapper, mockLoader, eventPublisher,
+                kmsService, keyAuthorizer, clock, nanoTime, waits, null, null);
+    }
+
+    StepFunctionsService(StorageFactory storageFactory, RegionResolver regionResolver,
+                         AslExecutor aslExecutor, ObjectMapper objectMapper,
+                         SfnMockLoader mockLoader, StepFunctionsEventPublisher eventPublisher,
+                         KmsService kmsService, StepFunctionsKeyAuthorizer keyAuthorizer,
+                         Clock clock, LongSupplier nanoTime, BoundedWaits waits, EmulatorConfig config,
+                         ExecutionLogs executionLogs) {
+        this(storageFactory, regionResolver, aslExecutor, objectMapper, mockLoader, eventPublisher,
+                kmsService, keyAuthorizer, clock, nanoTime, waits, config, executionLogs,
+                new StepFunctionsExecutionActivity());
+    }
+
+    StepFunctionsService(StorageFactory storageFactory, RegionResolver regionResolver,
+                         AslExecutor aslExecutor, ObjectMapper objectMapper,
+                         SfnMockLoader mockLoader, StepFunctionsEventPublisher eventPublisher,
+                         KmsService kmsService, StepFunctionsKeyAuthorizer keyAuthorizer,
+                         Clock clock, LongSupplier nanoTime, BoundedWaits waits, EmulatorConfig config,
+                         ExecutionLogs executionLogs, StepFunctionsExecutionActivity executionActivity) {
+        this(storageFactory, regionResolver, aslExecutor, objectMapper, mockLoader, eventPublisher,
+                kmsService, keyAuthorizer, clock, nanoTime, waits, config, executionLogs, executionActivity,
+                new StepFunctionsTraces());
+    }
+
+    StepFunctionsService(StorageFactory storageFactory, RegionResolver regionResolver,
+                         AslExecutor aslExecutor, ObjectMapper objectMapper,
+                         SfnMockLoader mockLoader, StepFunctionsEventPublisher eventPublisher,
+                         KmsService kmsService, StepFunctionsKeyAuthorizer keyAuthorizer,
+                         Clock clock, LongSupplier nanoTime, BoundedWaits waits, EmulatorConfig config,
+                         ExecutionLogs executionLogs, StepFunctionsExecutionActivity executionActivity,
+                         StepFunctionsTraces traces) {
+        this.config = config;
+        this.executionLogs = executionLogs;
+        this.executionActivity = executionActivity;
+        this.traces = traces;
         this.stateMachineStore = storageFactory.create("stepfunctions", "sfn-state-machines.json",
                 new TypeReference<Map<String, StateMachine>>() {});
         this.executionStore = storageFactory.create("stepfunctions", "sfn-executions.json",
@@ -249,18 +368,43 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         this.kmsService = kmsService;
         this.keyAuthorizer = keyAuthorizer;
         this.clock = clock;
+        this.nanoTime = nanoTime;
+        this.waits = waits;
+    }
+
+    private double nowEpochSeconds() {
+        return EpochSeconds.fromMillis(clock.millis());
     }
 
     public void clear() {
         if (aslExecutor != null) {
             aslExecutor.clearNestedExecutionWaits();
         }
+        synchronized (executionStartLock) {
+            purgedAccounts.clear();
+        }
         historyCache.clear();
+        mapRunChildren.clear();
         // One still in progress ends without its record, which would otherwise come back after the reset.
         activeMapRuns.clear();
+        executionActivity.reset();
+        traces.reset();
         Map<String, PendingTask> pending;
         synchronized (this) {
             tokenResetsInProgress++;
+            for (Set<Execution> executions : activeSyncExecutions.values()) {
+                for (Execution execution : executions) {
+                    synchronized (execution) {
+                        if ("RUNNING".equals(execution.getStatus())) {
+                            execution.setStatus("ABORTED");
+                            execution.setError("States.TaskFailed");
+                            execution.setCause("StepFunctionsService cleared");
+                            execution.setStopDate(nowEpochSeconds());
+                        }
+                    }
+                }
+            }
+            activeSyncExecutions.clear();
             activityQueues.clear();
             queuedActivityTasks.clear();
             pendingTaskTokens.replaceAll((token, task) -> task.result() != null ? task
@@ -286,6 +430,65 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         }
     }
 
+    /**
+     * Aborts the account's running executions, as StopExecution does but without a status change event, ends the task
+     * tokens they wait for and forgets the rest of what is in memory for the account. The execution records only
+     * change their status: they are deleted later, and no worker that is still ending stores its own again.
+     */
+    @Override
+    public void purgeAccount(String accountId) {
+        synchronized (executionStartLock) {
+            purgedAccounts.add(accountId);
+        }
+        List<Execution> executions = new ArrayList<>(executionStore.scanForAccount(accountId, key -> true));
+        synchronized (this) {
+            activeSyncExecutions.forEach((key, active) -> {
+                if (accountId.equals(key.accountId())) {
+                    executions.addAll(active);
+                }
+            });
+        }
+        executions.forEach(execution -> markAborted(execution.getExecutionArn(), execution, null, null));
+        for (MapRunChildren.Child child : mapRunChildren.purgeAccount(accountId)) {
+            if (markChildAborted(child, null, null)) {
+                child.interrupt();
+            }
+        }
+        Predicate<String> ofAccount = arn -> accountId.equals(AwsArnUtils.accountOrDefault(arn, null));
+        activeMapRuns.keySet().removeIf(ofAccount);
+        Map<String, PendingTask> ended = new HashMap<>();
+        synchronized (this) {
+            pendingTaskTokens.replaceAll((token, task) -> {
+                if (!accountId.equals(task.accountId())) {
+                    return task;
+                }
+                PendingTask aborted = task.result() != null ? task
+                        : task.withResult(new TaskResult(null, new AslExecutor.ExecutionAbortedException()));
+                ended.put(token, aborted);
+                return aborted;
+            });
+            activityQueues.keySet().removeIf(ofAccount);
+            queuedActivityTasks.keySet().removeAll(ended.keySet());
+            pendingTokensByExecution.keySet().removeIf(ofAccount);
+            closedTaskTokens.values().removeIf(closed -> accountId.equals(closed.accountId()));
+        }
+        ended.forEach((token, task) -> {
+            task.result().complete(task.future());
+            synchronized (this) {
+                pendingTaskTokens.remove(token, task);
+                closedTaskTokens.remove(token);
+                taskHeartbeatNanos.remove(token);
+            }
+        });
+        historyCache.keySet().removeIf(ofAccount);
+        executionActivity.purgeAccount(accountId);
+        traces.purgeAccount(accountId);
+        if (executionLogs != null) {
+            // The aborts above were events, too.
+            executionLogs.purgeAccount(accountId);
+        }
+    }
+
     @Override
     public List<ExplorerResource> getResources() {
         List<ExplorerResource> resources = new ArrayList<>();
@@ -298,7 +501,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
             resources.add(new ExplorerResource(
                     arn, "states:stateMachine", "states",
                     parsed.region(), parsed.accountId(),
-                    sm.getCreationDate() > 0 ? Instant.ofEpochMilli((long) (sm.getCreationDate() * 1000)) : Instant.now(),
+                    sm.getCreationDate() > 0 ? Instant.ofEpochMilli((long) (sm.getCreationDate() * 1000)) : clock.instant(),
                     sm.getTags() != null ? sm.getTags() : Map.of()));
         }
         return resources;
@@ -347,6 +550,14 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
      * Creates a state machine for a request, whose caller {@code keyCheck} checks on the customer managed key it is
      * encrypted with, where it has one, before anything is created.
      */
+    public CreateStateMachineResult createStateMachine(
+            String name, String definition, String roleArn, String type, String region, Map<String, String> tags,
+            JsonNode loggingConfiguration, JsonNode tracingConfiguration, JsonNode encryptionConfiguration,
+            boolean publish, String versionDescription) {
+        return createStateMachine(name, definition, roleArn, type, region, tags, loggingConfiguration,
+                tracingConfiguration, encryptionConfiguration, publish, versionDescription, keyUsable("CreateStateMachine"));
+    }
+
     CreateStateMachineResult createStateMachine(
             String name,
             String definition,
@@ -427,6 +638,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         validateStateMachineName(name);
         validateDefinition(definition);
         validateRoleArn(roleArn);
+        requireOwnAccountRole(roleArn, regionResolver.getAccountId());
         validateStateMachineType(type);
         validateConfigurations(loggingConfiguration, tracingConfiguration, encryptionConfiguration);
         validateVersionDescription(publish, versionDescription);
@@ -438,11 +650,19 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
                 ? copyNode(tracingConfiguration) : defaultTracingConfiguration();
         JsonNode effectiveEncryptionConfiguration = encryptionConfiguration != null
                 ? withKeyArn(encryptionConfiguration, region) : defaultEncryptionConfiguration();
-        String arn = regionResolver.buildArn("states", region, "stateMachine:" + name);
+        String arn = regionResolver.buildArn("states", region, StepFunctionsResourceType.STATE_MACHINE.prefix() + name);
         EncryptionKey.of(effectiveEncryptionConfiguration, arn).ifPresent(keyCheck);
+        authorizeLogDelivery(arn, roleArn, effectiveLoggingConfiguration);
         return storeNewStateMachine(arn, name, definition, roleArn, effectiveType, tags,
                 effectiveLoggingConfiguration, effectiveTracingConfiguration, effectiveEncryptionConfiguration,
                 publish, versionDescription, initialRevisionId, allowIdempotentCreate);
+    }
+
+    /** Under IAM enforcement, refuses a role that cannot set up the log delivery its state machine configures. */
+    private void authorizeLogDelivery(String stateMachineArn, String roleArn, JsonNode loggingConfiguration) {
+        if (executionLogs != null) {
+            executionLogs.authorizeRole(stateMachineArn, roleArn, loggingConfiguration);
+        }
     }
 
     private synchronized CreateStateMachineResult storeNewStateMachine(
@@ -483,7 +703,9 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         }
 
         StateMachine sm = new StateMachine();
+        sm.setCreationDate(nowEpochSeconds());
         sm.setStateMachineArn(arn);
+        sm.setIncarnationId(UUID.randomUUID().toString());
         sm.setName(name);
         sm.setDefinition(definition);
         sm.setRoleArn(roleArn);
@@ -538,21 +760,26 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
     /**
      * Updates a state machine for a request, whose caller {@code keyCheck} checks on the customer managed key the
      * update leaves it encrypted with, the one it has where the request names none, before anything is changed. The
-     * check runs outside the lock, which callback tokens and activity queues share, and again where another update has
-     * changed the key meanwhile.
+     * role the update leaves it is checked for the logging it leaves it the same way. The checks run outside the lock,
+     * which callback tokens and activity queues share, and again where another update has changed what they checked
+     * meanwhile.
      */
     UpdateStateMachineResult updateStateMachine(
             String arn, UpdateStateMachineRequest request, Consumer<EncryptionKey> keyCheck) {
         validateUpdateStateMachineArn(arn);
-        if (request.definition() == null && request.roleArn() == null) {
-            throw new AwsException("MissingRequiredParameter",
-                    "Either the definition or the roleArn must be specified.", 400);
+        if (request.definition() == null && request.roleArn() == null
+                && !request.loggingConfigurationProvided() && !request.tracingConfigurationProvided()) {
+            throw new AwsException("MissingRequiredParameter", request.encryptionConfigurationProvided()
+                    ? "The definition must be specified when updating the EncryptionConfiguration"
+                    : "Either the definition, the role ARN, the LoggingConfiguration, or the TracingConfiguration"
+                            + " must be specified", 400);
         }
         if (request.definition() != null) {
             validateDefinition(request.definition());
         }
         if (request.roleArn() != null) {
             validateRoleArn(request.roleArn());
+            requireOwnAccountRole(request.roleArn(), AwsArnUtils.parse(arn).accountId());
         }
         if (request.loggingConfigurationProvided()) {
             validateLoggingConfiguration(request.loggingConfiguration());
@@ -569,13 +796,10 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
                 ? withKeyArn(request.encryptionConfiguration(), AwsArnUtils.parse(arn).region()) : null;
         Optional<UpdateStateMachineResult> result;
         do {
-            StateMachine current = storedStateMachine(arn);
-            EncryptionKey key = EncryptionKey.of(encryptionConfiguration != null
-                    ? encryptionConfiguration : current.getEncryptionConfiguration(), arn).orElse(null);
-            if (key != null) {
-                keyCheck.accept(key);
-            }
-            result = applyUpdate(arn, request, encryptionConfiguration, key);
+            StateMachine checked = updated(storedStateMachine(arn), request, encryptionConfiguration);
+            EncryptionKey.of(checked.getEncryptionConfiguration(), arn).ifPresent(keyCheck);
+            authorizeLogDelivery(arn, checked.getRoleArn(), checked.getLoggingConfiguration());
+            result = applyUpdate(arn, request, encryptionConfiguration, checked);
         } while (result.isEmpty());
         return result.get();
     }
@@ -586,15 +810,10 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
                         "StateMachineDoesNotExist", "State machine does not exist: " + arn, 400));
     }
 
-    /**
-     * Stores an update; empty, with nothing changed, when it would leave another customer managed key than
-     * {@code checkedKey}, null for none.
-     */
-    private synchronized Optional<UpdateStateMachineResult> applyUpdate(
-            String arn, UpdateStateMachineRequest request, JsonNode encryptionConfiguration,
-            EncryptionKey checkedKey) {
-        StateMachine updated = copyStateMachine(storedStateMachine(arn));
-
+    /** A copy of {@code current} with what {@code request} changes. */
+    private StateMachine updated(StateMachine current, UpdateStateMachineRequest request,
+                                 JsonNode encryptionConfiguration) {
+        StateMachine updated = copyStateMachine(current);
         if (request.definition() != null) {
             updated.setDefinition(request.definition());
         }
@@ -610,12 +829,25 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         if (encryptionConfiguration != null) {
             updated.setEncryptionConfiguration(encryptionConfiguration);
         }
-        if (!Objects.equals(EncryptionKey.of(updated.getEncryptionConfiguration(), arn).orElse(null), checkedKey)) {
+        return updated;
+    }
+
+    /**
+     * Stores an update; empty, with nothing changed, when it would leave another customer managed key, role or logging
+     * configuration than {@code checked} has.
+     */
+    private synchronized Optional<UpdateStateMachineResult> applyUpdate(
+            String arn, UpdateStateMachineRequest request, JsonNode encryptionConfiguration, StateMachine checked) {
+        StateMachine updated = updated(storedStateMachine(arn), request, encryptionConfiguration);
+        if (!EncryptionKey.of(updated.getEncryptionConfiguration(), arn)
+                        .equals(EncryptionKey.of(checked.getEncryptionConfiguration(), arn))
+                || !Objects.equals(updated.getRoleArn(), checked.getRoleArn())
+                || !Objects.equals(updated.getLoggingConfiguration(), checked.getLoggingConfiguration())) {
             return Optional.empty();
         }
 
         updated.setRevisionId(UUID.randomUUID().toString());
-        updated.setUpdateDate(EpochSeconds.fromMillis(System.currentTimeMillis()));
+        updated.setUpdateDate(nowEpochSeconds());
         StateMachineVersion version = request.publish()
                 ? addVersion(updated, request.versionDescription())
                 : null;
@@ -707,6 +939,8 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         StateMachine current = stateMachineStore.get(stateMachineArn)
                 .orElseThrow(() -> new AwsException(
                         "StateMachineDoesNotExist", "State machine does not exist", 400));
+        // INITIAL names the revision of a state machine that has never been updated, whether or not
+        // an earlier publish has since given it an identifier.
         boolean initialRevision = INITIAL_REVISION.equals(revisionId) && current.getUpdateDate() == null;
         if (revisionId != null && !initialRevision && !Objects.equals(revisionId, current.getRevisionId())) {
             throw new AwsException(
@@ -798,6 +1032,9 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         }
 
         StateMachineAlias alias = new StateMachineAlias();
+        double createdAt = nowEpochSeconds();
+        alias.setCreationDate(createdAt);
+        alias.setUpdateDate(createdAt);
         alias.setStateMachineAliasArn(aliasArn);
         alias.setStateMachineArn(stateMachineArn);
         alias.setName(name);
@@ -886,7 +1123,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         if (routingConfiguration != null) {
             updated.setRoutingConfiguration(copyRoutingConfiguration(routingConfiguration));
         }
-        updated.setUpdateDate(EpochSeconds.fromMillis(System.currentTimeMillis()));
+        updated.setUpdateDate(nowEpochSeconds());
         stateMachineAliasStore.put(aliasArn, updated);
         return copyAlias(updated);
     }
@@ -957,6 +1194,15 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
     // ──────────────────────────── Executions ────────────────────────────
 
     public Execution startExecution(String stateMachineArn, String name, String input, String region) {
+        return startExecution(stateMachineArn, name, input, region, null);
+    }
+
+    /**
+     * Starts an execution. {@code traceHeader}, an X-Ray trace header the request carried, is the trace a traced
+     * state machine's execution continues; null when the request carried none.
+     */
+    public Execution startExecution(String stateMachineArn, String name, String input, String region,
+                                    String traceHeader) {
         checkStartRequest("StartExecution", stateMachineArn, name);
         TestCaseSelection selection = splitTestCaseSuffix(stateMachineArn);
         boolean invalidName = hasInvalidExecutionNameCharacter(name) || hasNonXmlCharacter(name);
@@ -977,8 +1223,9 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         // keeps the name-derived ARN whose uniqueness AWS enforces.
         String arn = express
                 ? regionResolver.buildArn("states", region,
-                        "express:" + sm.getName() + ":" + execName + ":" + UUID.randomUUID())
-                : regionResolver.buildArn("states", region, "execution:" + sm.getName() + ":" + execName);
+                        StepFunctionsResourceType.EXPRESS_EXECUTION.prefix() + sm.getName() + ":" + execName
+                                + ":" + UUID.randomUUID())
+                : regionResolver.buildArn("states", region, StepFunctionsResourceType.EXECUTION.prefix() + sm.getName() + ":" + execName);
 
         // A repeated start encrypts nothing anew, so it is answered whatever its role may do by now.
         Optional<Execution> repeated = express ? Optional.empty() : repeatedStart(sm, arn, executionInput);
@@ -992,39 +1239,45 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         Execution exec;
         ExecutionHistory history;
         synchronized (executionStartLock) {
+            if (purged(arn)) {
+                // As once its machines are deleted: a worker that is still ending starts no nested execution.
+                throw new AwsException("StateMachineDoesNotExist",
+                        "State machine does not exist: " + resolved.baseArn(), 400);
+            }
             repeated = express ? Optional.empty() : repeatedStart(sm, arn, executionInput);
             if (repeated.isPresent()) {
                 return repeated.get();
             }
 
             exec = new Execution();
+            double startedAt = nowEpochSeconds();
+            exec.setStartDate(startedAt);
             exec.setExecutionArn(arn);
             exec.setStateMachineArn(resolved.baseArn());
             exec.setStateMachineVersionArn(resolved.versionArn());
             exec.setStateMachineAliasArn(resolved.aliasArn());
+            if (!express) {
+                exec.setStateMachineIncarnationId(sm.getIncarnationId());
+                exec.setStateMachineConfiguration(resolved.configuration());
+            }
             exec.setStartedConfiguration(startedConfiguration(sm));
             exec.setName(execName);
             exec.setInput(executionInput);
             exec.setStatus("RUNNING");
+            traces.begin(exec, sm, traceHeader);
             history = new ExecutionHistory(eventCount -> {
                 if (eventCount % HISTORY_PERSIST_CHECKPOINT == 0) {
-                    executionStore.put(arn, exec);
+                    storeExecution(arn, exec);
                 }
-            });
-            HistoryEvent startEvent = new HistoryEvent();
-            startEvent.setId(1L);
-            startEvent.setPreviousEventId(0L);
-            startEvent.setType("ExecutionStarted");
-            startEvent.setDetails(Map.of("input", executionInput,
-                                         "roleArn", sm.getRoleArn() != null ? sm.getRoleArn() : "",
-                                         "inputDetails", Map.of("truncated", false)));
+            }, logged(exec));
             exec.setHistory(history);
-            history.add(startEvent);
+            history.add(startedEvent(exec, sm));
             executionStore.put(arn, exec);
             historyCache.put(arn, history);
         }
 
         LOG.infov("Started execution: {0}", arn);
+        executionActivity.started(exec, sm);
         if (!express) {
             emitStatusChange(exec);
         }
@@ -1033,7 +1286,8 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         // finished history by the time this runs. The worker also lands here after StopExecution
         // aborted it; that ABORTED event is StopExecution's to emit, so it is not emitted twice.
         aslExecutor.executeAsync(sm, exec, history, mockedTestCase, dataKey, (updatedExec, updatedHistory) -> {
-            executionStore.put(updatedExec.getExecutionArn(), updatedExec);
+            executionClosed(updatedExec);
+            storeExecution(updatedExec.getExecutionArn(), updatedExec);
             LOG.infov("Execution {0} completed with status {1}", updatedExec.getExecutionArn(), updatedExec.getStatus());
             if (!express && !"ABORTED".equals(updatedExec.getStatus())) {
                 emitStatusChange(updatedExec);
@@ -1041,6 +1295,20 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         });
 
         return exec;
+    }
+
+    // Stores the execution, unless its account has been purged.
+    private void storeExecution(String arn, Execution execution) {
+        synchronized (executionStartLock) {
+            if (!purged(arn)) {
+                executionStore.put(arn, execution);
+            }
+        }
+    }
+
+    // Whether the account of what arn names has been purged, read under executionStartLock.
+    private boolean purged(String arn) {
+        return purgedAccounts.contains(AwsArnUtils.accountOrDefault(arn, null));
     }
 
     /**
@@ -1075,6 +1343,17 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
                 key -> keyAuthorizer.authorizeCallingRole("StartSyncExecution", request, roleArn, key));
     }
 
+    public Execution startSyncExecution(String stateMachineArn, String name, String input, String region) {
+        return startSyncExecution(stateMachineArn, name, input, region, (String) null);
+    }
+
+    /** As above, continuing the X-Ray trace {@code traceHeader} names when the state machine is traced. */
+    public Execution startSyncExecution(String stateMachineArn, String name, String input, String region,
+                                        String traceHeader) {
+        return startSyncExecution(stateMachineArn, name, input, region, keyUsable("StartSyncExecution"),
+                traceHeader);
+    }
+
     /**
      * Runs an express state machine for a request, whose caller {@code keyCheck} checks on the customer managed key
      * of the state machine or version it runs, an alias's being the one this call is routed to, before it runs, and
@@ -1082,6 +1361,11 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
      */
     Execution startSyncExecution(String stateMachineArn, String name, String input, String region,
                                  Consumer<EncryptionKey> keyCheck) {
+        return startSyncExecution(stateMachineArn, name, input, region, keyCheck, null);
+    }
+
+    Execution startSyncExecution(String stateMachineArn, String name, String input, String region,
+                                 Consumer<EncryptionKey> keyCheck, String traceHeader) {
         checkStartRequest("StartSyncExecution", stateMachineArn, name);
         TestCaseSelection selection = splitTestCaseSuffix(stateMachineArn);
         if (selection.testCaseName() != null) {
@@ -1101,8 +1385,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         ResolvedStateMachine resolved = resolveStateMachineForExecution(stateMachineArn);
         StateMachine sm = resolved.stateMachine();
         if (!"EXPRESS".equals(sm.getType())) {
-            throw new AwsException("StateMachineTypeNotSupported",
-                    "StartSyncExecution is only supported for EXPRESS state machines", 400);
+            throw stateMachineTypeNotSupported();
         }
         String executionInput = input != null ? input : "{}";
         DataKeyRenewal dataKey = dataKeyRenewal(sm, RoleUse.SYNCHRONOUS_EXPRESS, "StartSyncExecution");
@@ -1112,53 +1395,118 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         String execName = name != null ? name : UUID.randomUUID().toString();
         // Real AWS express execution ARN format: express:<smName>:<startDate>:<execName>
         // where startDate is ISO-8601 UTC, e.g. 2024-01-15T10:30:00.123Z
+        Instant startedAt = clock.instant();
         String startDate = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'")
                 .withZone(ZoneOffset.UTC)
-                .format(Instant.now());
+                .format(startedAt);
         String arn = regionResolver.buildArn("states", region,
-                "express:" + sm.getName() + ":" + startDate + ":" + execName);
+                StepFunctionsResourceType.EXPRESS_EXECUTION.prefix() + sm.getName() + ":" + startDate + ":" + execName);
 
         Execution exec = new Execution();
+        exec.setStartDate(EpochSeconds.fromMillis(startedAt.toEpochMilli()));
         exec.setExecutionArn(arn);
         exec.setStateMachineArn(resolved.baseArn());
         exec.setStateMachineVersionArn(resolved.versionArn());
         exec.setStateMachineAliasArn(resolved.aliasArn());
+        exec.setStartedConfiguration(startedConfiguration(sm));
         exec.setName(execName);
         exec.setInput(executionInput);
         exec.setStatus("RUNNING");
 
-        ArrayList<HistoryEvent> history = new ArrayList<>();
-        HistoryEvent startEvent = new HistoryEvent();
-        startEvent.setId(1L);
-        startEvent.setPreviousEventId(0L);
-        startEvent.setType("ExecutionStarted");
-        startEvent.setDetails(Map.of("input", executionInput,
-                                     "roleArn", sm.getRoleArn() != null ? sm.getRoleArn() : "",
-                                     "inputDetails", Map.of("truncated", false)));
-        history.add(startEvent);
+        ExecutionHistory history = new ExecutionHistory(eventCount -> { }, logged(exec));
+        history.add(startedEvent(exec, sm));
 
-        aslExecutor.executeSync(sm, exec, history, null, dataKey, (updatedExec, updatedHistory) -> {
-            LOG.infov("Sync execution {0} completed with status {1}", updatedExec.getExecutionArn(), updatedExec.getStatus());
-        });
+        SyncExecutionKey key = new SyncExecutionKey(AwsArnUtils.parse(resolved.baseArn()).accountId(), arn);
+        synchronized (this) {
+            if (tokenResetsInProgress != 0) {
+                exec.setStatus("ABORTED");
+                exec.setError("States.TaskFailed");
+                exec.setCause("StepFunctionsService cleared");
+                exec.setStopDate(nowEpochSeconds());
+                return exec;
+            }
+            activeSyncExecutions.computeIfAbsent(key,
+                    ignored -> Collections.newSetFromMap(new IdentityHashMap<>())).add(exec);
+        }
+        traces.begin(exec, sm, traceHeader);
+        executionActivity.started(exec, sm);
+        try {
+            aslExecutor.executeSync(sm, exec, history, null, dataKey, (updatedExec, updatedHistory) -> {
+                LOG.infov("Sync execution {0} completed with status {1}", updatedExec.getExecutionArn(), updatedExec.getStatus());
+            });
+        } finally {
+            executionClosed(exec);
+            synchronized (this) {
+                Set<Execution> executions = activeSyncExecutions.get(key);
+                if (executions != null) {
+                    executions.remove(exec);
+                    if (executions.isEmpty()) {
+                        activeSyncExecutions.remove(key);
+                    }
+                }
+            }
+        }
 
         return exec;
+    }
+
+    static HistoryEvent startedEvent(Execution execution, StateMachine stateMachine) {
+        HistoryEvent started = new HistoryEvent();
+        started.setTimestamp(execution.getStartDate());
+        started.setId(1L);
+        started.setPreviousEventId(0L);
+        started.setType("ExecutionStarted");
+        Map<String, Object> details = new LinkedHashMap<>();
+        details.put("input", execution.getInput());
+        details.put("inputDetails", Map.of("truncated", false));
+        details.put("roleArn", stateMachine.getRoleArn() != null ? stateMachine.getRoleArn() : "");
+        if (execution.getStateMachineAliasArn() != null) {
+            details.put("stateMachineAliasArn", execution.getStateMachineAliasArn());
+        }
+        if (execution.getStateMachineVersionArn() != null) {
+            details.put("stateMachineVersionArn", execution.getStateMachineVersionArn());
+        }
+        started.setDetails(details);
+        return started;
+    }
+
+    /** What takes the events {@code execution} records to its state machine's log group, where it has one. */
+    private Consumer<HistoryEvent> logged(Execution execution) {
+        return executionLogs == null ? event -> { } : executionLogs.of(execution);
+    }
+
+    /**
+     * What takes the ARN of an Express child execution and an event it records, for those a Distributed Map of
+     * {@code parent} starts, to the log group of {@code parent}, where it has one. The guide: "You can examine the
+     * redrive details of Express workflow executions in a Map Run on the Step Functions console if you've enabled
+     * logging on the parent workflow."
+     */
+    BiConsumer<String, HistoryEvent> loggedChildren(StateMachine parent) {
+        return executionLogs == null ? (executionArn, event) -> { } : executionLogs.of(parent, unqualifiedArn(parent));
     }
 
     private record TestCaseSelection(String stateMachineArn, String testCaseName) {
     }
 
     private record ResolvedStateMachine(
-            StateMachine stateMachine, String baseArn, String versionArn, String aliasArn) {
+            StateMachine stateMachine, String baseArn, String versionArn, String aliasArn,
+            ExecutionConfiguration configuration) {
+        private ResolvedStateMachine {
+            // Descriptions are detached copies; execution identity remains the base machine.
+            stateMachine.setStateMachineArn(baseArn);
+        }
     }
 
     private ResolvedStateMachine resolveStateMachineForExecution(String arn) {
         QualifiedStateMachineArn qualifiedArn = parseQualifiedStateMachineArn(arn);
         if (qualifiedArn == null) {
-            return new ResolvedStateMachine(describeStateMachine(arn), arn, null, null);
+            StateMachine stateMachine = describeStateMachine(arn);
+            return new ResolvedStateMachine(stateMachine, arn, null, null,
+                    ExecutionConfiguration.capture(stateMachine, arn));
         }
         if (qualifiedArn.isVersion()) {
-            return new ResolvedStateMachine(
-                    describeStateMachine(arn), qualifiedArn.baseArn(), arn, null);
+            validateDescribeStateMachineArn(arn);
+            return resolveVersionForExecution(qualifiedArn.baseArn(), arn, null);
         }
 
         StateMachineAlias alias = stateMachineAliasStore.get(arn)
@@ -1176,9 +1524,22 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
             }
         }
         String versionArn = selected.getStateMachineVersionArn();
-        return new ResolvedStateMachine(
-                describeStateMachineVersion(alias.getStateMachineArn(), versionArn),
-                alias.getStateMachineArn(), versionArn, arn);
+        return resolveVersionForExecution(alias.getStateMachineArn(), versionArn, arn);
+    }
+
+    private ResolvedStateMachine resolveVersionForExecution(
+            String baseArn, String versionArn, String aliasArn) {
+        StateMachine owner = stateMachineStore.get(baseArn)
+                .orElseThrow(() -> new AwsException(
+                        "StateMachineDoesNotExist", "State machine does not exist", 400));
+        StateMachineVersion version = owner.getVersions().stream()
+                .filter(candidate -> versionArn.equals(candidate.getStateMachineVersionArn()))
+                .findFirst()
+                .orElseThrow(() -> new AwsException(
+                        "StateMachineDoesNotExist", "State machine does not exist", 400));
+        StateMachine described = stateMachineFromVersion(owner, version);
+        ExecutionConfiguration configuration = ExecutionConfiguration.captureVersion(described, baseArn, version);
+        return new ResolvedStateMachine(described, baseArn, versionArn, aliasArn, configuration);
     }
 
     /**
@@ -1235,42 +1596,130 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
 
     public Execution describeExecution(String arn) {
         return executionStore.get(arn)
+                .or(() -> mapRunChild(arn).map(MapRunChildren.Child::execution))
                 .orElseThrow(() -> new AwsException("ExecutionDoesNotExist",
                         "Execution Does Not Exist: '" + arn + "'", 400));
     }
 
     /**
-     * The state machine an execution ran: its definition, role and settings as they were when the
-     * execution started, under the unqualified state machine ARN. An execution recorded before Floci
-     * kept that snapshot is answered from the version it ran, or the state machine as it is now.
+     * The execution whose history a request reads or whose run it stops, which AWS supports for none of the Express
+     * children of a Distributed Map run, though DescribeExecution answers for them.
      */
-    public StateMachine describeStateMachineForExecution(String executionArn) {
-        Execution execution = describeExecution(executionArn);
-        StateMachine described = executionConfiguration(execution)
-                .map(this::startedConfiguration)
-                .orElseThrow(() -> new AwsException("ExecutionDoesNotExist", "Execution does not exist", 400));
-        described.setStateMachineArn(execution.getStateMachineArn());
-        return described;
+    public Execution describeExecutionWithHistory(String arn) {
+        Execution execution = describeExecution(arn);
+        if (execution.getMapRunArn() != null && mapRunChild(arn).filter(MapRunChildren.Child::express).isPresent()) {
+            throw new AwsException("ExecutionDoesNotExist", "Execution does not exist", 400);
+        }
+        return execution;
     }
 
     /**
-     * The state machine {@code execution} ran ({@link #describeStateMachineForExecution}); empty for an execution
-     * recorded before Floci kept it whose state machine or version is gone.
+     * The child execution of a Distributed Map run that the request's account owns, in the request's Region, while the
+     * state machine whose Map ran it is the one stored.
      */
+    private Optional<MapRunChildren.Child> mapRunChild(String executionArn) {
+        return mapRunChildren.find(executionArn).filter(this::ownedByRequest).filter(this::ofCurrentStateMachine);
+    }
+
+    /**
+     * Whether the state machine whose Map ran the child is the one stored now, as {@link #visibleExecution} asks of
+     * any other execution: a state machine that was deleted, or made again under its name, keeps none of the children
+     * of its predecessor, and gives them none of its tags.
+     */
+    private boolean ofCurrentStateMachine(MapRunChildren.Child child) {
+        return AccountAwareStorageBackend.readInAccount(stateMachineStore, child.accountId(), child.stateMachineArn())
+                .filter(owner -> Objects.equals(owner.getIncarnationId(),
+                        child.execution().getStateMachineIncarnationId()))
+                .isPresent();
+    }
+
+    /** Whether the state machine the execution ran on is the one stored now, as {@link #visibleExecution} asks. */
+    private boolean ofCurrentStateMachine(String account, Execution execution) {
+        return AccountAwareStorageBackend.readInAccount(stateMachineStore, account, execution.getStateMachineArn())
+                .filter(owner -> Objects.equals(owner.getIncarnationId(), execution.getStateMachineIncarnationId()))
+                .isPresent();
+    }
+
+    private boolean ownedByRequest(MapRunChildren.Child child) {
+        return child.accountId().equals(regionResolver.getAccountId())
+                && child.region().equals(regionResolver.getRegion());
+    }
+
+    public Execution describeExecutionForApi(String arn) {
+        validateExecutionScope(arn);
+        return visibleExecution(arn);
+    }
+
+    private Execution visibleExecution(String arn) {
+        Execution execution = describeExecution(arn);
+        if (execution.getMapRunArn() == null && StepFunctionsEventPublisher.isStandard(execution)) {
+            StateMachine owner = stateMachineStore.get(execution.getStateMachineArn())
+                    .orElseThrow(() -> new AwsException("ExecutionDoesNotExist", "Execution does not exist", 400));
+            if (!Objects.equals(owner.getIncarnationId(), execution.getStateMachineIncarnationId())) {
+                throw new AwsException("ExecutionDoesNotExist", "Execution does not exist", 400);
+            }
+        }
+        return execution;
+    }
+
+    private AwsArnUtils.Arn validateExecutionScope(String arn) {
+        if (arn == null || arn.isBlank() || arn.length() > MAX_ARN_LENGTH) {
+            throw new AwsException("InvalidArn", "Invalid Arn: '" + arn + "'", 400);
+        }
+        try {
+            AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+            if (!"states".equals(parsed.service()) || parsed.accountId().isBlank()
+                    || !regionResolver.getRegion().equals(parsed.region())
+                    || !regionResolver.getPartition().equals(parsed.partition())) {
+                throw new IllegalArgumentException("Execution ARN is outside the request scope");
+            }
+            if (!regionResolver.getAccountId().equals(parsed.accountId())) {
+                throw new AwsException("ExecutionDoesNotExist", "Execution does not exist", 400);
+            }
+            return parsed;
+        } catch (IllegalArgumentException error) {
+            throw new AwsException("InvalidArn", "Invalid Arn: '" + arn + "'", 400);
+        }
+    }
+
+    public ExecutionConfiguration describeStateMachineForExecution(String arn) {
+        AwsArnUtils.Arn parsed = validateExecutionScope(arn);
+        if (!parsed.resource().matches(StepFunctionsResourceType.EXECUTION.prefix() + "[^:\\s]+:[^:\\s]+")) {
+            throw new AwsException("InvalidArn", "Invalid Arn: '" + arn + "'", 400);
+        }
+        Execution execution = visibleExecution(arn);
+        ExecutionConfiguration configuration = execution.getStateMachineConfiguration();
+        StateMachine legacy = execution.getStartedConfiguration();
+        if (configuration == null && legacy != null
+                && execution.getStateMachineArn().equals(legacy.getStateMachineArn())) {
+            configuration = ExecutionConfiguration.capture(legacy, execution.getStateMachineArn());
+        }
+        if (configuration == null) {
+            throw new AwsException("UnsupportedOperation",
+                    "This execution predates configuration capture; its original definition is unavailable.", 400);
+        }
+        return configuration.copy();
+    }
+
     private Optional<StateMachine> executionConfiguration(Execution execution) {
         if (execution.getStartedConfiguration() != null) {
             return Optional.of(execution.getStartedConfiguration());
         }
-        String recorded = execution.getStateMachineVersionArn() != null
-                ? execution.getStateMachineVersionArn() : execution.getStateMachineArn();
-        try {
-            return Optional.of(describeStateMachine(recorded));
-        } catch (AwsException e) {
-            if (!"StateMachineDoesNotExist".equals(e.getErrorCode())) {
-                throw e;
-            }
+        ExecutionConfiguration configuration = execution.getStateMachineConfiguration();
+        if (configuration == null) {
             return Optional.empty();
         }
+        StateMachine captured = new StateMachine();
+        captured.setStateMachineArn(configuration.stateMachineArn());
+        captured.setName(configuration.name());
+        captured.setDefinition(configuration.definition());
+        captured.setRoleArn(configuration.roleArn());
+        captured.setUpdateDate(configuration.updateDate());
+        captured.setRevisionId(configuration.revisionId());
+        captured.setLoggingConfiguration(copyNode(configuration.loggingConfiguration()));
+        captured.setTracingConfiguration(copyNode(configuration.tracingConfiguration()));
+        captured.setEncryptionConfiguration(copyNode(configuration.encryptionConfiguration()));
+        return Optional.of(captured);
     }
 
     /**
@@ -1287,10 +1736,13 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
      * permission, so publishing encrypts nothing anew, and data is decrypted with the context it was encrypted with.
      */
     Optional<EncryptionKey> encryptionKey(StateMachine stateMachine) {
+        return EncryptionKey.of(stateMachine.getEncryptionConfiguration(), unqualifiedArn(stateMachine));
+    }
+
+    private static String unqualifiedArn(StateMachine stateMachine) {
         String arn = stateMachine.getStateMachineArn();
         QualifiedStateMachineArn qualifiedArn = parseQualifiedStateMachineArn(arn);
-        return EncryptionKey.of(stateMachine.getEncryptionConfiguration(),
-                qualifiedArn == null ? arn : qualifiedArn.baseArn());
+        return qualifiedArn == null ? arn : qualifiedArn.baseArn();
     }
 
     /**
@@ -1300,17 +1752,19 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
      */
     private DataKeyRenewal dataKeyRenewal(StateMachine stateMachine, RoleUse use, String operation) {
         String roleArn = stateMachine.getRoleArn();
+        String stateMachineArn = unqualifiedArn(stateMachine);
         return encryptionKey(stateMachine).map(key -> new DataKeyRenewal(
                 dataKeyReusePeriod(stateMachine.getEncryptionConfiguration()),
-                () -> requireRoleUse(roleArn, use, key, operation))).orElse(DataKeyRenewal.NONE);
+                () -> requireRoleUse(roleArn, stateMachineArn, use, key, operation))).orElse(DataKeyRenewal.NONE);
     }
 
     /**
-     * Checks the execution role {@code roleArn} for what {@code use} needs on {@code key}, then that KMS uses the key,
-     * refusing {@code operation} otherwise.
+     * Checks the state machine's execution role {@code roleArn} for what {@code use} needs on {@code key}, then that
+     * KMS uses the key, refusing {@code operation} otherwise.
      */
-    private void requireRoleUse(String roleArn, RoleUse use, EncryptionKey key, String operation) {
-        keyAuthorizer.authorizeRole(roleArn, use, key);
+    private void requireRoleUse(String roleArn, String stateMachineArn, RoleUse use, EncryptionKey key,
+                                String operation) {
+        keyAuthorizer.authorizeRole(roleArn, stateMachineArn, use, key);
         keyAuthorizer.requireUsable(operation, key);
     }
 
@@ -1323,10 +1777,26 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
                 DEFAULT_DATA_KEY_REUSE_SECONDS));
     }
 
-    /** The customer managed key {@code execution}'s data is encrypted with: its state machine's when it started. */
+    /**
+     * The customer managed key {@code execution}'s data is encrypted with: its state machine's when it started. A
+     * child of a Distributed Map run is encrypted with the key of the state machine whose Map started it, under that
+     * state machine's ARN rather than its own.
+     */
     Optional<EncryptionKey> encryptionKey(Execution execution) {
-        return executionConfiguration(execution).flatMap(ran ->
-                EncryptionKey.of(ran.getEncryptionConfiguration(), execution.getStateMachineArn()));
+        return executionConfiguration(execution).flatMap(ran -> EncryptionKey.of(ran.getEncryptionConfiguration(),
+                execution.getMapRunArn() == null ? execution.getStateMachineArn() : unqualifiedArn(ran)));
+    }
+
+    /**
+     * Checks {@code roleArn}, the role of the {@code .sync} task that started {@code execution}, as the caller of the
+     * DescribeExecution that tells the task what the execution ended with: it needs what any caller of that operation
+     * needs on the customer managed key the execution's data is encrypted with.
+     *
+     * @throws AwsException {@code KmsAccessDeniedException} or {@code KmsInvalidStateException}
+     */
+    void authorizeReading(Execution execution, String roleArn) {
+        encryptionKey(execution).ifPresent(key -> keyAuthorizer.authorizeCallingRole("DescribeExecution",
+                objectMapper.createObjectNode(), roleArn, key));
     }
 
     /**
@@ -1376,21 +1846,21 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
 
     /** ListExecutions declares InvalidArn, not DescribeStateMachine's InvalidName, for a malformed alias qualifier. */
     private void requireStateMachineForListing(String stateMachineArn, boolean hasRedriveFilter) {
+        StateMachine stateMachine;
         try {
-            StateMachine machine = describeStateMachine(stateMachineArn);
-            if (hasRedriveFilter) {
-                throw new AwsException("ValidationException",
-                        "RedriveFilter cannot be applied to ListExecutions call with StateMachine ARN", 400);
-            }
-            if ("EXPRESS".equals(machine.getType())) {
-                throw new AwsException("StateMachineTypeNotSupported",
-                        "This operation is not supported by this type of state machine", 400);
-            }
+            stateMachine = describeStateMachine(stateMachineArn);
         } catch (AwsException e) {
             if ("InvalidName".equals(e.getErrorCode())) {
                 throw new AwsException("InvalidArn", "Invalid Arn: '" + stateMachineArn + "'", 400);
             }
             throw e;
+        }
+        if (hasRedriveFilter) {
+            throw new AwsException("ValidationException",
+                    "RedriveFilter cannot be applied to ListExecutions call with StateMachine ARN", 400);
+        }
+        if ("EXPRESS".equals(stateMachine.getType())) {
+            throw stateMachineTypeNotSupported();
         }
     }
 
@@ -1406,7 +1876,43 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
                 .map(execution -> new ExecutionSnapshot(execution, execution.getStatus()))
                 .filter(snapshot -> statusFilter == null || statusFilter.equals(snapshot.status()))
                 .toList();
-        String scope = "states:executions:" + regionResolver.getAccountId() + ":" + stateMachineArn + ":"
+        return pageOfExecutions(matching, stateMachineArn, statusFilter, pageSize, nextToken);
+    }
+
+    /**
+     * Returns a filtered, newest-first page of the child executions of a Distributed Map run, Standard and Express,
+     * for ListExecutions with a {@code mapRunArn}. Floci has no redrive, so a run's children are all not redriven. A
+     * run of another account or Region is not found.
+     */
+    public PaginatedResult<ExecutionSnapshot> listMapRunExecutions(String mapRunArn, String statusFilter,
+                                                                    boolean redrivenOnly, Integer maxResults,
+                                                                    String nextToken) {
+        if (mapRunArn.length() > MAX_ARN_LENGTH
+                || !AwsArnUtils.isArnFor(mapRunArn, "states", StepFunctionsResourceType.MAP_RUN.typeName())) {
+            throw new AwsException("InvalidArn", "Invalid Arn: '" + mapRunArn + "'", 400);
+        }
+        int pageSize = StepFunctionsPaging.pageSize(maxResults, nextToken, LIST_EXECUTIONS_MAX_TOKEN_LENGTH);
+        AwsArnUtils.Arn run = AwsArnUtils.parse(mapRunArn);
+        boolean ownRun = regionResolver.getAccountId().equals(run.accountId())
+                && regionResolver.getRegion().equals(run.region());
+        if (!ownRun || (!mapRunChildren.knows(mapRunArn) && mapRunStore.get(mapRunArn).isEmpty())) {
+            throw new AwsException("ResourceNotFound", "Resource not found: '" + mapRunArn + "'", 400);
+        }
+        List<ExecutionSnapshot> matching = redrivenOnly ? List.of()
+                : mapRunChildren.childrenOf(mapRunArn).stream()
+                        .filter(this::ownedByRequest)
+                        .filter(this::ofCurrentStateMachine)
+                        .map(child -> new ExecutionSnapshot(child.execution(), child.execution().getStatus()))
+                        .filter(snapshot -> statusFilter == null || statusFilter.equals(snapshot.status()))
+                        .toList();
+        return pageOfExecutions(matching, mapRunArn + (redrivenOnly ? ":redriven" : ""), statusFilter, pageSize,
+                nextToken);
+    }
+
+    private PaginatedResult<ExecutionSnapshot> pageOfExecutions(List<ExecutionSnapshot> matching, String scopeKey,
+                                                                String statusFilter, int pageSize,
+                                                                String nextToken) {
+        String scope = "states:executions:" + regionResolver.getAccountId() + ":" + scopeKey + ":"
                 + (statusFilter == null ? "*" : statusFilter);
         String namespace = "states:executions:" + Base64Url.encode(
                 Digests.sha256(scope.getBytes(StandardCharsets.UTF_8)));
@@ -1432,12 +1938,13 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
      * Aborts a running execution. The caller's {@code error} and {@code cause} land on the
      * Execution itself, not only on the history event, so DescribeExecution reports them.
      * {@link #markAborted} carries the terminal write and the reasons it is made under the
-     * Execution's own monitor. An error or cause written on a running execution is encrypted with its customer
-     * managed key, which KMS must then use ({@link StepFunctionsKeyAuthorizer#requireUsable}); a stop carrying neither,
-     * or one of an execution that has ended, writes nothing and uses none.
+     * Execution's own monitor. Returns the execution, whose stop date is the one the caller is
+     * told: the instant of this abort, or of the outcome that was already published.
+     * Error or cause data on a running execution also requires its customer managed key
+     * ({@link #requireDataKey}).
      */
-    public void stopExecution(String arn, String cause, String error) {
-        stopExecution(arn, cause, error, keyUsable("StopExecution"));
+    public Execution stopExecution(String arn, String cause, String error) {
+        return stopExecution(arn, cause, error, key -> requireDataKey(arn, key, "StopExecution"));
     }
 
     /**
@@ -1449,15 +1956,22 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         stopExecution(arn, cause, null, UNCHECKED_KEY);
     }
 
-    private void stopExecution(String arn, String cause, String error, Consumer<EncryptionKey> keyCheck) {
-        Execution exec = describeExecution(arn);
+    private Execution stopExecution(String arn, String cause, String error, Consumer<EncryptionKey> keyCheck) {
+        Execution exec = describeExecutionWithHistory(arn);
         if (carriesData(cause, error) && running(exec)) {
             encryptionKey(exec).ifPresent(keyCheck);
         }
-        if (!markAborted(arn, exec, error, cause)) {
-            return;
+        Optional<MapRunChildren.Child> child = exec.getMapRunArn() == null ? Optional.empty() : mapRunChild(arn);
+        if (child.isPresent()) {
+            if (markChildAborted(child.get(), error, cause)) {
+                child.get().interrupt();
+            }
+            return exec;
         }
-        executionStore.put(arn, exec);
+        if (!markAborted(arn, exec, error, cause)) {
+            return exec;
+        }
+        storeExecution(arn, exec);
         activeMapRuns.values().stream().filter(run -> arn.equals(run.executionArn()))
                 .forEach(run -> closeMapRun(run.mapRunArn(), ActiveMapRun.ABORTED));
         List<PendingTask> stoppedTasks = new ArrayList<>();
@@ -1486,6 +2000,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         if (StepFunctionsEventPublisher.isStandard(exec)) {
             emitStatusChange(exec);
         }
+        return exec;
     }
 
     /** The execution's status change event, without its data when a customer managed key encrypts it. */
@@ -1523,7 +2038,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         for (AccountAwareStorageBackend.AccountEntry<MapRun> entry : mapRunStore.scanAllAccountEntries(key -> true)) {
             MapRun run = entry.value();
             if (ActiveMapRun.RUNNING.equals(run.getStatus())) {
-                run.end(ActiveMapRun.ABORTED);
+                run.end(ActiveMapRun.ABORTED, nowEpochSeconds());
                 mapRunStore.putForAccount(entry.accountId(), entry.key(), run);
             }
         }
@@ -1552,16 +2067,39 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
     }
 
     private boolean markAborted(String arn, Execution exec, String error, String cause) {
-        synchronized (exec) {
-            if (!"RUNNING".equals(exec.getStatus())) {
+        if (!running(exec)) {
+            return false;
+        }
+        // A restart can leave a RUNNING execution without its worker and token future. Preserve all
+        // persisted events, then append the terminal event that explains the deterministic recovery.
+        ExecutionHistory history = cachedHistory(arn, exec);
+        // As HistoryChain.end: a client that reads ABORTED finds the event in the history it reads next.
+        synchronized (history) {
+            if (!writeAborted(exec, error, cause)) {
                 return false;
             }
-            exec.setError(error);
-            exec.setCause(cause);
-            exec.setStopDate(EpochSeconds.fromMillis(System.currentTimeMillis()));
-            exec.setStatus("ABORTED");
+            exec.setHistory(history);
+            history.sealWith("ExecutionAborted", abortDetails(error, cause), exec.getStopDate());
         }
+        executionClosed(exec);
+        return true;
+    }
 
+    /** Writes ABORTED on a running execution, returning false when another outcome stands. */
+    private boolean writeAborted(Execution execution, String error, String cause) {
+        synchronized (execution) {
+            if (!"RUNNING".equals(execution.getStatus())) {
+                return false;
+            }
+            execution.setError(error);
+            execution.setCause(cause);
+            execution.setStopDate(nowEpochSeconds());
+            execution.setStatus("ABORTED");
+            return true;
+        }
+    }
+
+    private static Map<String, Object> abortDetails(String error, String cause) {
         Map<String, Object> details = new HashMap<>();
         if (error != null) {
             details.put("error", error);
@@ -1569,19 +2107,32 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         if (cause != null) {
             details.put("cause", cause);
         }
-        // A restart can leave a RUNNING execution without its worker and token future. Preserve all
-        // persisted events, then append the terminal event that explains the deterministic recovery.
-        ExecutionHistory history = historyCache.computeIfAbsent(arn,
-                key -> new ExecutionHistory(exec.getHistory(), () -> { }, false));
-        exec.setHistory(history);
-        history.sealWith("ExecutionAborted", details);
-        return true;
+        return details;
+    }
+
+    /** The history of an execution, that of one read back from storage taking no more events once it has ended. */
+    private ExecutionHistory cachedHistory(String arn, Execution exec) {
+        return historyCache.computeIfAbsent(arn,
+                key -> new ExecutionHistory(exec.getHistory(), logged(exec), isTerminal(exec.getStatus())));
+    }
+
+    private void executionClosed(Execution exec) {
+        executionActivity.closed(exec);
+        traces.end(exec);
+    }
+
+    /** The X-Ray trace header the functions the execution invokes continue, or null when it is not traced. */
+    String traceHeader(String executionArn) {
+        return traces.header(executionArn);
     }
 
     public List<HistoryEvent> getExecutionHistory(String arn) {
-        Execution exec = describeExecution(arn);
-        return historyCache.computeIfAbsent(arn,
-                key -> new ExecutionHistory(exec.getHistory(), () -> { }, isTerminal(exec.getStatus())));
+        Execution exec = describeExecutionWithHistory(arn);
+        Optional<MapRunChildren.Child> child = exec.getMapRunArn() == null ? Optional.empty() : mapRunChild(arn);
+        if (child.isPresent()) {
+            return child.get().history();
+        }
+        return cachedHistory(arn, exec);
     }
 
     private static boolean isTerminal(String status) {
@@ -1602,23 +2153,28 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         private static final long serialVersionUID = 1L;
 
         private final IntConsumer onAppend;
+        private final Consumer<HistoryEvent> log;
         private boolean sealed;
 
         ExecutionHistory() {
             this(eventCount -> { });
         }
 
-        ExecutionHistory(Runnable onAppend) {
-            this(eventCount -> onAppend.run());
-        }
-
         ExecutionHistory(IntConsumer onAppend) {
-            this.onAppend = onAppend;
+            this(onAppend, event -> { });
         }
 
-        ExecutionHistory(List<HistoryEvent> events, Runnable onAppend, boolean sealed) {
+        /** {@code log} takes each event appended, under the history's lock, so it must not wait. */
+        ExecutionHistory(IntConsumer onAppend, Consumer<HistoryEvent> log) {
+            this.onAppend = onAppend;
+            this.log = log;
+        }
+
+        /** The history of an execution read back from storage, whose {@code events} were logged as they happened. */
+        ExecutionHistory(List<HistoryEvent> events, Consumer<HistoryEvent> log, boolean sealed) {
             super(events != null ? events : List.of());
-            this.onAppend = eventCount -> onAppend.run();
+            this.onAppend = eventCount -> { };
+            this.log = log;
             this.sealed = sealed;
         }
 
@@ -1629,14 +2185,16 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
             }
             boolean added = super.add(event);
             if (added) {
+                log.accept(event);
                 onAppend.accept(size());
             }
             return added;
         }
 
         /** Appends the terminal event, numbered from the end of the history, and takes no more. */
-        synchronized void sealWith(String terminalEventType, Map<String, Object> details) {
+        synchronized void sealWith(String terminalEventType, Map<String, Object> details, double timestamp) {
             HistoryEvent terminalEvent = new HistoryEvent();
+            terminalEvent.setTimestamp(timestamp);
             terminalEvent.setId(size() + 1L);
             terminalEvent.setPreviousEventId((long) size());
             terminalEvent.setType(terminalEventType);
@@ -1667,7 +2225,8 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
      */
     Activity createActivity(String name, String region, Map<String, String> tags, JsonNode encryptionConfiguration,
                             Consumer<EncryptionKey> keyCheck) {
-        String arn = regionResolver.buildArn("states", region, "activity:" + name);
+        validateActivityName(name);
+        String arn = regionResolver.buildArn("states", region, StepFunctionsResourceType.ACTIVITY.prefix() + name);
         JsonNode storedEncryptionConfiguration = null;
         if (encryptionConfiguration != null) {
             validateEncryptionConfiguration(encryptionConfiguration);
@@ -1675,6 +2234,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
             EncryptionKey.of(storedEncryptionConfiguration, arn).ifPresent(keyCheck);
         }
         Activity activity = new Activity();
+        activity.setCreationDate(nowEpochSeconds());
         activity.setActivityArn(arn);
         activity.setName(name);
         activity.setEncryptionConfiguration(storedEncryptionConfiguration);
@@ -1701,7 +2261,8 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
     }
 
     public List<Activity> listActivities(String region) {
-        return activityStore.scan(k -> isInRegion(k, region) && k.contains(":activity:"));
+        return activityStore.scan(k -> isInRegion(k, region)
+                && k.contains(":" + StepFunctionsResourceType.ACTIVITY.prefix()));
     }
 
     public PaginatedResult<Activity> listActivities(String region, Integer maxResults, String nextToken) {
@@ -1711,7 +2272,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
                 token -> new AwsException("InvalidToken", "Invalid nextToken.", 400));
     }
 
-    public void deleteActivity(String arn) {
+    public synchronized void deleteActivity(String arn) {
         // With the queue, so an activity made again under the ARN never takes over the one a worker is polling.
         synchronized (this) {
             activityStore.delete(arn);
@@ -1748,15 +2309,21 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
             queue = activityQueues.computeIfAbsent(activityArn, k -> new LinkedBlockingQueue<>());
         }
         EncryptionKey.of(activity.getEncryptionConfiguration(), activityArn).ifPresent(keyCheck);
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
+        long deadline = nanoTime.getAsLong() + ACTIVITY_TASK_POLL_NANOS;
+        BooleanSupplier clientGone = RequestClient.gone();
         try {
             while (true) {
-                long remaining = deadline - System.nanoTime();
+                long remaining = deadline - nanoTime.getAsLong();
                 if (remaining <= 0) {
                     return null;
                 }
-                ActivityTask task = queue.poll(remaining, TimeUnit.NANOSECONDS);
+                ActivityTask task = waits.poll(queue, remaining);
                 if (task == null) {
+                    return null;
+                }
+                if (clientGone.getAsBoolean()) {
+                    // For a worker that is still there, whose poll may wait already.
+                    queue.add(task);
                     return null;
                 }
                 synchronized (this) {
@@ -1768,8 +2335,8 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
                     PendingTask pending = pendingTaskTokens.get(task.getTaskToken());
                     if (pending != null && pending.result() == null && activityArn.equals(pending.resourceArn())
                             && executionStillRunning(pending.accountId(), pending.executionArn())) {
-                        long pickedUpAt = System.nanoTime();
-                        taskHeartbeatNanos.put(task.getTaskToken(), pickedUpAt);
+                        long pickedUpAt = nanoTime.getAsLong();
+                        taskHeartbeatNanos.put(task.getTaskToken(), nanoTime.getAsLong());
                         pending.activityPickup().complete(pickedUpAt);
                         return task;
                     }
@@ -1788,6 +2355,17 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         Optional<Execution> execution = AccountAwareStorageBackend.getInAccount(executionStore,
                 accountId, executionArn);
         if (execution.isEmpty()) {
+            Set<Execution> synchronous = activeSyncExecutions.get(new SyncExecutionKey(accountId, executionArn));
+            if (synchronous == null) {
+                return false;
+            }
+            for (Execution active : synchronous) {
+                synchronized (active) {
+                    if ("RUNNING".equals(active.getStatus())) {
+                        return true;
+                    }
+                }
+            }
             return false;
         }
         synchronized (execution.get()) {
@@ -1800,15 +2378,15 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
     }
 
     /**
-     * Schedules a task of an execution run as {@code roleArn} for the activity's workers, once the role and KMS are
-     * checked on the customer managed key the activity is encrypted with.
+     * Schedules a task of an execution of {@code machine} for the activity's workers, once the execution's role and
+     * KMS are checked on the customer managed key the activity is encrypted with.
      *
      * @throws AwsException {@code KmsAccessDeniedException} when the role may not use the key, and
      *         {@code KmsInvalidStateException} when KMS does not use it; nothing is scheduled
      */
-    void enqueueActivityTask(String activityArn, String taskToken, String input, String roleArn) {
-        enqueueActivityTask(activityArn, taskToken, input,
-                key -> requireRoleUse(roleArn, RoleUse.ACTIVITY_TASK, key, "ScheduleActivityTask"));
+    void enqueueActivityTask(String activityArn, String taskToken, String input, StateMachine machine) {
+        enqueueActivityTask(activityArn, taskToken, input, key -> requireRoleUse(machine.getRoleArn(),
+                unqualifiedArn(machine), RoleUse.ACTIVITY_TASK, key, "ScheduleActivityTask"));
     }
 
     /** The check runs outside the lock, and again where the activity was made again under another key meanwhile. */
@@ -1864,7 +2442,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         String authorizationArn = qualified == null ? resourceArn : qualified.baseArn();
         CompletableFuture<JsonNode> future = new CompletableFuture<>();
         CompletableFuture<Long> activityPickup = AwsArnUtils.isArnFor(authorizationArn, "states")
-                && AwsArnUtils.parse(authorizationArn).resource().startsWith("activity:")
+                && AwsArnUtils.parse(authorizationArn).resource().startsWith(StepFunctionsResourceType.ACTIVITY.prefix())
                 ? new CompletableFuture<>() : null;
         synchronized (this) {
             if (tokenResetsInProgress == 0) {
@@ -1878,7 +2456,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
                 if (executionArn != null) {
                     pendingTokensByExecution.computeIfAbsent(executionArn, key -> new HashSet<>()).add(token);
                 }
-                taskHeartbeatNanos.put(token, System.nanoTime());
+                taskHeartbeatNanos.put(token, nanoTime.getAsLong());
                 return future;
             }
         }
@@ -1906,7 +2484,8 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
 
     @Override
     public Optional<String> findByMembers(String type, List<String> names, String region) {
-        if (!Set.of("activity", "statemachine").contains(type)) {
+        if (!Set.of(StepFunctionsResourceType.ACTIVITY.typeName(),
+                StepFunctionsResourceType.STATE_MACHINE.typeName().toLowerCase(Locale.ROOT)).contains(type)) {
             return Optional.empty();
         }
         // The token selects one of the table's two resource kinds. Both lookups return that same ARN,
@@ -1930,7 +2509,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
             return pending.resourceArn();
         }
         ClosedTask closed = token == null ? null : closedTaskTokens.get(token);
-        if (closed != null && System.nanoTime() - closed.closedAtNanos() < CLOSED_TOKEN_RETENTION_NANOS) {
+        if (closed != null && nanoTime.getAsLong() - closed.closedAtNanos() < CLOSED_TOKEN_RETENTION_NANOS) {
             requireTokenScope(closed.accountId(), closed.resourceArn(), callerAccountId, region);
             return closed.resourceArn();
         }
@@ -1944,7 +2523,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
      */
     public long lastTaskHeartbeatNanos(String taskToken) {
         Long reportedAt = taskToken != null ? taskHeartbeatNanos.get(taskToken) : null;
-        return reportedAt != null ? reportedAt : System.nanoTime();
+        return reportedAt != null ? reportedAt : nanoTime.getAsLong();
     }
 
     enum TokenTimeout { NONE, CLAIMED, EXECUTION, TASK, HEARTBEAT }
@@ -2024,7 +2603,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
     }
 
     private void rememberClosed(String token, PendingTask pending) {
-        long now = System.nanoTime();
+        long now = nanoTime.getAsLong();
         closedTaskTokens.entrySet().removeIf(entry -> now - entry.getValue().closedAtNanos()
                 >= CLOSED_TOKEN_RETENTION_NANOS);
         closedTaskTokens.put(token, new ClosedTask(pending.accountId(), pending.resourceArn(), now));
@@ -2045,7 +2624,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
             return pending;
         }
         ClosedTask closed = token == null ? null : closedTaskTokens.get(token);
-        if (closed != null && System.nanoTime() - closed.closedAtNanos() >= CLOSED_TOKEN_RETENTION_NANOS) {
+        if (closed != null && nanoTime.getAsLong() - closed.closedAtNanos() >= CLOSED_TOKEN_RETENTION_NANOS) {
             closedTaskTokens.remove(token);
             closed = null;
         }
@@ -2099,7 +2678,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
     }
 
     /**
-     * Fails a task. An error or cause is encrypted with the execution's customer managed key, which KMS must then use;
+     * Fails a task. An error or cause is encrypted with the execution's customer managed key ({@link #requireDataKey});
      * a failure carrying neither, or an empty cause, uses none.
      */
     public boolean sendTaskFailure(String taskToken, String cause, String error) {
@@ -2121,22 +2700,34 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
     }
 
     /**
-     * Refuses {@code operation}, which writes a task's result into the history of the execution {@code pending} belongs
-     * to, when KMS refuses that execution's customer managed key: the history "will be encrypted with the key applied
-     * to the State Machine".
+     * Checks the customer managed key of the execution {@code pending} belongs to for {@code operation}, which writes
+     * a task's result into its history: that "will be encrypted with the key applied to the State Machine".
      */
     private void requireUsableKey(PendingTask pending, String operation) {
         if (pending.executionArn() == null || executionStore == null) {
             return;
         }
         AccountAwareStorageBackend.getInAccount(executionStore, pending.accountId(), pending.executionArn())
-                .flatMap(this::encryptionKey).ifPresent(key -> keyAuthorizer.requireUsable(operation, key));
+                .flatMap(this::encryptionKey)
+                .ifPresent(key -> requireDataKey(pending.executionArn(), key, operation));
+    }
+
+    /**
+     * Refuses {@code operation}, which writes data into the running execution {@code executionArn}, when KMS does not
+     * use its key {@code key}, or when the execution's data key falls due and its role may no longer have another. The
+     * guide gives the execution role these permissions, not the caller: "a caller can stop an execution without using
+     * any AWS KMS permissions in the execution role if the caller provides a null value for both error and cause
+     * fields because no data needs to be encrypted".
+     */
+    private void requireDataKey(String executionArn, EncryptionKey key, String operation) {
+        aslExecutor.renewDataKeyIfDue(executionArn);
+        keyAuthorizer.requireUsable(operation, key);
     }
 
     /** A foreign, closed or unknown token cannot refresh a task's heartbeat. */
     public synchronized void sendTaskHeartbeat(String taskToken) {
         requirePendingTask(taskToken);
-        taskHeartbeatNanos.put(taskToken, System.nanoTime());
+        taskHeartbeatNanos.put(taskToken, nanoTime.getAsLong());
     }
 
     // ──────────────────────────── Map runs ────────────────────────────
@@ -2148,10 +2739,10 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
     void openMapRun(ActiveMapRun run) {
         activeMapRuns.compute(run.mapRunArn(), (arn, none) -> {
             // Read in here: a reset forgets the histories before the active runs, and wipes the stores after both.
-            if (forgotten(run.executionArn())) {
+            if (forgotten(run.executionArn()) || purged(arn)) {
                 return null;
             }
-            mapRunStore.put(arn, run.running());
+            storeMapRun(arn, run.running());
             return run;
         });
         // A stop writes the execution before it looks for the active runs, so it either finds this one or shows here.
@@ -2161,10 +2752,19 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         }
     }
 
+    /** Keeps the record of a run, unless its account has been purged: a worker that is still ending stores none again. */
+    private void storeMapRun(String mapRunArn, MapRun run) {
+        synchronized (executionStartLock) {
+            if (!purged(mapRunArn)) {
+                mapRunStore.put(mapRunArn, run);
+            }
+        }
+    }
+
     /** Whether a reset took the execution away. One of {@code StartSyncExecution} is never kept, so it cannot tell. */
     private boolean forgotten(String executionArn) {
         return executionArn != null && !historyCache.containsKey(executionArn)
-                && AwsArnUtils.parse(executionArn).resource().startsWith("execution:");
+                && AwsArnUtils.parse(executionArn).resource().startsWith(StepFunctionsResourceType.EXECUTION.prefix());
     }
 
     /**
@@ -2178,7 +2778,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
             if (exceeded.get() != null) {
                 return run;
             }
-            mapRunStore.put(arn, run.ended(ActiveMapRun.SUCCEEDED));
+            storeMapRun(arn, run.ended(ActiveMapRun.SUCCEEDED, nowEpochSeconds()));
             return null;
         });
         return exceeded.get();
@@ -2191,7 +2791,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
      */
     void closeMapRun(String mapRunArn, String status) {
         activeMapRuns.computeIfPresent(mapRunArn, (arn, run) -> {
-            mapRunStore.put(arn, run.ended(status));
+            storeMapRun(arn, run.ended(status, nowEpochSeconds()));
             return null;
         });
     }
@@ -2212,9 +2812,77 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
                         "Resource not found: '" + mapRunArn + "'", 400));
     }
 
+    /**
+     * Opens the children of a Distributed Map run, which {@link #startMapRunChild} then registers, unless its account
+     * has been purged: a worker that is still ending registers no child, as it stores no execution.
+     */
+    void openMapRunChildren(String mapRunArn) {
+        synchronized (executionStartLock) {
+            if (!purged(mapRunArn)) {
+                mapRunChildren.open(mapRunArn);
+            }
+        }
+    }
+
+    /**
+     * Registers the running child execution of a Distributed Map run so DescribeExecution and ListExecutions find it,
+     * and for a Standard child GetExecutionHistory and StopExecution too, or returns null when the run is already
+     * over. An Express child has no history. {@code stateMachine} is the one whose Map started the run.
+     */
+    MapRunChildren.Child startMapRunChild(String mapRunArn, Execution child, StateMachine stateMachine,
+                                          boolean express) {
+        child.setStateMachineIncarnationId(stateMachine.getIncarnationId());
+        if (stateMachine.getEncryptionConfiguration() != null) {
+            child.setStateMachineConfiguration(
+                    ExecutionConfiguration.capture(stateMachine, stateMachine.getStateMachineArn()));
+        }
+        return mapRunChildren.add(mapRunArn, child, express ? null : new ExecutionHistory(),
+                unqualifiedArn(stateMachine));
+    }
+
+    /**
+     * Counts a child whose worker is done among the finished children the registry keeps, oldest first out. A child
+     * still running at that point was cut by its Map or by its parent's end, so it is aborted first.
+     */
+    void finishMapRunChild(MapRunChildren.Child child) {
+        markChildAborted(child, null, null);
+        mapRunChildren.finish(child);
+    }
+
+    /**
+     * Closes the children of a Distributed Map run, as AWS ends those still running when the run does: each is
+     * aborted and its worker interrupted. Finished children stay with the run, which has no new child from here.
+     */
+    void closeMapRunChildren(String mapRunArn) {
+        for (MapRunChildren.Child child : mapRunChildren.close(mapRunArn)) {
+            if (markChildAborted(child, null, null)) {
+                child.interrupt();
+            }
+        }
+    }
+
+    /**
+     * Writes the terminal ABORTED status on a running child and seals its history, returning false when the child is
+     * already over. The worker shares the child's Execution and takes the same monitor for its own terminal write, so
+     * whichever writes first stands.
+     */
+    private boolean markChildAborted(MapRunChildren.Child child, String error, String cause) {
+        Execution execution = child.execution();
+        if (child.express()) {
+            return writeAborted(execution, error, cause);
+        }
+        synchronized (child.history()) {
+            if (!writeAborted(execution, error, cause)) {
+                return false;
+            }
+            child.history().sealWith("ExecutionAborted", abortDetails(error, cause), execution.getStopDate());
+            return true;
+        }
+    }
+
     /** The Map runs of an execution, in the order they started. */
     public PaginatedResult<MapRun> listMapRuns(String executionArn, Integer maxResults, String nextToken) {
-        requireArnOf(executionArn, "execution:");
+        requireArnOf(executionArn, StepFunctionsResourceType.EXECUTION.prefix());
         int pageSize = StepFunctionsPaging.pageSize(maxResults, nextToken);
         describeExecution(executionArn);
         List<MapRun> runs = mapRunStore.scan(key -> true).stream()
@@ -2240,11 +2908,11 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
                     + "or the tolerated failure percentage must be specified", 400,
                     Map.of("reason", "MISSING_REQUIRED_PARAMETER"));
         }
-        requireArnOf(mapRunArn, "mapRun:");
+        requireArnOf(mapRunArn, StepFunctionsResourceType.MAP_RUN.prefix());
         requireMapRun(mapRunArn);
         ActiveMapRun updated = activeMapRuns.computeIfPresent(mapRunArn, (arn, run) -> {
             run.progress().update(maxConcurrency, toleratedFailureCount, toleratedFailurePercentage);
-            mapRunStore.put(arn, run.running());
+            storeMapRun(arn, run.running());
             return run;
         });
         if (updated == null) {
@@ -2284,19 +2952,18 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         Optional<StateMachine> smOpt = stateMachineStore.get(arn);
         if (smOpt.isPresent()) {
             StateMachine sm = smOpt.get();
-            Map<String, String> next = new HashMap<>(sm.getTags());
-            next.putAll(tags);
-            sm.setTags(next);
-            stateMachineStore.put(arn, sm);
+            // A store that refuses the write leaves the state machine the tags it had: IAM reads them.
+            Map<String, String> previous = sm.getTags();
+            sm.setTags(TagCommits.with(previous, tags));
+            TagCommits.put(stateMachineStore, arn, sm, previous, sm::setTags);
             return;
         }
         Optional<Activity> actOpt = activityStore.get(arn);
         if (actOpt.isPresent()) {
             Activity activity = actOpt.get();
-            Map<String, String> next = new HashMap<>(activity.getTags());
-            next.putAll(tags);
-            activity.setTags(next);
-            activityStore.put(arn, activity);
+            Map<String, String> previous = activity.getTags();
+            activity.setTags(TagCommits.with(previous, tags));
+            TagCommits.put(activityStore, arn, activity, previous, activity::setTags);
             return;
         }
         throw new AwsException("ResourceNotFound", "Resource not found: " + arn, 400);
@@ -2307,19 +2974,17 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         Optional<StateMachine> smOpt = stateMachineStore.get(arn);
         if (smOpt.isPresent()) {
             StateMachine sm = smOpt.get();
-            Map<String, String> next = new HashMap<>(sm.getTags());
-            tagKeys.forEach(next::remove);
-            sm.setTags(next);
-            stateMachineStore.put(arn, sm);
+            Map<String, String> previous = sm.getTags();
+            sm.setTags(TagCommits.without(previous, tagKeys));
+            TagCommits.put(stateMachineStore, arn, sm, previous, sm::setTags);
             return;
         }
         Optional<Activity> actOpt = activityStore.get(arn);
         if (actOpt.isPresent()) {
             Activity activity = actOpt.get();
-            Map<String, String> next = new HashMap<>(activity.getTags());
-            tagKeys.forEach(next::remove);
-            activity.setTags(next);
-            activityStore.put(arn, activity);
+            Map<String, String> previous = activity.getTags();
+            activity.setTags(TagCommits.without(previous, tagKeys));
+            TagCommits.put(activityStore, arn, activity, previous, activity::setTags);
             return;
         }
         throw new AwsException("ResourceNotFound", "Resource not found: " + arn, 400);
@@ -2328,8 +2993,9 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
     /**
      * The tags of the state machine or the activity stored under {@code arn} in the account and Region it names, read
      * in place and matched on the whole ARN; a version and an execution have their state machine's, as all versions
-     * of a state machine share its tags and its executions inherit them, and an alias has none. Empty for an ARN
-     * naming nothing stored.
+     * of a state machine share its tags and its executions inherit them while it is the one they ran on, not one made
+     * again under its name, the child executions of a Distributed Map run those of the state machine whose Map ran
+     * them, and an alias has none. Empty for an ARN naming nothing stored.
      */
     @Override
     public Map<String, String> storedTags(String arn) {
@@ -2339,26 +3005,53 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
         String account = parsed.accountId();
         String resource = parsed.resource();
-        if (resource.startsWith("activity:")) {
+        if (resource.startsWith(StepFunctionsResourceType.ACTIVITY.prefix())) {
             return AccountAwareStorageBackend.readInAccount(activityStore, account, arn)
                     .map(activity -> Map.copyOf(activity.getTags()))
                     .orElse(Map.of());
         }
-        if (resource.startsWith("execution:")) {
+        if (resource.startsWith(StepFunctionsResourceType.EXECUTION.prefix())) {
             return AccountAwareStorageBackend.readInAccount(executionStore, account, arn)
+                    .filter(execution -> execution.getMapRunArn() != null || ofCurrentStateMachine(account, execution))
                     .map(execution -> stateMachineTags(account, execution.getStateMachineArn(), null))
+                    .or(() -> mapRunChildren.find(arn)
+                            .filter(child -> child.accountId().equals(account))
+                            .filter(this::ofCurrentStateMachine)
+                            .map(child -> stateMachineTags(account, child.stateMachineArn(), null)))
                     .orElse(Map.of());
         }
         String[] stateMachine = resource.split(":", -1);
-        if (!"stateMachine".equals(stateMachine[0]) || stateMachine.length < 2 || stateMachine.length > 3) {
+        if (!StepFunctionsResourceType.STATE_MACHINE.typeName().equals(stateMachine[0])
+                || stateMachine.length < 2 || stateMachine.length > 3) {
             return Map.of();
         }
         if (stateMachine.length == 2) {
             return stateMachineTags(account, arn, null);
         }
         return stateMachine[2].matches("[0-9]+")
-                ? stateMachineTags(account, arn.substring(0, arn.lastIndexOf(':')), arn)
+                ? stateMachineTags(account, arn.substring(0, arn.lastIndexOf(':')), arn) // partition-literal[arn-slice]: the state machine ARN of an execution ARN: the cut keeps the partition
                 : Map.of();
+    }
+
+    /**
+     * Whether the state machine or the activity {@code arn} names is there, tagged or not. For a version, an alias and
+     * an execution only their tags tell, as for any service by default.
+     */
+    @Override
+    public Optional<Boolean> holds(String arn) {
+        if (AwsArnUtils.isArnFor(arn, "states")) {
+            AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+            String[] resource = parsed.resource().split(":", -1);
+            if (resource.length == 2 && StepFunctionsResourceType.STATE_MACHINE.typeName().equals(resource[0])) {
+                return Optional.of(AccountAwareStorageBackend.readInAccount(stateMachineStore, parsed.accountId(), arn)
+                        .isPresent());
+            }
+            if (parsed.resource().startsWith(StepFunctionsResourceType.ACTIVITY.prefix())) {
+                return Optional.of(AccountAwareStorageBackend.readInAccount(activityStore, parsed.accountId(), arn)
+                        .isPresent());
+            }
+        }
+        return StoredResourceArns.super.holds(arn);
     }
 
     /** The tags of the state machine stored under {@code arn} in the account, when it holds {@code version} if one. */
@@ -2375,13 +3068,16 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
                 .anyMatch(published -> versionArn.equals(published.getStateMachineVersionArn()));
     }
 
-    public synchronized void replaceStateMachineTags(String arn, Map<String, String> tags) {
-        StateMachine current = stateMachineStore.get(arn)
-                .orElseThrow(() -> new AwsException(
-                        "StateMachineDoesNotExist", "State machine does not exist: " + arn, 400));
-        StateMachine updated = copyStateMachine(current);
+    public synchronized void replaceActivityTags(String arn, Map<String, String> tags) {
+        Activity current = describeActivity(arn);
+        Activity updated = new Activity();
+        updated.setActivityArn(current.getActivityArn());
+        updated.setName(current.getName());
+        updated.setCreationDate(current.getCreationDate());
+        // The tags are all that is replaced: an encrypted activity stays encrypted, with the key it was made with.
+        updated.setEncryptionConfiguration(current.getEncryptionConfiguration());
         updated.setTags(new HashMap<>(tags != null ? tags : Map.of()));
-        stateMachineStore.put(arn, updated);
+        activityStore.put(arn, updated);
     }
 
     private StateMachineVersion addVersion(StateMachine stateMachine, String description) {
@@ -2396,7 +3092,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         StateMachineVersion version = new StateMachineVersion(
                 stateMachine.getStateMachineArn() + ":" + next,
                 next,
-                EpochSeconds.fromMillis(System.currentTimeMillis()));
+                nowEpochSeconds());
         version.setDescription(description);
         version.setName(stateMachine.getName());
         version.setDefinition(stateMachine.getDefinition());
@@ -2404,6 +3100,10 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         version.setType(stateMachine.getType());
         version.setStatus(stateMachine.getStatus());
         version.setRevisionId(stateMachine.getRevisionId());
+        version.setConfigurationUpdateDate(stateMachine.getUpdateDate() != null
+                ? stateMachine.getUpdateDate() : stateMachine.getCreationDate());
+        version.setConfigurationRevisionId(stateMachine.getUpdateDate() != null
+                ? stateMachine.getRevisionId() : null);
         version.setLoggingConfiguration(copyNode(stateMachine.getLoggingConfiguration()));
         version.setTracingConfiguration(copyNode(stateMachine.getTracingConfiguration()));
         version.setEncryptionConfiguration(copyNode(stateMachine.getEncryptionConfiguration()));
@@ -2414,6 +3114,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
     private StateMachine copyStateMachine(StateMachine source) {
         StateMachine copy = new StateMachine();
         copy.setStateMachineArn(source.getStateMachineArn());
+        copy.setIncarnationId(source.getIncarnationId());
         copy.setName(source.getName());
         copy.setDefinition(source.getDefinition());
         copy.setRoleArn(source.getRoleArn());
@@ -2486,6 +3187,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
             StateMachine current, StateMachineVersion version) {
         StateMachine described = new StateMachine();
         described.setStateMachineArn(version.getStateMachineVersionArn());
+        described.setIncarnationId(current.getIncarnationId());
         described.setName(version.getName() != null ? version.getName() : current.getName());
         described.setDefinition(version.getDefinition() != null
                 ? version.getDefinition() : current.getDefinition());
@@ -2522,6 +3224,8 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         copy.setType(source.getType());
         copy.setStatus(source.getStatus());
         copy.setRevisionId(source.getRevisionId());
+        copy.setConfigurationUpdateDate(source.getConfigurationUpdateDate());
+        copy.setConfigurationRevisionId(source.getConfigurationRevisionId());
         copy.setLoggingConfiguration(copyNode(source.getLoggingConfiguration()));
         copy.setTracingConfiguration(copyNode(source.getTracingConfiguration()));
         copy.setEncryptionConfiguration(copyNode(source.getEncryptionConfiguration()));
@@ -2639,8 +3343,6 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         return baseArn;
     }
 
-    private static final String STATE_MACHINE_RESOURCE = "stateMachine";
-
     private record QualifiedStateMachineArn(String baseArn, String qualifier) {
         private boolean isVersion() {
             return qualifier.chars().allMatch(Character::isDigit);
@@ -2668,7 +3370,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         String[] segments = parsed.resource().split(":", -1);
         if (!"states".equals(parsed.service())
                 || segments.length != 3
-                || !STATE_MACHINE_RESOURCE.equals(segments[0])
+                || !StepFunctionsResourceType.STATE_MACHINE.typeName().equals(segments[0])
                 || segments[1].isEmpty()
                 || segments[2].isEmpty()) {
             return null;
@@ -2886,6 +3588,25 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
                 message.substring(0, locationMatcher.start()).trim(), locationMatcher.group(1));
     }
 
+    public static void validateActivityName(String name) {
+        boolean invalidCharacter = name != null && name.codePoints().anyMatch(codePoint ->
+                Character.isWhitespace(codePoint)
+                        || Character.isSpaceChar(codePoint)
+                        || Character.isISOControl(codePoint)
+                        || codePoint >= 0xD800 && codePoint <= 0xDFFF
+                        || codePoint == 0xFFFE || codePoint == 0xFFFF || codePoint == 0x10FFFF
+                        || INVALID_STATE_MACHINE_NAME_CHARACTERS.indexOf(codePoint) >= 0);
+        if (name != null && name.length() > 80) {
+            // Measured on AWS (us-east-1): a name over 80 characters is a length violation, not an InvalidName.
+            throw new AwsException("ValidationException", "1 validation error detected: Value '" + name
+                    + "' at 'name' failed to satisfy constraint: Member must have length less than or equal to 80", 400);
+        }
+        if (name == null || name.isBlank() || invalidCharacter) {
+            // Measured on AWS (us-east-1): "Invalid Name: '<name>'".
+            throw new AwsException("InvalidName", "Invalid Name: '" + name + "'", 400);
+        }
+    }
+
     private void checkStartRequest(String operation, String stateMachineArn, String name) {
         ObjectNode request = objectMapper.createObjectNode();
         request.put("stateMachineArn", stateMachineArn);
@@ -2908,6 +3629,11 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
                 codePoint == 0xFFFE
                         || codePoint == 0xFFFF
                         || Character.getType(codePoint) == Character.SURROGATE);
+    }
+
+    private static AwsException stateMachineTypeNotSupported() {
+        return new AwsException("StateMachineTypeNotSupported",
+                "This operation is not supported by this type of state machine", 400);
     }
 
     private static AwsException invalidExecutionName(String name) {
@@ -2959,8 +3685,8 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         try {
             AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
             String resource = parsed.resource();
-            String name = resource != null && resource.startsWith("stateMachine:")
-                    ? resource.substring("stateMachine:".length())
+            String name = resource != null && resource.startsWith(StepFunctionsResourceType.STATE_MACHINE.prefix())
+                    ? resource.substring(StepFunctionsResourceType.STATE_MACHINE.prefix().length())
                     : null;
             if (!"states".equals(parsed.service())
                     || parsed.region().isBlank()
@@ -2984,8 +3710,8 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         try {
             AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
             String resource = parsed.resource();
-            String name = resource != null && resource.startsWith("stateMachine:")
-                    ? resource.substring("stateMachine:".length())
+            String name = resource != null && resource.startsWith(StepFunctionsResourceType.STATE_MACHINE.prefix())
+                    ? resource.substring(StepFunctionsResourceType.STATE_MACHINE.prefix().length())
                     : null;
             if ("states".equals(parsed.service())
                     && name != null
@@ -3024,8 +3750,8 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
             try {
                 AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
                 String resource = parsed.resource();
-                String name = resource != null && resource.startsWith("stateMachine:")
-                        ? resource.substring("stateMachine:".length())
+                String name = resource != null && resource.startsWith(StepFunctionsResourceType.STATE_MACHINE.prefix())
+                        ? resource.substring(StepFunctionsResourceType.STATE_MACHINE.prefix().length())
                         : null;
                 int qualifierSeparator = name != null ? name.indexOf('/') : -1;
                 if ("states".equals(parsed.service())
@@ -3056,6 +3782,20 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
             }
         } catch (IllegalArgumentException e) {
             throw new AwsException("InvalidArn", "Invalid roleArn: '" + roleArn + "'", 400);
+        }
+    }
+
+    /**
+     * Under IAM enforcement, refuses a state machine role of another account than the state machine's, as a role can
+     * be passed only to a service of its own account.
+     */
+    private void requireOwnAccountRole(String roleArn, String accountId) {
+        if (config == null || !config.services().iam().enforcementEnabled()) {
+            return;
+        }
+        if (!AwsArnUtils.parse(roleArn).accountId().equals(accountId)) {
+            throw new AwsException("AccessDeniedException", "The role " + roleArn
+                    + " belongs to another account than the state machine's.", 400);
         }
     }
 
@@ -3129,6 +3869,11 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
                     throw new AwsException("InvalidLoggingConfiguration",
                             "Each logging destination must include a CloudWatch Logs logGroupArn.", 400);
                 }
+                // The API reference: "The ARN must end with :*". The message is the one AWS's evaluation suite records.
+                if (!logGroupArn.endsWith(":*")) {
+                    throw new AwsException("InvalidLoggingConfiguration", "Invalid Logging Configuration: "
+                            + "Log Group ARN must be provided with '*' qualifier.", 400);
+                }
             }
         }
     }
@@ -3176,6 +3921,24 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
             throw new AwsException("InvalidEncryptionConfiguration",
                     "encryptionConfiguration.kmsDataKeyReusePeriodSeconds must be between 60 and 900.", 400);
         }
+    }
+
+    public ObjectNode testState(JsonNode request) {
+        TestStateDefinition.Prepared prepared = TestStateDefinition.prepare(request, objectMapper);
+        if (prepared.stateName() != null) {
+            validateDefinition(prepared.definitionText());
+        }
+        TestStateDefinition.validateSupported(prepared);
+        if (prepared.stateName() == null) {
+            List<String> errors = new ArrayList<>();
+            validateState("/", prepared.state(), false,
+                    new HashSet<>(transitionTargets(prepared.state())), errors);
+            if (!errors.isEmpty()) {
+                throw new AwsException("InvalidDefinition", "Invalid state definition: " + errors.getFirst(), 400);
+            }
+        }
+        validateRoleArn(prepared.roleArn());
+        return aslExecutor.testPureState(prepared, regionResolver.getAccountId(), regionResolver.getPartition());
     }
 
     private void validateDefinition(String definition) {

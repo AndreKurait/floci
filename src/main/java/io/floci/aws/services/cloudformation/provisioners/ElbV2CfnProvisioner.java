@@ -4,17 +4,26 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.CfnResourceAccess;
+import io.floci.aws.services.cloudformation.model.StackEvent;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.elbv2.ElbResourceType;
+import io.floci.aws.services.elbv2.ElbV2AuthenticateActions;
 import io.floci.aws.services.elbv2.ElbV2HealthChecker;
+import io.floci.aws.services.elbv2.ElbV2RuleTransforms;
 import io.floci.aws.services.elbv2.ElbV2Service;
 import io.floci.aws.services.elbv2.ElbV2Service.ListenerCertificate;
 import io.floci.aws.services.elbv2.PathPatternRegexValues;
 import io.floci.aws.services.elbv2.model.Action;
 import io.floci.aws.services.elbv2.model.AvailabilityZone;
+import io.floci.aws.services.elbv2.model.ClientCertificateIdentityFilter;
 import io.floci.aws.services.elbv2.model.Listener;
 import io.floci.aws.services.elbv2.model.LoadBalancer;
+import io.floci.aws.services.elbv2.model.MutualAuthentication;
 import io.floci.aws.services.elbv2.model.Rule;
 import io.floci.aws.services.elbv2.model.RuleCondition;
+import io.floci.aws.services.elbv2.model.RuleTransform;
+import io.floci.aws.services.elbv2.model.SubnetAddresses;
 import io.floci.aws.services.elbv2.model.TargetDescription;
 import io.floci.aws.services.elbv2.model.TargetGroup;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -24,10 +33,11 @@ import tools.jackson.core.JacksonException;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.node.MissingNode;
+import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -36,7 +46,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Consumer;
-import java.util.function.Supplier;
+import java.util.function.Predicate;
 
 /**
  * CloudFormation provisioning for the Elastic Load Balancing v2 types,
@@ -54,6 +64,14 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
     private static final String LISTENER = "AWS::ElasticLoadBalancingV2::Listener";
     private static final String LISTENER_RULE = "AWS::ElasticLoadBalancingV2::ListenerRule";
     private static final String LISTENER_CERTIFICATE = "AWS::ElasticLoadBalancingV2::ListenerCertificate";
+    private static final String MODIFY_LISTENER = "elasticloadbalancing:ModifyListener";
+    private static final String SET_SUBNETS = "elasticloadbalancing:SetSubnets";
+    private static final String SET_SECURITY_GROUPS = "elasticloadbalancing:SetSecurityGroups";
+    private static final String REGISTER_TARGETS = "elasticloadbalancing:RegisterTargets";
+    private static final String DEREGISTER_TARGETS = "elasticloadbalancing:DeregisterTargets";
+    private static final String ADD_CERTIFICATES = "elasticloadbalancing:AddListenerCertificates";
+    private static final String REMOVE_CERTIFICATES = "elasticloadbalancing:RemoveListenerCertificates";
+    private static final String READ_POOL_CLIENT = "cognito-idp:DescribeUserPoolClient";
     /**
      * Each listener certificate physical id's record, a JSON object of physical id to its Region, the
      * certificates it declares and the ones it added to its listener. A delete removes exactly the
@@ -64,14 +82,15 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
     static final String HEALTH_UPDATE_SNAPSHOT_ATTR = "__FlociTargetGroupHealthUpdateSnapshot";
     /** The values the attributes an update changed had before it, a JSON object of key to value. */
     static final String ATTRIBUTES_UPDATE_SNAPSHOT_ATTR = "__FlociElbV2AttributesUpdateSnapshot";
-    /** The tags an update changed on a kept load balancer or target group, as they were before it. */
-    static final String TAGS_UPDATE_SNAPSHOT_ATTR = "__FlociElbV2TagsUpdateSnapshot";
-    /** The tag keys the template declared at the last successful provision, which an update removes once dropped. */
-    static final String TAG_KEYS_ATTR = "__FlociElbV2TagKeys";
-    /** The ARN of an entity a create found under its name instead of making it: its tags are never the stack's. */
-    private static final String FOUND_ARN_ATTR = "__FlociElbV2FoundArn";
+    /** The tag keys the stack owns on a load balancer or a target group, and what an update changed in its tags. */
+    private static final String TAG_KEYS_ATTR = "__FlociElbV2TagKeys";
+    private static final String TAGS_UPDATE_SNAPSHOT_ATTR = "__FlociElbV2TagsUpdateSnapshot";
     /** Prefixes one uses attribute per subnet a load balancer is on, numbered from 1. */
     private static final String USED_SUBNET_ATTR_PREFIX = CfnRollback.USES_ATTR_PREFIX + "Subnet.";
+    /** As {@link #USED_SUBNET_ATTR_PREFIX}, one per security group. */
+    private static final String USED_GROUP_ATTR_PREFIX = CfnRollback.USES_ATTR_PREFIX + "SecurityGroup.";
+    /** As {@link #USED_SUBNET_ATTR_PREFIX}, one per Elastic IP, whose resource has its address as the physical id. */
+    private static final String USED_ADDRESS_ATTR_PREFIX = CfnRollback.USES_ATTR_PREFIX + "PublicIp.";
     /**
      * The {@code Targets} the template declared at the last successful provision of a target group, a
      * JSON array of {@code {id, port, availabilityZone}}. An update deregisters only the targets this
@@ -86,12 +105,48 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
     private static final TypeReference<List<TargetDescription>> TARGET_LIST = new TypeReference<>() { };
     private static final TypeReference<List<String>> CERTIFICATE_LIST = new TypeReference<>() { };
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final List<String> UPDATE_SNAPSHOTS = List.of(
+            CfnRollback.LOAD_BALANCER_SUBNETS_UPDATE_SNAPSHOT_ATTR,
+            CfnRollback.LOAD_BALANCER_ADDRESSES_UPDATE_SNAPSHOT_ATTR,
+            CfnRollback.LOAD_BALANCER_SECURITY_GROUPS_UPDATE_SNAPSHOT_ATTR,
+            CfnRollback.LOAD_BALANCER_IP_ADDRESS_TYPE_UPDATE_SNAPSHOT_ATTR,
+            CfnRollback.LISTENER_ATTRIBUTES_UPDATE_SNAPSHOT_ATTR,
+            CfnRollback.LISTENER_SETTINGS_UPDATE_SNAPSHOT_ATTR,
+            CfnRollback.LOAD_BALANCER_ATTRIBUTES_UPDATE_SNAPSHOT_ATTR,
+            CfnRollback.LOAD_BALANCER_SOURCE_NAT_UPDATE_SNAPSHOT_ATTR,
+            CfnRollback.LOAD_BALANCER_SETTINGS_UPDATE_SNAPSHOT_ATTR,
+            CfnRollback.TARGET_GROUP_ATTRIBUTES_UPDATE_SNAPSHOT_ATTR,
+            CfnRollback.TARGET_GROUP_CONTROL_PORT_UPDATE_SNAPSHOT_ATTR,
+            CfnRollback.TARGET_GROUP_TARGETS_UPDATE_SNAPSHOT_ATTR,
+            CfnRollback.LISTENER_CERTIFICATES_UPDATE_SNAPSHOT_ATTR,
+            HEALTH_UPDATE_SNAPSHOT_ATTR, ATTRIBUTES_UPDATE_SNAPSHOT_ATTR, TAGS_UPDATE_SNAPSHOT_ATTR);
 
     private final ElbV2Service elbV2Service;
+    private final CfnResourceAccess access;
+    private final ElbV2CfnLoadBalancerAttributes loadBalancerAttributes;
+    private final ElbV2CfnLoadBalancerSourceNat loadBalancerSourceNat;
+    private final ElbV2CfnLoadBalancerSettings loadBalancerSettings;
+    private final ElbV2CfnTargetGroupAttributes targetGroupAttributes;
+    private final ElbV2CfnTargetGroupControlPort targetGroupControlPort;
+    private final ElbV2CfnListenerAttributes listenerAttributes;
+    private final ElbV2CfnListenerSettings listenerSettings;
 
     @Inject
-    public ElbV2CfnProvisioner(ElbV2Service elbV2Service) {
+    public ElbV2CfnProvisioner(ElbV2Service elbV2Service, CfnResourceAccess access) {
         this.elbV2Service = elbV2Service;
+        this.access = access;
+        this.loadBalancerAttributes = new ElbV2CfnLoadBalancerAttributes(elbV2Service);
+        this.loadBalancerSourceNat = new ElbV2CfnLoadBalancerSourceNat(elbV2Service);
+        this.loadBalancerSettings = new ElbV2CfnLoadBalancerSettings(elbV2Service);
+        this.targetGroupAttributes = new ElbV2CfnTargetGroupAttributes(elbV2Service);
+        this.targetGroupControlPort = new ElbV2CfnTargetGroupControlPort(elbV2Service);
+        this.listenerAttributes = new ElbV2CfnListenerAttributes(elbV2Service);
+        this.listenerSettings = new ElbV2CfnListenerSettings(elbV2Service);
+    }
+
+    @Override
+    public Map<String, Set<String>> commaListAttributes() {
+        return Map.of(LOAD_BALANCER, Set.of("SecurityGroups"), TARGET_GROUP, Set.of("LoadBalancerArns"));
     }
 
     @Override
@@ -99,19 +154,16 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
         return Set.of(LOAD_BALANCER, TARGET_GROUP, LISTENER, LISTENER_RULE, LISTENER_CERTIFICATE);
     }
 
+    /** AWS publishes no permissions of the certificate's handlers, and only its record says which ones it added. */
     @Override
-    public Map<String, Set<String>> commaListAttributes() {
-        return Map.of(TARGET_GROUP, Set.of("LoadBalancerArns"));
+    public boolean requiresItsRequests(String resourceType) {
+        return LISTENER_CERTIFICATE.equals(resourceType);
     }
 
     @Override
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
-        r.getAttributes().remove(CfnRollback.LOAD_BALANCER_SUBNETS_UPDATE_SNAPSHOT_ATTR);
-        r.getAttributes().remove(CfnRollback.TARGET_GROUP_TARGETS_UPDATE_SNAPSHOT_ATTR);
-        r.getAttributes().remove(HEALTH_UPDATE_SNAPSHOT_ATTR);
-        r.getAttributes().remove(ATTRIBUTES_UPDATE_SNAPSHOT_ATTR);
-        r.getAttributes().remove(TAGS_UPDATE_SNAPSHOT_ATTR);
-        r.getAttributes().remove(CfnRollback.LISTENER_CERTIFICATES_UPDATE_SNAPSHOT_ATTR);
+        UPDATE_SNAPSHOTS.forEach(r.getAttributes()::remove);
+        DECLARED_TARGETS.clearPrior(r); // of an update whose rollback skipped the target group
         switch (r.getResourceType()) {
             case LOAD_BALANCER -> provisionLoadBalancer(r, props, ctx);
             case TARGET_GROUP -> provisionTargetGroup(r, props, ctx, Map.copyOf(r.getAttributes()));
@@ -126,7 +178,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
      * Each delete tolerates only the not-found code ElbV2Service defines for that type, so an
      * entity already gone is delete-complete, while the service's refusals (ResourceInUse on a
      * target group a listener still forwards to, OperationNotPermitted on a listener's default
-     * rule) keep failing the stack delete.
+     * rule or a load balancer with deletion protection on) keep failing the stack delete.
      */
     @Override
     public void delete(String resourceType, String physicalId, String region) {
@@ -152,12 +204,19 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
      */
     @Override
     public void delete(StackResource resource, String region) {
-        deleteOwnedBy(resource, resource.getResourceType(), resource.getPhysicalId(), region);
+        delete(resource, region, List.of());
     }
 
-    private void deleteOwnedBy(StackResource resource, String resourceType, String physicalId, String region) {
+    /** A certificate stays on its listener while another resource of the stack put it there too. */
+    @Override
+    public void delete(StackResource resource, String region, Collection<StackResource> peers) {
+        deleteOwnedBy(resource, resource.getResourceType(), resource.getPhysicalId(), region, peers);
+    }
+
+    private void deleteOwnedBy(StackResource resource, String resourceType, String physicalId, String region,
+                               Collection<StackResource> peers) {
         if (LISTENER_CERTIFICATE.equals(resourceType)) {
-            removeListenerCertificates(resource, physicalId, region);
+            removeListenerCertificates(resource, physicalId, region, peers);
         } else {
             delete(resourceType, physicalId, region);
         }
@@ -175,17 +234,28 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public UpdateCleanupResult completeUpdate(StackResource resource) {
+        return completeUpdate(resource, List.of());
+    }
+
+    @Override
+    public UpdateCleanupResult completeUpdate(StackResource resource, Collection<StackResource> peers) {
         if ("UPDATE_COMPLETE".equals(resource.getStatus())) {
-            resource.getAttributes().remove(CfnRollback.LOAD_BALANCER_SUBNETS_UPDATE_SNAPSHOT_ATTR);
+            UPDATE_SNAPSHOTS.forEach(resource.getAttributes()::remove);
         }
         clearTargetUpdateRecords(resource);
         return ReplacementCleanup.complete(resource,
-                (type, physicalId, region) -> deleteOwnedBy(resource, type, physicalId, region));
+                (type, physicalId, region) -> deleteOwnedBy(resource, type, physicalId, region, peers));
+    }
+
+    @Override
+    public boolean leavesUndoToTheStack(StackResource resource) {
+        return LOAD_BALANCER.equals(resource.getResourceType())
+                && UPDATE_SNAPSHOTS.stream().anyMatch(resource.getAttributes()::containsKey);
     }
 
     @Override
     public void clearUpdate(StackResource resource) {
-        resource.getAttributes().remove(CfnRollback.LOAD_BALANCER_SUBNETS_UPDATE_SNAPSHOT_ATTR);
+        UPDATE_SNAPSHOTS.forEach(resource.getAttributes()::remove);
         clearTargetUpdateRecords(resource);
         ReplacementCleanup.clear(resource);
     }
@@ -199,35 +269,72 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
         DECLARED_TARGETS.clearPrior(resource);
     }
 
+    @Override
+    public boolean requiresUpdateRecovery(StackResource resource) {
+        return "UPDATE_FAILED".equals(resource.getStatus())
+                && UPDATE_SNAPSHOTS.stream().anyMatch(resource.getAttributes()::containsKey);
+    }
+
     /**
-     * Keeps the snapshot of a target group or listener certificate update whose own undo did not
+     * Keeps the snapshot of a target group, listener or listener certificate update whose own undo did not
      * complete. The engine restores the previous resource and reports the rollback failure once; with
      * the snapshot, a ContinueUpdateRollback puts back the registrations or certificates the update
      * started from, instead of finding nothing to undo.
      */
     @Override
     public void mergeFailedUpdateResourceTracking(StackResource previous, StackResource attempted) {
+        for (String attribute : List.of(CfnRollback.LOAD_BALANCER_ATTRIBUTES_UPDATE_SNAPSHOT_ATTR,
+                CfnRollback.LOAD_BALANCER_SOURCE_NAT_UPDATE_SNAPSHOT_ATTR,
+                CfnRollback.LOAD_BALANCER_SETTINGS_UPDATE_SNAPSHOT_ATTR,
+                CfnRollback.TARGET_GROUP_ATTRIBUTES_UPDATE_SNAPSHOT_ATTR,
+                CfnRollback.TARGET_GROUP_CONTROL_PORT_UPDATE_SNAPSHOT_ATTR,
+                CfnRollback.LOAD_BALANCER_SUBNETS_UPDATE_SNAPSHOT_ATTR,
+                CfnRollback.LOAD_BALANCER_ADDRESSES_UPDATE_SNAPSHOT_ATTR,
+                CfnRollback.LOAD_BALANCER_SECURITY_GROUPS_UPDATE_SNAPSHOT_ATTR,
+                CfnRollback.LOAD_BALANCER_IP_ADDRESS_TYPE_UPDATE_SNAPSHOT_ATTR)) {
+            String snapshot = attempted.getAttributes().get(attribute);
+            if (snapshot != null) {
+                previous.getAttributes().put(attribute, snapshot);
+            }
+        }
         CfnRollback.carryFailedUndoSnapshot(previous, attempted,
                 CfnRollback.TARGET_GROUP_TARGETS_UPDATE_SNAPSHOT_ATTR,
+                CfnRollback.LISTENER_SETTINGS_UPDATE_SNAPSHOT_ATTR,
+                CfnRollback.LISTENER_ATTRIBUTES_UPDATE_SNAPSHOT_ATTR,
                 CfnRollback.LISTENER_CERTIFICATES_UPDATE_SNAPSHOT_ATTR, HEALTH_UPDATE_SNAPSHOT_ATTR,
                 ATTRIBUTES_UPDATE_SNAPSHOT_ATTR, TAGS_UPDATE_SNAPSHOT_ATTR);
+    }
+
+    @Override
+    public Map<String, JsonNode> undoRecordsNow(StackResource resource) {
+        return switch (resource.getResourceType()) {
+            case LISTENER -> listenerSettings.now(resource, false);
+            case LISTENER_RULE -> listenerSettings.now(resource, true);
+            default -> Map.of();
+        };
     }
 
     /**
      * A replacement is undone through the cleanup record, and a target group's record of its declared
      * targets goes back with it, even when deleting the replacement fails. Without a cleanup record, a
-     * load balancer is moved back to the subnets an update took it off, and a target group gets back
+     * load balancer gets back the IP address type, subnets and security groups it had, and a target group
      * the registrations and health settings the update changed. A listener certificate resource gets
-     * back the certificates the update changed on its listener. A listener or rule without a record
-     * was modified in place, and putting that back needs a snapshot this provisioner does not keep, so
-     * the engine reports it as not rolled back, as it did for the switch.
+     * back the certificates the update changed on its listener. A listener without a record was
+     * modified in place, and gets back its settings, attributes and tags, and such a rule its
+     * priority, conditions, actions and tags.
      */
     @Override
     public boolean rollbackUpdate(StackResource resource) {
+        return rollbackUpdate(resource, event -> { }, List.of());
+    }
+
+    @Override
+    public boolean rollbackUpdate(StackResource resource, Consumer<StackEvent> progress,
+                                  Collection<StackResource> peers) {
         boolean replaced;
         try {
             replaced = ReplacementCleanup.rollback(resource,
-                    (type, physicalId, region) -> deleteOwnedBy(resource, type, physicalId, region));
+                    (type, physicalId, region) -> deleteOwnedBy(resource, type, physicalId, region, peers));
         } finally {
             DECLARED_TARGETS.restorePrior(resource);
         }
@@ -245,23 +352,53 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
             restorePriorCertificates(resource);
             return true;
         }
+        if (LISTENER.equals(resource.getResourceType())) {
+            restorePriorListener(resource);
+            return true;
+        }
+        if (LISTENER_RULE.equals(resource.getResourceType())) {
+            restorePriorRule(resource);
+            return true;
+        }
         return false;
     }
 
-    /** Puts back what an update changed on a kept load balancer: the attributes, the tags and the subnets. */
+    /**
+     * Puts back what an update changed on a kept load balancer: the tags, the attributes, the IP address type,
+     * and the subnets and security groups it was moved off. All are tried, and a failure of one propagates once
+     * the others have run, as for a target group.
+     */
     private boolean restorePriorLoadBalancer(StackResource resource) {
-        restoreAll(() -> restorePriorAttributes(resource), () -> restorePriorTags(resource),
-                () -> restorePriorSubnets(resource));
+        restoreEach(() -> restorePriorTags(resource), () -> loadBalancerSourceNat.restore(resource),
+                () -> loadBalancerAttributes.restore(resource), () -> restorePriorAttributes(resource),
+                () -> loadBalancerSettings.restore(resource), () -> restorePriorNetwork(resource));
         return true;
     }
 
     private void restorePriorTargetGroup(StackResource resource) {
-        restoreAll(() -> restorePriorAttributes(resource), () -> restorePriorRegistrations(resource),
-                () -> restorePriorTags(resource), () -> restorePriorHealth(resource));
+        restoreEach(() -> restorePriorAttributes(resource), () -> restorePriorTags(resource),
+                () -> targetGroupAttributes.restore(resource),
+                () -> targetGroupControlPort.restore(resource),
+                () -> restorePriorRegistrations(resource), () -> restorePriorHealth(resource));
     }
 
-    /** Tries every restore, and propagates the first failure once the others have run. */
-    private static void restoreAll(Runnable... restores) {
+    /** Whether a failed update recorded nothing it changed, but for the settings it takes before it starts. */
+    private static boolean leftNoSnapshot(StackResource resource) {
+        return UPDATE_SNAPSHOTS.stream().noneMatch(name -> resource.getAttributes().containsKey(name)
+                && !CfnRollback.LISTENER_SETTINGS_UPDATE_SNAPSHOT_ATTR.equals(name));
+    }
+
+    private void restorePriorListener(StackResource resource) {
+        restoreEach(() -> listenerSettings.restoreListener(resource), () -> listenerAttributes.restore(resource),
+                () -> restorePriorTags(resource));
+    }
+
+    private void restorePriorRule(StackResource resource) {
+        restoreEach(() -> listenerSettings.restoreRule(resource), () -> restorePriorTags(resource));
+    }
+
+    /** Runs every restore, and throws the first failure once they all have run. */
+    static void restoreEach(Runnable... restores) {
         RuntimeException failure = null;
         for (Runnable restore : restores) {
             try {
@@ -328,52 +465,100 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
      * A failed move back propagates, so the engine reports its reason rather than an unimplemented
      * rollback, and the snapshot stays until a move back succeeds.
      */
-    private boolean restorePriorSubnets(StackResource resource) {
-        String prior = resource.getAttributes().get(CfnRollback.LOAD_BALANCER_SUBNETS_UPDATE_SNAPSHOT_ATTR);
+    private void restorePriorNetwork(StackResource resource) {
+        restoreEach(() -> restorePriorIpAddressType(resource), () -> restorePriorSubnets(resource),
+                () -> restorePriorSecurityGroups(resource));
+    }
+
+    private void restorePriorIpAddressType(StackResource resource) {
+        String prior = resource.getAttributes().get(CfnRollback.LOAD_BALANCER_IP_ADDRESS_TYPE_UPDATE_SNAPSHOT_ATTR);
         if (prior == null) {
-            return true;
+            return;
         }
         String arn = resource.getPhysicalId();
+        elbV2Service.restoreIpAddressType(AwsArnUtils.parse(arn).region(), arn, prior);
+        resource.getAttributes().remove(CfnRollback.LOAD_BALANCER_IP_ADDRESS_TYPE_UPDATE_SNAPSHOT_ATTR);
+    }
+
+    private void restorePriorSubnets(StackResource resource) {
+        String prior = resource.getAttributes().get(CfnRollback.LOAD_BALANCER_SUBNETS_UPDATE_SNAPSHOT_ATTR);
+        if (prior == null) {
+            return;
+        }
+        String arn = resource.getPhysicalId();
+        String region = AwsArnUtils.parse(arn).region();
         List<String> priorSubnets = prior.isEmpty() ? List.of() : List.of(prior.split(","));
-        elbV2Service.restoreSubnetSnapshot(AwsArnUtils.parse(arn).region(), arn, priorSubnets);
-        recordUsedSubnets(resource, priorSubnets);
+        Map<String, SubnetAddresses> priorAddresses = new LinkedHashMap<>();
+        JsonNode mappings = CfnRollback.updateSnapshot(resource,
+                CfnRollback.LOAD_BALANCER_ADDRESSES_UPDATE_SNAPSHOT_ATTR);
+        if (mappings != null) {
+            mappings.forEach(mapping -> priorAddresses.put(mapping.path("SubnetId").asString(), new SubnetAddresses(
+                    mapping.path("AllocationId").asString(), mapping.path("PrivateIPv4Address").asString(),
+                    mapping.path("IPv6Address").asString())));
+        }
+        elbV2Service.restoreSubnetSnapshot(region, arn, priorSubnets, priorAddresses);
+        recordUses(resource, USED_SUBNET_ATTR_PREFIX, priorSubnets);
+        recordUses(resource, USED_ADDRESS_ATTR_PREFIX, priorAddresses.isEmpty() ? List.of()
+                : elasticIps(elbV2Service.getLoadBalancer(region, arn)));
         resource.getAttributes().remove(CfnRollback.LOAD_BALANCER_SUBNETS_UPDATE_SNAPSHOT_ATTR);
-        return true;
+        resource.getAttributes().remove(CfnRollback.LOAD_BALANCER_ADDRESSES_UPDATE_SNAPSHOT_ATTR);
+    }
+
+    private void restorePriorSecurityGroups(StackResource resource) {
+        String prior = resource.getAttributes().get(CfnRollback.LOAD_BALANCER_SECURITY_GROUPS_UPDATE_SNAPSHOT_ATTR);
+        if (prior == null) {
+            return;
+        }
+        String arn = resource.getPhysicalId();
+        List<String> priorGroups = prior.isEmpty() ? List.of() : List.of(prior.split(","));
+        elbV2Service.restoreSecurityGroups(AwsArnUtils.parse(arn).region(), arn, priorGroups);
+        recordSecurityGroups(resource, priorGroups);
+        resource.getAttributes().remove(CfnRollback.LOAD_BALANCER_SECURITY_GROUPS_UPDATE_SNAPSHOT_ATTR);
     }
 
     /**
      * The physical id is the ARN, so the name an unnamed load balancer got at create time is read
      * back from the {@code LoadBalancerName} attribute before a new one is generated; the switch
-     * generated afresh on every pass and left the previous balancer behind. A name that already
-     * exists is reused, which is what makes an unchanged update a no-op. A changed name (create-only)
-     * creates the replacement and hands the displaced balancer to the replacement cleanup.
+     * generated afresh on every pass and left the previous balancer behind. The balancer the resource
+     * already has under the name is kept, which is what makes an unchanged update a no-op; anybody else's is
+     * left alone and the name refused, or the stack would delete it with its own. A changed create-only property
+     * creates the replacement and hands the displaced balancer to the replacement cleanup. Under a name the
+     * template keeps, only another type leaves the name free, and Elastic Load Balancing refuses the rest.
      */
     private void provisionLoadBalancer(StackResource r, JsonNode props, ProvisionContext ctx) {
-        String name = nameOrPrior(ctx.resolveOptional(props, "Name"), r.getAttributes().get("LoadBalancerName"),
-                ctx, r.getLogicalId());
+        Map<String, String> declaredAttributes = ElbV2CfnLoadBalancerAttributes.declared(props, ctx);
+        String declaredSourceNat = ctx.resolveOptional(props, "EnablePrefixForIpv6SourceNat");
+        boolean replaces = ctx.isUpdate() && ctx.changes(LOAD_BALANCER, props).requiresReplacement();
+        String name = nameOrPrior(ctx.resolveOptional(props, "Name"),
+                replaces ? null : r.getAttributes().get("LoadBalancerName"), ctx, r.getLogicalId());
         String scheme = ctx.resolveOptional(props, "Scheme");
         String type = ctx.resolveOptional(props, "Type");
         String ipAddressType = ctx.resolveOptional(props, "IpAddressType");
-        List<String> subnets = templateSubnets(props, ctx);
+        TemplateNetwork network = templateNetwork(props, ctx);
         List<String> securityGroups = ctx.resolveStringList(props, "SecurityGroups");
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
 
+        LoadBalancer prior = ctx.isUpdate() ? elbV2Service.getLoadBalancer(ctx.region(), ctx.priorPhysicalId()) : null;
+        if (prior == null || replaces || !name.equals(prior.getLoadBalancerName())) {
+            ctx.requireCreate(r, props, prior != null);
+        }
         LoadBalancer lb;
-        List<String> onSubnets;
-        boolean created = true;
+        boolean created;
         try {
             lb = elbV2Service.createLoadBalancer(ctx.region(), name, scheme, type, ipAddressType,
-                    subnets, securityGroups, tags);
-            onSubnets = subnetIds(lb);
+                    network.subnets(), securityGroups, tags, network.addresses());
+            created = !ctx.reusesPriorEntity(lb.getLoadBalancerArn());
         } catch (AwsException e) {
-            if (!"DuplicateLoadBalancerName".equals(e.getErrorCode())) {
+            if (replaces || !"DuplicateLoadBalancerName".equals(e.getErrorCode())) {
                 throw e;
             }
-            lb = elbV2Service.describeLoadBalancers(ctx.region(), null, List.of(name), null, null).get(0);
+            lb = elbV2Service.describeLoadBalancers(ctx.region(), null, List.of(name), null, null).stream()
+                    .filter(found -> ctx.reusesPriorEntity(found.getLoadBalancerArn())).findFirst()
+                    .orElseThrow(() -> e);
+            moveToTemplateNetwork(r, lb, ctx.leaves(LOAD_BALANCER, props, "IpAddressType") ? null : ipAddressType,
+                    ctx.leaves(LOAD_BALANCER, props, "SubnetMappings", "Subnets") ? null : network,
+                    ctx.leaves(LOAD_BALANCER, props, "SecurityGroups") ? List.of() : securityGroups, ctx);
             created = false;
-            onSubnets = ctx.reusesPriorEntity(lb.getLoadBalancerArn())
-                    ? moveToTemplateSubnets(r, lb, subnets, ctx)
-                    : subnetIds(lb);
         }
 
         r.setPhysicalId(lb.getLoadBalancerArn());
@@ -382,83 +567,208 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
         r.getAttributes().put("CanonicalHostedZoneID", lb.getCanonicalHostedZoneId());
         r.getAttributes().put("LoadBalancerName", lb.getLoadBalancerName());
         r.getAttributes().put("LoadBalancerFullName", loadBalancerFullName(lb.getLoadBalancerArn()));
-        recordUsedSubnets(r, onSubnets);
-        String arn = lb.getLoadBalancerArn();
-        boolean createdBalancer = created;
-        CfnRollback.guarded(r, ctx, created,
-                () -> elbV2Service.deleteLoadBalancer(ctx.region(), arn),
-                () -> restorePriorLoadBalancer(r),
-                () -> {
-                    applyDeclaredAttributes(r, props, "LoadBalancerAttributes", ctx, createdBalancer, arn,
-                            () -> elbV2Service.describeLoadBalancerAttributes(ctx.region(), arn),
-                            changes -> elbV2Service.modifyLoadBalancerAttributes(ctx.region(), arn, changes));
-                    reconcileTags(r, ctx, createdBalancer, arn, tags);
-                });
+        recordUses(r, USED_SUBNET_ATTR_PREFIX, subnetIds(lb));
+        recordUses(r, USED_ADDRESS_ATTR_PREFIX, elasticIps(lb));
+        recordSecurityGroups(r, securityGroupIds(lb));
+        if (created || !ctx.leaves(LOAD_BALANCER, props, "EnablePrefixForIpv6SourceNat")) {
+            loadBalancerSourceNat.apply(r, declaredSourceNat, ctx, created, () -> restorePriorNetwork(r));
+        }
+        loadBalancerSettings.apply(r, props, ctx, created,
+                () -> restoreEach(() -> loadBalancerSourceNat.restore(r), () -> restorePriorNetwork(r)));
+        // The attributes come last: with deletion protection on, a failed create could not be undone.
+        if (created || !ctx.leaves(LOAD_BALANCER, props, "LoadBalancerAttributes")) {
+            loadBalancerAttributes.apply(r, declaredAttributes, ctx, created,
+                    () -> restoreEach(() -> loadBalancerSettings.restore(r), () -> loadBalancerSourceNat.restore(r),
+                            () -> restorePriorNetwork(r)));
+        }
+        reconcileTags(r, tags, ctx);
+    }
+
+    /**
+     * Gives a load balancer or a target group that the stack keeps the template's tags where the update changes them.
+     * Its create took them already. A tag added outside the stack stays.
+     */
+    private void reconcileTags(StackResource r, Map<String, String> tags, ProvisionContext ctx) {
+        List<String> arn = List.of(r.getPhysicalId());
+        if (ctx.leavesTags(r)) {
+            return;
+        }
+        if (ctx.reusesPriorEntity(r.getPhysicalId())) {
+            Set<String> owned = Ec2Tags.ownedKeys(r, TAG_KEYS_ATTR, ctx);
+            Map<String, String> current = elbV2Service.describeTags(arn).get(r.getPhysicalId());
+            if (Ec2Tags.changesOwned(owned, tags, current)) {
+                ObjectNode snapshot = MAPPER.createObjectNode();
+                Ec2Tags.snapshotOwned(snapshot, owned, tags, current, r.getAttributes().get(TAG_KEYS_ATTR));
+                r.getAttributes().put(TAGS_UPDATE_SNAPSHOT_ATTR, snapshot.toString());
+                CfnRollback.reconcileTags(MovedTags.dropped(owned, tags), ctx.givenTags(r, tags),
+                        keys -> elbV2Service.removeTags(arn, keys), added -> elbV2Service.addTags(arn, added));
+            }
+        }
+        Ec2Tags.recordKeys(r, TAG_KEYS_ATTR, tags);
+    }
+
+    private void restorePriorTags(StackResource resource) {
+        JsonNode saved = CfnRollback.updateSnapshot(resource, TAGS_UPDATE_SNAPSHOT_ATTR);
+        if (saved == null) {
+            return;
+        }
+        List<String> arn = List.of(resource.getPhysicalId());
+        elbV2Service.requireTaggable(resource.getPhysicalId());
+        List<String> touched = new ArrayList<>();
+        saved.path("touched").forEach(key -> touched.add(key.asString()));
+        CfnRollback.reconcileTags(touched, CfnRollback.snapshotTags(saved), keys -> elbV2Service.removeTags(arn, keys),
+                added -> elbV2Service.addTags(arn, added));
+        Ec2Tags.restoreRecord(resource, TAG_KEYS_ATTR, saved);
+        resource.getAttributes().remove(TAGS_UPDATE_SNAPSHOT_ATTR);
     }
 
     private static List<String> subnetIds(LoadBalancer lb) {
         return lb.getAvailabilityZones().stream().map(AvailabilityZone::getSubnetId).toList();
     }
 
-    /**
-     * Records the subnets the balancer is on as uses attributes. EC2 refuses to delete a subnet a
-     * load balancer still uses, and once the template no longer names the balancer, as when an
-     * update removes it together with a subnet it is on, these are what orders it before them.
-     */
-    private static void recordUsedSubnets(StackResource r, List<String> subnetIds) {
-        r.getAttributes().keySet().removeIf(key -> key.startsWith(USED_SUBNET_ATTR_PREFIX));
-        for (int i = 0; i < subnetIds.size(); i++) {
-            r.getAttributes().put(USED_SUBNET_ATTR_PREFIX + (i + 1), subnetIds.get(i));
-        }
+    private static List<String> elasticIps(LoadBalancer lb) {
+        return lb.getAvailabilityZones().stream().map(AvailabilityZone::getIpAddress).filter(Objects::nonNull).toList();
+    }
+
+    private static List<String> securityGroupIds(LoadBalancer lb) {
+        return lb.getSecurityGroups() == null ? List.of() : List.copyOf(lb.getSecurityGroups());
+    }
+
+    /** The groups the balancer has, for {@code Fn::GetAtt} and as uses. */
+    private static void recordSecurityGroups(StackResource r, List<String> ids) {
+        r.getAttributes().put("SecurityGroups", String.join(",", ids));
+        recordUses(r, USED_GROUP_ATTR_PREFIX, ids);
     }
 
     /**
-     * The template's subnets: {@code Subnets}, or else the {@code SubnetId} of each
-     * {@code SubnetMappings} entry, the form a Network Load Balancer uses to give a zone an Elastic IP.
-     * Both non-empty fails the resource with the error CreateLoadBalancer gives, through
+     * Records the subnets, Elastic IPs or security groups the balancer has as uses attributes. EC2 refuses to
+     * delete one a load balancer still uses, and once the template no longer names the balancer, as when
+     * an update removes it together with a subnet it is on, these are what orders it before them.
+     */
+    private static void recordUses(StackResource r, String prefix, List<String> ids) {
+        r.getAttributes().keySet().removeIf(key -> key.startsWith(prefix));
+        for (int i = 0; i < ids.size(); i++) {
+            r.getAttributes().put(prefix + (i + 1), ids.get(i));
+        }
+    }
+
+    /** The template's subnets, and the addresses it gives a Network Load Balancer in them, by subnet. */
+    private record TemplateNetwork(List<String> subnets, Map<String, SubnetAddresses> addresses) {
+    }
+
+    /**
+     * The subnets are {@code Subnets}, or else the {@code SubnetId} of each {@code SubnetMappings} entry. Both
+     * non-empty fails the resource with the error CreateLoadBalancer gives, through
      * {@link ElbV2Service#requestedSubnets}, as the resource allows one or the other; an empty side, such
      * as one an Fn::If drops, does not count. {@code SubnetId} is required in a mapping, so one without it
      * fails the resource before anything is created or moved, with the error the resource schema gives.
      * A blank one counts as a mapping and, with no {@code Subnets}, is passed on as given for ELBv2 to
      * refuse; dropping it would create or move the balancer without it.
      */
-    private static List<String> templateSubnets(JsonNode props, ProvisionContext ctx) {
+    private static TemplateNetwork templateNetwork(JsonNode props, ProvisionContext ctx) {
         List<String> subnets = ctx.resolveStringList(props, "Subnets");
+        Map<String, SubnetAddresses> addresses = new LinkedHashMap<>();
         if (props == null || !props.has("SubnetMappings")) {
-            return subnets;
+            return new TemplateNetwork(subnets, addresses);
         }
         List<String> mapped = new ArrayList<>();
         // A mapping, or its SubnetId, that an Fn::If drops with AWS::NoValue is left out, as on AWS.
         JsonNode mappings = ctx.engine().resolveNodeOmittingNoValue(props.get("SubnetMappings"));
         if (mappings != null && mappings.isArray()) {
             for (int i = 0; i < mappings.size(); i++) {
-                String subnetId = ctx.resolveOptional(mappings.get(i), "SubnetId");
+                JsonNode mapping = mappings.get(i);
+                String subnetId = ctx.resolveOptional(mapping, "SubnetId");
                 if (subnetId == null) {
-                    throw new AwsException("InvalidRequest",
-                            "Model validation failed (#/SubnetMappings/" + i + ": required key [SubnetId] not found)", 400);
+                    throw new AwsException("InvalidRequest", "Model validation failed (#/SubnetMappings/" + i
+                            + ": required key [SubnetId] not found)", 400);
                 }
                 mapped.add(subnetId);
+                SubnetAddresses given = new SubnetAddresses(ctx.resolveOptional(mapping, "AllocationId"),
+                        ctx.resolveOptional(mapping, "PrivateIPv4Address"),
+                        ctx.resolveOptional(mapping, "IPv6Address"));
+                if (!given.isEmpty()) {
+                    addresses.put(subnetId, given);
+                }
             }
         }
-        return ElbV2Service.requestedSubnets(subnets, mapped);
+        return new TemplateNetwork(ElbV2Service.requestedSubnets(subnets, mapped), addresses);
     }
 
     /**
-     * {@code Subnets} and {@code SubnetMappings} are not create-only, so an update that keeps the
-     * balancer moves it onto the template's subnets in place, as SetSubnets does. That also releases
-     * the subnets it leaves, which EC2 refuses to delete while a load balancer still uses them, so the
-     * update cleanup can delete a subnet the template dropped or replaced. The prior list is kept for
-     * a rollback. Returns the subnets the balancer is on afterwards.
+     * {@code Subnets}, {@code SubnetMappings}, {@code SecurityGroups} and {@code IpAddressType} are not
+     * create-only, so an update that keeps the balancer moves it onto the template's in place, as SetSubnets,
+     * SetSecurityGroups and SetIpAddressType do, once the caller may make the requests. That also releases the
+     * subnets and groups it leaves, which EC2 refuses to delete while a load balancer still uses them, so the
+     * update cleanup can delete one the template dropped or replaced. The prior values are kept for a rollback,
+     * from before each request, as one can fail after it moved the balancer. A template that names none leaves
+     * the balancer where it is, and one that no longer gives a subnet an address leaves it the one it has.
+     *
+     * @param ipAddressType null, as {@code network}, where the update leaves it; {@code securityGroups} is empty then
      */
-    private List<String> moveToTemplateSubnets(StackResource r, LoadBalancer lb, List<String> subnets,
-                                               ProvisionContext ctx) {
-        List<String> current = subnetIds(lb);
-        if (subnets.isEmpty() || Set.copyOf(subnets).equals(Set.copyOf(current))) {
-            return current;
+    private void moveToTemplateNetwork(StackResource r, LoadBalancer lb, String ipAddressType, TemplateNetwork network,
+                                       List<String> securityGroups, ProvisionContext ctx) {
+        List<String> subnets = network == null ? List.of() : network.subnets();
+        Map<String, SubnetAddresses> addresses = network == null ? Map.of() : network.addresses();
+        String arn = lb.getLoadBalancerArn();
+        List<String> onSubnets = subnetIds(lb);
+        List<String> inGroups = securityGroupIds(lb);
+        String hadType = lb.getIpAddressType();
+        boolean retypes = ipAddressType != null && !ipAddressType.equals(hadType);
+        Map<String, SubnetAddresses> hasAddresses = ElbV2Service.subnetAddresses(lb);
+        boolean moves = changes(onSubnets, subnets)
+                || !hasAddresses.entrySet().containsAll(addresses.entrySet());
+        boolean regroups = changes(inGroups, securityGroups);
+        if (moves) {
+            ctx.requireUpdateCall(r, SET_SUBNETS, networkRequest(arn, "Subnets", subnets));
         }
-        elbV2Service.setSubnets(ctx.region(), lb.getLoadBalancerArn(), subnets);
-        r.getAttributes().put(CfnRollback.LOAD_BALANCER_SUBNETS_UPDATE_SNAPSHOT_ATTR, String.join(",", current));
-        return subnets;
+        if (regroups) {
+            ctx.requireUpdateCall(r, SET_SECURITY_GROUPS, networkRequest(arn, "SecurityGroups", securityGroups));
+        }
+        r.setPhysicalId(arn);
+        CfnRollback.guarded(r, ctx, false, () -> { }, () -> restorePriorNetwork(r), () -> {
+            // The engine has checked this one: the caller needs SetSubnets or SetIpAddressType for it.
+            if (retypes) {
+                r.getAttributes().put(CfnRollback.LOAD_BALANCER_IP_ADDRESS_TYPE_UPDATE_SNAPSHOT_ATTR, hadType);
+            }
+            // With the subnets, when they change too: neither the old ones nor the new ones need suit both types.
+            if (retypes && !moves) {
+                elbV2Service.setIpAddressType(ctx.region(), arn, ipAddressType);
+            }
+            if (moves) {
+                ctx.undoneBy(r, SET_SUBNETS, networkRequest(arn, "Subnets", onSubnets));
+                r.getAttributes().put(CfnRollback.LOAD_BALANCER_SUBNETS_UPDATE_SNAPSHOT_ATTR,
+                        String.join(",", onSubnets));
+                if (!hasAddresses.isEmpty()) {
+                    r.getAttributes().put(CfnRollback.LOAD_BALANCER_ADDRESSES_UPDATE_SNAPSHOT_ATTR,
+                            subnetMappings(hasAddresses).toString());
+                }
+                elbV2Service.setSubnets(ctx.region(), arn, subnets, addresses,
+                        retypes ? ipAddressType : null);
+            }
+            if (regroups) {
+                ctx.undoneBy(r, SET_SECURITY_GROUPS, networkRequest(arn, "SecurityGroups", inGroups));
+                r.getAttributes().put(CfnRollback.LOAD_BALANCER_SECURITY_GROUPS_UPDATE_SNAPSHOT_ATTR,
+                        String.join(",", inGroups));
+                elbV2Service.setSecurityGroups(ctx.region(), arn, securityGroups);
+            }
+        });
+    }
+
+    private static boolean changes(List<String> current, List<String> declared) {
+        return !declared.isEmpty() && !Set.copyOf(declared).equals(Set.copyOf(current));
+    }
+
+    private static ArrayNode subnetMappings(Map<String, SubnetAddresses> addresses) {
+        ArrayNode mappings = MAPPER.createArrayNode();
+        addresses.forEach((subnetId, given) -> mappings.addObject().put("SubnetId", subnetId)
+                .put("AllocationId", given.allocationId()).put("PrivateIPv4Address", given.privateIpv4Address())
+                .put("IPv6Address", given.ipv6Address()));
+        return mappings;
+    }
+
+    private static ObjectNode networkRequest(String loadBalancerArn, String member, List<String> ids) {
+        return MAPPER.createObjectNode().put("LoadBalancerArn", loadBalancerArn)
+                .set(member, MAPPER.valueToTree(ids));
     }
 
     /**
@@ -467,28 +777,23 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
      * is undone before the failure propagates ({@link CfnRollback#guarded}): a target group this
      * provision created, on a create or a replacement, is deleted again, and a kept one gets back the
      * registrations and health settings it had.
+     *
+     * <p>Another port, protocol, VPC or target type makes another group. Elastic Load Balancing refuses that
+     * one under the name of the group it replaces, and any under the name of a group that is not the resource's.
      */
     private void provisionTargetGroup(StackResource r, JsonNode props, ProvisionContext ctx,
                                       Map<String, String> attributesBefore) {
-        String name = nameOrPrior(ctx.resolveOptional(props, "Name"), r.getAttributes().get("TargetGroupName"),
-                ctx, r.getLogicalId());
+        Map<String, String> declaredAttributes = ElbV2CfnTargetGroupAttributes.declared(props, ctx);
+        boolean replaces = ctx.isUpdate() && ctx.changes(TARGET_GROUP, props).requiresReplacement();
+        String name = nameOrPrior(ctx.resolveOptional(props, "Name"),
+                replaces ? null : r.getAttributes().get("TargetGroupName"), ctx, r.getLogicalId());
         String protocol = ctx.resolveOptional(props, "Protocol");
         String protocolVersion = ctx.resolveOptional(props, "ProtocolVersion");
         Integer port = ctx.resolveOptionalInt(props, "Port");
+        Integer declaredControlPort = ctx.resolveOptionalInt(props, "TargetControlPort");
         String vpcId = ctx.resolveOptional(props, "VpcId");
         String targetType = ctx.resolveOptional(props, "TargetType");
-        String hcProtocol = ctx.resolveOptional(props, "HealthCheckProtocol");
-        String hcPort = ctx.resolveOptional(props, "HealthCheckPort");
-        Boolean hcEnabled = parseBooleanOrNull(ctx.resolveOptional(props, "HealthCheckEnabled"));
-        String hcPath = ctx.resolveOptional(props, "HealthCheckPath");
-        Integer hcInterval = ctx.resolveOptionalInt(props, "HealthCheckIntervalSeconds");
-        Integer hcTimeout = ctx.resolveOptionalInt(props, "HealthCheckTimeoutSeconds");
-        Integer healthyThreshold = ctx.resolveOptionalInt(props, "HealthyThresholdCount");
-        Integer unhealthyThreshold = ctx.resolveOptionalInt(props, "UnhealthyThresholdCount");
-        JsonNode matcher = props != null && props.hasNonNull("Matcher")
-                ? ctx.engine().resolveNode(props.path("Matcher")) : MissingNode.getInstance();
-        String httpCode = JsonNodes.asText(matcher.path("HttpCode"), null);
-        String grpcCode = JsonNodes.asText(matcher.path("GrpcCode"), null);
+        ElbV2CfnHealthCheck declaredHealth = ElbV2CfnHealthCheck.declared(props, ctx);
         String ipAddressType = ctx.resolveOptional(props, "IpAddressType");
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
         List<TargetDescription> targets = declaredTargets(props, ctx);
@@ -496,76 +801,62 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
         // keeps them as declared.
         String declaredRecord = MAPPER.valueToTree(targets).toString();
 
-        TargetGroup tg;
-        boolean created = true;
-        try {
-            tg = elbV2Service.createTargetGroup(ctx.region(), name, protocol, protocolVersion, port, vpcId, targetType,
-                    hcProtocol, hcPort, hcEnabled, hcPath, hcInterval, hcTimeout,
-                    healthyThreshold, unhealthyThreshold, httpCode, grpcCode, ipAddressType, tags);
-        } catch (AwsException e) {
-            if (!"DuplicateTargetGroupName".equals(e.getErrorCode())) {
-                throw e;
+        TargetGroup prior = ctx.isUpdate() ? elbV2Service.getTargetGroup(ctx.region(), ctx.priorPhysicalId()) : null;
+        boolean stays = prior != null && !replaces && name.equals(prior.getTargetGroupName());
+        if (!stays) {
+            ctx.requireCreate(r, props, prior != null);
+        } else if (!ctx.leaves(TARGET_GROUP, props, "Targets")) {
+            List<TargetDescription> dropped = droppedTargets(r, prior, targets);
+            if (!dropped.isEmpty()) {
+                ctx.requireMove(r, DEREGISTER_TARGETS, REGISTER_TARGETS, targetsRequest(prior, dropped));
             }
-            tg = elbV2Service.describeTargetGroups(ctx.region(), null, null, List.of(name)).get(0);
-            created = false;
+            List<TargetDescription> given = unregistered(prior, targets);
+            if (!given.isEmpty()) {
+                ctx.requireMove(r, REGISTER_TARGETS, DEREGISTER_TARGETS, targetsRequest(prior, given));
+            }
         }
+        TargetGroup group = stays ? prior : elbV2Service.createTargetGroup(ctx.region(), name, protocol,
+                protocolVersion, port, vpcId, targetType, declaredHealth.protocol(), declaredHealth.port(),
+                declaredHealth.enabled(), declaredHealth.path(), declaredHealth.interval(), declaredHealth.timeout(),
+                declaredHealth.healthyThreshold(), declaredHealth.unhealthyThreshold(), declaredHealth.httpCode(),
+                declaredHealth.grpcCode(), ipAddressType, tags);
+        boolean created = !stays;
 
-        r.setPhysicalId(tg.getTargetGroupArn());
-        r.getAttributes().put("TargetGroupArn", tg.getTargetGroupArn());
-        r.getAttributes().put("TargetGroupName", tg.getTargetGroupName());
-        r.getAttributes().put("TargetGroupFullName", targetGroupFullName(tg.getTargetGroupArn()));
+        r.setPhysicalId(group.getTargetGroupArn());
+        r.getAttributes().put("TargetGroupArn", group.getTargetGroupArn());
+        r.getAttributes().put("TargetGroupName", group.getTargetGroupName());
+        r.getAttributes().put("TargetGroupFullName", targetGroupFullName(group.getTargetGroupArn()));
         // Empty until a listener forwards to the group, as on AWS.
-        r.getAttributes().put("LoadBalancerArns", String.join(",", tg.getLoadBalancerArns()));
-        TargetGroup group = tg;
-        boolean createdGroup = created;
+        r.getAttributes().put("LoadBalancerArns", String.join(",", group.getLoadBalancerArns()));
+        // Each of these has actions of its own, so one the update leaves is not written.
+        Predicate<String> left = property -> !created && ctx.leaves(TARGET_GROUP, props, property);
         CfnRollback.guarded(r, ctx, created,
                 () -> elbV2Service.deleteTargetGroup(ctx.region(), group.getTargetGroupArn()),
                 () -> restorePriorTargetGroup(r),
                 () -> {
-                    String groupArn = group.getTargetGroupArn();
-                    applyDeclaredAttributes(r, props, "TargetGroupAttributes", ctx, createdGroup, groupArn,
-                            () -> elbV2Service.describeTargetGroupAttributes(ctx.region(), groupArn),
-                            changes -> elbV2Service.modifyTargetGroupAttributes(ctx.region(), groupArn, changes));
-                    if (ctx.reusesPriorEntity(group.getTargetGroupArn())
-                            && (hcProtocol != null || hcPort != null || hcEnabled != null || hcPath != null
-                            || hcInterval != null || hcTimeout != null || healthyThreshold != null
-                            || unhealthyThreshold != null || httpCode != null || grpcCode != null)) {
+                    ElbV2CfnHealthCheck health = declaredHealth.withDefaultsForDropped(group, ctx);
+                    if (ctx.reusesPriorEntity(group.getTargetGroupArn()) && !health.isEmpty()
+                            && !ctx.leaves(TARGET_GROUP, props, ElbV2CfnHealthCheck.PROPERTIES)) {
                         recordPriorHealth(r, group);
-                        elbV2Service.modifyTargetGroup(ctx.region(), group.getTargetGroupArn(),
-                                hcProtocol, hcPort, hcEnabled, hcPath, hcInterval, hcTimeout,
-                                healthyThreshold, unhealthyThreshold, httpCode, grpcCode);
+                        elbV2Service.modifyTargetGroup(ctx.region(), group.getTargetGroupArn(), health.protocol(),
+                                health.port(), health.enabled(), health.path(), health.interval(), health.timeout(),
+                                health.healthyThreshold(), health.unhealthyThreshold(), health.httpCode(),
+                                health.grpcCode());
                     }
-                    reconcileTargets(r, group, targets, ctx);
-                    reconcileTags(r, ctx, createdGroup, groupArn, tags);
+                    if (!left.test("TargetGroupAttributes")) {
+                        targetGroupAttributes.apply(r, declaredAttributes, ctx, created);
+                    }
+                    if (!left.test("TargetControlPort")) {
+                        targetGroupControlPort.apply(r, declaredControlPort, ctx, created);
+                    }
+                    if (!left.test("Targets")) {
+                        reconcileTargets(r, group, targets, ctx);
+                    }
+                    reconcileTags(r, tags, ctx);
                 });
-        DECLARED_TARGETS.record(r, ctx, attributesBefore, declaredRecord);
-    }
-
-    /**
-     * Applies a template's attributes to an entity this stack created or already owns, as AWS does:
-     * an attribute the template does not list keeps the value it has. An entity that only shares the
-     * name of another stack's is left alone. What the call changed is kept as a snapshot, so a failed
-     * update can restore it.
-     */
-    private void applyDeclaredAttributes(StackResource r, JsonNode props, String property, ProvisionContext ctx,
-                                         boolean created, String arn, Supplier<Map<String, String>> describe,
-                                         Consumer<Map<String, String>> modify) {
-        if (!created && !ctx.reusesPriorEntity(arn)) {
-            return;
+        if (!left.test("Targets") || DECLARED_TARGETS.read(r.getAttributes()) == null) {
+            DECLARED_TARGETS.record(r, ctx, attributesBefore, declaredRecord);
         }
-        Map<String, String> declared = declaredAttributes(props, property, ctx);
-        if (declared.isEmpty()) {
-            return;
-        }
-        Map<String, String> current = describe.get();
-        ObjectNode snapshot = MAPPER.createObjectNode();
-        for (String key : declared.keySet()) {
-            if (current.containsKey(key)) {
-                snapshot.put(key, current.get(key));
-            }
-        }
-        r.getAttributes().put(ATTRIBUTES_UPDATE_SNAPSHOT_ATTR, snapshot.toString());
-        modify.accept(declared);
     }
 
     /**
@@ -584,101 +875,42 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
         String region = AwsArnUtils.parse(arn).region();
         if (!prior.isEmpty()) {
             if (LOAD_BALANCER.equals(resource.getResourceType())) {
-                elbV2Service.modifyLoadBalancerAttributes(region, arn, prior);
+                elbV2Service.restoreLoadBalancerAttributes(region, arn, prior);
             } else {
-                elbV2Service.modifyTargetGroupAttributes(region, arn, prior);
+                elbV2Service.restoreTargetGroupAttributes(region, arn, prior);
             }
         }
         resource.getAttributes().remove(ATTRIBUTES_UPDATE_SNAPSHOT_ATTR);
     }
 
     /**
-     * Brings the tags of a kept load balancer or target group to the template's, leaving one added outside the stack.
-     * A created one already has them, and one the stack found under its name keeps its own.
-     */
-    private void reconcileTags(StackResource r, ProvisionContext ctx, boolean created, String arn,
-                               Map<String, String> desired) {
-        if (!created) {
-            if (!ctx.reusesPriorEntity(arn)) {
-                r.getAttributes().put(FOUND_ARN_ATTR, arn);
-            }
-            if (arn.equals(r.getAttributes().get(FOUND_ARN_ATTR))) {
-                return;
-            }
-            Set<String> owned = Ec2Tags.ownedKeys(r, TAG_KEYS_ATTR, ctx);
-            ObjectNode snapshot = MAPPER.createObjectNode();
-            Ec2Tags.snapshotOwned(snapshot, owned, desired, elbV2Service.describeTags(List.of(arn)).get(arn),
-                    r.getAttributes().get(TAG_KEYS_ATTR));
-            r.getAttributes().put(TAGS_UPDATE_SNAPSHOT_ATTR, snapshot.toString());
-            writeTags(arn, owned, desired);
-        }
-        Ec2Tags.recordKeys(r, TAG_KEYS_ATTR, desired);
-    }
-
-    private void restorePriorTags(StackResource resource) {
-        JsonNode snapshot = CfnRollback.updateSnapshot(resource, TAGS_UPDATE_SNAPSHOT_ATTR);
-        if (snapshot == null) {
-            return;
-        }
-        writeTags(resource.getPhysicalId(), Ec2Tags.touchedKeys(snapshot), CfnRollback.snapshotTags(snapshot));
-        Ec2Tags.restoreRecord(resource, TAG_KEYS_ATTR, snapshot);
-        resource.getAttributes().remove(TAGS_UPDATE_SNAPSHOT_ATTR);
-    }
-
-    private void writeTags(String arn, Set<String> managedKeys, Map<String, String> desired) {
-        CfnRollback.reconcileTags(managedKeys, desired, dropped -> elbV2Service.removeTags(List.of(arn), dropped),
-                added -> elbV2Service.addTags(List.of(arn), added));
-    }
-
-    /**
-     * A template's {@code LoadBalancerAttributes} or {@code TargetGroupAttributes}: key and value
-     * pairs that ModifyLoadBalancerAttributes and ModifyTargetGroupAttributes take. A member that
-     * an Fn::If drops with AWS::NoValue, or one without a key or without a value, is left out.
-     */
-    private static Map<String, String> declaredAttributes(JsonNode props, String property, ProvisionContext ctx) {
-        Map<String, String> attributes = new LinkedHashMap<>();
-        if (props == null || !props.has(property)) {
-            return attributes;
-        }
-        JsonNode declared = ctx.engine().resolveNodeOmittingNoValue(props.get(property));
-        if (declared == null || !declared.isArray()) {
-            return attributes;
-        }
-        for (JsonNode attribute : declared) {
-            String key = ctx.resolveOptional(attribute, "Key");
-            String value = ctx.resolveOptional(attribute, "Value");
-            if (key != null && value != null) {
-                attributes.put(key, value);
-            }
-        }
-        return attributes;
-    }
-
-    /**
-     * The template's {@code Targets}. An Fn::If that drops a target, or a member of one, with
-     * AWS::NoValue leaves it out. {@code Id} is required in a target, so one without it fails the
-     * resource before anything is created or registered, with the error the resource schema gives.
+     * The template's {@code Targets}, read through the resource schema's model (list, {@code Id} text,
+     * integer {@code Port}) before anything is created or registered, so a malformed declaration fails the
+     * resource with the schema's model-validation error. An Fn::If that drops a target, or a member of one,
+     * with AWS::NoValue leaves it out. {@code Id} is required in a target.
      */
     private static List<TargetDescription> declaredTargets(JsonNode props, ProvisionContext ctx) {
         List<TargetDescription> targets = new ArrayList<>();
         if (props == null || !props.has("Targets")) {
             return targets;
         }
-        JsonNode declared = ctx.engine().resolveNodeOmittingNoValue(props.get("Targets"));
-        if (declared == null || !declared.isArray()) {
+        CfnPropertyTypes.Reader types = new CfnPropertyTypes.Reader(ctx.engine());
+        JsonNode declared = types.read("Targets", props.get("Targets"),
+                CfnPropertyTypes.propertyShape(TARGET_GROUP, "Targets"));
+        types.finish();
+        if (declared == null) {
             return targets;
         }
         for (int i = 0; i < declared.size(); i++) {
             JsonNode item = declared.get(i);
-            String id = ctx.resolveOptional(item, "Id");
-            if (id == null) {
+            if (!item.hasNonNull("Id")) {
                 throw new AwsException("InvalidRequest",
                         "Model validation failed (#/Targets/" + i + ": required key [Id] not found)", 400);
             }
             TargetDescription target = new TargetDescription();
-            target.setId(id);
-            target.setPort(ctx.resolveOptionalInt(item, "Port"));
-            target.setAvailabilityZone(ctx.resolveOptional(item, "AvailabilityZone"));
+            target.setId(JsonNodes.asText(item.path("Id")));
+            target.setPort(item.hasNonNull("Port") ? item.path("Port").intValue() : null);
+            target.setAvailabilityZone(JsonNodes.asText(item.path("AvailabilityZone"), null));
             targets.add(target);
         }
         return targets;
@@ -701,20 +933,14 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
                                   ProvisionContext ctx) {
         String arn = tg.getTargetGroupArn();
         boolean kept = ctx.reusesPriorEntity(arn);
-        List<TargetDescription> recorded = kept ? recordedTargets(r) : List.of();
         List<TargetDescription> registered = List.copyOf(tg.getTargets());
-        List<TargetDescription> register = targets.stream()
-                .filter(target -> registered.stream().noneMatch(existing ->
-                        ElbV2HealthChecker.sameTarget(existing, target, tg)
-                                && Objects.equals(existing.getAvailabilityZone(), target.getAvailabilityZone())))
-                .toList();
-        List<TargetDescription> deregister = registered.stream()
-                .filter(existing -> containsTarget(recorded, existing, tg) && !containsTarget(targets, existing, tg))
-                .toList();
+        List<TargetDescription> register = unregistered(tg, targets);
+        List<TargetDescription> deregister = kept ? droppedTargets(r, tg, targets) : List.of();
         if (register.isEmpty() && deregister.isEmpty()) {
             return;
         }
         if (!register.isEmpty()) {
+            elbV2Service.requireAllowedTargets(ctx.region(), arn, register);
             elbV2Service.registerTargets(ctx.region(), arn, register);
         }
         if (kept) {
@@ -729,6 +955,29 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
         if (!deregister.isEmpty()) {
             elbV2Service.deregisterTargets(ctx.region(), arn, deregister);
         }
+    }
+
+    /** The {@code targets} that the group does not have, or has in another zone. */
+    private static List<TargetDescription> unregistered(TargetGroup tg, List<TargetDescription> targets) {
+        return targets.stream().filter(target -> tg.getTargets().stream().noneMatch(existing ->
+                ElbV2HealthChecker.sameTarget(existing, target, tg)
+                        && Objects.equals(existing.getAvailabilityZone(), target.getAvailabilityZone()))).toList();
+    }
+
+    /** The registered targets that the stack gave the group and {@code targets} does not have. */
+    private static List<TargetDescription> droppedTargets(StackResource r, TargetGroup tg,
+                                                          List<TargetDescription> targets) {
+        List<TargetDescription> recorded = recordedTargets(r);
+        return tg.getTargets().stream()
+                .filter(existing -> containsTarget(recorded, existing, tg) && !containsTarget(targets, existing, tg))
+                .toList();
+    }
+
+    private static ObjectNode targetsRequest(TargetGroup tg, List<TargetDescription> targets) {
+        ObjectNode request = MAPPER.createObjectNode().put("TargetGroupArn", tg.getTargetGroupArn());
+        ArrayNode named = request.putArray("Targets");
+        targets.forEach(target -> named.addObject().put("Id", target.getId()).put("Port", target.getPort()));
+        return request;
     }
 
     private static List<TargetDescription> recordedTargets(StackResource r) {
@@ -768,19 +1017,105 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
                 : Integer.valueOf(parseInt(ctx.resolveOptional(props, "Port"), "Port", 80));
         String sslPolicy = ctx.resolveOptional(props, "SslPolicy");
         List<String> certificates = parseCertificates(props, ctx);
-        List<Action> defaultActions = parseActions(props != null ? props.get("DefaultActions") : null, ctx);
+        boolean modifies = prior != null && (lbArn == null || lbArn.equals(prior.getLoadBalancerArn()));
+        List<Action> defaultActions = parseActions(props != null ? props.get("DefaultActions") : null, ctx,
+                !modifies);
+        // An empty or absent AlpnPolicy leaves the policy the listener has, which a new listener has none of.
+        List<String> declaredAlpnPolicy = ctx.resolveStringList(props, "AlpnPolicy");
+        List<String> alpnPolicy = declaredAlpnPolicy.isEmpty() ? null : declaredAlpnPolicy;
+        Map<String, String> tags = ctx.resolveTags(props, "Tags");
 
-        Listener listener;
-        if (prior != null && (lbArn == null || lbArn.equals(prior.getLoadBalancerArn()))) {
-            listener = elbV2Service.modifyListener(ctx.region(), ctx.priorPhysicalId(), protocol, port, sslPolicy,
-                    certificates, defaultActions, null);
-        } else {
-            listener = elbV2Service.createListener(ctx.region(), lbArn, protocol, port, sslPolicy, certificates,
-                    defaultActions, null, Map.of());
+        Map<String, String> attributes = ElbV2CfnListenerAttributes.declared(props, ctx.engine());
+        Set<String> droppedAttributes = ElbV2CfnListenerAttributes.dropped(props, ctx);
+
+        if (!modifies) {
+            ctx.requireCreate(r, props, prior != null);
+            requireSignIn("elasticloadbalancing:CreateListener", "DefaultActions", props, ctx);
+            MutualAuthentication clients = mutualAuthentication(props, ctx);
+            Listener listener = ctx.takesFormerValues()
+                    ? elbV2Service.createListener(ctx.region(), lbArn, protocol, port, sslPolicy, certificates,
+                            defaultActions, alpnPolicy, clients, tags, true)
+                    : elbV2Service.createListener(ctx.region(), lbArn, protocol, port, sslPolicy, certificates,
+                            defaultActions, alpnPolicy, clients, tags);
+            nameListener(r, listener.getListenerArn());
+            listenerAttributes.apply(r, attributes, droppedAttributes, ctx, true);
+            reconcileTags(r, tags, ctx);
+            return;
         }
+        requireListenerSecurity(r, prior, gateway ? null : protocol, sslPolicy, ctx);
+        requireChangedSignIn(MODIFY_LISTENER, "DefaultActions", r, props, ctx);
+        ElbV2AuthenticateActions.keepExistingClientSecrets(defaultActions, prior.getDefaultActions());
+        nameListener(r, prior.getListenerArn());
+        if (!ctx.changesTagsAlone(r)) {
+            listenerSettings.record(r, prior);
+        }
+        CfnRollback.guarded(r, ctx, false, () -> { }, () -> restorePriorListener(r), () -> {
+            if (!ctx.leavesAllBut(LISTENER, props, "ListenerAttributes", "Tags")) {
+                MutualAuthentication clients = mutualAuthentication(props, ctx);
+                if (ctx.takesFormerValues()) {
+                    elbV2Service.modifyListener(ctx.region(), prior.getListenerArn(), protocol, port, sslPolicy,
+                            certificates, defaultActions, alpnPolicy, clients, true);
+                } else {
+                    elbV2Service.modifyListener(ctx.region(), prior.getListenerArn(), protocol, port, sslPolicy,
+                            certificates, defaultActions, alpnPolicy, clients);
+                }
+            }
+            if (!ctx.leaves(LISTENER, props, "ListenerAttributes")) {
+                listenerAttributes.apply(r, attributes, droppedAttributes, ctx, false);
+            }
+            reconcileTags(r, tags, ctx);
+        }, () -> listenerSettings.isListenerAsBefore(r) && leftNoSnapshot(r));
+    }
 
-        r.setPhysicalId(listener.getListenerArn());
-        r.getAttributes().put("ListenerArn", listener.getListenerArn());
+    /**
+     * Requires the request that gives a listener another protocol than it has: the default one where the template
+     * stopped naming one, which the check on what the update changes does not know. The rollback asks for the one that
+     * gives the listener its protocol and security policy back, which the template before may not have named either.
+     */
+    private static void requireListenerSecurity(StackResource r, Listener prior, String protocol, String sslPolicy,
+                                                ProvisionContext ctx) {
+        ObjectNode undo = MAPPER.createObjectNode().put("ListenerArn", prior.getListenerArn());
+        boolean moved = protocol != null && !protocol.equalsIgnoreCase(prior.getProtocol());
+        if (moved) {
+            ctx.requireUpdateCall(r, MODIFY_LISTENER, undo.deepCopy().put("Protocol", protocol));
+            undo.put("Protocol", prior.getProtocol());
+        }
+        boolean secured = sslPolicy != null && !sslPolicy.equals(prior.getSslPolicy());
+        if (prior.getSslPolicy() != null && (moved || secured)) {
+            undo.put("SslPolicy", prior.getSslPolicy());
+        }
+        if (undo.size() > 1) {
+            ctx.undoneBy(r, MODIFY_LISTENER, undo);
+        }
+    }
+
+    /**
+     * The listener's settings for client certificates, null where the template has none: "After mutual authentication is
+     * turned on, you must explicitly set the Mode to off to turn it off; removing the property from your template will
+     * not turn it off" (MutualAuthentication).
+     */
+    private static MutualAuthentication mutualAuthentication(JsonNode props, ProvisionContext ctx) {
+        JsonNode declared = props == null ? null : ctx.engine().resolveNode(props.get("MutualAuthentication"));
+        if (declared == null || !declared.isObject()) {
+            return null;
+        }
+        List<ClientCertificateIdentityFilter> filters = new ArrayList<>();
+        for (JsonNode filter : declared.path("ClientCertificateIdentityFilters")) {
+            filters.add(new ClientCertificateIdentityFilter(JsonNodes.asText(filter.path("Field"), null),
+                    JsonNodes.asText(filter.path("Action"), null), JsonNodes.asText(filter.path("MatchType"), null),
+                    JsonNodes.asText(filter.path("Value"), null)));
+        }
+        JsonNode ignoreExpiry = declared.path("IgnoreClientCertificateExpiry");
+        return new MutualAuthentication(JsonNodes.asText(declared.path("Mode"), null),
+                JsonNodes.asText(declared.path("TrustStoreArn"), null),
+                ignoreExpiry.isMissingNode() || ignoreExpiry.isNull() ? null
+                        : Boolean.valueOf(JsonNodes.asText(ignoreExpiry)),
+                JsonNodes.asText(declared.path("AdvertiseTrustStoreCaNames"), null), filters);
+    }
+
+    private static void nameListener(StackResource r, String arn) {
+        r.setPhysicalId(arn);
+        r.getAttributes().put("ListenerArn", arn);
     }
 
     /**
@@ -792,19 +1127,68 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
         String listenerArn = ctx.resolveOptional(props, "ListenerArn");
         int priority = parseInt(ctx.resolveOptional(props, "Priority"), "Priority", 1);
         List<RuleCondition> conditions = parseRuleConditions(props != null ? props.get("Conditions") : null, ctx);
-        List<Action> actions = parseActions(props != null ? props.get("Actions") : null, ctx);
-
-        Rule rule;
         Rule prior = ctx.isUpdate() ? priorRule(ctx) : null;
-        if (prior != null && (listenerArn == null || listenerArn.equals(prior.getListenerArn()))) {
-            rule = elbV2Service.modifyRule(ctx.region(), ctx.priorPhysicalId(), conditions, actions);
-        } else {
-            rule = elbV2Service.createRule(ctx.region(), listenerArn, conditions, priority, actions, Map.of());
-        }
+        boolean modifies = prior != null && (listenerArn == null || listenerArn.equals(prior.getListenerArn()));
+        List<Action> actions = parseActions(props != null ? props.get("Actions") : null, ctx, !modifies);
+        List<RuleTransform> transforms = parseTransforms(props != null ? props.get("Transforms") : null, ctx);
+        Map<String, String> tags = ctx.resolveTags(props, "Tags");
 
+        if (!modifies) {
+            ctx.requireCreate(r, props, prior != null);
+            requireSignIn("elasticloadbalancing:CreateRule", "Actions", props, ctx);
+            List<RuleTransform> declared = transforms == null ? List.of() : transforms;
+            nameRule(r, ctx.takesFormerValues()
+                    ? elbV2Service.createRule(ctx.region(), listenerArn, conditions, priority, actions, declared, tags, true)
+                    : elbV2Service.createRule(ctx.region(), listenerArn, conditions, priority, actions, declared, tags));
+            reconcileTags(r, tags, ctx);
+            return;
+        }
+        requireChangedSignIn("elasticloadbalancing:ModifyRule", "Actions", r, props, ctx);
+        ElbV2AuthenticateActions.keepExistingClientSecrets(actions, prior.getActions());
+        nameRule(r, prior);
+        if (!ctx.changesTagsAlone(r)) {
+            listenerSettings.record(r, prior);
+        }
+        CfnRollback.guarded(r, ctx, false, () -> { }, () -> restorePriorRule(r), () -> {
+            if (!String.valueOf(priority).equals(prior.getPriority())
+                    && !ctx.leaves(LISTENER_RULE, props, "Priority")) {
+                elbV2Service.setRulePriorities(ctx.region(), Map.of(prior.getRuleArn(), priority));
+            }
+            if (!ctx.leavesAllBut(LISTENER_RULE, props, "Priority", "Tags")) {
+                if (ctx.takesFormerValues()) {
+                    elbV2Service.modifyRule(ctx.region(), prior.getRuleArn(), conditions, actions, transforms, true);
+                } else {
+                    elbV2Service.modifyRule(ctx.region(), prior.getRuleArn(), conditions, actions, transforms);
+                }
+            }
+            reconcileTags(r, tags, ctx);
+        }, () -> listenerSettings.isRuleAsBefore(r) && leftNoSnapshot(r));
+    }
+
+    private static void nameRule(StackResource r, Rule rule) {
         r.setPhysicalId(rule.getRuleArn());
         r.getAttributes().put("RuleArn", rule.getRuleArn());
         r.getAttributes().put("IsDefault", String.valueOf(rule.isDefault()));
+    }
+
+    /** As {@link #requireSignIn}, for an update that changes the actions; the rollback that undoes it is not asked. */
+    private void requireChangedSignIn(String operation, String property, StackResource r, JsonNode props,
+                                      ProvisionContext ctx) {
+        if (!ctx.restoresPrevious() && !ctx.leaves(r.getResourceType(), props, property)) {
+            requireSignIn(operation, property, props, ctx);
+        }
+    }
+
+    /**
+     * Requires what {@code operation} needs for the user pools its actions sign users in with, as the same request made
+     * directly does. The check of the handler ({@link CfnHandlerWork}) asks for the operation's own action.
+     */
+    private void requireSignIn(String operation, String property, JsonNode props, ProvisionContext ctx) {
+        if (props != null && props.has(property)) {
+            ObjectNode request = MAPPER.createObjectNode();
+            request.set(property, ctx.engine().resolveNode(props.get(property)));
+            access.requireAction(READ_POOL_CLIENT, operation, request, ctx.region());
+        }
     }
 
     /**
@@ -818,7 +1202,9 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
      * <p>The record kept per physical id holds the stack's Region, the certificates the template
      * declares, and the ones the resource added: a certificate the listener's list already held when
      * it was declared was not added by the resource, so neither its removal from the template nor the
-     * resource's delete takes it off the listener.
+     * resource's delete takes it off the listener. One that another resource of the stack added counts as
+     * added by both, and the last of them takes it off: a resource that gets another logical ID is such a
+     * pair during the update.
      */
     private void provisionListenerCertificate(StackResource r, JsonNode props, ProvisionContext ctx) {
         String listenerArn = ctx.resolveOptional(props, "ListenerArn");
@@ -835,6 +1221,9 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
         JsonNode priorRecord = prior == null ? null : records.get(prior);
         boolean kept = priorRecord != null && listenerArn.equals(certificateListener(prior));
         List<String> held = heldCertificates(region, listenerArn);
+        List<Map<String, String>> peers = CfnWrittenPolicy.peersOf(ctx, r);
+        List<String> peersAdded = held.stream()
+                .filter(arn -> CfnWrittenPolicy.isClaimed(peers, certificateKey(listenerArn, arn))).toList();
         List<String> added;
         if (kept) {
             r.setPhysicalId(prior);
@@ -845,18 +1234,43 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
             List<String> newlyAdded = add.stream().filter(arn -> !held.contains(arn)).toList();
             List<String> nextAdded = new ArrayList<>(previouslyAdded);
             nextAdded.removeAll(remove);
-            nextAdded.addAll(newlyAdded);
+            nextAdded.addAll(add.stream().filter(arn -> !held.contains(arn) || peersAdded.contains(arn)).toList());
+            List<String> takeOff = remove.stream().filter(arn -> !peersAdded.contains(arn)).toList();
+            requireCertificates(ADD_CERTIFICATES, listenerArn, add, region);
+            requireCertificates(REMOVE_CERTIFICATES, listenerArn, takeOff, region);
             CfnRollback.guarded(r, ctx, false, () -> { }, () -> restorePriorCertificates(r),
-                    () -> changeListenerCertificates(r, region, listenerArn, add, remove, newlyAdded, priorRecord));
+                    () -> changeListenerCertificates(r, region, listenerArn, add, takeOff, newlyAdded, priorRecord));
             added = nextAdded;
         } else {
+            requireCertificates(ADD_CERTIFICATES, listenerArn, certificates, region);
             elbV2Service.addListenerCertificates(region, listenerArn, certificates);
             r.setPhysicalId(listenerArn + "|" + UUID.randomUUID().toString().replace("-", "").substring(0, 12));
-            added = certificates.stream().filter(arn -> !held.contains(arn)).toList();
+            added = certificates.stream().filter(arn -> !held.contains(arn) || peersAdded.contains(arn)).toList();
         }
         records.set(r.getPhysicalId(), certificateRecord(region, certificates, added));
         writeCertificateRecords(r, records);
+        claimCertificates(r, listenerArn, added);
         r.getAttributes().put("Id", r.getPhysicalId());
+    }
+
+    /** Requires what {@code operation} with {@code certificates} on the listener needs; without any none is made. */
+    private void requireCertificates(String operation, String listenerArn, List<String> certificates, String region) {
+        if (certificates.isEmpty()) {
+            return;
+        }
+        ObjectNode request = MAPPER.createObjectNode().put("ListenerArn", listenerArn);
+        ArrayNode listed = request.putArray("Certificates");
+        certificates.forEach(arn -> listed.addObject().put("CertificateArn", arn));
+        access.require(operation, request, region);
+    }
+
+    private static void claimCertificates(StackResource r, String listenerArn, List<String> added) {
+        CfnWrittenPolicy.claim(r.getAttributes(),
+                added.stream().map(arn -> certificateKey(listenerArn, arn)).toList(), null);
+    }
+
+    private static String certificateKey(String listenerArn, String certificateArn) {
+        return listenerArn + "|" + certificateArn;
     }
 
     /** The certificates {@code previous} declared, {@code declared} no longer does, and the resource added. */
@@ -913,6 +1327,8 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
         String region = recordRegion(prior, listenerArn, null);
         List<String> added = certificateList(saved.path("added"));
         List<String> removed = certificateList(saved.path("removed"));
+        requireCertificates(REMOVE_CERTIFICATES, listenerArn, added, region);
+        requireCertificates(ADD_CERTIFICATES, listenerArn, removed, region);
         if (!added.isEmpty()) {
             elbV2Service.removeListenerCertificates(region, listenerArn, added);
         }
@@ -922,27 +1338,34 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
         ObjectNode records = certificateRecords(resource.getAttributes());
         records.set(resource.getPhysicalId(), prior.deepCopy());
         writeCertificateRecords(resource, records);
+        claimCertificates(resource, listenerArn, certificateList(prior.path("added")));
         resource.getAttributes().remove(CfnRollback.LISTENER_CERTIFICATES_UPDATE_SNAPSHOT_ATTR);
     }
 
     /**
      * Removes from its listener the certificates {@code physicalId} added, in the Region it was
-     * provisioned in, and drops its record. A listener already gone took them with it; an id with no
-     * record names nothing this stack added.
+     * provisioned in, and drops its record. One that a peer added too stays. A listener already gone took
+     * them with it; an id with no record names nothing this stack added.
      */
-    private void removeListenerCertificates(StackResource resource, String physicalId, String region) {
+    private void removeListenerCertificates(StackResource resource, String physicalId, String region,
+                                            Collection<StackResource> peers) {
         String listenerArn = physicalId == null ? null : certificateListener(physicalId);
         if (listenerArn == null) {
             return;
         }
         ObjectNode records = certificateRecords(resource.getAttributes());
         JsonNode record = records.get(physicalId);
-        List<String> added = record == null ? List.of() : certificateList(record.path("added"));
+        List<Map<String, String>> peerAttributes = CfnWrittenPolicy.attributesOf(peers);
+        List<String> added = record == null ? List.of() : certificateList(record.path("added")).stream()
+                .filter(arn -> !CfnWrittenPolicy.isClaimed(peerAttributes, certificateKey(listenerArn, arn))).toList();
         if (!added.isEmpty()) {
             String recordedRegion = recordRegion(record, listenerArn, region);
-            CfnDeletes.safeDelete("listener certificates", physicalId,
-                    () -> elbV2Service.removeListenerCertificates(recordedRegion, listenerArn, added),
-                    "ListenerNotFound");
+            CfnDeletes.safeDelete("listener certificates", physicalId, () -> {
+                // Fails for a listener that is gone, for which there is no request to ask for.
+                elbV2Service.describeListenerCertificates(recordedRegion, listenerArn);
+                requireCertificates(REMOVE_CERTIFICATES, listenerArn, added, recordedRegion);
+                elbV2Service.removeListenerCertificates(recordedRegion, listenerArn, added);
+            }, "ListenerNotFound");
         }
         records.remove(physicalId);
         writeCertificateRecords(resource, records);
@@ -1023,7 +1446,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
         if (prior != null && !prior.isBlank()) {
             return prior;
         }
-        return generateElbName(ctx.stackName(), logicalId);
+        return ctx.requireNamed(generateElbName(ctx.stackName(), logicalId));
     }
 
     /** ELBv2 names: at most 32 characters of {@code [A-Za-z0-9-]}, no leading or trailing hyphen. */
@@ -1044,7 +1467,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
     /** The ARN resource is {@code loadbalancer/<type>/<name>/<id>}; the full name drops the prefix. */
     private static String loadBalancerFullName(String lbArn) {
         String resource = AwsArnUtils.parse(lbArn).resource();
-        String prefix = "loadbalancer/";
+        String prefix = ElbResourceType.LOAD_BALANCER.prefix();
         return resource.startsWith(prefix) ? resource.substring(prefix.length()) : resource;
     }
 
@@ -1069,7 +1492,8 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
         return result;
     }
 
-    private static List<Action> parseActions(JsonNode node, ProvisionContext ctx) {
+    /** @param creating as {@link ElbV2AuthenticateActions#setOidc} takes it */
+    private static List<Action> parseActions(JsonNode node, ProvisionContext ctx, boolean creating) {
         List<Action> result = new ArrayList<>();
         if (node == null || node.isNull()) {
             return result;
@@ -1129,9 +1553,25 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
                 action.setFixedResponseContentType(textOrNull(fixed, "ContentType"));
                 action.setFixedResponseMessageBody(textOrNull(fixed, "MessageBody"));
             }
+            if (ElbV2AuthenticateActions.OIDC.equals(action.getType())) {
+                JsonNode oidc = item.path("AuthenticateOidcConfig");
+                ElbV2AuthenticateActions.setOidc(action, name -> textOrNull(oidc, name), authExtraParams(oidc),
+                        creating);
+            } else if (ElbV2AuthenticateActions.COGNITO.equals(action.getType())) {
+                JsonNode cognito = item.path("AuthenticateCognitoConfig");
+                ElbV2AuthenticateActions.setCognito(action, name -> textOrNull(cognito, name),
+                        authExtraParams(cognito));
+            }
             result.add(action);
         }
         return result;
+    }
+
+    private static Map<String, String> authExtraParams(JsonNode config) {
+        Map<String, String> params = new LinkedHashMap<>();
+        config.path("AuthenticationRequestExtraParams").properties()
+                .forEach(param -> params.put(param.getKey(), JsonNodes.asText(param.getValue())));
+        return params;
     }
 
     private static List<RuleCondition> parseRuleConditions(JsonNode node, ProvisionContext ctx) {
@@ -1160,12 +1600,21 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
             if (hostCfg.path("Values").isArray()) {
                 condition.setHostHeaderValues(toStringList(hostCfg.path("Values")));
             }
+            if (hostCfg.path("RegexValues").isArray()) {
+                condition.setHostHeaderRegexValues(toStringList(hostCfg.path("RegexValues")));
+            }
             JsonNode httpHeaderCfg = item.path("HttpHeaderConfig");
             if (httpHeaderCfg.isObject()) {
                 condition.setHttpHeaderName(textOrNull(httpHeaderCfg, "HttpHeaderName"));
                 if (httpHeaderCfg.path("Values").isArray()) {
                     condition.setHttpHeaderValues(toStringList(httpHeaderCfg.path("Values")));
                 }
+                if (httpHeaderCfg.path("RegexValues").isArray()) {
+                    condition.setHttpHeaderRegexValues(toStringList(httpHeaderCfg.path("RegexValues")));
+                }
+            }
+            if (item.path("RegexValues").isArray()) {
+                PathPatternRegexValues.useShortForm(condition, toStringList(item.path("RegexValues")));
             }
             JsonNode methodCfg = item.path("HttpRequestMethodConfig");
             if (methodCfg.path("Values").isArray()) {
@@ -1192,6 +1641,35 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
         return result;
     }
 
+    /**
+     * The transforms the template declares, or null when it declares none, with which an update leaves the rule's:
+     * AWS's page of the property does not say that removing it from a template removes them. An empty list does.
+     */
+    private static List<RuleTransform> parseTransforms(JsonNode node, ProvisionContext ctx) {
+        JsonNode resolved = node == null ? null : ctx.engine().resolveNode(node);
+        if (resolved == null || !resolved.isArray()) {
+            return null;
+        }
+        List<RuleTransform> result = new ArrayList<>();
+        for (JsonNode item : resolved) {
+            result.add(ElbV2RuleTransforms.of(textOrNull(item, "Type"),
+                    parseRewrites(item.get("HostHeaderRewriteConfig")),
+                    parseRewrites(item.get("UrlRewriteConfig"))));
+        }
+        return result;
+    }
+
+    private static List<RuleTransform.Rewrite> parseRewrites(JsonNode config) {
+        if (config == null || config.isNull()) {
+            return null;
+        }
+        List<RuleTransform.Rewrite> rewrites = new ArrayList<>();
+        for (JsonNode rewrite : config.path("Rewrites")) {
+            rewrites.add(new RuleTransform.Rewrite(textOrNull(rewrite, "Regex"), textOrNull(rewrite, "Replace")));
+        }
+        return rewrites;
+    }
+
     /** An absent value takes the default; anything present has to be an integer. */
     private static int parseInt(String value, String property, int fallback) {
         if (value == null || value.isBlank()) {
@@ -1206,10 +1684,6 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
 
     private static AwsException notAnInteger(String property) {
         return new AwsException("ValidationError", "Value of property " + property + " must be an integer.", 400);
-    }
-
-    private static Boolean parseBooleanOrNull(String value) {
-        return value == null || value.isBlank() ? null : Boolean.valueOf(value);
     }
 
     private static String textOrNull(JsonNode node, String field) {

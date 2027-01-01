@@ -4,25 +4,27 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.CfnS3Documents;
+import io.floci.aws.services.cloudformation.CfnS3Documents.Location;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.CloudFormationYamlParser;
 import io.floci.aws.services.cloudformation.model.StackResource;
-import io.floci.aws.services.s3.S3Service;
-import io.floci.aws.services.s3.model.S3Object;
+import io.floci.aws.services.stepfunctions.StepFunctionsResourceType;
 import io.floci.aws.services.stepfunctions.StepFunctionsService;
 import io.floci.aws.services.stepfunctions.model.StateMachine;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
-import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Pattern;
@@ -46,7 +48,11 @@ public class StepFunctionsCfnProvisioner implements CfnResourceProvisioner {
 
     private static final String TYPE = "AWS::StepFunctions::StateMachine";
 
+    private static final Logger LOG = Logger.getLogger(StepFunctionsCfnProvisioner.class);
+
     private static final String SFN_NAME_MODE_ATTR = "FlociStepFunctionsNameMode";
+    /** When a state machine that a rollback or the cleanup of an update left was created, which no update changes. */
+    private static final String CREATED_ATTR = "__FlociStateMachineCreated";
     private static final String SFN_UPDATE_SNAPSHOT_ATTR = "__FlociStepFunctionsUpdateSnapshot";
     private static final String NAME_MODE_EXPLICIT = "explicit";
     private static final String NAME_MODE_GENERATED = "generated";
@@ -58,14 +64,14 @@ public class StepFunctionsCfnProvisioner implements CfnResourceProvisioner {
     private static final Pattern STUB_PHYSICAL_ID = Pattern.compile("^[A-Za-z0-9]+-[0-9a-f]{8}$");
 
     private final StepFunctionsService stepFunctionsService;
-    private final S3Service s3Service;
+    private final CfnS3Documents documents;
     private final ObjectMapper objectMapper;
 
     @Inject
-    public StepFunctionsCfnProvisioner(StepFunctionsService stepFunctionsService, S3Service s3Service,
+    public StepFunctionsCfnProvisioner(StepFunctionsService stepFunctionsService, CfnS3Documents documents,
                                        ObjectMapper objectMapper) {
         this.stepFunctionsService = stepFunctionsService;
-        this.s3Service = s3Service;
+        this.documents = documents;
         this.objectMapper = objectMapper;
     }
 
@@ -84,6 +90,18 @@ public class StepFunctionsCfnProvisioner implements CfnResourceProvisioner {
     public void delete(String resourceType, String physicalId, String region) {
         requireSupported(resourceType);
         stepFunctionsService.deleteStateMachine(physicalId);
+    }
+
+    /** Leaves alone a state machine that was made under the ARN of one the stack had left. */
+    @Override
+    public void delete(StackResource resource, String region) {
+        String created = resource.getAttributes().get(CREATED_ATTR);
+        StateMachine live = created == null ? null : findStateMachine(resource.getPhysicalId());
+        if (live != null && !created.equals(Double.toString(live.getCreationDate()))) {
+            LOG.warnv("Left state machine {0} in place: the stack did not create it", resource.getPhysicalId());
+            return;
+        }
+        delete(resource.getResourceType(), resource.getPhysicalId(), region);
     }
 
     private static void requireSupported(String resourceType) {
@@ -184,6 +202,57 @@ public class StepFunctionsCfnProvisioner implements CfnResourceProvisioner {
     }
 
     @Override
+    public Optional<StackResource> owedDelete(StackResource resource) {
+        String previousArn = updateCleanupPhysicalId(resource);
+        if (previousArn == null || previousArn.equals(resource.getPhysicalId())) {
+            return Optional.empty();
+        }
+        try {
+            return entity(resource, previousArn, revision(snapshot(resource).path("stateMachine"), "revisionId"));
+        } catch (AwsException unreadable) {
+            // Nothing tells whether it is that of the stack, so completeUpdate does not delete it and says why.
+            return Optional.empty();
+        }
+    }
+
+    @Override
+    public void forgetOwedDelete(StackResource resource) {
+        clearUpdate(resource);
+    }
+
+    @Override
+    public Optional<StackResource> undoDeletes(StackResource resource) {
+        if (!hasReplacementUpdate(resource)) {
+            return Optional.empty();
+        }
+        JsonNode snapshot = snapshot(resource);
+        String replacementArn = JsonNodes.asText(snapshot.path("replacementArn"), resource.getPhysicalId());
+        return replacementArn == null || replacementArn.equals(JsonNodes.asText(snapshot.path("physicalId"), null))
+                ? Optional.empty() : entity(resource, replacementArn, revision(snapshot, "replacementRevisionId"));
+    }
+
+    private JsonNode snapshot(StackResource resource) {
+        return objectMapper.readTree(resource.getAttributes().get(SFN_UPDATE_SNAPSHOT_ATTR));
+    }
+
+    private static String revision(JsonNode record, String field) {
+        return JsonNodes.asText(record.path(field), null);
+    }
+
+    /** The state machine of {@code resource} that has {@code arn}, or empty where that is not of the revision. */
+    private Optional<StackResource> entity(StackResource resource, String arn, String revisionId) {
+        return Optional.ofNullable(findStateMachine(arn))
+                .filter(live -> revisionId != null && revisionId.equals(live.getRevisionId()))
+                .map(live -> UndeletedReplacement.of(resource, arn, Map.of(),
+                        Map.of(CREATED_ATTR, Double.toString(live.getCreationDate()))));
+    }
+
+    @Override
+    public boolean leavesUndoToTheStack(StackResource resource) {
+        return resource.getAttributes().containsKey(SFN_UPDATE_SNAPSHOT_ATTR);
+    }
+
+    @Override
     public void clearUpdate(StackResource resource) {
         resource.getAttributes().remove(SFN_UPDATE_SNAPSHOT_ATTR);
     }
@@ -197,15 +266,6 @@ public class StepFunctionsCfnProvisioner implements CfnResourceProvisioner {
         try {
             JsonNode snapshot = objectMapper.readTree(rawSnapshot);
             String previousArn = JsonNodes.asText(snapshot.path("physicalId"), null);
-            String replacementArn = JsonNodes.asText(snapshot.path("replacementArn"), resource.getPhysicalId());
-            String replacementRevisionId = JsonNodes.asText(snapshot.path("replacementRevisionId"), null);
-            if (JsonNodes.asBoolean(snapshot.path("replacement"), false)
-                    && replacementArn != null
-                    && !Objects.equals(previousArn, replacementArn)) {
-                stepFunctionsService.deleteStateMachineIfRevisionMatches(
-                        replacementArn, replacementRevisionId);
-            }
-
             StateMachine previous = objectMapper.treeToValue(
                     snapshot.path("stateMachine"), StateMachine.class);
             StateMachine current = findStateMachine(previousArn);
@@ -215,7 +275,7 @@ public class StepFunctionsCfnProvisioner implements CfnResourceProvisioner {
                         "The original state machine no longer exists: " + previousArn);
             }
             if (!JsonNodes.asBoolean(snapshot.path("replacement"), false)) {
-                if (!stateMachineConfigurationMatches(
+                if (!CfnRollback.takeTagsAlone(snapshot) && !stateMachineConfigurationMatches(
                         current,
                         previous.getDefinition(),
                         previous.getRoleArn(),
@@ -233,25 +293,25 @@ public class StepFunctionsCfnProvisioner implements CfnResourceProvisioner {
                                     false,
                                     null));
                 }
-                StateMachine restored = stepFunctionsService.describeStateMachine(previousArn);
-                restoredRevisionId = revisionAttribute(restored);
-                if (!Objects.equals(restored.getTags(), previous.getTags())) {
-                    stepFunctionsService.replaceStateMachineTags(
-                            previousArn, previous.getTags());
-                }
+                restoredRevisionId = revisionAttribute(stepFunctionsService.describeStateMachine(previousArn));
+                MovedTags.restore(resource, this::tagCalls);
             }
 
-            resource.setPhysicalId(previousArn);
-            resource.getAttributes().clear();
-            JsonNode previousAttributes = snapshot.path("attributes");
-            previousAttributes.properties().iterator().forEachRemaining(entry ->
-                    resource.getAttributes().put(entry.getKey(), JsonNodes.asText(entry.getValue())));
-            if (restoredRevisionId != null) {
-                resource.getAttributes().put(
-                        "StateMachineRevisionId", restoredRevisionId);
-            }
-            resource.setStatus("UPDATE_COMPLETE");
-            resource.setStatusReason(null);
+            String revisionId = restoredRevisionId;
+            Runnable restore = () -> {
+                resource.setPhysicalId(previousArn);
+                resource.getAttributes().clear();
+                snapshot.path("attributes").properties().iterator().forEachRemaining(entry ->
+                        resource.getAttributes().put(entry.getKey(), JsonNodes.asText(entry.getValue())));
+                if (revisionId != null) {
+                    resource.getAttributes().put("StateMachineRevisionId", revisionId);
+                }
+                resource.setStatus("UPDATE_COMPLETE");
+                resource.setStatusReason(null);
+            };
+            undoDeletes(resource).ifPresentOrElse(made -> UndeletedReplacement.undo(resource, made, restore,
+                    () -> stepFunctionsService.deleteStateMachineIfRevisionMatches(made.getPhysicalId(),
+                            revision(snapshot, "replacementRevisionId"))), restore);
             return true;
         } catch (Exception e) {
             throw new IllegalStateException(
@@ -296,7 +356,7 @@ public class StepFunctionsCfnProvisioner implements CfnResourceProvisioner {
             name = ctx.generatePhysicalName(r.getLogicalId(), STEP_FUNCTIONS_NAME_MAX_LENGTH, false);
         }
         String desiredArn = AwsArnUtils.Arn.of(
-                "states", region, accountId, "stateMachine:" + name).toString();
+                "states", region, accountId, StepFunctionsResourceType.STATE_MACHINE.prefix() + name).toString();
 
         boolean nameReplacement = existing != null && !Objects.equals(existing.getName(), name);
         boolean replacement = nameReplacement || nameModeReplacement || typeReplacement;
@@ -306,7 +366,8 @@ public class StepFunctionsCfnProvisioner implements CfnResourceProvisioner {
                             + " without a new StateMachineName", 400);
         }
 
-        boolean configurationChanged = existing != null
+        // The tags have actions of their own, so an update that changes only them leaves the rest, and the other way.
+        boolean configurationChanged = existing != null && !ctx.changesTagsAlone(r)
                 && !stateMachineConfigurationMatches(
                         existing,
                         definition,
@@ -314,8 +375,11 @@ public class StepFunctionsCfnProvisioner implements CfnResourceProvisioner {
                         loggingConfiguration,
                         tracingConfiguration,
                         encryptionConfiguration);
-        boolean tagsChanged = existing != null && !Objects.equals(existing.getTags(), tags);
+        boolean tagsChanged = existing != null && !ctx.leavesTags(r);
 
+        if (existing == null || replacement) {
+            ctx.requireCreate(r, props, replacement);
+        }
         StateMachine sm;
         if (existing == null) {
             sm = stepFunctionsService.createStateMachine(
@@ -332,7 +396,8 @@ public class StepFunctionsCfnProvisioner implements CfnResourceProvisioner {
                     existing,
                     replacement,
                     replacement ? desiredArn : null,
-                    replacementRevisionId);
+                    replacementRevisionId,
+                    ctx);
             if (replacement) {
                 sm = stepFunctionsService.createStateMachineWithRevisionId(
                         name, definition, roleArn, type, region, tags,
@@ -356,7 +421,7 @@ public class StepFunctionsCfnProvisioner implements CfnResourceProvisioner {
                                     null)).stateMachine();
                 }
                 if (tagsChanged) {
-                    stepFunctionsService.replaceStateMachineTags(sm.getStateMachineArn(), tags);
+                    MovedTags.move(r, tags, ctx, sm.getStateMachineArn(), this::tagCalls);
                     sm = stepFunctionsService.describeStateMachine(sm.getStateMachineArn());
                 }
             }
@@ -367,6 +432,12 @@ public class StepFunctionsCfnProvisioner implements CfnResourceProvisioner {
         r.getAttributes().put("Name", sm.getName());
         r.getAttributes().put("StateMachineRevisionId", revisionAttribute(sm));
         r.getAttributes().put(SFN_NAME_MODE_ATTR, desiredNameMode);
+    }
+
+    private MovedTags.Calls tagCalls(String arn, String region) {
+        return new MovedTags.Calls(() -> stepFunctionsService.listTags(arn),
+                keys -> stepFunctionsService.untagResource(arn, keys),
+                tags -> stepFunctionsService.tagResource(arn, tags));
     }
 
     /** What {@code Fn::GetAtt StateMachineRevisionId} answers: {@code INITIAL} until the first update. */
@@ -498,18 +569,13 @@ public class StepFunctionsCfnProvisioner implements CfnResourceProvisioner {
         } else if (hasDefinition) {
             definition = engine.resolveJsonAttribute(props.get("Definition"));
         } else {
-            JsonNode location = engine.resolveNode(props.get("DefinitionS3Location"));
-            String bucket = JsonNodes.asText(location.path("Bucket"), null);
-            String key = JsonNodes.asText(location.path("Key"), null);
-            String version = JsonNodes.asText(location.path("Version"), null);
-            if (bucket == null || bucket.isBlank() || key == null || key.isBlank()) {
-                throw new AwsException(
-                        "ValidationError",
-                        "DefinitionS3Location requires Bucket and Key",
-                        400);
-            }
-            S3Object object = s3Service.getObject(bucket, key, version);
-            definition = new String(object.getData(), StandardCharsets.UTF_8);
+            JsonNode written = engine.resolveNode(props.get("DefinitionS3Location"));
+            Location location = Optional.of(written).filter(JsonNode::isObject).flatMap(Location::of)
+                    .orElseThrow(() -> new AwsException(
+                            "ValidationError",
+                            "DefinitionS3Location requires Bucket and Key",
+                            400));
+            definition = documents.read(location, ctx.region());
             definitionFromS3 = true;
         }
 
@@ -673,13 +739,19 @@ public class StepFunctionsCfnProvisioner implements CfnResourceProvisioner {
             StateMachine existing,
             boolean replacement,
             String replacementArn,
-            String replacementRevisionId) {
-        if (resource.getAttributes().containsKey(SFN_UPDATE_SNAPSHOT_ATTR)) {
+            String replacementRevisionId,
+            ProvisionContext ctx) {
+        if (hasReplacementUpdate(resource)) {
+            // A rollback skipped the resource: only this tells which state machine it displaced. Written again it is the
+            // record of this update as well.
+            resource.getAttributes().put(SFN_UPDATE_SNAPSHOT_ATTR, snapshot(resource).toString());
             return;
         }
+        resource.getAttributes().remove(SFN_UPDATE_SNAPSHOT_ATTR);
         ObjectNode snapshot = objectMapper.createObjectNode();
         snapshot.put("physicalId", resource.getPhysicalId());
         snapshot.put("replacement", replacement);
+        CfnRollback.noteTagsAlone(snapshot, resource, ctx);
         if (replacementArn != null) {
             snapshot.put("replacementArn", replacementArn);
         }

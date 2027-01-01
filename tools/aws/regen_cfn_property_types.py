@@ -22,6 +22,10 @@ resource type's properties shape, and `shapes` holds a `structure` for an object
 `string` keeps the schema's `minLength`, `maxLength` and `pattern`, and a `list` its `minItems`,
 `maxItems` and `uniqueItems`, which the resource handler's model validation checks.
 
+`tools/aws/sources/cfn-request-property-types.json` has the same of `REQUEST_TYPES`, whose provisioners read their
+properties another way. Only `regen_cfn_handler_requests.py` reads it, for the property that gives a request's member
+inside a structure. The options below are for both files.
+
 The archive is live rather than a pinned dependency and keeps no older copy, so, as with
 `regen_iam_authorized_actions.py`:
 
@@ -45,44 +49,457 @@ import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 
+import http_fetch
 import vendored_sources
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "src/main/resources/aws/cfn-property-types.json"
+REQUEST_OUTPUT = REPO_ROOT / "tools/aws/sources/cfn-request-property-types.json"
 ARCHIVE_URL = "https://schema.cloudformation.us-east-1.amazonaws.com/CloudformationSchema.zip"
 FETCH_TIMEOUT_SECONDS = 60
 
-# The resource types whose provisioners read their properties through CfnPropertyTypes.
-RESOURCE_TYPES = ["AWS::Amplify::App", "AWS::Amplify::Branch", "AWS::Amplify::Domain", "AWS::Amplify::Webhook",
-                  "AWS::AmplifyGen3::App", "AWS::AmplifyGen3::DomainAssociation",
-                  "AWS::AmplifyGen3::Environment", "AWS::AmplifyGen3::IntegrationConfiguration",
-                  "AWS::AmplifyGen3::IntegrationConnection", "AWS::AmplifyGen3::NetworkConnector",
-                  "AWS::AmplifyUIBuilder::Component", "AWS::AmplifyUIBuilder::Form", "AWS::AmplifyUIBuilder::Theme",
-                  "AWS::ApiGateway::DocumentationPart", "AWS::ApiGateway::DocumentationVersion",
-                  "AWS::AutoScaling::LaunchConfiguration", "AWS::CloudWatch::OTelEnrichment",
-                  "AWS::CloudWatch::ResourceMetricsConfiguration", "AWS::DSQL::Cluster", "AWS::EC2::Instance",
-                  "AWS::EC2::LaunchTemplate", "AWS::ECR::PullTimeUpdateExclusion",
-                  "AWS::ECR::RegistryScanningConfiguration", "AWS::ECR::ReplicationConfiguration",
-                  "AWS::ECS::TaskDefinition", "AWS::EKS::Cluster",
-                  "AWS::EMR::Cluster", "AWS::EMR::InstanceFleetConfig", "AWS::EMR::InstanceGroupConfig",
-                  "AWS::EMR::SecurityConfiguration", "AWS::EMR::Step", "AWS::EMR::Studio",
-                  "AWS::EMR::StudioSessionMapping",
-                  "AWS::EMRContainers::VirtualCluster", "AWS::EMRServerless::Application",
-                  "AWS::Events::Connection", "AWS::Events::Rule", "AWS::EventsV2::ResourcePolicy",
-                  "AWS::Lambda::Function", "AWS::Lambda::LayerVersion", "AWS::Lambda::ResourcePolicy",
-                  "AWS::MWAA::Environment",
-                  "AWS::ObservabilityAdmin::TelemetryEnrichment", "AWS::SES::ConfigurationSetEventDestination",
-                  "AWS::SQS::QueuePolicy", "AWS::StepFunctions::StateMachineAlias",
-                  "AWS::StepFunctions::StateMachineVersion"]
+# The resource types whose provisioners read their properties through CfnPropertyTypes, or whose properties are
+# converted to their schema's types when an update is compared (CfnPropertyCoercion).
+RESOURCE_TYPES = [
+    'AWS::ACMPCA::Certificate',
+    'AWS::ACMPCA::CertificateAuthorityActivation',
+    'AWS::APS::AnomalyDetector',
+    'AWS::APS::ResourcePolicy',
+    'AWS::APS::RuleGroupsNamespace',
+    'AWS::APS::Scraper',
+    'AWS::APS::Workspace',
+    'AWS::AccessAnalyzer::Analyzer',
+    'AWS::AmazonMQ::Broker',
+    'AWS::AmazonMQ::Configuration',
+    'AWS::Amplify::App',
+    'AWS::Amplify::Branch',
+    'AWS::Amplify::Domain',
+    'AWS::Amplify::Webhook',
+    'AWS::AmplifyGen3::App',
+    'AWS::AmplifyGen3::DomainAssociation',
+    'AWS::AmplifyGen3::Environment',
+    'AWS::AmplifyGen3::IntegrationConfiguration',
+    'AWS::AmplifyGen3::IntegrationConnection',
+    'AWS::AmplifyGen3::NetworkConnector',
+    'AWS::AmplifyUIBuilder::Component',
+    'AWS::AmplifyUIBuilder::Form',
+    'AWS::AmplifyUIBuilder::Theme',
+    'AWS::ApiGateway::ClientCertificate',
+    'AWS::ApiGateway::DocumentationPart',
+    'AWS::ApiGateway::DocumentationVersion',
+    'AWS::ApiGateway::VpcLink',
+    'AWS::ApiGatewayV2::IntegrationResponse',
+    'AWS::ApiGatewayV2::RouteResponse',
+    'AWS::AppIntegrations::EventIntegration',
+    'AWS::Athena::DataCatalog',
+    'AWS::Athena::NamedQuery',
+    'AWS::Athena::PreparedStatement',
+    'AWS::Athena::WorkGroup',
+    'AWS::AutoScaling::LaunchConfiguration',
+    'AWS::BCMDataExports::Export',
+    'AWS::Backup::BackupPlan',
+    'AWS::Backup::BackupSelection',
+    'AWS::Backup::Framework',
+    'AWS::Backup::LogicallyAirGappedBackupVault',
+    'AWS::Backup::ReportPlan',
+    'AWS::Backup::RestoreTestingPlan',
+    'AWS::Backup::RestoreTestingSelection',
+    'AWS::Batch::ComputeEnvironment',
+    'AWS::Batch::ConsumableResource',
+    'AWS::Batch::JobDefinition',
+    'AWS::Batch::SchedulingPolicy',
+    'AWS::BedrockAgentCore::ApiKeyCredentialProvider',
+    'AWS::BedrockAgentCore::BrowserCustom',
+    'AWS::BedrockAgentCore::BrowserProfile',
+    'AWS::BedrockAgentCore::CodeInterpreterCustom',
+    'AWS::BedrockAgentCore::Gateway',
+    'AWS::BedrockAgentCore::GatewayRule',
+    'AWS::BedrockAgentCore::GatewayTarget',
+    'AWS::BedrockAgentCore::Harness',
+    'AWS::BedrockAgentCore::OAuth2CredentialProvider',
+    'AWS::Budgets::Budget',
+    'AWS::Budgets::BudgetsAction',
+    'AWS::CE::AnomalyMonitor',
+    'AWS::CE::AnomalySubscription',
+    'AWS::CE::CostCategory',
+    'AWS::CUR::ReportDefinition',
+    'AWS::CloudFront::CloudFrontOriginAccessIdentity',
+    'AWS::CloudFront::ContinuousDeploymentPolicy',
+    'AWS::CloudFront::FieldLevelEncryptionConfig',
+    'AWS::CloudFront::FieldLevelEncryptionProfile',
+    'AWS::CloudFront::KeyValueStore',
+    'AWS::CloudFront::MonitoringSubscription',
+    'AWS::CloudFront::RealtimeLogConfig',
+    'AWS::CloudFront::VpcOrigin',
+    'AWS::CloudWatch::AnomalyDetector',
+    'AWS::CloudWatch::OTelEnrichment',
+    'AWS::CloudWatch::ResourceMetricsConfiguration',
+    'AWS::CodeArtifact::Domain',
+    'AWS::CodeArtifact::PackageGroup',
+    'AWS::CodeArtifact::Repository',
+    'AWS::CodeBuild::ReportGroup',
+    'AWS::CodeBuild::SourceCredential',
+    'AWS::CodeDeploy::DeploymentConfig',
+    'AWS::CodeGuruReviewer::RepositoryAssociation',
+    'AWS::Cognito::LogDeliveryConfiguration',
+    'AWS::Cognito::ManagedLoginBranding',
+    'AWS::Cognito::UserPoolRiskConfigurationAttachment',
+    'AWS::Cognito::UserPoolUICustomizationAttachment',
+    'AWS::Config::AggregationAuthorization',
+    'AWS::Config::ConfigurationAggregator',
+    'AWS::Config::ConfigurationRecorder',
+    'AWS::Config::ConformancePack',
+    'AWS::Config::DeliveryChannel',
+    'AWS::Config::RemediationConfiguration',
+    'AWS::Config::StoredQuery',
+    'AWS::DLM::LifecyclePolicy',
+    'AWS::DMS::Certificate',
+    'AWS::DMS::Endpoint',
+    'AWS::DMS::ReplicationConfig',
+    'AWS::DMS::ReplicationInstance',
+    'AWS::DMS::ReplicationSubnetGroup',
+    'AWS::DMS::ReplicationTask',
+    'AWS::DSQL::Cluster',
+    'AWS::DataSync::Agent',
+    'AWS::DataSync::LocationAzureBlob',
+    'AWS::DataSync::LocationEFS',
+    'AWS::DataSync::LocationFSxLustre',
+    'AWS::DataSync::LocationFSxONTAP',
+    'AWS::DataSync::LocationFSxOpenZFS',
+    'AWS::DataSync::LocationFSxWindows',
+    'AWS::DataSync::LocationHDFS',
+    'AWS::DataSync::LocationNFS',
+    'AWS::DataSync::LocationObjectStorage',
+    'AWS::DataSync::LocationS3',
+    'AWS::DataSync::LocationSMB',
+    'AWS::DataSync::Task',
+    'AWS::DocDB::DBCluster',
+    'AWS::DocDB::DBClusterParameterGroup',
+    'AWS::DocDB::DBInstance',
+    'AWS::DocDB::DBSubnetGroup',
+    'AWS::DynamoDB::Table',
+    'AWS::EC2::CapacityReservation',
+    'AWS::EC2::ClientVpnAuthorizationRule',
+    'AWS::EC2::ClientVpnEndpoint',
+    'AWS::EC2::ClientVpnRoute',
+    'AWS::EC2::ClientVpnTargetNetworkAssociation',
+    'AWS::EC2::EC2Fleet',
+    'AWS::EC2::GatewayRouteTableAssociation',
+    'AWS::EC2::Host',
+    'AWS::EC2::IPAM',
+    'AWS::EC2::IPAMAllocation',
+    'AWS::EC2::IPAMPool',
+    'AWS::EC2::IPAMPoolCidr',
+    'AWS::EC2::Instance',
+    'AWS::EC2::LaunchTemplate',
+    'AWS::EC2::SecurityGroupVpcAssociation',
+    'AWS::EC2::Snapshot',
+    'AWS::EC2::SnapshotBlockPublicAccess',
+    'AWS::EC2::SubnetCidrBlock',
+    'AWS::EC2::SubnetCidrReservation',
+    'AWS::EC2::VPCEncryptionControl',
+    'AWS::EC2::VPNConnection',
+    'AWS::EC2::VPNConnectionRoute',
+    'AWS::EC2::VPNGateway',
+    'AWS::EC2::VPNGatewayRoutePropagation',
+    'AWS::ECR::PullTimeUpdateExclusion',
+    'AWS::ECR::RegistryScanningConfiguration',
+    'AWS::ECR::ReplicationConfiguration',
+    'AWS::ECS::PrimaryTaskSet',
+    'AWS::ECS::TaskDefinition',
+    'AWS::ECS::TaskSet',
+    'AWS::EKS::AccessEntry',
+    'AWS::EKS::Addon',
+    'AWS::EKS::Cluster',
+    'AWS::EKS::FargateProfile',
+    'AWS::EKS::IdentityProviderConfig',
+    'AWS::EKS::Nodegroup',
+    'AWS::EKS::PodIdentityAssociation',
+    'AWS::EMR::Cluster',
+    'AWS::EMR::InstanceFleetConfig',
+    'AWS::EMR::InstanceGroupConfig',
+    'AWS::EMR::SecurityConfiguration',
+    'AWS::EMR::Step',
+    'AWS::EMR::Studio',
+    'AWS::EMR::StudioSessionMapping',
+    'AWS::EMRContainers::JobTemplate',
+    'AWS::EMRContainers::VirtualCluster',
+    'AWS::EMRServerless::Application',
+    'AWS::ElastiCache::Snapshot',
+    'AWS::ElasticBeanstalk::Application',
+    'AWS::ElasticBeanstalk::ApplicationVersion',
+    'AWS::ElasticBeanstalk::ConfigurationTemplate',
+    'AWS::ElasticBeanstalk::Environment',
+    'AWS::ElasticLoadBalancingV2::LoadBalancer',
+    'AWS::ElasticLoadBalancingV2::TargetGroup',
+    'AWS::ElasticLoadBalancingV2::TrustStore',
+    'AWS::ElasticLoadBalancingV2::TrustStoreRevocation',
+    'AWS::Events::Connection',
+    'AWS::Events::Rule',
+    'AWS::EventsV2::ResourcePolicy',
+    'AWS::FIS::ExperimentTemplate',
+    'AWS::FIS::TargetAccountConfiguration',
+    'AWS::GlobalAccelerator::Accelerator',
+    'AWS::GlobalAccelerator::EndpointGroup',
+    'AWS::GlobalAccelerator::Listener',
+    'AWS::Glue::Classifier',
+    'AWS::Glue::Connection',
+    'AWS::Glue::Crawler',
+    'AWS::Glue::CustomEntityType',
+    'AWS::Glue::DataCatalogEncryptionSettings',
+    'AWS::Glue::DataQualityRuleset',
+    'AWS::Glue::Database',
+    'AWS::Glue::Job',
+    'AWS::Glue::Partition',
+    'AWS::Glue::Registry',
+    'AWS::Glue::Schema',
+    'AWS::Glue::SchemaVersion',
+    'AWS::Glue::SchemaVersionMetadata',
+    'AWS::Glue::SecurityConfiguration',
+    'AWS::Glue::Table',
+    'AWS::Glue::TableOptimizer',
+    'AWS::Glue::Trigger',
+    'AWS::Glue::UserDefinedFunction',
+    'AWS::Glue::Workflow',
+    'AWS::GuardDuty::Detector',
+    'AWS::GuardDuty::Filter',
+    'AWS::GuardDuty::IPSet',
+    'AWS::GuardDuty::Member',
+    'AWS::GuardDuty::PublishingDestination',
+    'AWS::GuardDuty::ThreatEntitySet',
+    'AWS::GuardDuty::ThreatIntelSet',
+    'AWS::GuardDuty::TrustedEntitySet',
+    'AWS::IdentityStore::Group',
+    'AWS::IdentityStore::GroupMembership',
+    'AWS::IdentityStore::User',
+    'AWS::IoT::Certificate',
+    'AWS::IoT::Command',
+    'AWS::IoT::JobTemplate',
+    'AWS::IoT::Logging',
+    'AWS::IoT::PolicyPrincipalAttachment',
+    'AWS::IoT::SoftwarePackage',
+    'AWS::IoT::SoftwarePackageVersion',
+    'AWS::IoT::ThingGroup',
+    'AWS::IoT::ThingPrincipalAttachment',
+    'AWS::IoT::ThingType',
+    'AWS::KinesisVideo::Stream',
+    'AWS::LakeFormation::DataLakeSettings',
+    'AWS::LakeFormation::Permissions',
+    'AWS::LakeFormation::PrincipalPermissions',
+    'AWS::LakeFormation::Resource',
+    'AWS::LakeFormation::Tag',
+    'AWS::LakeFormation::TagAssociation',
+    'AWS::Lambda::Function',
+    'AWS::Lambda::LayerVersion',
+    'AWS::Lambda::MicrovmImage',
+    'AWS::Lambda::ResourcePolicy',
+    'AWS::Lightsail::Disk',
+    'AWS::Lightsail::Instance',
+    'AWS::Lightsail::KeyPair',
+    'AWS::Lightsail::StaticIp',
+    'AWS::Logs::LogAnomalyDetector',
+    'AWS::Logs::Transformer',
+    'AWS::MSK::BatchScramSecret',
+    'AWS::MSK::Cluster',
+    'AWS::MSK::ClusterPolicy',
+    'AWS::MSK::Configuration',
+    'AWS::MSK::ServerlessCluster',
+    'AWS::MWAA::Environment',
+    'AWS::MemoryDB::ACL',
+    'AWS::MemoryDB::Cluster',
+    'AWS::MemoryDB::ParameterGroup',
+    'AWS::MemoryDB::SubnetGroup',
+    'AWS::MemoryDB::User',
+    'AWS::Neptune::DBCluster',
+    'AWS::Neptune::DBClusterParameterGroup',
+    'AWS::Neptune::DBInstance',
+    'AWS::Neptune::DBParameterGroup',
+    'AWS::Neptune::DBSubnetGroup',
+    'AWS::NetworkFirewall::Firewall',
+    'AWS::NetworkFirewall::FirewallPolicy',
+    'AWS::NetworkFirewall::LoggingConfiguration',
+    'AWS::NetworkFirewall::RuleGroup',
+    'AWS::Oam::Link',
+    'AWS::Oam::Sink',
+    'AWS::ObservabilityAdmin::TelemetryEnrichment',
+    'AWS::OpenSearchService::Domain',
+    'AWS::PaymentCryptography::Alias',
+    'AWS::PaymentCryptography::Key',
+    'AWS::RAM::PrincipalAssociation',
+    'AWS::RAM::ResourceAssociation',
+    'AWS::RAM::ResourceShare',
+    'AWS::RDS::ClusterSnapshot',
+    'AWS::RDS::DBSnapshot',
+    'AWS::RUM::AppMonitor',
+    'AWS::Redshift::Integration',
+    'AWS::Redshift::ScheduledAction',
+    'AWS::Redshift::Snapshot',
+    'AWS::Redshift::SnapshotCopyGrant',
+    'AWS::Redshift::SnapshotSchedule',
+    'AWS::RedshiftServerless::Snapshot',
+    'AWS::Rekognition::Collection',
+    'AWS::ResourceExplorer2::DefaultViewAssociation',
+    'AWS::ResourceExplorer2::Index',
+    'AWS::ResourceExplorer2::View',
+    'AWS::ResourceGroups::Group',
+    'AWS::RolesAnywhere::CRL',
+    'AWS::RolesAnywhere::Profile',
+    'AWS::RolesAnywhere::TrustAnchor',
+    'AWS::Route53::CidrCollection',
+    'AWS::Route53::DNSSEC',
+    'AWS::Route53::DelegationSet',
+    'AWS::Route53::KeySigningKey',
+    'AWS::Route53::QueryLoggingConfig',
+    'AWS::Route53Resolver::FirewallConfig',
+    'AWS::Route53Resolver::FirewallDomainList',
+    'AWS::Route53Resolver::FirewallRuleGroup',
+    'AWS::Route53Resolver::FirewallRuleGroupAssociation',
+    'AWS::Route53Resolver::ResolverConfig',
+    'AWS::Route53Resolver::ResolverDNSSECConfig',
+    'AWS::Route53Resolver::ResolverEndpoint',
+    'AWS::Route53Resolver::ResolverQueryLoggingConfig',
+    'AWS::Route53Resolver::ResolverQueryLoggingConfigAssociation',
+    'AWS::Route53Resolver::ResolverRule',
+    'AWS::Route53Resolver::ResolverRuleAssociation',
+    'AWS::S3Tables::Table',
+    'AWS::S3Tables::TableBucketPolicy',
+    'AWS::S3Tables::TablePolicy',
+    'AWS::SES::ConfigurationSetEventDestination',
+    'AWS::SES::ContactList',
+    'AWS::SES::CustomVerificationEmailTemplate',
+    'AWS::SES::DedicatedIpPool',
+    'AWS::SES::ReceiptFilter',
+    'AWS::SES::Tenant',
+    'AWS::SES::VdmAttributes',
+    'AWS::SQS::QueuePolicy',
+    'AWS::SSM::PatchBaseline',
+    'AWS::SSM::ResourceDataSync',
+    'AWS::SSM::ResourcePolicy',
+    'AWS::SSM::ServiceSetting',
+    'AWS::SSO::Application',
+    'AWS::SSO::ApplicationAssignment',
+    'AWS::SSO::InstanceAccessControlAttributeConfiguration',
+    'AWS::SageMaker::CodeRepository',
+    'AWS::SageMaker::Domain',
+    'AWS::SageMaker::Endpoint',
+    'AWS::SageMaker::EndpointConfig',
+    'AWS::SageMaker::Model',
+    'AWS::SageMaker::ModelPackageGroup',
+    'AWS::SageMaker::NotebookInstance',
+    'AWS::SageMaker::NotebookInstanceLifecycleConfig',
+    'AWS::SageMaker::UserProfile',
+    'AWS::SecurityHub::ActionTarget',
+    'AWS::SecurityHub::AutomationRule',
+    'AWS::SecurityHub::ConfigurationPolicy',
+    'AWS::SecurityHub::DelegatedAdmin',
+    'AWS::SecurityHub::FindingAggregator',
+    'AWS::SecurityHub::Hub',
+    'AWS::SecurityHub::Insight',
+    'AWS::SecurityHub::OrganizationConfiguration',
+    'AWS::SecurityHub::PolicyAssociation',
+    'AWS::SecurityHub::Standard',
+    'AWS::ServiceCatalog::CloudFormationProduct',
+    'AWS::ServiceCatalog::LaunchNotificationConstraint',
+    'AWS::ServiceCatalog::LaunchRoleConstraint',
+    'AWS::ServiceCatalog::LaunchTemplateConstraint',
+    'AWS::ServiceCatalog::Portfolio',
+    'AWS::ServiceCatalog::PortfolioPrincipalAssociation',
+    'AWS::ServiceCatalog::PortfolioProductAssociation',
+    'AWS::ServiceCatalog::PortfolioShare',
+    'AWS::ServiceCatalog::ResourceUpdateConstraint',
+    'AWS::ServiceCatalog::ServiceAction',
+    'AWS::ServiceCatalog::ServiceActionAssociation',
+    'AWS::ServiceCatalog::StackSetConstraint',
+    'AWS::ServiceCatalog::TagOption',
+    'AWS::ServiceCatalog::TagOptionAssociation',
+    'AWS::ServiceDiscovery::Instance',
+    'AWS::StepFunctions::StateMachineAlias',
+    'AWS::StepFunctions::StateMachineVersion',
+    'AWS::VerifiedPermissions::PolicyStoreAlias',
+    'AWS::XRay::SamplingRule',
+]
 
 # The shared shape each unconstrained scalar body is written as, inline; a definition keeps its own name.
+
+# The other types that name, inside a structure, what the request that creates or updates them is checked on: a resource
+# (iam-request-resources.json) or what a condition key reads (request-condition-keys.json).
+REQUEST_TYPES = [
+    'AWS::ApiGateway::Deployment',
+    'AWS::ApiGateway::DomainName',
+    'AWS::ApiGateway::RestApi',
+    'AWS::ApiGateway::Stage',
+    'AWS::ApiGatewayV2::DomainName',
+    'AWS::ApiGatewayV2::Stage',
+    'AWS::AppConfig::Environment',
+    'AWS::AppSync::DataSource',
+    'AWS::AppSync::FunctionConfiguration',
+    'AWS::AppSync::Resolver',
+    'AWS::AutoScaling::AutoScalingGroup',
+    'AWS::Batch::JobQueue',
+    'AWS::Bedrock::ApplicationInferenceProfile',
+    'AWS::Bedrock::Guardrail',
+    'AWS::BedrockAgentCore::Runtime',
+    'AWS::CloudFormation::StackSet',
+    'AWS::CloudTrail::Trail',
+    'AWS::CodeBuild::Project',
+    'AWS::CodeDeploy::DeploymentGroup',
+    'AWS::CodePipeline::Pipeline',
+    'AWS::Cognito::UserPool',
+    'AWS::Cognito::UserPoolClient',
+    'AWS::Cognito::UserPoolDomain',
+    'AWS::DynamoDB::GlobalTable',
+    'AWS::EC2::EIP',
+    'AWS::EC2::NatGateway',
+    'AWS::EC2::SecurityGroup',
+    'AWS::EC2::TransitGateway',
+    'AWS::EC2::VPCPeeringConnection',
+    'AWS::ECR::RepositoryCreationTemplate',
+    'AWS::ECS::CapacityProvider',
+    'AWS::ECS::Cluster',
+    'AWS::ECS::ClusterCapacityProviderAssociations',
+    'AWS::ECS::Service',
+    'AWS::ElastiCache::CacheCluster',
+    'AWS::ElastiCache::ReplicationGroup',
+    'AWS::ElastiCache::ServerlessCache',
+    'AWS::ElastiCache::User',
+    'AWS::ElasticLoadBalancing::LoadBalancer',
+    'AWS::ElasticLoadBalancingV2::Listener',
+    'AWS::ElasticLoadBalancingV2::ListenerRule',
+    'AWS::Events::EventBus',
+    'AWS::IAM::OIDCProvider',
+    'AWS::IoT::DomainConfiguration',
+    'AWS::Kinesis::Stream',
+    'AWS::KinesisFirehose::DeliveryStream',
+    'AWS::Lambda::Alias',
+    'AWS::Lambda::CodeSigningConfig',
+    'AWS::Lambda::NetworkConnector',
+    'AWS::Lambda::Version',
+    'AWS::Lambda::WebFunctionRevision',
+    'AWS::Logs::DeliveryDestination',
+    'AWS::Pipes::Pipe',
+    'AWS::RDS::DBCluster',
+    'AWS::RDS::DBInstance',
+    'AWS::RDS::DBProxy',
+    'AWS::Redshift::Cluster',
+    'AWS::S3Tables::TableBucket',
+    'AWS::S3Vectors::Index',
+    'AWS::S3Vectors::VectorBucket',
+    'AWS::SES::ConfigurationSet',
+    'AWS::SES::EmailIdentity',
+    'AWS::SSM::Association',
+    'AWS::Scheduler::Schedule',
+    'AWS::ServiceDiscovery::Service',
+    'AWS::VerifiedPermissions::IdentitySource',
+]
+
 SCALAR_SHAPES = {"string": "String", "integer": "Integer", "boolean": "Boolean", "double": "Double", "json": "Json"}
 SCHEMA_SCALARS = {"string": "string", "integer": "integer", "boolean": "boolean", "number": "double"}
 SHAPE_TYPES = {"structure", "list", "map", *SCALAR_SHAPES}
 
-# Types the provisioners rely on, each measured on CloudFormation: (shape, member) -> member shape,
+# Types the provisioners rely on: (shape, member) -> member shape,
 # and for a list or a map the shape of its items or values.
 ANCHORS = {
+    ("AWS::DynamoDB::Table", "DeletionProtectionEnabled"): "Boolean",
     ("AWS::Events::Rule/RetryPolicy", "MaximumRetryAttempts"): "Integer",
     ("AWS::Events::Rule/EcsParameters", "EnableECSManagedTags"): "Boolean",
     ("AWS::Events::Rule/AwsVpcConfiguration", "Subnets"): ["String"],
@@ -98,6 +515,17 @@ ANCHORS = {
     ("AWS::ECS::TaskDefinition/KernelCapabilities", "Add"): ["String"],
     ("AWS::SES::ConfigurationSetEventDestination/EventDestination", "Enabled"): "Boolean",
     ("AWS::SES::ConfigurationSetEventDestination/EventDestination", "MatchingEventTypes"): ["String"],
+    ("AWS::ElasticLoadBalancingV2::TargetGroup", "TargetGroupAttributes"): [
+        "AWS::ElasticLoadBalancingV2::TargetGroup/TargetGroupAttribute"],
+    ("AWS::ElasticLoadBalancingV2::TargetGroup/TargetGroupAttribute", "Key"): "String",
+    ("AWS::ElasticLoadBalancingV2::TargetGroup/TargetGroupAttribute", "Value"): "String",
+    ("AWS::ElasticLoadBalancingV2::TargetGroup/TargetDescription", "Port"): "Integer",
+    ("AWS::ElasticLoadBalancingV2::LoadBalancer/LoadBalancerAttribute", "Value"): "String",
+    ("AWS::CodeDeploy::DeploymentConfig/TimeBasedCanary", "CanaryPercentage"): "Integer",
+    ("AWS::CodeDeploy::DeploymentConfig/MinimumHealthyHosts", "Value"): "Integer",
+    ("AWS::SSM::PatchBaseline", "DefaultBaseline"): "Boolean",
+    ("AWS::SSM::PatchBaseline/Rule", "ApproveAfterDays"): "Integer",
+    ("AWS::SSM::ResourceDataSync/S3Destination", "BucketRegion"): "AWS::SSM::ResourceDataSync/S3Destination.BucketRegion",
 }
 
 # List constraints the provisioners rely on, as the schemas declare them: (shape, member) -> the list's constraints.
@@ -123,6 +551,10 @@ REQUIRED_ANCHORS = {
     "AWS::SES::ConfigurationSetEventDestination/EventBridgeDestination": ["EventBusArn"],
     "AWS::SES::ConfigurationSetEventDestination/DimensionConfiguration": [
         "DimensionValueSource", "DefaultDimensionValue", "DimensionName"],
+    "AWS::ElasticLoadBalancingV2::TargetGroup/TargetDescription": ["Id"],
+    "AWS::SSM::PatchBaseline": ["Name"],
+    "AWS::SSM::ResourceDataSync": ["SyncName"],
+    "AWS::SSM::ResourceDataSync/S3Destination": ["BucketName", "BucketRegion", "SyncFormat"],
 }
 
 
@@ -131,14 +563,14 @@ def file_name(resource_type: str) -> str:
     return resource_type.lower().replace("::", "-") + ".json"
 
 
-def fetch_schemas(source_dir: Path | None) -> tuple[dict[str, dict], str]:
-    """The schema of every resource type listed here and a provenance label for where they came from."""
+def fetch_schemas(source_dir: Path | None, resource_types: list[str]) -> tuple[dict[str, dict], str]:
+    """The schema of each of the resource types and a provenance label for where they came from."""
     if source_dir is not None:
         return ({resource_type: json.loads((source_dir / file_name(resource_type)).read_text(encoding="utf-8"))
-                 for resource_type in RESOURCE_TYPES}, f"--source-dir {source_dir}")
-    archive = zipfile.ZipFile(io.BytesIO(vendored_sources.fetch_bytes(ARCHIVE_URL, timeout=FETCH_TIMEOUT_SECONDS)))
+                 for resource_type in resource_types}, f"--source-dir {source_dir}")
+    archive = zipfile.ZipFile(io.BytesIO(http_fetch.get(ARCHIVE_URL, timeout=FETCH_TIMEOUT_SECONDS)))
     schemas = {}
-    for resource_type in RESOURCE_TYPES:
+    for resource_type in resource_types:
         try:
             schemas[resource_type] = json.loads(archive.read(file_name(resource_type)).decode("utf-8"))
         except KeyError as missing:
@@ -149,8 +581,7 @@ def fetch_schemas(source_dir: Path | None) -> tuple[dict[str, dict], str]:
 def build(schemas: dict[str, dict], provenance: str) -> dict:
     shapes: dict[str, dict] = {name: {"type": kind} for kind, name in SCALAR_SHAPES.items()}
     operations = {}
-    for resource_type in RESOURCE_TYPES:
-        schema = schemas[resource_type]
+    for resource_type, schema in schemas.items():
         properties = {"type": "object", "properties": schema["properties"], "required": schema.get("required", [])}
         operations[resource_type] = shape_for(schema, resource_type, resource_type, properties, shapes)
     return {
@@ -230,13 +661,13 @@ def render(document: dict) -> str:
     return "\n".join([*lines, "}"]) + "\n"
 
 
-def validate(document: dict) -> list[str]:
-    """Problems that make the vendored file unusable, rather than merely out of date."""
+def well_formed(document: dict, resource_types: list[str]) -> list[str]:
+    """Problems that make a vendored file with these resource types unusable, rather than merely out of date."""
     problems: list[str] = []
     operations, shapes = document.get("operations"), document.get("shapes")
     if not isinstance(operations, dict) or not isinstance(shapes, dict):
         return ["operations or shapes is missing"]
-    for resource_type in RESOURCE_TYPES:
+    for resource_type in resource_types:
         if operations.get(resource_type) not in shapes:
             problems.append(f"{resource_type} has no properties shape")
     for name, shape in shapes.items():
@@ -250,6 +681,15 @@ def validate(document: dict) -> list[str]:
         for member in shape.get("required", []):
             if member not in shape.get("members", {}):
                 problems.append(f"{name} requires {member!r}, which it does not declare")
+    return problems
+
+
+def validate(document: dict) -> list[str]:
+    """`well_formed` for the file the emulator reads, whose anchor cases have to hold too."""
+    problems = well_formed(document, RESOURCE_TYPES)
+    shapes = document.get("shapes")
+    if not isinstance(shapes, dict):
+        return problems
     for (shape, member), expected in ANCHORS.items():
         target = shapes.get(shape, {}).get("members", {}).get(member)
         actual = shapes.get(target, {}) if target else {}
@@ -287,54 +727,66 @@ def _without_source(document: dict) -> dict:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--check", action="store_true", help="offline: validate the shape of the vendored file")
-    parser.add_argument("--verify", action="store_true", help="online: the vendored file matches AWS's schemas")
+    parser.add_argument("--check", action="store_true", help="offline: validate the shape of the vendored files")
+    parser.add_argument("--verify", action="store_true", help="online: the vendored files match AWS's schemas")
     parser.add_argument("--source-dir", type=Path, default=None,
                         help="read saved aws-<service>-<type>.json schemas instead of fetching the archive")
     parser.add_argument("--output", type=Path, default=OUTPUT, help=argparse.SUPPRESS)
+    parser.add_argument("--request-output", type=Path, default=REQUEST_OUTPUT, help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
 
+    outputs = {args.output: (RESOURCE_TYPES, validate),
+               args.request_output: (REQUEST_TYPES, lambda document: well_formed(document, REQUEST_TYPES))}
+    vendored = {}
     if args.check or args.verify:
-        if not args.output.exists():
-            print(f"error: {args.output} does not exist", file=sys.stderr)
-            return 1
-        vendored = json.loads(args.output.read_text(encoding="utf-8"))
+        for output in outputs:
+            if not output.exists():
+                print(f"error: {output} does not exist", file=sys.stderr)
+                return 1
+            vendored[output] = json.loads(output.read_text(encoding="utf-8"))
 
     if args.check:
-        problems = validate(vendored)
+        problems = [f"{_shown(output)}: {problem}" for output, (_, check) in outputs.items()
+                    for problem in check(vendored[output])]
         for problem in problems:
             print(f"error: {problem}", file=sys.stderr)
         if problems:
             return 1
-        print(f"{_shown(args.output)} is well-formed ({len(vendored['shapes'])} shapes over "
-              f"{len(vendored['operations'])} resource types)")
+        for output, document in vendored.items():
+            print(f"{_shown(output)} is well-formed ({len(document['shapes'])} shapes over "
+                  f"{len(document['operations'])} resource types)")
         return 0
 
     try:
-        schemas, provenance = fetch_schemas(args.source_dir)
-        document = build(schemas, provenance)
+        schemas, provenance = fetch_schemas(args.source_dir, [*RESOURCE_TYPES, *REQUEST_TYPES])
+        documents = {output: build({resource_type: schemas[resource_type] for resource_type in resource_types},
+                                   provenance) for output, (resource_types, _) in outputs.items()}
     except (OSError, ValueError, zipfile.BadZipFile) as e:
         # The gate could not run, which CI has to tell apart from having found a difference.
         print(f"error: could not read the CloudFormation resource schemas ({e})", file=sys.stderr)
         return 2
 
     if args.verify:
-        if _without_source(vendored) != _without_source(document):
-            print(f"error: {_shown(args.output)} no longer matches {provenance}; run "
-                  f"'make cfn-property-types-sync' and commit the result.", file=sys.stderr)
-            return 1
-        print(f"{_shown(args.output)} matches {provenance}.")
-        return 0
+        changed = [output for output, document in documents.items()
+                   if _without_source(vendored[output]) != _without_source(document)]
+        for output in outputs:
+            if output in changed:
+                print(f"error: {_shown(output)} no longer matches {provenance}; run "
+                      f"'make cfn-property-types-sync' and commit the result.", file=sys.stderr)
+            else:
+                print(f"{_shown(output)} matches {provenance}.")
+        return 1 if changed else 0
 
-    problems = validate(document)
+    problems = [problem for output, (_, check) in outputs.items() for problem in check(documents[output])]
     for problem in problems:
         print(f"error: {problem}", file=sys.stderr)
     if problems:
         return 1
-    args.output.write_text(render(document), encoding="utf-8")
-    print(f"wrote {_shown(args.output)} ({len(document['shapes'])} shapes, from {provenance})")
+    for output, document in documents.items():
+        output.write_text(render(document), encoding="utf-8")
+        print(f"wrote {_shown(output)} ({len(document['shapes'])} shapes, from {provenance})")
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(http_fetch.run_main(main))

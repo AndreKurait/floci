@@ -70,6 +70,7 @@ public class ApiGatewayUsagePlanCfnProvisioner implements CfnResourceProvisioner
 
     @Override
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
+        ReplacementCleanup.endRollbackRetry(r);
         switch (r.getResourceType()) {
             case USAGE_PLAN -> provisionUsagePlan(r, props, ctx);
             case USAGE_PLAN_KEY -> provisionUsagePlanKey(r, props, ctx);
@@ -102,10 +103,8 @@ public class ApiGatewayUsagePlanCfnProvisioner implements CfnResourceProvisioner
         request.put("description", ctx.resolveOptional(props, "Description"));
         request.put("tags", ctx.resolveTags(props, "Tags"));
 
+        ctx.requireCreate(r, props);
         recordPlan(r, apiGatewayService.createUsagePlan(ctx.region(), request));
-        if (ctx.isUpdate()) {
-            CfnRollback.recordCreatedByUpdate(r, ctx, CfnRollback.USAGE_PLAN_UPDATE_SNAPSHOT_ATTR);
-        }
     }
 
     private void updateUsagePlan(StackResource r, UsagePlan existing, JsonNode props, ProvisionContext ctx) {
@@ -124,12 +123,15 @@ public class ApiGatewayUsagePlanCfnProvisioner implements CfnResourceProvisioner
         }
         // ApiStages, Throttle and Quota belong to the template outright, so what it no longer lists comes
         // off the plan. They are replaced together, and only when one of them changed.
-        boolean limitsChanged = !desiredLimits.equals(existing.limits());
+        boolean tagsAlone = ctx.changesTagsAlone(r);
+        if (tagsAlone) {
+            patches.clear();
+        }
+        boolean limitsChanged = !tagsAlone && !desiredLimits.equals(existing.limits());
         // The stored tags never include the reserved id-override keys (createUsagePlan strips them),
-        // so the comparison ignores them too; the service strips them again on the way in.
-        Map<String, String> desiredTags = ctx.resolveTags(props, "Tags");
-        boolean tagsChanged = !ReservedTags.stripApiGatewayReservedTags(desiredTags).equals(existing.getTags());
-        if (!patches.isEmpty() || limitsChanged || tagsChanged) {
+        // so they are left out here too, or a plan with a pinned ID could never get another tag.
+        Map<String, String> desiredTags = ReservedTags.stripApiGatewayReservedTags(ctx.resolveTags(props, "Tags"));
+        if (!patches.isEmpty() || limitsChanged) {
             r.getAttributes().put(CfnRollback.USAGE_PLAN_UPDATE_SNAPSHOT_ATTR, apiGatewayService.readUsagePlan(
                     ctx.region(), existing.getId(), plan -> snapshot(plan, ctx.region())));
         }
@@ -141,15 +143,19 @@ public class ApiGatewayUsagePlanCfnProvisioner implements CfnResourceProvisioner
             if (limitsChanged) {
                 apiGatewayService.replaceUsagePlanLimits(ctx.region(), existing.getId(), desiredLimits);
             }
-            if (tagsChanged) {
-                apiGatewayService.replaceUsagePlanTags(ctx.region(), existing.getId(), desiredTags);
-            }
+            MovedTags.move(r, desiredTags, ctx, existing.getId(), this::tagCalls);
         });
         recordPlan(r, existing);
     }
 
+    private MovedTags.Calls tagCalls(String id, String region) {
+        return new MovedTags.Calls(() -> apiGatewayService.getUsagePlan(region, id).getTags(),
+                keys -> apiGatewayService.untagUsagePlan(region, id, keys),
+                tags -> apiGatewayService.tagUsagePlan(region, id, tags));
+    }
+
     /**
-     * The name, description, stages with their method throttles, throttle, quota and tags the plan
+     * The name, description, stages with their method throttles, throttle and quota the plan
      * has before an in-place update changes them, so {@link #rollbackUpdate} can put them back.
      * Written as text before the first mutating call, because the service updates the stored plan in
      * place, and built inside {@link ApiGatewayService#readUsagePlan} so a concurrent patch cannot
@@ -162,8 +168,6 @@ public class ApiGatewayUsagePlanCfnProvisioner implements CfnResourceProvisioner
         snapshot.put("name", plan.getName());
         snapshot.put("description", plan.getDescription());
         snapshot.set("limits", MAPPER.valueToTree(plan.limits()));
-        ObjectNode tags = snapshot.putObject("tags");
-        plan.getTags().forEach(tags::put);
         return snapshot.toString();
     }
 
@@ -269,28 +273,20 @@ public class ApiGatewayUsagePlanCfnProvisioner implements CfnResourceProvisioner
                     "KeyType of a usage plan key must be " + API_KEY_TYPE + ".", 400);
         }
 
-        String[] prior = ctx.isUpdate() ? splitKeyId(ctx.priorPhysicalId()) : null;
-        if (prior != null) {
-            // KeyId is createOnly and nothing legitimate changes it, so it is checked whether or not
-            // the plan is still there. UsagePlanId is different: deleteUsagePlan leaves associations
-            // behind and a plan recreated after an out-of-band delete has a new id, so a changed
-            // plan id is a move only while the plan it moved off still exists.
-            rejectIfChanged("KeyId", prior[0], keyId);
-            UsagePlanKey existing = findUsagePlan(ctx.region(), prior[1]) == null
-                    ? null
-                    : findUsagePlanKey(ctx.region(), prior[1], prior[0]);
-            if (existing != null) {
-                rejectIfChanged("UsagePlanId", prior[1], usagePlanId);
-                rejectIfChanged("KeyType", existing.getType(), keyType);
-                recordKey(r, prior[0], prior[1]);
-                return;
-            }
+        // Every property is createOnly, and the id is made of the two that can change: another one is a
+        // new association, and the engine deletes the one it replaces once the stack update is done.
+        String id = keyId + KEY_ID_SEPARATOR + usagePlanId;
+        if (ctx.isUpdate() && id.equals(ctx.priorPhysicalId())
+                && findUsagePlanKey(ctx.region(), usagePlanId, keyId) != null) {
+            recordKey(r, id);
+            return;
         }
         Map<String, Object> request = new HashMap<>();
         request.put("keyId", keyId);
         request.put("keyType", keyType);
+        ctx.requireCreate(r, props);
         apiGatewayService.createUsagePlanKey(ctx.region(), usagePlanId, request);
-        recordKey(r, keyId, usagePlanId);
+        recordKey(r, id);
     }
 
     private UsagePlanKey findUsagePlanKey(String region, String usagePlanId, String keyId) {
@@ -299,8 +295,7 @@ public class ApiGatewayUsagePlanCfnProvisioner implements CfnResourceProvisioner
     }
 
     /** AWS reports a usage plan key as {@code <keyId>:<usagePlanId>}; that is also what delete needs. */
-    private static void recordKey(StackResource r, String keyId, String usagePlanId) {
-        String id = keyId + KEY_ID_SEPARATOR + usagePlanId;
+    private static void recordKey(StackResource r, String id) {
         r.setPhysicalId(id);
         r.getAttributes().put("Id", id);
     }
@@ -318,13 +313,6 @@ public class ApiGatewayUsagePlanCfnProvisioner implements CfnResourceProvisioner
     }
 
     // ──────────────────────────── shared ────────────────────────────
-
-    private static void rejectIfChanged(String property, String existing, String requested) {
-        if (!Objects.equals(blankToNull(existing), blankToNull(requested))) {
-            throw new AwsException("ValidationError",
-                    "Updating " + property + " requires resource replacement, which is not supported.", 400);
-        }
-    }
 
     private static Map<String, String> patch(String op, String path, String value) {
         Map<String, String> patch = new HashMap<>();
@@ -345,6 +333,12 @@ public class ApiGatewayUsagePlanCfnProvisioner implements CfnResourceProvisioner
         return resource.getAttributes().containsKey(CfnRollback.USAGE_PLAN_UPDATE_SNAPSHOT_ATTR);
     }
 
+    /** An update of the tags alone records nothing of the plan. */
+    @Override
+    public boolean leavesUndoToTheStack(StackResource resource) {
+        return MovedTags.recorded(resource);
+    }
+
     /**
      * The engine calls this for every resource once a stack update commits, so the snapshot is
      * dropped here: the update committed and nothing will roll it back, and a snapshot left behind
@@ -353,34 +347,39 @@ public class ApiGatewayUsagePlanCfnProvisioner implements CfnResourceProvisioner
     @Override
     public UpdateCleanupResult completeUpdate(StackResource resource) {
         resource.getAttributes().remove(CfnRollback.USAGE_PLAN_UPDATE_SNAPSHOT_ATTR);
-        return UpdateCleanupResult.notApplicable();
+        return ReplacementCleanup.complete(resource, this::delete);
+    }
+
+    @Override
+    public Map<String, JsonNode> undoRecordsNow(StackResource resource) {
+        return ChangedMembers.now(resource, CfnRollback.USAGE_PLAN_UPDATE_SNAPSHOT_ATTR, before -> {
+            String region = CfnRollback.snapshotText(before, "region");
+            return apiGatewayService.readUsagePlan(region, CfnRollback.snapshotText(before, "id"),
+                    plan -> MAPPER.readTree(snapshot(plan, region)));
+        });
     }
 
     /**
      * Undoes a usage plan update from the snapshot on the resource, and is also the in-place undo
-     * {@code updateUsagePlan} hands to {@link CfnRollback#guarded}. A plan the update created is
-     * removed by {@link CfnRollback#undoCreatedByUpdate}. Otherwise the name, description, stages,
-     * throttle, quota and tags are put back with one restore, which runs under the service's patch
+     * {@code updateUsagePlan} hands to {@link CfnRollback#guarded}. A plan or key association the
+     * update created is deleted and the resource names the one from before. Otherwise the name, description, stages,
+     * throttle and quota are put back with one restore, which runs under the service's patch
      * lock and is written whether or not the plan already matches the snapshot: a comparison read
      * outside that lock could mix two revisions of the plan. With no snapshot on the resource the
-     * update changed nothing, since every mutating call is preceded by the snapshot or followed by
-     * the creation record, so there is nothing to undo. A plan deleted since the update fails the
-     * rollback with NotFoundException, and the stack reports the rollback as failed. A usage plan
-     * key keeps the default, which answers false.
+     * update changed nothing, since every mutating call is preceded by the snapshot, so there is
+     * nothing to undo. A plan deleted since the update fails the rollback with NotFoundException,
+     * and the stack reports the rollback as failed.
      */
     @Override
     public boolean rollbackUpdate(StackResource resource) {
-        if (!USAGE_PLAN.equals(resource.getResourceType())) {
-            return false;
+        if (ReplacementCleanup.rollback(resource, this::delete)) {
+            return true;
         }
         // The snapshot is spent only once the restore succeeded: a restore that throws leaves it in
         // place for the next attempt instead of reporting a rollback that never happened.
+        MovedTags.restore(resource, this::tagCalls);
         JsonNode snapshot = CfnRollback.updateSnapshot(resource, CfnRollback.USAGE_PLAN_UPDATE_SNAPSHOT_ATTR);
         if (snapshot == null) {
-            return true;
-        }
-        if (CfnRollback.undoCreatedByUpdate(resource, snapshot, CfnRollback.USAGE_PLAN_UPDATE_SNAPSHOT_ATTR, "Id",
-                (createdId, region) -> delete(USAGE_PLAN, createdId, region))) {
             return true;
         }
         String region = JsonNodes.asText(snapshot.path("region"));
@@ -388,9 +387,7 @@ public class ApiGatewayUsagePlanCfnProvisioner implements CfnResourceProvisioner
         String name = CfnRollback.snapshotText(snapshot, "name");
         String description = CfnRollback.snapshotText(snapshot, "description");
         UsagePlan.Limits limits = MAPPER.convertValue(snapshot.path("limits"), UsagePlan.Limits.class);
-        Map<String, String> tags = new HashMap<>();
-        snapshot.path("tags").properties().forEach(tag -> tags.put(tag.getKey(), JsonNodes.asText(tag.getValue())));
-        apiGatewayService.restoreUsagePlan(region, id, name, description, limits, tags);
+        apiGatewayService.restoreUsagePlan(region, id, name, description, limits);
         resource.getAttributes().remove(CfnRollback.USAGE_PLAN_UPDATE_SNAPSHOT_ATTR);
         return true;
     }

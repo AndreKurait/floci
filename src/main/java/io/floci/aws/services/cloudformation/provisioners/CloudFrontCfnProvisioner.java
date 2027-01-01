@@ -1,9 +1,12 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.cloudfront.CloudFrontResourceType;
 import io.floci.aws.services.cloudfront.CloudFrontService;
 import io.floci.aws.services.cloudfront.ResponseHeadersPolicyConfigCodec;
 import io.floci.aws.services.cloudfront.model.CacheBehavior;
@@ -25,6 +28,10 @@ import io.floci.aws.services.cloudfront.model.ResponseHeadersPolicy;
 import io.floci.aws.services.cloudfront.model.TenantCustomizations;
 import jakarta.enterprise.context.ApplicationScoped;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.MissingNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
@@ -64,6 +71,8 @@ import java.util.function.Function;
  */
 @ApplicationScoped
 public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
+
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     static final String DISTRIBUTION = "AWS::CloudFront::Distribution";
     static final String RESPONSE_HEADERS_POLICY = "AWS::CloudFront::ResponseHeadersPolicy";
@@ -137,11 +146,13 @@ public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public UpdateCleanupResult completeUpdate(StackResource resource) {
+        resource.getAttributes().remove(CfnRollback.CONNECTION_GROUP_UPDATE_SNAPSHOT_ATTR);
         return ReplacementCleanup.complete(resource, this::delete);
     }
 
     @Override
     public void clearUpdate(StackResource resource) {
+        resource.getAttributes().remove(CfnRollback.CONNECTION_GROUP_UPDATE_SNAPSHOT_ATTR);
         ReplacementCleanup.clear(resource);
     }
 
@@ -151,13 +162,27 @@ public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
      * deleted. Without this the engine reached its "Rollback is not implemented" arm, which never
      * deletes, so the replacement stayed behind.
      *
-     * <p>An in-place update leaves the physical id unchanged, so no rollback fields are recorded
-     * and this answers false. The engine then provisions the previous properties again for a type
-     * {@code rollback-policy.tsv} marks {@code replay}, and reports any other as not rolled back.
+     * <p>An in-place update leaves the physical id unchanged, so no rollback fields are recorded.
+     * A connection group is then put back from the snapshot its update took. For any other type this
+     * answers false, and the engine provisions the previous properties again, as
+     * {@code rollback-policy.tsv} says.
      */
     @Override
     public boolean rollbackUpdate(StackResource resource) {
-        return ReplacementCleanup.rollback(resource, this::delete);
+        if (ReplacementCleanup.rollback(resource, this::delete)) {
+            return true;
+        }
+        if (!CONNECTION_GROUP.equals(resource.getResourceType())) {
+            return false;
+        }
+        JsonNode snapshot = CfnRollback.updateSnapshot(resource, CfnRollback.CONNECTION_GROUP_UPDATE_SNAPSHOT_ATTR);
+        if (snapshot != null) {
+            connectionGroupAttributes(resource, cloudFrontService.restoreConnectionGroup(
+                    MAPPER.convertValue(snapshot, ConnectionGroup.class)));
+            resource.getAttributes().remove(CfnRollback.CONNECTION_GROUP_UPDATE_SNAPSHOT_ATTR);
+        }
+        MovedTags.restore(resource, this::tagCalls);
+        return true;
     }
 
     @Override
@@ -226,11 +251,12 @@ public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
      * {@code IsDefault}, {@code ETag} and the two timestamps) travel to {@code Fn::GetAtt} from the
      * provisioned object.
      *
-     * <p>An update drives the tags to the template's desired set and treats a present
+     * <p>An update treats a present
      * {@code ViewerFallback} property as authoritative, so removing it clears the group's fallback
      * distribution; an update whose template drops the property keeps the prior one.
      */
     private void provisionConnectionGroup(StackResource r, JsonNode props, ProvisionContext ctx) {
+        r.getAttributes().remove(CfnRollback.CONNECTION_GROUP_UPDATE_SNAPSHOT_ATTR);
         String name = ctx.resolveOptional(props, "Name");
         String anycastIpListId = ctx.resolveOptional(props, "AnycastIpListId");
         Boolean enabled = ctx.resolveOptionalBoolean(props, "Enabled");
@@ -247,7 +273,7 @@ public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
 
         ConnectionGroup provisioned;
-        ConnectionGroup prior = prior(ctx, "connection group",
+        ConnectionGroup prior = prior(r, props, ctx, "connection group",
                 cloudFrontService::getConnectionGroup, ENTITY_NOT_FOUND);
         if (prior == null) {
             requireConnectionGroupName(name);
@@ -255,15 +281,35 @@ public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
                     enabled, ipv6Enabled, viewerFallbackDistributionId, tags);
         } else if (name != null && !name.isBlank() && !name.equals(prior.getName())) {
             requireConnectionGroupName(name);
+            ctx.requireCreate(r, props);
             provisioned = cloudFrontService.createConnectionGroup(name, anycastIpListId,
                     enabled, ipv6Enabled, viewerFallbackDistributionId, tags);
+        } else if (ctx.changesTagsAlone(r)) {
+            MovedTags.move(r, tags, ctx, prior.getArn(), this::tagCalls);
+            provisioned = prior;
         } else {
+            // What the update leaves is not written again: it may have been changed outside the stack since.
+            JsonNode written = ctx.written(CONNECTION_GROUP, props);
+            boolean leavesFallback = ctx.leaves(CONNECTION_GROUP, props, "ViewerFallback");
+            anycastIpListId = ctx.resolveOptional(written, "AnycastIpListId");
+            enabled = ctx.resolveOptionalBoolean(written, "Enabled");
+            ipv6Enabled = ctx.resolveOptionalBoolean(written, "Ipv6Enabled");
+            // Taken before the update, which changes the stored group in place.
+            r.getAttributes().put(CfnRollback.CONNECTION_GROUP_UPDATE_SNAPSHOT_ATTR,
+                    MAPPER.valueToTree(prior).toString());
             provisioned = cloudFrontService.updateConnectionGroup(prior.getId(), prior.getEtag(),
                     anycastIpListId != null ? anycastIpListId : prior.getAnycastIpListId(),
                     enabled != null ? enabled : prior.getEnabled(),
                     ipv6Enabled != null ? ipv6Enabled : prior.getIpv6Enabled(),
-                    viewerFallbackDistributionId, clearViewerFallback, tags);
+                    leavesFallback ? null : viewerFallbackDistributionId,
+                    leavesFallback ? null : clearViewerFallback);
+            CfnRollback.guarded(r, ctx, false, () -> { }, () -> rollbackUpdate(r),
+                    () -> MovedTags.move(r, tags, ctx, prior.getArn(), this::tagCalls));
         }
+        connectionGroupAttributes(r, provisioned);
+    }
+
+    private static void connectionGroupAttributes(StackResource r, ConnectionGroup provisioned) {
         r.setPhysicalId(provisioned.getId());
         r.getAttributes().put("Id", provisioned.getId());
         r.getAttributes().put("Arn", provisioned.getArn());
@@ -314,7 +360,8 @@ public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
      * behind the certificate the tenant holds, so an unrelated change does not request another one.
      * {@code DomainMappings} and {@code OnDomainTakeover} are accepted and ignored: Floci serves every
      * domain the same way. The prior tenant is read with its managed certificate's current status, so the
-     * {@code ETag} the update sends is the one the service holds.
+     * {@code ETag} the update sends is the one the service holds. A property the update leaves is not sent, so
+     * what was changed outside the stack stays.
      */
     private void provisionDistributionTenant(StackResource r, JsonNode props, ProvisionContext ctx) {
         String distributionId = requireText(DISTRIBUTION_TENANT, "DistributionId", props, ctx);
@@ -328,21 +375,30 @@ public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
         ManagedCertificateRequest managedCertificate = managedCertificateRequest(props, ctx);
 
         DistributionTenant provisioned;
-        DistributionTenant prior = prior(ctx, "distribution tenant",
+        DistributionTenant prior = prior(r, props, ctx, "distribution tenant",
                 cloudFrontService::readDistributionTenant, ENTITY_NOT_FOUND);
         if (prior == null || !name.equals(prior.getName())) {
+            ctx.requireCreate(r, props);
             provisioned = cloudFrontService.createDistributionTenant(distributionId, name, domains, tags,
                     customizations, parameters, connectionGroupId, enabled, managedCertificate);
         } else {
-            String groupId = connectionGroupId == null || connectionGroupId.isBlank()
+            String groupId = ctx.leaves(DISTRIBUTION_TENANT, props, "ConnectionGroupId") ? null
+                    : connectionGroupId == null || connectionGroupId.isBlank()
                     ? cloudFrontService.ensureDefaultConnectionGroup().getId() : connectionGroupId;
-            provisioned = cloudFrontService.updateDistributionTenant(prior.getId(), prior.getEtag(),
-                    distributionId, domains, customizations == null ? new TenantCustomizations() : customizations,
-                    parameters == null ? Map.of() : parameters, groupId,
-                    enabled == null ? Boolean.TRUE : enabled,
-                    Objects.equals(managedCertificate, prior.getManagedCertificateRequest()) ? null
+            Boolean enables = ctx.leaves(DISTRIBUTION_TENANT, props, "Enabled") ? null
+                    : Boolean.valueOf(enabled == null || enabled);
+            provisioned = ctx.changesTagsAlone(r) ? prior
+                    : cloudFrontService.updateDistributionTenant(prior.getId(), prior.getEtag(),
+                    ctx.leaves(DISTRIBUTION_TENANT, props, "DistributionId") ? null : distributionId,
+                    ctx.leaves(DISTRIBUTION_TENANT, props, "Domains") ? null : domains,
+                    ctx.leaves(DISTRIBUTION_TENANT, props, "Customizations") ? null
+                            : customizations == null ? new TenantCustomizations() : customizations,
+                    ctx.leaves(DISTRIBUTION_TENANT, props, "Parameters") ? null
+                            : parameters == null ? Map.of() : parameters, groupId, enables,
+                    ctx.leaves(DISTRIBUTION_TENANT, props, "ManagedCertificateRequest")
+                            || Objects.equals(managedCertificate, prior.getManagedCertificateRequest()) ? null
                             : managedCertificate);
-            reconcileTags(provisioned.getArn(), tags);
+            MovedTags.move(r, props, ctx, provisioned.getArn(), this::tagCalls);
         }
         r.setPhysicalId(provisioned.getId());
         r.getAttributes().put("Id", provisioned.getId());
@@ -427,7 +483,7 @@ public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
         policy.setName(text(config, "Name"));
         policy.setComment(text(config, "Comment"));
         policy.setConfig(ResponseHeadersPolicyConfigCodec.fromItemsTree(toConfigMap(config)));
-        ResponseHeadersPolicy prior = prior(ctx, "response headers policy",
+        ResponseHeadersPolicy prior = prior(r, props, ctx, "response headers policy",
                 cloudFrontService::getResponseHeadersPolicy, NO_SUCH_RESPONSE_HEADERS_POLICY);
         ResponseHeadersPolicy provisioned = prior == null
                 ? cloudFrontService.createResponseHeadersPolicy(policy)
@@ -441,7 +497,8 @@ public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
         policy.setName(text(config, "Name"));
         policy.setComment(text(config, "Comment"));
         policy.setConfig(toConfigMap(config));
-        CachePolicy prior = prior(ctx, "cache policy", cloudFrontService::getCachePolicy, NO_SUCH_CACHE_POLICY);
+        CachePolicy prior = prior(r, props, ctx, "cache policy",
+                cloudFrontService::getCachePolicy, NO_SUCH_CACHE_POLICY);
         CachePolicy provisioned = prior == null
                 ? cloudFrontService.createCachePolicy(policy)
                 : cloudFrontService.updateCachePolicy(prior.getId(), prior.getEtag(), policy);
@@ -454,7 +511,7 @@ public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
         policy.setName(text(config, "Name"));
         policy.setComment(text(config, "Comment"));
         policy.setConfig(toConfigMap(config));
-        OriginRequestPolicy prior = prior(ctx, "origin request policy",
+        OriginRequestPolicy prior = prior(r, props, ctx, "origin request policy",
                 cloudFrontService::getOriginRequestPolicy, NO_SUCH_ORIGIN_REQUEST_POLICY);
         OriginRequestPolicy provisioned = prior == null
                 ? cloudFrontService.createOriginRequestPolicy(policy)
@@ -470,7 +527,7 @@ public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
         oac.setSigningBehavior(text(config, "SigningBehavior"));
         oac.setSigningProtocol(text(config, "SigningProtocol"));
         oac.setOriginAccessControlOriginType(text(config, "OriginAccessControlOriginType"));
-        OriginAccessControl prior = prior(ctx, "origin access control",
+        OriginAccessControl prior = prior(r, props, ctx, "origin access control",
                 cloudFrontService::getOriginAccessControl, NO_SUCH_ORIGIN_ACCESS_CONTROL);
         OriginAccessControl provisioned = prior == null
                 ? cloudFrontService.createOriginAccessControl(oac)
@@ -491,7 +548,7 @@ public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
         key.setName(text(config, "Name"));
         key.setEncodedKey(text(config, "EncodedKey"));
         key.setComment(text(config, "Comment"));
-        PublicKey prior = prior(ctx, "public key", cloudFrontService::getPublicKey, NO_SUCH_PUBLIC_KEY);
+        PublicKey prior = prior(r, props, ctx, "public key", cloudFrontService::getPublicKey, NO_SUCH_PUBLIC_KEY);
         PublicKey provisioned = prior == null
                 ? cloudFrontService.createPublicKey(key)
                 : cloudFrontService.updatePublicKey(prior.getId(), prior.getEtag(), key);
@@ -507,7 +564,7 @@ public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
         group.setName(text(config, "Name"));
         group.setComment(text(config, "Comment"));
         group.setItems(textList(config, "Items"));
-        KeyGroup prior = prior(ctx, "key group", cloudFrontService::getKeyGroup, NO_SUCH_KEY_GROUP);
+        KeyGroup prior = prior(r, props, ctx, "key group", cloudFrontService::getKeyGroup, NO_SUCH_KEY_GROUP);
         KeyGroup provisioned = prior == null
                 ? cloudFrontService.createKeyGroup(group)
                 : cloudFrontService.updateKeyGroup(prior.getId(), prior.getEtag(), group);
@@ -519,13 +576,16 @@ public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
      * create-only: a new name creates a new function, and {@link ReplacementCleanup} deletes the old
      * one after the update. Any other change updates the DEVELOPMENT stage in place, and
      * {@code AutoPublish: true} then publishes it to LIVE, which {@code Fn::GetAtt Stage} reports.
-     * Floci has no Key Value Store, so {@code FunctionConfig.KeyValueStoreAssociations} is ignored.
      * The template's {@code FunctionCode} is the raw code text, as in the CloudFormation example
      * templates, and it is stored in the base64 form the CreateFunction API carries on the wire, so
      * {@code GetFunction} serves the template text back.
      *
      * <p>When publishing or tagging fails, a function this call created is deleted again. An
-     * in-place update is not reverted: code an update published to LIVE would stay there.
+     * in-place update is not reverted here: when a later resource fails the stack update, the engine
+     * provisions the previous properties again, which writes the previous code to DEVELOPMENT. LIVE gets
+     * the previous code only when the previous properties had {@code AutoPublish: true}: when an update
+     * changes {@code AutoPublish} from false to true and then fails, the replay does not publish, so LIVE
+     * keeps the code the failed update published.
      */
     private void provisionFunction(StackResource r, JsonNode props, ProvisionContext ctx) {
         String name = requireText(FUNCTION, "Name", props, ctx);
@@ -545,28 +605,42 @@ public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
         fn.setFunctionCode(Base64.getEncoder().encodeToString(code.getBytes(StandardCharsets.UTF_8)));
         fn.setComment(text(config, "Comment"));
         fn.setRuntime(runtime);
+        fn.setKeyValueStoreArns(config.path("KeyValueStoreAssociations").valueStream()
+                .map(association -> text(association, "KeyValueStoreARN")).toList());
 
-        String arn = cloudFrontService.arn("function/" + name);
+        String arn = cloudFrontService.arn(CloudFrontResourceType.FUNCTION.prefix() + name);
         CloudFrontFunction prior = arn.equals(ctx.priorPhysicalId())
-                ? prior(ctx, "function", this::developmentFunction, NO_SUCH_FUNCTION)
+                ? prior(r, props, ctx, "function", this::developmentFunction, NO_SUCH_FUNCTION)
                 : null;
+        if (prior == null) {
+            ctx.requireCreate(r, props);
+        }
+        // What the update leaves is not written or published again: it may have been changed outside the stack since.
+        boolean leavesFunction = prior != null && ctx.changesTagsAlone(r);
+        boolean leavesCode = prior != null && ctx.leavesAllBut(FUNCTION, props, "AutoPublish", "Tags");
+        if (autoPublish && !leavesFunction) {
+            // What viewers run changes with this request alone, so no other action of an update covers it.
+            ctx.requireCall(r, "cloudfront:PublishFunction", JsonNodeFactory.instance.objectNode().put("Name", name));
+        }
         CloudFrontFunction provisioned = prior == null
                 ? cloudFrontService.createFunction(fn)
-                : cloudFrontService.updateFunction(name, prior.getEtag(), fn);
+                : leavesCode ? prior : cloudFrontService.updateFunction(name, prior.getEtag(), fn);
         try {
-            if (autoPublish) {
+            if (autoPublish && !leavesFunction) {
                 cloudFrontService.publishFunction(name, provisioned.getEtag());
             }
-            reconcileTags(arn, tags);
+            if (prior == null) {
+                // A function made outside the stack and deleted left its tags under this ARN.
+                CfnRollback.reconcileTags(cloudFrontService.listTagsForResource(arn).keySet(), tags,
+                        tagCalls(arn, ctx.region()).untag(), tagCalls(arn, ctx.region()).tag());
+            } else {
+                MovedTags.move(r, props, ctx, arn, this::tagCalls);
+            }
         } catch (RuntimeException failure) {
             if (prior == null) {
                 // The stack keeps its prior id when this resource fails, so nothing else would
                 // ever delete the function created here.
-                try {
-                    deleteFunction(arn);
-                } catch (RuntimeException cleanupFailure) {
-                    failure.addSuppressed(cleanupFailure);
-                }
+                CfnRollback.removeCreated(r, ctx, arn, failure, () -> deleteFunction(arn));
             }
             throw failure;
         }
@@ -593,17 +667,12 @@ public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private static String functionName(String arn) {
-        return arn.substring(arn.lastIndexOf('/') + 1);
+        return AwsArnUtils.afterLastSlash(arn);
     }
 
-    private void reconcileTags(String arn, Map<String, String> desired) {
-        List<String> stale = ProvisionContext.staleTagKeys(cloudFrontService.listTagsForResource(arn), desired);
-        if (!stale.isEmpty()) {
-            cloudFrontService.untagResource(arn, stale);
-        }
-        if (!desired.isEmpty()) {
-            cloudFrontService.tagResource(arn, desired);
-        }
+    private MovedTags.Calls tagCalls(String arn, String region) {
+        return new MovedTags.Calls(() -> cloudFrontService.listTagsForResource(arn),
+                keys -> cloudFrontService.untagResource(arn, keys), tags -> cloudFrontService.tagResource(arn, tags));
     }
 
     /**
@@ -630,14 +699,19 @@ public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
     /**
      * The prior entity on an update, or null on a create or when the record is stale: a prior id the
      * service no longer knows (the emulator restarted without persistence) is recreated rather than
-     * failing the update on a policy nobody can see.
+     * failing the update on a policy nobody can see, for which the update needs what a create needs.
      */
-    private <T> T prior(ProvisionContext ctx, String description, Function<String, T> get, String notFound) {
+    private <T> T prior(StackResource r, JsonNode props, ProvisionContext ctx, String description,
+                        Function<String, T> get, String notFound) {
         if (!ctx.isUpdate() || ctx.priorPhysicalId() == null || ctx.priorPhysicalId().isBlank()) {
             return null;
         }
-        return CfnLookups.findOrNull(description, ctx.priorPhysicalId(),
+        T found = CfnLookups.findOrNull(description, ctx.priorPhysicalId(),
                 () -> get.apply(ctx.priorPhysicalId()), notFound);
+        if (found == null) {
+            ctx.requireCreate(r, props);
+        }
+        return found;
     }
 
     private static void deleteWithEtag(String description, String physicalId, Function<String, String> etagOf,
@@ -753,32 +827,67 @@ public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
             }
             String ipv6Enabled = cfnText(dc, "IPV6Enabled", engine);
             CloudFrontService.refuseIpv6OnAMultiTenantDistribution(connectionMode, ipv6Enabled);
+            refuseMissingViewerChecks(dc, ctx);
             if (!ipv6Enabled.isEmpty()) {
                 config.setIPV6Enabled("true".equalsIgnoreCase(ipv6Enabled));
             }
             config.setAliases(cfnStringList(dc.path("Aliases"), engine));
+            config.setViewerCertificate(cfnViewerCertificate(dc.path("ViewerCertificate"), engine));
             config.setOrigins(cfnOrigins(dc, engine));
             config.setDefaultCacheBehavior(cfnDefaultCacheBehavior(dc.path("DefaultCacheBehavior"), engine));
             config.setCacheBehaviors(cfnCacheBehaviors(dc, engine));
             config.setCustomErrorResponses(cfnCustomErrorResponses(dc, engine));
             config.setViewerCertificate(cfnViewerCertificate(dc.path("ViewerCertificate"), engine));
             config.setTenantConfig(cfnTenantConfig(dc.path("TenantConfig"), engine));
+            config.setWebAclId(cfnTextOrNull(dc, "WebACLId", engine));
+            config.setGeoRestriction(cfnGeoRestriction(dc.path("Restrictions"), engine));
+            config.setLogging(cfnLogging(dc.path("Logging"), engine));
+            config.setContinuousDeploymentPolicyId(cfnTextOrNull(dc, "ContinuousDeploymentPolicyId", engine));
+            config.setStaging(cfnBool(dc, "Staging", engine, false));
         }
 
+        Map<String, String> tags = ctx.resolveTags(props, "Tags");
         Distribution dist = new Distribution();
         dist.setConfig(config);
         if (!ctx.isUpdate()) {
-            dist = cloudFrontService.createDistribution(dist, Map.of());
+            dist = cloudFrontService.createDistribution(dist, tags);
         } else {
             Distribution existing = cloudFrontService.getDistribution(ctx.priorPhysicalId());
-            dist = cloudFrontService.updateDistribution(
+            // What the update leaves is not written again: it may have been changed outside the stack since.
+            dist = ctx.changesTagsAlone(r) ? existing : cloudFrontService.updateDistribution(
                     existing.getId(), existing.getEtag(), dist);
+            MovedTags.move(r, props, ctx, dist.getArn(), this::tagCalls);
         }
 
         r.setPhysicalId(dist.getId());
         r.getAttributes().put("Id", dist.getId());
         r.getAttributes().put("DomainName", dist.getDomainName());
         r.getAttributes().put("Arn", dist.getArn());
+    }
+
+    /**
+     * Refuses a trust store or a connection function that the template did not name before. The one that a
+     * distribution of the stack was made with, when Floci did not read them, is left with it.
+     */
+    private void refuseMissingViewerChecks(JsonNode dc, ProvisionContext ctx) {
+        ObjectNode former = ctx.priorValues();
+        JsonNode held = former == null ? MissingNode.getInstance() : former.path("DistributionConfig");
+        String trustStore = trustStoreId(dc, ctx.engine());
+        String function = connectionFunctionId(dc, ctx.engine());
+        if (!ctx.restoresPrevious()) {
+            CloudFrontService.refuseMissingViewerChecks(
+                    Objects.equals(trustStore, trustStoreId(held, ctx.engine())) ? null : trustStore,
+                    Objects.equals(function, connectionFunctionId(held, ctx.engine())) ? null : function);
+        }
+    }
+
+    private String trustStoreId(JsonNode dc, CloudFormationTemplateEngine engine) {
+        return cfnTextOrNull(engine.resolveNodeOmittingNoValue(dc.path("ViewerMtlsConfig")).path("TrustStoreConfig"),
+                "TrustStoreId", engine);
+    }
+
+    private String connectionFunctionId(JsonNode dc, CloudFormationTemplateEngine engine) {
+        return cfnTextOrNull(engine.resolveNodeOmittingNoValue(dc.path("ConnectionFunctionAssociation")), "Id", engine);
     }
 
     /**
@@ -821,8 +930,11 @@ public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
      * certificate.
      */
     private Map<String, String> cfnViewerCertificate(JsonNode node, CloudFormationTemplateEngine engine) {
-        if (node == null || !node.isObject()) {
+        if (node == null || node.isMissingNode() || node.isNull()) {
             return null;
+        }
+        if (!node.isObject()) {
+            throw new AwsException("ValidationError", "DistributionConfig.ViewerCertificate must be an object", 400);
         }
         Map<String, String> certificate = new LinkedHashMap<>();
         putIfPresent(certificate, "ACMCertificateArn", cfnText(node, "AcmCertificateArn", engine));
@@ -832,6 +944,36 @@ public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
         putIfPresent(certificate, "MinimumProtocolVersion", cfnText(node, "MinimumProtocolVersion", engine));
         putIfPresent(certificate, "SSLSupportMethod", cfnText(node, "SslSupportMethod", engine));
         return certificate.isEmpty() ? null : certificate;
+    }
+
+    /** The template's {@code Restrictions} as the REST controller stores a request's; without one there is none. */
+    private Map<String, Object> cfnGeoRestriction(JsonNode node, CloudFormationTemplateEngine engine) {
+        JsonNode geoRestriction = engine.resolveNodeOmittingNoValue(node).path("GeoRestriction");
+        if (!geoRestriction.isObject()) {
+            return null;
+        }
+        Map<String, Object> restriction = new LinkedHashMap<>();
+        restriction.put("RestrictionType", cfnTextOrDefault(geoRestriction, "RestrictionType", engine, "none"));
+        List<String> locations = cfnStringList(geoRestriction.path("Locations"), engine);
+        if (!locations.isEmpty()) {
+            restriction.put("Locations", locations);
+        }
+        return restriction;
+    }
+
+    /** The template's {@code Logging}. A template has no {@code Enabled}: a bucket turns the access logs on. */
+    private Map<String, Object> cfnLogging(JsonNode node, CloudFormationTemplateEngine engine) {
+        JsonNode logging = engine.resolveNodeOmittingNoValue(node);
+        if (!logging.isObject()) {
+            return null;
+        }
+        String bucket = cfnText(logging, "Bucket", engine);
+        Map<String, Object> settings = new LinkedHashMap<>();
+        settings.put("Enabled", String.valueOf(!bucket.isEmpty()));
+        settings.put("IncludeCookies", String.valueOf(cfnBool(logging, "IncludeCookies", engine, false)));
+        settings.put("Bucket", bucket);
+        settings.put("Prefix", cfnText(logging, "Prefix", engine));
+        return settings;
     }
 
     private List<Origin> cfnOrigins(JsonNode dc, CloudFormationTemplateEngine engine) {
@@ -876,6 +1018,11 @@ public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
                 }
                 JsonNode s3 = node.path("S3OriginConfig");
                 JsonNode custom = node.path("CustomOriginConfig");
+                JsonNode vpc = node.path("VpcOriginConfig");
+                boolean inVpc = !vpc.isMissingNode() && !vpc.isNull();
+                if (inVpc) {
+                    origin.setVpcOriginConfig(cfnVpcOrigin(vpc, engine));
+                }
                 if (!custom.isMissingNode() && !custom.isNull()) {
                     Map<String, Object> coc = new LinkedHashMap<>();
                     coc.put("HTTPPort", cfnTextOrDefault(custom, "HTTPPort", engine, "80"));
@@ -891,8 +1038,8 @@ public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
                         coc.put("OriginKeepaliveTimeout", originKeepaliveTimeout);
                     }
                     origin.setCustomOriginConfig(coc);
-                } else {
-                    // No CustomOriginConfig => S3 origin (S3OriginConfig may be present or defaulted).
+                } else if (!inVpc || !s3.isMissingNode() && !s3.isNull()) {
+                    // Neither of the two => S3 origin (S3OriginConfig may be present or defaulted).
                     Map<String, String> s3c = new LinkedHashMap<>();
                     s3c.put("OriginAccessIdentity",
                             s3.isMissingNode() || s3.isNull() ? "" : cfnText(s3, "OriginAccessIdentity", engine));
@@ -903,6 +1050,24 @@ public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
         }
         return origins;
     }
+
+    private Map<String, Object> cfnVpcOrigin(JsonNode node, CloudFormationTemplateEngine engine) {
+        Map<String, Object> vpcOrigin = new LinkedHashMap<>();
+        for (String name : List.of("VpcOriginId", "OwnerAccountId", "OriginHttpVersion")) {
+            String value = cfnText(node, name, engine);
+            if (!value.isEmpty()) {
+                vpcOrigin.put(name, value);
+            }
+        }
+        for (String name : List.of("OriginReadTimeout", "OriginKeepaliveTimeout")) {
+            Integer seconds = cfnInt(node, name, engine);
+            if (seconds != null) {
+                vpcOrigin.put(name, seconds);
+            }
+        }
+        return vpcOrigin;
+    }
+
     private DefaultCacheBehavior cfnDefaultCacheBehavior(JsonNode node, CloudFormationTemplateEngine engine) {
         DefaultCacheBehavior dcb = new DefaultCacheBehavior();
         if (node != null && !node.isMissingNode() && !node.isNull()) {
@@ -955,6 +1120,10 @@ public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
         List<String> trustedKeyGroups = cfnStringList(node.path("TrustedKeyGroups"), engine);
         if (!trustedKeyGroups.isEmpty()) {
             target.setTrustedKeyGroups(trustedKeyGroups);
+        }
+        List<String> trustedSigners = cfnStringList(node.path("TrustedSigners"), engine);
+        if (!trustedSigners.isEmpty()) {
+            target.setTrustedSigners(trustedSigners);
         }
         List<Map<String, String>> functionAssociations = cfnFunctionAssociations(node, engine);
         if (!functionAssociations.isEmpty()) {

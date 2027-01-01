@@ -3,7 +3,9 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.CfnOperationCaller;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.lambda.LambdaResourceType;
 import io.floci.aws.services.lambdaweb.LambdaWebResponses;
 import io.floci.aws.services.lambdaweb.LambdaWebService;
 import io.floci.aws.services.lambdaweb.model.WebFunction;
@@ -13,7 +15,6 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
-import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
@@ -46,10 +47,12 @@ public class LambdaWebCfnProvisioner implements CfnResourceProvisioner {
     private static final Pattern INTEGER_TEXT = Pattern.compile("-?[0-9]{1,10}");
 
     private final LambdaWebService service;
+    private final CfnOperationCaller operationCaller;
 
     @Inject
-    public LambdaWebCfnProvisioner(LambdaWebService service) {
+    public LambdaWebCfnProvisioner(LambdaWebService service, CfnOperationCaller operationCaller) {
         this.service = service;
+        this.operationCaller = operationCaller;
     }
 
     @Override
@@ -110,6 +113,9 @@ public class LambdaWebCfnProvisioner implements CfnResourceProvisioner {
         if (ReplacementCleanup.rollback(resource, this::delete)) {
             return true;
         }
+        if (FUNCTION.equals(resource.getResourceType())) {
+            return MovedTags.restore(resource, this::tagCalls);
+        }
         String raw = resource.getAttributes().get(CfnRollback.LAMBDA_WEB_UPDATE_SNAPSHOT_ATTR);
         if (raw == null) {
             return false;
@@ -123,14 +129,9 @@ public class LambdaWebCfnProvisioner implements CfnResourceProvisioner {
         }
         String region = JsonNodes.asText(snapshot.path("region"));
         String functionArn = JsonNodes.asText(snapshot.path("functionArn"));
-        if ("endpoint".equals(JsonNodes.asText(snapshot.path("type")))) {
-            WebFunctionEndpoint restored = service.updateEndpoint(region, functionArn,
-                    JsonNodes.asText(snapshot.path("endpointName")), snapshot.get("patch")).after();
-            resource.getAttributes().put("RegionalEndpoints", regionalEndpoints(restored));
-        } else {
-            service.replaceTags(region, functionArn,
-                    MAPPER.convertValue(snapshot.get("tags"), new TypeReference<Map<String, String>>() {}));
-        }
+        WebFunctionEndpoint restored = service.updateEndpoint(region, functionArn,
+                JsonNodes.asText(snapshot.path("endpointName")), snapshot.get("patch")).after();
+        resource.getAttributes().put("RegionalEndpoints", regionalEndpoints(restored));
         resource.getAttributes().remove(CfnRollback.LAMBDA_WEB_UPDATE_SNAPSHOT_ATTR);
         return true;
     }
@@ -140,11 +141,10 @@ public class LambdaWebCfnProvisioner implements CfnResourceProvisioner {
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
         WebFunction fn = ctx.isUpdate() ? findFunction(ctx.region(), name) : null;
         if (fn != null && ctx.reusesPriorEntity(fn.functionArn)) {
-            if (!tags.equals(fn.tags)) {
-                r.getAttributes().put(CfnRollback.LAMBDA_WEB_UPDATE_SNAPSHOT_ATTR, tagSnapshot(ctx.region(), fn).toString());
-                fn = service.replaceTags(ctx.region(), name, tags);
-            }
+            MovedTags.move(r, tags, ctx, fn.functionArn, this::tagCalls);
+            fn = service.getFunction(ctx.region(), name);
         } else {
+            ctx.requireCreate(r, props);
             fn = service.createFunctionShell(ctx.region(), name, tags);
         }
         r.setPhysicalId(fn.functionArn);
@@ -155,23 +155,33 @@ public class LambdaWebCfnProvisioner implements CfnResourceProvisioner {
         r.getAttributes().put("UpdatedAt", LambdaWebService.formatTimestamp(fn.updatedAt));
     }
 
+    private MovedTags.Calls tagCalls(String arn, String region) {
+        return new MovedTags.Calls(() -> service.listTags(region, arn),
+                keys -> service.untagResource(region, arn, keys),
+                tags -> service.tagResource(region, arn, MAPPER.valueToTree(Map.of("Tags", tags))));
+    }
+
     private void provisionRevision(StackResource r, JsonNode props, ProvisionContext ctx) {
         String functionName = require(props, "FunctionName", r, ctx);
         JsonNode request = toCamelCase(ctx.engine().resolveNodeOmittingNoValue(props), Set.of("FunctionName"));
         Map<String, String> attributesBefore = new HashMap<>(r.getAttributes());
         WebFunctionRevision revision = null;
+        boolean standing = false;
         if (reusablePrior(ctx, attributesBefore)) {
             WebFunction fn = findFunction(ctx.region(), functionName);
             String prior = ctx.priorPhysicalId();
             WebFunctionRevision existing = CfnLookups.findOrNull("Lambda web function revision", prior,
                     () -> service.getRevision(ctx.region(), functionArnOf(prior), prior), "ResourceNotFoundException");
+            standing = existing != null;
             if (fn != null && existing != null && existing.functionArn.equals(fn.functionArn)
                     && service.revisionMatches(existing, request)) {
                 revision = existing;
             }
         }
         if (revision == null) {
-            revision = service.createRevision(ctx.region(), functionName, request);
+            ctx.requireCreate(r, props, standing);
+            revision = service.createRevision(ctx.region(), functionName, request,
+                    operationCaller.caller(ctx.region()));
         }
         r.setPhysicalId(revision.revisionArn);
         if (revision.failureReason != null) {
@@ -200,11 +210,13 @@ public class LambdaWebCfnProvisioner implements CfnResourceProvisioner {
         }
         Map<String, String> attributesBefore = new HashMap<>(r.getAttributes());
         WebFunctionEndpoint endpoint = null;
+        boolean standing = false;
         if (reusablePrior(ctx, attributesBefore)) {
             WebFunction fn = findFunction(ctx.region(), functionName);
             String prior = ctx.priorPhysicalId();
             WebFunctionEndpoint existing = CfnLookups.findOrNull("Lambda web function endpoint", prior,
                     () -> service.getEndpoint(ctx.region(), functionArnOf(prior), prior), "ResourceNotFoundException");
+            standing = existing != null;
             if (fn != null && existing != null && existing.functionArn.equals(fn.functionArn)) {
                 if (sameIdentity(existing, resolved, ctx.region())) {
                     r.getAttributes().put(CfnRollback.LAMBDA_WEB_UPDATE_SNAPSHOT_ATTR,
@@ -217,6 +229,7 @@ public class LambdaWebCfnProvisioner implements CfnResourceProvisioner {
             }
         }
         if (endpoint == null) {
+            ctx.requireCreate(r, props, standing);
             endpoint = service.createEndpoint(ctx.region(), functionName, toCamelCase(resolved, Set.of("FunctionName")));
         }
         r.setPhysicalId(endpoint.endpointArn);
@@ -252,17 +265,9 @@ public class LambdaWebCfnProvisioner implements CfnResourceProvisioner {
         return patch;
     }
 
-    private static ObjectNode tagSnapshot(String region, WebFunction fn) {
-        ObjectNode snapshot = MAPPER.createObjectNode().put("type", "function").put("region", region)
-                .put("functionArn", fn.functionArn);
-        ObjectNode tags = snapshot.putObject("tags");
-        fn.tags.forEach(tags::put);
-        return snapshot;
-    }
-
     /** The endpoint's mutable configuration in the shape {@code UpdateWebFunctionEndpoint} takes. */
     private static ObjectNode endpointSnapshot(String region, WebFunctionEndpoint endpoint) {
-        ObjectNode snapshot = MAPPER.createObjectNode().put("type", "endpoint").put("region", region)
+        ObjectNode snapshot = MAPPER.createObjectNode().put("region", region)
                 .put("functionArn", endpoint.functionArn).put("endpointName", endpoint.endpointName);
         ObjectNode patch = snapshot.putObject("patch");
         patch.put("authType", endpoint.authType);
@@ -314,9 +319,9 @@ public class LambdaWebCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private static String functionArnOf(String childArn) {
-        int child = childArn.indexOf("/revision/");
+        int child = childArn.indexOf(LambdaResourceType.WEB_REVISION.prefix());
         if (child < 0) {
-            child = childArn.indexOf("/endpoint/");
+            child = childArn.indexOf(LambdaResourceType.WEB_ENDPOINT.prefix());
         }
         return child < 0 ? childArn : childArn.substring(0, child);
     }

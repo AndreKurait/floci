@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.cloudformation.model.StackEvent;
@@ -10,12 +11,15 @@ import io.floci.aws.services.stepfunctions.StepFunctionsEventPublisher;
 import io.floci.aws.services.stepfunctions.StepFunctionsKeyAuthorizer;
 import io.floci.aws.services.stepfunctions.StepFunctionsService;
 import io.floci.aws.services.stepfunctions.StepFunctionsService.UpdateStateMachineRequest;
+import io.floci.aws.services.stepfunctions.model.RoutingConfiguration;
 import io.floci.aws.services.stepfunctions.model.StateMachineAlias;
 import io.floci.aws.services.stepfunctions.model.StateMachineVersion;
 import io.floci.aws.testing.AwsRefusals;
 import io.floci.aws.testing.InMemoryStorageFactory;
+import io.floci.aws.testing.InlineMocks;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -32,7 +36,10 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 
 /**
@@ -144,6 +151,27 @@ class StepFunctionsVersionAliasCfnProvisionerTest {
         assertEquals(List.of(machine + ":1"), versionArns());
     }
 
+    /** A stack may have stored the ID of the machine's first revision, which its version was then published for. */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aVersionPublishedForTheStoredIdOfTheFirstRevisionIsKeptWhenThatIsInitial(boolean committed) {
+        ObjectNode before = versionProps().put("StateMachineRevisionId",
+                service.describeStateMachine(machine).getRevisionId());
+        StackResource r = version();
+        versions.provision(r, before, create());
+        String published = r.getPhysicalId();
+
+        r = updated(versions, r, before, versionProps().put("StateMachineRevisionId", "INITIAL"));
+        if (committed) {
+            versions.completeUpdate(r);
+        } else {
+            versions.rollbackUpdate(r);
+        }
+
+        assertEquals(published, r.getPhysicalId());
+        assertEquals(List.of(published), versionArns());
+    }
+
     /** A change of the tags alone makes no revision, so neither it nor its rollback ends the initial one. */
     @Test
     void aMachinesRevisionStaysInitialThroughAChangeOfItsTagsAndItsRollback() {
@@ -204,6 +232,25 @@ class StepFunctionsVersionAliasCfnProvisionerTest {
         assertEquals(List.of(r.getPhysicalId()), versionArns());
     }
 
+    /** A replacement publishes a version, which takes the right a new one does. */
+    @Test
+    void aReplacementIsNotPublishedWithoutTheRightToCreateAVersion() {
+        StackResource r = publishedVersion();
+        String old = r.getPhysicalId();
+        machineDefinitionBecomes(CHANGED_DEFINITION);
+        JsonNode changed = versionProps().put("StateMachineRevisionId",
+                service.describeStateMachine(machine).getRevisionId());
+        CfnHandlerWork work = InlineMocks.inlineMock(CfnHandlerWork.class);
+        doThrow(new AwsException("AccessDenied", "not allowed", 403)).when(work).requireCreate(any(), any(), any());
+
+        AwsException refused = assertThrows(AwsException.class, () -> versions.provision(r, changed,
+                ProvisionContexts.asking(work, ProvisionContexts.standalone(old, versionProps()))));
+
+        assertEquals("AccessDenied", refused.getErrorCode(), refused.getMessage());
+        assertEquals(old, r.getPhysicalId());
+        assertEquals(List.of(old), versionArns());
+    }
+
     private List<String> versionArns() {
         return service.listStateMachineVersions(machine).stream()
                 .map(StateMachineVersion::getStateMachineVersionArn).toList();
@@ -253,6 +300,167 @@ class StepFunctionsVersionAliasCfnProvisionerTest {
 
         assertRouted(arn, "first", v.getPhysicalId());
         assertFalse(r.getAttributes().containsKey(StepFunctionsAliasCfnProvisioner.SNAPSHOT_ATTR));
+    }
+
+    /** {@code props} with the read-only Arn and a member that the schema of neither type declares. */
+    private static ObjectNode withWhatTheSchemaRefuses(ObjectNode props) {
+        props.put("Arn", "set").putArray("Tags").addObject().put("Key", "team").put("Value", "a");
+        return props;
+    }
+
+    @Test
+    void whatTheSchemaRefusesAndAStackHasAlreadyDoesNotStopItsNextUpdate() {
+        StackResource v = publishedVersion();
+        String first = v.getPhysicalId();
+        StackResource r = madeAlias(aliasProps("live", "first", first));
+        String alias = r.getPhysicalId();
+        machineDefinitionBecomes(CHANGED_DEFINITION);
+
+        v = updated(versions, v, withWhatTheSchemaRefuses(versionProps()), withWhatTheSchemaRefuses(versionProps())
+                .put("StateMachineRevisionId", service.describeStateMachine(machine).getRevisionId()));
+        String second = v.getPhysicalId();
+        r = updated(aliases, r, withWhatTheSchemaRefuses(aliasProps("live", "first", first)),
+                withWhatTheSchemaRefuses(aliasProps("live", "second", second)));
+
+        assertEquals(machine + ":2", second);
+        assertEquals(second, v.getAttributes().get("Arn"));
+        assertEquals(alias, r.getAttributes().get("Arn"));
+        assertRouted(alias, "second", second);
+    }
+
+    @Test
+    void aStackGoesBackToATemplateWithWhatTheSchemaRefuses() {
+        StackResource v = publishedVersion();
+        String first = v.getPhysicalId();
+        machineDefinitionBecomes(CHANGED_DEFINITION);
+        String second = service.publishStateMachineVersion(machine).getStateMachineVersionArn();
+        StackResource r = madeAlias(aliasProps("live", "second", second));
+        String alias = r.getPhysicalId();
+        ObjectNode formerVersion = withWhatTheSchemaRefuses(versionProps());
+        ObjectNode former = withWhatTheSchemaRefuses(aliasProps("live", "", first));
+        ((ObjectNode) former.path("RoutingConfiguration").path(0)).put("Weight", "100");
+
+        versions.provision(v, formerVersion, ProvisionContexts.goingBack(
+                "AWS::StepFunctions::StateMachineVersion", first, versionProps(), formerVersion));
+        aliases.provision(r, former, ProvisionContexts.goingBack(
+                "AWS::StepFunctions::StateMachineAlias", alias, aliasProps("live", "second", second), former));
+
+        assertEquals(first, v.getPhysicalId());
+        assertEquals(alias, r.getPhysicalId());
+        assertRouted(alias, null, first);
+    }
+
+    @Test
+    void aTemplateThatAddsAMemberTheSchemaLacksIsRefused() {
+        StackResource r = madeAlias(aliasProps("live", "first", publishedVersion().getPhysicalId()));
+        String version = machine + ":1";
+
+        StackResource refused = updated(aliases, r, aliasProps("live", "first", version),
+                withWhatTheSchemaRefuses(aliasProps("live", "first", version)));
+
+        assertTrue(refused.getStatusReason().contains("#: extraneous key [Tags] is not permitted"),
+                refused.getStatusReason());
+    }
+
+    /** The schema allows no empty description, but a stack may have stored one. */
+    @Test
+    void anEmptyDescriptionAStackHasAlreadyDoesNotStopItsNextUpdate() {
+        StackResource v = publishedVersion();
+        machineDefinitionBecomes(CHANGED_DEFINITION);
+        String next = service.publishStateMachineVersion(machine).getStateMachineVersionArn();
+        StackResource r = aliasWithAnEmptyDescription(v.getPhysicalId());
+        String arn = r.getPhysicalId();
+
+        r = updated(aliases, r, aliasProps("live", "", v.getPhysicalId()), aliasProps("live", "", next));
+
+        assertRouted(arn, null, next);
+        assertTrue(aliases.rollbackUpdate(r));
+        assertRouted(arn, "", v.getPhysicalId());
+        assertEmptyDescriptionRefused(() -> madeAlias(aliasProps("other", "", next)));
+    }
+
+    /** Each property of a version is create-only, so a new revision replaces it. */
+    @Test
+    void anEmptyDescriptionAStackHasAlreadyDoesNotStopANewVersion() {
+        String first = service.publishStateMachineVersion(machine, null, "").getStateMachineVersionArn();
+        StackResource v = ProvisionContexts.resource("AWS::StepFunctions::StateMachineVersion", first,
+                Map.of("Arn", first));
+        ObjectNode before = versionProps().put("Description", "");
+        machineDefinitionBecomes(CHANGED_DEFINITION);
+
+        v = updated(versions, v, before, before.deepCopy()
+                .put("StateMachineRevisionId", service.describeStateMachine(machine).getRevisionId()));
+
+        assertEquals(machine + ":2", v.getPhysicalId(), v.getStatusReason());
+        assertEquals(first, versions.updateCleanupPhysicalId(v));
+    }
+
+    @Test
+    void anEmptyDescriptionAStackHasAlreadyDoesNotStopAReplacementOfTheAlias() {
+        String version = publishedVersion().getPhysicalId();
+        StackResource r = aliasWithAnEmptyDescription(version);
+
+        r = updated(aliases, r, aliasProps("live", "", version), aliasProps("staging", "", version));
+
+        assertEquals(machine + ":staging", r.getPhysicalId(), r.getStatusReason());
+        assertRouted(r.getPhysicalId(), null, version);
+    }
+
+    /** After an update that failed each property counts as changed, and its value tells whether it is. */
+    @Test
+    void anEmptyDescriptionAStackHasAlreadyDoesNotStopTheUpdateAfterOneThatFailed() {
+        String first = publishedVersion().getPhysicalId();
+        machineDefinitionBecomes(CHANGED_DEFINITION);
+        String second = service.publishStateMachineVersion(machine).getStateMachineVersionArn();
+        StackResource r = aliasWithAnEmptyDescription(first);
+        ObjectNode before = aliasProps("live", "", first);
+        ObjectNode after = aliasProps("live", "", second);
+
+        aliases.provision(r, after, afterAFailedUpdate(r, before, after));
+
+        assertRouted(r.getPhysicalId(), null, second);
+        ObjectNode described = aliasProps("live", "first", first);
+        assertEmptyDescriptionRefused(() -> aliases.provision(r, after, afterAFailedUpdate(r, described, after)));
+    }
+
+    @Test
+    void aDescriptionThatAnUpdateEmptiesIsRefused() {
+        StackResource v = publishedVersion();
+        String version = v.getPhysicalId();
+        StackResource r = madeAlias(aliasProps("live", "first", version));
+        machineDefinitionBecomes(CHANGED_DEFINITION);
+        ObjectNode next = versionProps().put("Description", "")
+                .put("StateMachineRevisionId", service.describeStateMachine(machine).getRevisionId());
+
+        for (ObjectNode before : List.of(versionProps(), versionProps().put("Description", "first"))) {
+            assertEmptyDescriptionRefused(() -> versions.provision(v, next,
+                    ProvisionContexts.changing(v.getResourceType(), version, before, next)));
+        }
+        for (String name : List.of("live", "staging")) {
+            ObjectNode after = aliasProps(name, "", version);
+            assertEmptyDescriptionRefused(() -> aliases.provision(r, after, ProvisionContexts.changing(
+                    r.getResourceType(), r.getPhysicalId(), aliasProps("live", "first", version), after)));
+        }
+
+        assertEquals(List.of(version), versionArns());
+        assertRouted(r.getPhysicalId(), "first", version);
+    }
+
+    private StackResource aliasWithAnEmptyDescription(String version) {
+        String arn = service.createStateMachineAlias("live", "",
+                List.of(new RoutingConfiguration(version, 100))).getStateMachineAliasArn();
+        return ProvisionContexts.resource("AWS::StepFunctions::StateMachineAlias", arn, Map.of("Arn", arn));
+    }
+
+    private static ProvisionContext afterAFailedUpdate(StackResource r, JsonNode before, JsonNode after) {
+        return ProvisionContexts.afterAFailedUpdate(new ProvisionContext(create().engine(), REGION, ACCOUNT, "my-stack",
+                r.getPhysicalId(), event -> {}, before,
+                PropertyChanges.between(r.getResourceType(), true, before, after).rewritingUnchanged()));
+    }
+
+    private static void assertEmptyDescriptionRefused(Executable provision) {
+        AwsRefusals.assertRefused("InvalidRequest",
+                "Model validation failed (#/Description: expected minLength: 1, actual: 0)", provision);
     }
 
     private void assertRouted(String alias, String description, String version) {
@@ -365,9 +573,18 @@ class StepFunctionsVersionAliasCfnProvisionerTest {
             | DeploymentPreference/Alarms: expected minimum item count: 1, found: 0
             {"DeploymentPreference":{ON,"Type":"LINEAR","Alarms":["a","a"]}} \
             | DeploymentPreference/Alarms: array items are not unique
+            {"DeploymentPreference":{ON,"Type":"LINEAR","Alarms":["a",""]}} \
+            | DeploymentPreference/Alarms/1: expected minLength: 1, actual: 0
             """)
     void aRoutingOutsideTheSchemaIsRefusedBeforeAnythingIsCreated(String properties, String violation) {
         assertAliasRefused("InvalidRequest", "Model validation failed (#/" + violation + ")", properties);
+    }
+
+    @Test
+    void anAlarmNameHas256CharactersAtMost() {
+        assertAliasRefused("InvalidRequest",
+                "Model validation failed (#/DeploymentPreference/Alarms/0: expected maxLength: 256, actual: 257)",
+                "{\"DeploymentPreference\":{ON,\"Type\":\"LINEAR\",\"Alarms\":[\"" + "x".repeat(257) + "\"]}}");
     }
 
     /** {@code ON} in {@code properties} names the version the alias is to point at. */

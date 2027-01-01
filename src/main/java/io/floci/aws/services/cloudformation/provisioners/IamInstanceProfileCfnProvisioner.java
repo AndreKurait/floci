@@ -1,9 +1,9 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.services.cloudformation.CfnKnownProperties;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.ProvisionContext.NamedChange;
-import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.InstanceProfile;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -13,6 +13,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.UnaryOperator;
 
@@ -34,16 +35,26 @@ public class IamInstanceProfileCfnProvisioner implements CfnResourceProvisioner 
 
     private static final String TYPE = "AWS::IAM::InstanceProfile";
 
-    private final IamService iamService;
+    private final CfnIam iamService;
 
     @Inject
-    public IamInstanceProfileCfnProvisioner(IamService iamService) {
+    public IamInstanceProfileCfnProvisioner(CfnIam iamService) {
         this.iamService = iamService;
     }
 
     @Override
     public Set<String> resourceTypes() {
         return Set.of(TYPE);
+    }
+
+    @Override
+    public Optional<String> existing(String resourceType, CfnKnownProperties properties, String region) {
+        return properties.identifying(id -> iamService.getInstanceProfile(id.getFirst()) != null);
+    }
+
+    @Override
+    public boolean requiresItsRequests(String resourceType) {
+        return true;
     }
 
     @Override
@@ -66,8 +77,10 @@ public class IamInstanceProfileCfnProvisioner implements CfnResourceProvisioner 
         r.setPhysicalId(name);
 
         InstanceProfile profile;
+        boolean created = false;
         try {
-            profile = iamService.createInstanceProfile(name, path);
+            profile = iamService.createInstanceProfile(ctx.isUpdate() && !change.replaces(), name, path);
+            created = true;
         } catch (AwsException e) {
             // Only re-provisioning the same profile on update is tolerated; any other failure,
             // including a name collision with a profile outside this stack, propagates.
@@ -77,8 +90,12 @@ public class IamInstanceProfileCfnProvisioner implements CfnResourceProvisioner 
             profile = iamService.getInstanceProfile(name);
         }
         r.getAttributes().put("Arn", profile.getArn());
-        reconcileRoles(name, profile.getRoleNames(), roles);
-        ReplacementCleanup.record(r, ctx, attributesBefore, change.replaces());
+        List<String> held = List.copyOf(profile.getRoleNames());
+        CfnRollback.guarded(r, ctx, created, () -> delete(TYPE, name, ctx.region()),
+                () -> reconcileRoles(name, iamService.getInstanceProfile(name).getRoleNames(), held), () -> {
+                    reconcileRoles(name, held, roles);
+                    ReplacementCleanup.record(r, ctx, attributesBefore, change.replaces());
+                });
     }
 
     /** Looks up a profile after a role detach reports {@code NoSuchEntity}. */
@@ -90,9 +107,14 @@ public class IamInstanceProfileCfnProvisioner implements CfnResourceProvisioner 
     /**
      * Brings the profile's attached roles to the declared set: an instance profile holds one role,
      * so a swap has to remove the old one before adding the new, and a no-op adds and removes
-     * nothing.
+     * nothing. Whether the new one may be added is asked first, so that a refusal keeps the old one.
      */
     private void reconcileRoles(String name, List<String> current, List<String> desired) {
+        for (String roleName : desired) {
+            if (!current.contains(roleName)) {
+                iamService.requireRoleForInstanceProfile(name, roleName);
+            }
+        }
         for (String roleName : new ArrayList<>(current)) {
             if (!desired.contains(roleName)) {
                 detachPairing(name, roleName);

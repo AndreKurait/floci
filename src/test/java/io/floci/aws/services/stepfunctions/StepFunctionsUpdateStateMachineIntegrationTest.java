@@ -13,6 +13,7 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.endsWith;
 import static org.hamcrest.Matchers.hasKey;
 import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.not;
@@ -104,10 +105,39 @@ class StepFunctionsUpdateStateMachineIntegrationTest {
     }
 
     @Test
-    void updateWithoutDefinitionOrRoleArnReturnsMissingRequiredParameter() {
+    void updateThatNamesNothingToChangeReturnsMissingRequiredParameter() {
         String arn = createStateMachine("upd-empty-" + System.currentTimeMillis());
         call("UpdateStateMachine", "{\"stateMachineArn\":\"" + arn + "\"}")
-                .then().statusCode(400).body(containsString("MissingRequiredParameter"));
+                .then().statusCode(400)
+                .body("__type", endsWith("MissingRequiredParameter"))
+                .body("message", is("Either the definition, the role ARN, the LoggingConfiguration, or the"
+                        + " TracingConfiguration must be specified"));
+        call("UpdateStateMachine", "{\"stateMachineArn\":\"" + arn
+                + "\",\"encryptionConfiguration\":{\"type\":\"AWS_OWNED_KEY\"}}")
+                .then().statusCode(400)
+                .body("__type", endsWith("MissingRequiredParameter"))
+                .body("message", is("The definition must be specified when updating the EncryptionConfiguration"));
+    }
+
+    @Test
+    void updateMayNameTracingOrLoggingAlone() {
+        String arn = createStateMachine("upd-settings-" + System.currentTimeMillis());
+        String describe = "{\"stateMachineArn\":\"" + arn + "\"}";
+        Response created = call("DescribeStateMachine", describe);
+
+        call("UpdateStateMachine", "{\"stateMachineArn\":\"" + arn
+                + "\",\"tracingConfiguration\":{\"enabled\":true}}")
+                .then().statusCode(200);
+        call("UpdateStateMachine", "{\"stateMachineArn\":\"" + arn
+                + "\",\"loggingConfiguration\":{\"level\":\"OFF\",\"includeExecutionData\":true}}")
+                .then().statusCode(200);
+
+        call("DescribeStateMachine", describe)
+                .then().statusCode(200)
+                .body("tracingConfiguration.enabled", is(true))
+                .body("loggingConfiguration.includeExecutionData", is(true))
+                .body("definition", is(created.jsonPath().getString("definition")))
+                .body("roleArn", is(created.jsonPath().getString("roleArn")));
     }
 
     @Test

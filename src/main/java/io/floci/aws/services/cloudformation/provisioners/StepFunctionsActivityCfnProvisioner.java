@@ -69,6 +69,7 @@ public class StepFunctionsActivityCfnProvisioner implements CfnResourceProvision
             if (replaces && name.equals(attributesBefore.get("Name"))) {
                 throw CfnExceptions.customNamedReplacement(name);
             }
+            ctx.requireCreate(r, props);
             Activity created;
             try {
                 created = stepFunctions.createActivity(name, ctx.region(), tags, encryption);
@@ -110,7 +111,7 @@ public class StepFunctionsActivityCfnProvisioner implements CfnResourceProvision
                 r.getAttributes().get(TAG_KEYS_ATTR));
         r.getAttributes().put(SNAPSHOT_ATTR, snapshot.toString());
         CfnRollback.guarded(r, ctx, false, () -> { }, () -> restoreTags(snapshot),
-                () -> reconcileTags(arn, Ec2Tags.touched(owned, desired), desired));
+                () -> reconcileTags(arn, MovedTags.dropped(owned, desired), ctx.givenTags(r, desired)));
     }
 
     private void restoreTags(JsonNode snapshot) {

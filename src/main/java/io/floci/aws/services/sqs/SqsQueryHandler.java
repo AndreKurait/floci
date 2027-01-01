@@ -6,6 +6,7 @@ import io.floci.aws.core.common.AwsNamespaces;
 import io.floci.aws.core.common.AwsQueryResponse;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.XmlBuilder;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.sqs.model.Message;
 import io.floci.aws.services.sqs.model.MessageAttributeValue;
 import io.floci.aws.services.sqs.model.Queue;
@@ -22,6 +23,7 @@ import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.regex.Matcher;
@@ -40,20 +42,35 @@ public class SqsQueryHandler {
                     + "(String|Binary)ListValue(\\.\\d+)?");
 
     private final SqsService sqsService;
+    private final SqsKeyAuthorizer keyAuthorizer;
 
     @Inject
-    public SqsQueryHandler(SqsService sqsService) {
+    public SqsQueryHandler(SqsService sqsService, SqsKeyAuthorizer keyAuthorizer) {
         this.sqsService = sqsService;
+        this.keyAuthorizer = Objects.requireNonNull(keyAuthorizer);
     }
 
-    public Response handle(String action, MultivaluedMap<String, String> params, String region) {
+    /** A request an API Gateway integration or another service makes with an execution role. */
+    public Response handleAsRole(String action, MultivaluedMap<String, String> params, String region,
+                                 String roleArn) {
+        return handle(action, params, region, Caller.role(roleArn));
+    }
+
+    /** A request that arrived with the given Authorization header. */
+    public Response handle(String action, MultivaluedMap<String, String> params, String region,
+                           String authorization) {
+        return handle(action, params, region, Caller.signer(authorization));
+    }
+
+    private Response handle(String action, MultivaluedMap<String, String> params, String region, Caller caller) {
         LOG.debugv("SQS action: {0}", action);
 
         // Wrap like every other Query handler: without this, AwsExceptions escape to the
         // global JAX-RS mapper, which renders a JSON error body on this XML protocol.
         try {
-            return dispatch(action, params, region);
-        } catch (AwsException e) {
+            return dispatch(action, params, region, caller);
+        } catch (AwsException refused) {
+            AwsException e = SqsService.addressed(refused, getParam(params, "QueueUrl"));
             return AwsQueryResponse.error(e.getErrorCode(), e.getMessage(), AwsNamespaces.SQS, e.getHttpStatus());
         } catch (Exception e) {
             LOG.errorv(e, "Unexpected error in SQS {0}", action);
@@ -62,18 +79,18 @@ public class SqsQueryHandler {
         }
     }
 
-    private Response dispatch(String action, MultivaluedMap<String, String> params, String region) {
+    private Response dispatch(String action, MultivaluedMap<String, String> params, String region, Caller caller) {
         return switch (action) {
             case "CreateQueue" -> handleCreateQueue(params, region);
             case "DeleteQueue" -> handleDeleteQueue(params, region);
             case "ListQueues" -> handleListQueues(params, region);
             case "GetQueueUrl" -> handleGetQueueUrl(params, region);
             case "GetQueueAttributes" -> handleGetQueueAttributes(params, region);
-            case "SendMessage" -> handleSendMessage(params, region);
-            case "ReceiveMessage" -> handleReceiveMessage(params, region);
+            case "SendMessage" -> handleSendMessage(params, region, caller);
+            case "ReceiveMessage" -> handleReceiveMessage(params, region, caller);
             case "DeleteMessage" -> handleDeleteMessage(params, region);
             case "DeleteMessageBatch" -> handleDeleteMessageBatch(params, region);
-            case "SendMessageBatch" -> handleSendMessageBatch(params, region);
+            case "SendMessageBatch" -> handleSendMessageBatch(params, region, caller);
             case "ChangeMessageVisibility" -> handleChangeMessageVisibility(params, region);
             case "ChangeMessageVisibilityBatch" -> handleChangeMessageVisibilityBatch(params, region);
             case "SetQueueAttributes" -> handleSetQueueAttributes(params, region);
@@ -82,7 +99,7 @@ public class SqsQueryHandler {
             case "ListQueueTags" -> handleListQueueTags(params, region);
             case "PurgeQueue" -> handlePurgeQueue(params, region);
             case "ListDeadLetterSourceQueues" -> handleListDeadLetterSourceQueues(params, region);
-            case "StartMessageMoveTask" -> handleStartMessageMoveTask(params, region);
+            case "StartMessageMoveTask" -> handleStartMessageMoveTask(params, region, caller);
             case "ListMessageMoveTasks" -> handleListMessageMoveTasks(params, region);
             case "CancelMessageMoveTask" -> handleCancelMessageMoveTask(params, region);
             case "AddPermission" -> handleAddPermission(params, region);
@@ -90,6 +107,18 @@ public class SqsQueryHandler {
             default -> AwsQueryResponse.error("UnsupportedOperation",
                     "Operation " + action + " is not supported by SQS.", AwsNamespaces.SQS, 400);
         };
+    }
+
+    private void requireProducerKey(Caller caller, String queueUrl, String region) {
+        keyAuthorizer.requireProducer(caller, queueUrl, region);
+    }
+
+    private void requireConsumerKey(Caller caller, String queueUrl, String region) {
+        keyAuthorizer.requireConsumer(caller, queueUrl, region);
+    }
+
+    private void requireReceivedKeys(Caller caller, String queueUrl, String region, List<Message> received) {
+        keyAuthorizer.requireReceived(caller, queueUrl, region, received);
     }
 
     private Response handleAddPermission(MultivaluedMap<String, String> params, String region) {
@@ -263,7 +292,7 @@ public class SqsQueryHandler {
         return attributes;
     }
 
-    private Response handleSendMessage(MultivaluedMap<String, String> params, String region) {
+    private Response handleSendMessage(MultivaluedMap<String, String> params, String region, Caller caller) {
         String queueUrl = getParam(params, "QueueUrl");
         sqsService.requireQueue(queueUrl, region);
         if (hasListValues(params)) {
@@ -277,6 +306,7 @@ public class SqsQueryHandler {
 
         Map<String, MessageAttributeValue> messageAttributes = messageAttributes(params, "");
 
+        requireProducerKey(caller, queueUrl, region);
         Message msg = sqsService.sendMessage(queueUrl, body, delaySeconds, messageGroupId,
                 messageDeduplicationId, messageAttributes, systemAttributes(params, ""),
                 sqsService.resolveCallerSenderId(queueUrl), region);
@@ -287,17 +317,21 @@ public class SqsQueryHandler {
         if (msg.getMd5OfMessageAttributes() != null) {
             xml.elem("MD5OfMessageAttributes", msg.getMd5OfMessageAttributes());
         }
+        if (msg.getAwsTraceHeader() != null) {
+            xml.elem("MD5OfMessageSystemAttributes", SqsSystemAttributes.md5(msg.getAwsTraceHeader()));
+        }
         if (msg.getSequenceNumber() > 0) {
             xml.elem("SequenceNumber", msg.getSequenceNumber());
         }
         return Response.ok(AwsQueryResponse.envelope("SendMessage", null, xml.build())).build();
     }
 
-    private Response handleReceiveMessage(MultivaluedMap<String, String> params, String region) {
+    private Response handleReceiveMessage(MultivaluedMap<String, String> params, String region, Caller caller) {
         String queueUrl = getParam(params, "QueueUrl");
         Integer requestedMax = getOptionalIntParam(params, "MaxNumberOfMessages");
         int maxMessages = requestedMax == null ? 1 : requestedMax;
-        int visibilityTimeout = getIntParam(params, "VisibilityTimeout", -1);
+        int visibilityTimeout = sqsService.receiveVisibilityTimeout(
+                getOptionalIntParam(params, "VisibilityTimeout"), queueUrl, region);
         Integer waitTimeSeconds = getOptionalIntParam(params, "WaitTimeSeconds");
 
         Set<String> requestedAttrs = new LinkedHashSet<>();
@@ -305,7 +339,10 @@ public class SqsQueryHandler {
         requestedAttrs.addAll(collectIndexed(params, "MessageSystemAttributeName."));
         Set<String> requestedMessageAttrs = new LinkedHashSet<>(collectIndexed(params, "MessageAttributeName."));
 
-        List<Message> messages = sqsService.receiveMessage(queueUrl, maxMessages, visibilityTimeout, waitTimeSeconds, region);
+        requireConsumerKey(caller, queueUrl, region);
+        List<Message> messages = sqsService.receiveMessage(queueUrl, maxMessages, visibilityTimeout, waitTimeSeconds,
+                getParam(params, "ReceiveRequestAttemptId"), region);
+        requireReceivedKeys(caller, queueUrl, region, messages);
         String defaultSenderId = sqsService.senderIdFor(queueUrl);
 
         XmlBuilder xml = new XmlBuilder();
@@ -385,7 +422,7 @@ public class SqsQueryHandler {
         return Response.ok(AwsQueryResponse.envelope("DeleteMessageBatch", null, xml.build())).build();
     }
 
-    private Response handleSendMessageBatch(MultivaluedMap<String, String> params, String region) {
+    private Response handleSendMessageBatch(MultivaluedMap<String, String> params, String region, Caller caller) {
         String queueUrl = getParam(params, "QueueUrl");
         sqsService.requireQueue(queueUrl, region);
         if (hasListValues(params)) {
@@ -442,6 +479,7 @@ public class SqsQueryHandler {
         sqsService.validateBatchPayloadSize(queueUrl, region, totalSize);
         SqsSystemAttributes.checkBatchSize(systemTotal);
         sqsService.validateBatchDelaySeconds(queueUrl, region, entryDelays);
+        requireProducerKey(caller, queueUrl, region);
         sqsService.validateBatchFifoIds(queueUrl, region, entryIds);
 
         String senderId = sqsService.resolveCallerSenderId(queueUrl);
@@ -457,6 +495,9 @@ public class SqsQueryHandler {
                    .elem("MD5OfMessageBody", msg.getMd5OfBody());
                 if (msg.getMd5OfMessageAttributes() != null) {
                     xml.elem("MD5OfMessageAttributes", msg.getMd5OfMessageAttributes());
+                }
+                if (msg.getAwsTraceHeader() != null) {
+                    xml.elem("MD5OfMessageSystemAttributes", SqsSystemAttributes.md5(msg.getAwsTraceHeader()));
                 }
                 if (msg.getSequenceNumber() > 0) {
                     xml.elem("SequenceNumber", msg.getSequenceNumber());
@@ -479,7 +520,7 @@ public class SqsQueryHandler {
             if (name == null) {
                 break;
             }
-            messageAttributes.put(name, SqsService.messageAttributeValue(name,
+            messageAttributes.put(name, SqsService.requestedMessageAttribute(name,
                     getParam(params, attributePrefix + ".Value.DataType"),
                     getParam(params, attributePrefix + ".Value.StringValue"),
                     getParam(params, attributePrefix + ".Value.BinaryValue")));
@@ -527,11 +568,13 @@ public class SqsQueryHandler {
         return Response.ok(AwsQueryResponse.envelope("ListDeadLetterSourceQueues", null, xml.build())).build();
     }
 
-    private Response handleStartMessageMoveTask(MultivaluedMap<String, String> params, String region) {
+    private Response handleStartMessageMoveTask(MultivaluedMap<String, String> params, String region, Caller caller) {
         String sourceArn = getParam(params, "SourceArn");
         String destinationArn = getParam(params, "DestinationArn");
         int maxRate = getIntParam(params, "MaxNumberOfMessagesPerSecond", 0);
-        String taskHandle = sqsService.startMessageMoveTask(sourceArn, destinationArn, maxRate, region);
+        keyAuthorizer.requireMessageMove(caller, sourceArn, destinationArn, region);
+        String taskHandle = sqsService.startMessageMoveTask(sourceArn, destinationArn, maxRate, region,
+                keyAuthorizer.moveCheck(caller, sourceArn, destinationArn, region));
         XmlBuilder xml = new XmlBuilder().elem("TaskHandle", taskHandle);
         return Response.ok(AwsQueryResponse.envelope("StartMessageMoveTask", null, xml.build())).build();
     }

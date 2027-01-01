@@ -30,7 +30,7 @@ import java.util.Set;
  * configuration.
  */
 @ApplicationScoped
-public class IotDomainConfigurationCfnProvisioner implements CfnResourceProvisioner {
+public class IotDomainConfigurationCfnProvisioner extends UntaggedCfnLifecycle {
 
     private static final Logger LOG = Logger.getLogger(IotDomainConfigurationCfnProvisioner.class);
     private static final String NOT_FOUND = "ResourceNotFoundException";
@@ -55,6 +55,7 @@ public class IotDomainConfigurationCfnProvisioner implements CfnResourceProvisio
 
     @Override
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
+        begin(r, ctx);
         String explicitName = ctx.resolveOptional(props, "DomainConfigurationName");
         String name = ctx.stablePhysicalName(explicitName, r.getLogicalId(), NAME_MAX_LENGTH, false);
         ObjectNode request = requestBody(props, ctx);
@@ -63,19 +64,16 @@ public class IotDomainConfigurationCfnProvisioner implements CfnResourceProvisio
         String region = ctx.region();
 
         // The configuration this resource had before, if any. It is kept when its name and the
-        // createOnly properties are unchanged, and removed once its replacement exists otherwise:
-        // there is no generic replacement flow, so a renamed or replaced configuration must not
-        // outlive the stack that created it.
+        // createOnly properties are unchanged. A replacement leaves it as it is: the dispatcher
+        // deletes it once the update commits.
         IotDomainConfiguration prior = ctx.isUpdate() ? findExisting(ctx.priorPhysicalId(), region) : null;
-        // The store hands out its live record, and disabling the prior on the way to deleting it
-        // changes that record, so the status a failed replacement has to go back to is kept here.
-        String priorStatus = prior == null ? null : prior.getDomainConfigurationStatus();
         boolean sameConfiguration = prior != null && name.equals(prior.getDomainConfigurationName());
         if (sameConfiguration && sameCreateOnlyProperties(prior, request)) {
-            IotDomainConfiguration updated = domainConfigurationService.updateDomainConfiguration(
-                    name, updateBody(request, status, prior), region);
-            reconcileTags(updated.getDomainConfigurationArn(), prior.getTags(), tags);
-            record(r, name, updated);
+            String held = prior.getDomainConfigurationName();
+            change(r, ctx, () -> domainConfigurationService.updateDomainConfiguration(held,
+                            updateBody(request, status, prior), region),
+                    () -> MovedTags.move(r, props, ctx, held, this::tagCalls));
+            record(r, held, domainConfigurationService.describeDomainConfiguration(held, region));
             return;
         }
         if (sameConfiguration && (explicitName == null || explicitName.isBlank())) {
@@ -87,6 +85,7 @@ public class IotDomainConfigurationCfnProvisioner implements CfnResourceProvisio
         if (!tags.isEmpty()) {
             request.set("tags", tagList(tags));
         }
+        ctx.requireCreate(r, props, prior != null);
         IotDomainConfiguration created = domainConfigurationService.createDomainConfiguration(name, request, region);
         // Recorded at once and marked as owned by this stack: the create rollback deletes only a
         // resource that has a physical id and carries that marker, so a failure in the calls
@@ -97,15 +96,13 @@ public class IotDomainConfigurationCfnProvisioner implements CfnResourceProvisio
             if ("DISABLED".equals(status)) {
                 record(r, name, domainConfigurationService.updateDomainConfiguration(name, statusBody("DISABLED"), region));
             }
-            // Only a prior under another name is removed. Under the same name the create above
-            // normally fails; if it went through because the prior vanished in between, the
-            // configuration just created is the one to keep.
-            if (prior != null && !name.equals(prior.getDomainConfigurationName())) {
-                delete(r.getResourceType(), prior.getDomainConfigurationName(), region);
-            }
         } catch (RuntimeException failure) {
             if (prior != null) {
-                unwindReplacement(r, prior, priorStatus, name, region, failure);
+                CfnRollback.removeCreated(r, ctx, r.getPhysicalId(), failure, () -> {
+                    delete(r.getResourceType(), r.getPhysicalId(), region);
+                    record(r, prior.getDomainConfigurationName(), prior);
+                    r.getAttributes().put(CfnRollback.UPDATE_ROLLBACK_RESTORED_ATTR, "true");
+                });
             }
             throw failure;
         }
@@ -128,41 +125,29 @@ public class IotDomainConfigurationCfnProvisioner implements CfnResourceProvisio
                 () -> domainConfigurationService.deleteDomainConfiguration(physicalId, region), NOT_FOUND);
     }
 
+    @Override
+    Object held(String resourceType, String physicalId, String region) {
+        return domainConfigurationService.describeDomainConfiguration(physicalId, region);
+    }
+
+    @Override
+    void restore(String resourceType, String physicalId, JsonNode held, String region) {
+        domainConfigurationService.restoreDomainConfiguration(
+                MAPPER.convertValue(held, IotDomainConfiguration.class), region);
+    }
+
+    @Override
+    public boolean rollbackUpdate(StackResource resource) {
+        boolean undone = undoUpdate(resource);
+        MovedTags.restore(resource, this::tagCalls);
+        return undone;
+    }
+
     private static void record(StackResource r, String name, IotDomainConfiguration configuration) {
         r.setPhysicalId(name);
         r.getAttributes().put("Arn", configuration.getDomainConfigurationArn());
         r.getAttributes().put("DomainType", configuration.getDomainType());
         r.getAttributes().put("ServerCertificates", serverCertificatesJson(configuration));
-    }
-
-    /**
-     * A replacement failed after its new configuration existed. CloudFormationService restores the
-     * previous StackResource and never learns the new name, so the configuration created here is
-     * removed again, the prior one, disabled on the way to deleting it, is enabled again, and the
-     * resource is pointed back at the prior configuration. The stack must report the original
-     * failure, so a cleanup failure is attached to it and recorded as a rollback failure, which
-     * makes the stack end in UPDATE_ROLLBACK_FAILED rather than claim the prior one is intact.
-     */
-    private void unwindReplacement(StackResource r, IotDomainConfiguration prior, String priorStatus, String name,
-                                   String region, RuntimeException failure) {
-        try {
-            delete(r.getResourceType(), name, region);
-            IotDomainConfiguration priorNow = findExisting(prior.getDomainConfigurationName(), region);
-            if (priorNow != null && "ENABLED".equals(priorStatus)
-                    && !"ENABLED".equals(priorNow.getDomainConfigurationStatus())) {
-                domainConfigurationService.updateDomainConfiguration(
-                        prior.getDomainConfigurationName(), statusBody("ENABLED"), region);
-            }
-            record(r, prior.getDomainConfigurationName(), prior);
-            r.getAttributes().remove(CfnRollback.ROLLBACK_OWNED_ATTR);
-            r.getAttributes().put(CfnRollback.UPDATE_ROLLBACK_RESTORED_ATTR, "true");
-        } catch (RuntimeException cleanupFailure) {
-            failure.addSuppressed(cleanupFailure);
-            String reason = "Could not roll back the replacement of domain configuration "
-                    + prior.getDomainConfigurationName() + " by " + name + ": " + cleanupFailure.getMessage();
-            LOG.warn(reason);
-            r.getAttributes().put(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR, reason);
-        }
     }
 
     private IotDomainConfiguration findExisting(String name, String region) {
@@ -227,14 +212,12 @@ public class IotDomainConfigurationCfnProvisioner implements CfnResourceProvisio
         return list;
     }
 
-    private void reconcileTags(String arn, Map<String, String> current, Map<String, String> desired) {
-        List<String> stale = ProvisionContext.staleTagKeys(current, desired);
-        if (!stale.isEmpty()) {
-            domainConfigurationService.untagResource(arn, stale);
-        }
-        if (!desired.isEmpty()) {
-            domainConfigurationService.tagResource(arn, desired);
-        }
+    private MovedTags.Calls tagCalls(String name, String region) {
+        IotDomainConfiguration configuration = domainConfigurationService.describeDomainConfiguration(name, region);
+        String arn = configuration.getDomainConfigurationArn();
+        return new MovedTags.Calls(configuration::getTags,
+                keys -> domainConfigurationService.untagResource(arn, keys),
+                tags -> domainConfigurationService.tagResource(arn, tags));
     }
 
     private static String serverCertificatesJson(IotDomainConfiguration configuration) {
@@ -248,9 +231,5 @@ public class IotDomainConfigurationCfnProvisioner implements CfnResourceProvisio
             }
         }
         return list.toString();
-    }
-
-    private static String text(JsonNode node, String field) {
-        return node.hasNonNull(field) ? JsonNodes.asText(node.get(field)) : null;
     }
 }

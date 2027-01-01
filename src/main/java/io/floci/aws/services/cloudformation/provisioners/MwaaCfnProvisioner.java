@@ -4,7 +4,9 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.CfnOperationCaller;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.mwaa.MwaaKmsKey;
 import io.floci.aws.services.mwaa.MwaaRequestShapes;
 import io.floci.aws.services.mwaa.MwaaService;
 import io.floci.aws.services.mwaa.model.CreateEnvironmentRequest;
@@ -23,6 +25,7 @@ import tools.jackson.databind.node.ObjectNode;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -75,10 +78,15 @@ public class MwaaCfnProvisioner implements CfnResourceProvisioner {
             EnvironmentStatus.CREATING_SNAPSHOT, EnvironmentStatus.ROLLING_BACK, EnvironmentStatus.MAINTENANCE);
 
     private final MwaaService mwaaService;
+    private final MwaaKmsKey kmsKeys;
+    private final CfnOperationCaller operationCaller;
 
     @Inject
-    public MwaaCfnProvisioner(MwaaService mwaaService) {
+    public MwaaCfnProvisioner(MwaaService mwaaService, MwaaKmsKey kmsKeys,
+                              CfnOperationCaller operationCaller) {
         this.mwaaService = mwaaService;
+        this.kmsKeys = kmsKeys;
+        this.operationCaller = operationCaller;
     }
 
     @Override
@@ -144,6 +152,7 @@ public class MwaaCfnProvisioner implements CfnResourceProvisioner {
         boolean replaces = ctx.changes(TYPE, props, name, r.getLogicalId(), NAME_MAX_LENGTH, false,
                 UnaryOperator.identity(), stub).replaces();
         if (!ctx.isUpdate() || stub || replaces) {
+            ctx.requireCreate(r, props);
             create(r, ctx, name, template);
         } else {
             updateInPlace(r, ctx, name, template);
@@ -154,8 +163,12 @@ public class MwaaCfnProvisioner implements CfnResourceProvisioner {
         if (find(name).isPresent()) {
             throw CfnExceptions.alreadyExists(TYPE, name);
         }
-        publish(r, mwaaService.createEnvironment(name,
-                MAPPER.convertValue(checkedTemplate(template), CreateEnvironmentRequest.class)));
+        CreateEnvironmentRequest request = MAPPER.convertValue(checkedTemplate(template),
+                CreateEnvironmentRequest.class);
+        // The key is asked of who runs the stack operation, as a CreateEnvironment request asks it of its signer: the
+        // stack's role where it has one, else the caller. Before the key is read, or anything stored or granted.
+        publish(r, mwaaService.createEnvironment(name, request, environmentArn -> kmsKeys.authorize(
+                request.getKmsKey(), environmentArn, operationCaller.caller(ctx.region()))));
         recordManagedTags(r, strings(template.path("Tags")).keySet());
         CfnRollback.guarded(r, ctx, true, () -> delete(TYPE, name, ctx.region()), () -> { },
                 () -> publish(r, awaitCreated(name)));
@@ -195,12 +208,18 @@ public class MwaaCfnProvisioner implements CfnResourceProvisioner {
         Map<String, String> tags = strings(template.path("Tags"));
         UpdateEnvironmentRequest request = updateRequest(live, template);
         ArrayNode managed = managedTags(r);
-        r.getAttributes().put(SNAPSHOT_ATTR, snapshot(live, managed, tags.keySet()).toString());
+        ObjectNode snapshot = snapshot(live, managed, tags.keySet());
+        CfnRollback.noteTagsAlone(snapshot, r, ctx);
+        r.getAttributes().put(SNAPSHOT_ATTR, snapshot.toString());
         publish(r, live);
         CfnRollback.guarded(r, ctx, false, () -> { },
                 () -> restore(r, CfnRollback.updateSnapshot(r, SNAPSHOT_ATTR)), () -> {
-                    mwaaService.updateEnvironment(name, request);
-                    reconcileTags(ctx.region(), arn, texts(managed), tags);
+                    if (!ctx.changesTagsAlone(r)) {
+                        mwaaService.updateEnvironment(name, request);
+                    }
+                    if (!ctx.leavesTags(r)) {
+                        reconcileTags(ctx.region(), arn, MovedTags.dropped(texts(managed), tags), ctx.givenTags(r, tags));
+                    }
                     recordManagedTags(r, tags.keySet());
                     publish(r, awaitUpdated(name));
                 });
@@ -275,9 +294,11 @@ public class MwaaCfnProvisioner implements CfnResourceProvisioner {
         String arn = JsonNodes.asText(snapshot.path("arn"));
         String name = JsonNodes.asText(snapshot.path("name"));
         Environment live = awaitNotBusy(name);
-        ObjectNode settings = settings(snapshot.path("settings"));
-        changeTeams(settings, live);
-        mwaaService.updateEnvironment(name, MAPPER.convertValue(settings, UpdateEnvironmentRequest.class));
+        if (!CfnRollback.takeTagsAlone(snapshot)) {
+            ObjectNode settings = settings(snapshot.path("settings"));
+            changeTeams(settings, live);
+            mwaaService.updateEnvironment(name, MAPPER.convertValue(settings, UpdateEnvironmentRequest.class));
+        }
         reconcileTags(AwsArnUtils.parse(arn).region(), arn,
                 texts(snapshot.path("newTags")), strings(snapshot.path("tags")));
         recordManagedTags(r, texts(snapshot.path("managedTags")));
@@ -285,7 +306,7 @@ public class MwaaCfnProvisioner implements CfnResourceProvisioner {
         r.getAttributes().remove(SNAPSHOT_ATTR);
     }
 
-    private void reconcileTags(String region, String arn, List<String> managedKeys, Map<String, String> desired) {
+    private void reconcileTags(String region, String arn, Collection<String> managedKeys, Map<String, String> desired) {
         CfnRollback.reconcileTags(managedKeys, desired,
                 dropped -> mwaaService.untagResource(region, arn, dropped),
                 tags -> mwaaService.tagResource(region, arn, tags));

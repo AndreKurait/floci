@@ -2,7 +2,6 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
-import io.floci.aws.services.cloudformation.CfnUpdateRules;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.stepfunctions.StepFunctionsService;
 import io.floci.aws.services.stepfunctions.model.RoutingConfiguration;
@@ -34,6 +33,7 @@ public class StepFunctionsAliasCfnProvisioner implements CfnSnapshotUndo {
     private static final String TYPE = "AWS::StepFunctions::StateMachineAlias";
     static final String SNAPSHOT_ATTR = "__FlociStepFunctionsAliasUpdateSnapshot";
     private static final int NAME_MAX_LENGTH = 80;
+    private static final int ALARM_NAME_MAX_LENGTH = 256;
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private final StepFunctionsService stepFunctions;
@@ -53,8 +53,7 @@ public class StepFunctionsAliasCfnProvisioner implements CfnSnapshotUndo {
         // A snapshot describes the update in flight; one an earlier update left behind is stale.
         resource.getAttributes().remove(SNAPSHOT_ATTR);
         ReplacementCleanup.endRollbackRetry(resource);
-        JsonNode given = CfnPropertyTypes.readValidated(TYPE, props, ctx.engine());
-        CfnExceptions.refuseReadOnly(given, CfnUpdateRules.of(TYPE).readOnly());
+        JsonNode given = StepFunctionsVersionCfnProvisioner.given(TYPE, props, ctx);
         String description = given.path("Description").stringValue(null);
         List<RoutingConfiguration> routing = routing(given);
         String stateMachineArn = given.path("StateMachineArn").stringValue(null);
@@ -75,6 +74,7 @@ public class StepFunctionsAliasCfnProvisioner implements CfnSnapshotUndo {
             alias = stepFunctions.updateStateMachineAlias(previous.getStateMachineAliasArn(),
                     description, true, routing);
         } else {
+            ctx.requireCreate(resource, props);
             String name = given.path("Name").stringValue(null);
             alias = stepFunctions.createStateMachineAlias(name != null ? name
                     : ctx.generatePhysicalName(resource.getLogicalId(), NAME_MAX_LENGTH, false), description, routing);
@@ -132,6 +132,11 @@ public class StepFunctionsAliasCfnProvisioner implements CfnSnapshotUndo {
         // against their documented ranges when given and not required.
         checkRange(preference, "Percentage", 99);
         checkRange(preference, "Interval", 2100);
+        // Reading by the schema counts and compares the names, and holds none of them to its own length.
+        int index = 0;
+        for (JsonNode alarm : preference.path("Alarms")) {
+            checkAlarmName(index++, alarm.stringValue());
+        }
         return List.of(new RoutingConfiguration(preference.path("StateMachineVersionArn").stringValue(), 100));
     }
 
@@ -161,6 +166,15 @@ public class StepFunctionsAliasCfnProvisioner implements CfnSnapshotUndo {
         LOG.warnv("StateMachineAlias {0}: {1}", resource.getLogicalId(), reason);
         ProvisionContext.report(ctx.progress(), resource.getPhysicalId(),
                 ctx.isUpdate() ? "UPDATE_IN_PROGRESS" : "CREATE_IN_PROGRESS", reason);
+    }
+
+    private static void checkAlarmName(int index, String name) {
+        int length = name.codePointCount(0, name.length());
+        if (length < 1 || length > ALARM_NAME_MAX_LENGTH) {
+            throw CfnPropertyTypes.modelValidation("#/DeploymentPreference/Alarms/" + index + ": expected "
+                    + (length < 1 ? "minLength: 1" : "maxLength: " + ALARM_NAME_MAX_LENGTH)
+                    + ", actual: " + length + ")");
+        }
     }
 
     private static void checkRange(JsonNode preference, String member, int max) {
