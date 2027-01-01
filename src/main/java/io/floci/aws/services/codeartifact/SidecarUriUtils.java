@@ -62,6 +62,11 @@ final class SidecarUriUtils {
         return SigV4Canonicalization.uriEncode(segment);
     }
 
+    /** Whether a decoded path {@code segment} is a name of its own, neither empty nor a dot segment. */
+    static boolean namesItself(String segment) {
+        return !segment.isEmpty() && !segment.equals(".") && !segment.equals("..");
+    }
+
     /** A deliberately pessimistic floor: real transfers to a local sidecar container are far
      * faster than this in practice, but the point of a floor is to be safe against a slow one,
      * not to reflect a realistic average. */
