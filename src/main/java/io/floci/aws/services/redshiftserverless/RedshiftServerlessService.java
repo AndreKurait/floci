@@ -272,15 +272,14 @@ public class RedshiftServerlessService implements Resettable, AccountPurgeable, 
                 ? workgroup.getMasterUsername() : adminUserOf(namespace);
         Supplier<Optional<RedshiftServerlessRuntime.AdminCredentials>> admin =
                 adminSupplier(accountId, region, namespace.getNamespaceName());
-        RedshiftServerlessRuntime.NamespaceRoles roles = rolesOf(namespace);
         Path data = savedData(accountId, region, namespace);
         RedshiftServerlessRuntime.Backend backend = adopt || !Files.exists(data)
                 ? runtime.start(accountId, region, workgroup.getWorkgroupName(), masterUsername,
                         namespace.getAdminUserPassword(), namespace.getDbName(), workgroup.getEndpoint(), adopt, admin,
-                        workgroup.getWorkgroupArn(), roles)
+                        rolesOf(namespace), workgroup.getWorkgroupArn())
                 : runtime.start(accountId, region, workgroup.getWorkgroupName(), masterUsername,
                         namespace.getAdminUserPassword(), namespace.getDbName(), workgroup.getEndpoint(), false, admin,
-                        workgroup.getWorkgroupArn(), roles, data);
+                        rolesOf(namespace), workgroup.getWorkgroupArn(), data);
         workgroup.setMasterUsername(masterUsername);
         workgroup.setRuntimeHost(backend.host());
         workgroup.setRuntimePort(backend.port());
@@ -338,7 +337,7 @@ public class RedshiftServerlessService implements Resettable, AccountPurgeable, 
                 ? Optional.empty() : Optional.of(auditPublisher.get());
     }
 
-    /** Gives the namespace's workgroup the roles and the audit export of the namespace after its settings changed. */
+    /** Gives the namespace's workgroup its IAM roles and audit export after the namespace's settings changed. */
     private void syncWorkgroup(String accountId, String region, Namespace namespace) {
         workgroupOf(namespace.getNamespaceName(), region).ifPresent(workgroup -> {
             runtime.updateIamRoles(accountId, region, workgroup.getWorkgroupName(), rolesOf(namespace));
@@ -346,8 +345,9 @@ public class RedshiftServerlessService implements Resettable, AccountPurgeable, 
         });
     }
 
-    private static RedshiftServerlessRuntime.NamespaceRoles rolesOf(Namespace namespace) {
-        return new RedshiftServerlessRuntime.NamespaceRoles(namespace.getIamRoles(),
+    /** An empty {@code defaultIamRoleArn}, which Terraform sends to clear the default, is no default. */
+    private static RedshiftServerlessRuntime.IamRoles rolesOf(Namespace namespace) {
+        return new RedshiftServerlessRuntime.IamRoles(copyOf(namespace.getIamRoles()),
                 blankToNull(namespace.getDefaultIamRoleArn()));
     }
 
@@ -1876,14 +1876,17 @@ public class RedshiftServerlessService implements Resettable, AccountPurgeable, 
     }
 
     /**
-     * Sets, or with {@code null} removes, the Redshift resource policy of the namespace an ARN names,
-     * and returns the namespace; empty when the Region holds no such namespace.
+     * Sets, or with {@code null} removes, the Redshift resource policy of the namespace an ARN names, with the unique
+     * id it keeps each role or user it names by, and returns the namespace; empty when the Region holds no such
+     * namespace.
      */
     public synchronized Optional<Namespace> setNamespaceResourcePolicy(String namespaceArn, String region,
-                                                                       String policy) {
+                                                                       String policy,
+                                                                       Map<String, String> principalIds) {
         Optional<Namespace> namespace = findNamespaceByArn(namespaceArn, region);
         namespace.ifPresent(found -> {
             found.setResourcePolicy(policy);
+            found.setResourcePolicyPrincipalIds(principalIds);
             namespaces.put(storageKey(region, found.getNamespaceName()), found);
         });
         return namespace;

@@ -35,6 +35,7 @@ import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 import static io.floci.aws.services.cloudformation.provisioners.ProvisionContexts.props;
@@ -103,8 +104,9 @@ class IamUserCfnProvisionerTest {
                 .when(iam).attachUserPolicy(any(), any());
         doAnswer(change(call -> user(call).getAttachedPolicyArns().remove(call.<String>getArgument(1))))
                 .when(iam).detachUserPolicy(any(), any());
-        doAnswer(change(call -> iam.getUser(call.getArgument(1)).getGroupNames().add(call.getArgument(0))))
-                .when(iam).addUserToGroup(any(), any());
+        Answer<Void> join = change(call -> iam.getUser(call.getArgument(1)).getGroupNames().add(call.getArgument(0)));
+        doAnswer(join).when(iam).addUserToGroup(any(), any(), any());
+        doAnswer(join).when(iam).restoreUserInGroup(any(), any());
         doAnswer(change(call -> iam.getUser(call.getArgument(1)).getGroupNames().remove(call.<String>getArgument(0))))
                 .when(iam).removeUserFromGroup(any(), any());
         Answer<Void> write = change(call -> user(call).getInlinePolicies()
@@ -253,8 +255,8 @@ class IamUserCfnProvisionerTest {
                 }
                 """), ctx());
 
-        verify(iam).addUserToGroup("developers", "app-user");
-        verify(iam).addUserToGroup("qa", "app-user");
+        verify(iam).addUserToGroup("developers", "app-user", List.of());
+        verify(iam).addUserToGroup("qa", "app-user", List.of());
         verify(iam).attachUserPolicy("app-user", "arn:aws:iam::aws:policy/ReadOnlyAccess");
         verify(iam).attachUserPolicy("app-user", "arn:aws:iam::aws:policy/PowerUserAccess");
         verify(iam).putUserPolicy(eq("app-user"), eq("s3-access"), any());
@@ -940,7 +942,7 @@ class IamUserCfnProvisionerTest {
                 """), updateCtx("my-user")));
 
         InOrder order = inOrder(iam);
-        order.verify(iam).addUserToGroup("ops", "my-user");
+        order.verify(iam).addUserToGroup("ops", "my-user", List.of());
         order.verify(iam).updateLoginProfile("my-user", "N3w$ecret!", null);
         order.verify(iam).removeUserFromGroup("ops", "my-user");
         verify(iam, never()).deleteUser(any());
@@ -1070,7 +1072,7 @@ class IamUserCfnProvisionerTest {
 
         verify(iam).restoreUserPermissionsBoundary("my-user", BOUNDARY_OLD);
         verify(iam).updateUser("my-user", null, "/");
-        verify(iam).addUserToGroup("drop-group", "my-user");
+        verify(iam).restoreUserInGroup("drop-group", "my-user");
         verify(iam).removeUserFromGroup("new-group", "my-user");
         verify(iam).attachUserPolicy("my-user", DROP_POLICY);
         verify(iam).detachUserPolicy("my-user", NEW_POLICY);
@@ -1106,7 +1108,7 @@ class IamUserCfnProvisionerTest {
         verify(iam, never()).removeUserFromGroup("outside-group", "my-user");
         verify(iam, never()).detachUserPolicy("my-user", OUTSIDE_POLICY);
         verify(iam, never()).deleteUserPolicy(any(), any());
-        verify(iam, never()).addUserToGroup("outside-group", "my-user");
+        verify(iam, never()).restoreUserInGroup("outside-group", "my-user");
     }
 
     @Test
@@ -1235,7 +1237,7 @@ class IamUserCfnProvisionerTest {
         assertEquals("ServiceFailure", failed.getErrorCode());
         verify(iam).removeUserFromGroup("new-group", "my-user");
         verify(iam).detachUserPolicy("my-user", NEW_POLICY);
-        verify(iam, never()).addUserToGroup("drop-group", "my-user");
+        verify(iam, never()).restoreUserInGroup("drop-group", "my-user");
         verify(iam, never()).attachUserPolicy("my-user", DROP_POLICY);
         assertNotNull(r.getAttributes().get(SNAPSHOT));
     }
@@ -1249,7 +1251,7 @@ class IamUserCfnProvisionerTest {
 
         InOrder order = inOrder(iam);
         order.verify(iam).restoreUserPermissionsBoundary("my-user", BOUNDARY_OLD);
-        order.verify(iam).addUserToGroup("drop-group", "my-user");
+        order.verify(iam).restoreUserInGroup("drop-group", "my-user");
         order.verify(iam).attachUserPolicy("my-user", DROP_POLICY);
         assertNull(r.getAttributes().get(SNAPSHOT));
     }
@@ -1270,7 +1272,7 @@ class IamUserCfnProvisionerTest {
 
         InOrder order = inOrder(iam);
         order.verify(iam).restoreUserPermissionsBoundary("my-user", BOUNDARY_OLD);
-        order.verify(iam).addUserToGroup("drop-group", "my-user");
+        order.verify(iam).restoreUserInGroup("drop-group", "my-user");
         order.verify(iam).attachUserPolicy("my-user", DROP_POLICY);
         assertEquals(Set.of("drop-group"), CfnTrackedSets.read(r, "__FlociGroups"));
     }
@@ -1420,7 +1422,7 @@ class IamUserCfnProvisionerTest {
 
         verify(iam).removeUserFromGroup("new-group", "my-user");
         verify(iam).detachUserPolicy("my-user", NEW_POLICY);
-        verify(iam, never()).addUserToGroup("drop-group", "my-user");
+        verify(iam, never()).restoreUserInGroup("drop-group", "my-user");
         verify(iam, never()).attachUserPolicy("my-user", DROP_POLICY);
     }
 
@@ -1432,7 +1434,7 @@ class IamUserCfnProvisionerTest {
         InOrder order = inOrder(iam);
         order.verify(iam).putUserPermissionsBoundary("my-user", BOUNDARY_NEW);
         order.verify(iam).restoreUserPermissionsBoundary("my-user", BOUNDARY_OLD);
-        order.verify(iam).addUserToGroup("drop-group", "my-user");
+        order.verify(iam).restoreUserInGroup("drop-group", "my-user");
         order.verify(iam).attachUserPolicy("my-user", DROP_POLICY);
     }
 
@@ -1471,7 +1473,7 @@ class IamUserCfnProvisionerTest {
 
         verify(iam).untagUser("my-user", List.of("add-tag"));
         verify(iam, never()).tagUser("my-user", Map.of("keep-tag", "old", "drop-tag", "restore-me"));
-        verify(iam, never()).addUserToGroup("drop-group", "my-user");
+        verify(iam, never()).restoreUserInGroup("drop-group", "my-user");
         verify(iam, never()).attachUserPolicy("my-user", DROP_POLICY);
     }
 
@@ -1486,7 +1488,7 @@ class IamUserCfnProvisionerTest {
         order.verify(iam).removeUserFromGroup("new-group", "my-user");
         order.verify(iam).untagUser("my-user", List.of("add-tag"));
         order.verify(iam).tagUser("my-user", Map.of("keep-tag", "old", "drop-tag", "restore-me"));
-        order.verify(iam).addUserToGroup("drop-group", "my-user");
+        order.verify(iam).restoreUserInGroup("drop-group", "my-user");
         order.verify(iam).attachUserPolicy("my-user", DROP_POLICY);
     }
 
@@ -1531,7 +1533,7 @@ class IamUserCfnProvisionerTest {
         InOrder order = inOrder(iam);
         order.verify(iam).detachUserPolicy("my-user", NEW_POLICY);
         order.verify(iam).tagUser("my-user", Map.of("keep-tag", "old", "drop-tag", "restore-me"));
-        order.verify(iam).addUserToGroup("drop-group", "my-user");
+        order.verify(iam).restoreUserInGroup("drop-group", "my-user");
         assertNull(r.getAttributes().get(SNAPSHOT));
     }
 
@@ -1576,7 +1578,7 @@ class IamUserCfnProvisionerTest {
     /** Checks that the boundary, group and policy the user held went back to it in none of the three stages. */
     private void assertNothingWentBackWhileTheUpdateStaysOn() {
         verify(iam, never()).restoreUserPermissionsBoundary("my-user", BOUNDARY_OLD);
-        verify(iam, never()).addUserToGroup("drop-group", "my-user");
+        verify(iam, never()).restoreUserInGroup("drop-group", "my-user");
         verify(iam, never()).attachUserPolicy("my-user", DROP_POLICY);
     }
 
@@ -1609,7 +1611,7 @@ class IamUserCfnProvisionerTest {
         InOrder order = inOrder(iam);
         order.verify(iam).detachUserPolicy("my-user", NEW_POLICY);
         order.verify(iam).restoreUserPermissionsBoundary("my-user", BOUNDARY_OLD);
-        order.verify(iam).addUserToGroup("drop-group", "my-user");
+        order.verify(iam).restoreUserInGroup("drop-group", "my-user");
         order.verify(iam).attachUserPolicy("my-user", DROP_POLICY);
         verify(iam, never()).removeUserFromGroup(any(), any());
         assertNull(r.getAttributes().get(SNAPSHOT));
@@ -2144,7 +2146,43 @@ class IamUserCfnProvisionerTest {
         assertEquals("NoSuchEntity", failure.getErrorCode());
         assertEquals(List.of(), realIam.getUser("app-user").getAttachedPolicyArns());
         order.verify(realIam).restoreUserPermissionsBoundary(eq("app-user"), eq(boundary));
-        order.verify(realIam).addUserToGroup("developers", "app-user");
+        order.verify(realIam).restoreUserInGroup("developers", "app-user");
+    }
+
+    /** A user is in ten groups at most: one that leaves a group as it joins another stays within them. */
+    @Test
+    void aUserOfTenGroupsChangesOneAndGoesBack() {
+        List<String> names = IntStream.rangeClosed(0, 10).mapToObj(number -> "g" + number).toList();
+        names.forEach(name -> realIam.createGroup(name, "/"));
+
+        StackResource r = updated(groups(names.subList(0, 10)), groups(names.subList(1, 11)));
+
+        assertEquals(names.subList(1, 11), realIam.getUser("app-user").getGroupNames());
+        assertTrue(owner.rollbackUpdate(r));
+        assertEquals(Set.copyOf(names.subList(0, 10)), Set.copyOf(realIam.getUser("app-user").getGroupNames()));
+        AwsException eleventh = assertThrows(AwsException.class,
+                () -> owner.provision(r, appUser(groups(names)), updateCtx("app-user")));
+        assertEquals("LimitExceeded", eleventh.getErrorCode());
+    }
+
+    /** A user may be in more groups than ten already, and what it had comes back. */
+    @Test
+    void aRollbackPutsAUserBackIntoAGroupPastTheQuota() {
+        List<String> names = IntStream.rangeClosed(0, 11).mapToObj(number -> "g" + number).toList();
+        names.forEach(name -> realIam.createGroup(name, "/"));
+        StackResource r = resource();
+        owner.provision(r, appUser(groups(names.subList(0, 1))), ctx());
+        names.subList(1, 12).forEach(name -> realIam.restoreUserInGroup(name, "app-user"));
+        owner.provision(r, appUser(""), updateCtx("app-user"));
+        assertEquals(names.subList(1, 12), realIam.getUser("app-user").getGroupNames());
+
+        assertTrue(owner.rollbackUpdate(r));
+
+        assertEquals(Set.copyOf(names), Set.copyOf(realIam.getUser("app-user").getGroupNames()));
+    }
+
+    private static String groups(List<String> names) {
+        return "\"Groups\": [\"" + String.join("\", \"", names) + "\"]";
     }
 
     /** Groups go by name, as the type's {@code Groups} names them: the group recreated under it gets the user back. */

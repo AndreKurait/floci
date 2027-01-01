@@ -29,6 +29,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -259,6 +260,21 @@ class CodeDeployCfnProvisionerTest {
                         Map.of("Key", "owner", "Value", "alice")))));
         assertEquals("[\"owner\",\"team\"]", r.getAttributes().get(CodeDeployCfnProvisioner.TAG_KEYS_ATTR));
         assertFalse(r.getAttributes().containsKey(CodeDeployCfnProvisioner.SNAPSHOT_ATTR));
+    }
+
+    @Test
+    void rollingBackAnUpdateOfAnApplicationThatWasDeletedSinceFailsAndTagsNothing() {
+        StackResource r = updatedInPlace();
+        clearInvocations(codeDeploy);
+        when(codeDeploy.getApplication("us-east-1", "my-app"))
+                .thenThrow(new AwsException("ApplicationDoesNotExistException", "No application found for name: my-app",
+                        400));
+
+        AwsException gone = assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(r));
+
+        assertEquals("ApplicationDoesNotExistException", gone.getErrorCode());
+        verify(codeDeploy, never()).tagResource(anyString(), any());
+        verify(codeDeploy, never()).untagResource(anyString(), any());
     }
 
     @Test

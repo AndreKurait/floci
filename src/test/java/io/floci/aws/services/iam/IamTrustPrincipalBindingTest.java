@@ -254,6 +254,38 @@ class IamTrustPrincipalBindingTest {
         assertEquals(before, replacement.getAssumeRolePolicyDocument());
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"persistent", "hybrid", "wal"})
+    void aTrustPolicyStoredWithAnArnIsBoundAtTheNextStart(String mode) {
+        String unheld = "arn:aws:iam::" + ACCOUNT + ":user/team/deleted";
+        String userArn;
+        String userId;
+        try (Fixture first = new Fixture(directory, mode)) {
+            IamUser user = first.iam.createUser("user", "/team/");
+            userArn = user.getArn();
+            userId = user.getUserId();
+            role(first.iam, "target", trust(ROOT));
+            role(first.iam, "unreadable", trust(ROOT));
+            first.iam.restoreAssumeRolePolicy("target", trust(userArn, unheld, ROOT));
+            first.iam.restoreAssumeRolePolicy("unreadable", "historical non-json");
+        }
+        try (Fixture second = new Fixture(directory, mode)) {
+            second.iam.seedDefaults();
+            String bound = second.iam.getRole("target").getAssumeRolePolicyDocument();
+            assertPolicy(trust(userId, unheld, ROOT), bound);
+            assertPolicy(trust(userArn, unheld, ROOT), second.iam.renderAssumeRolePolicy(bound));
+            assertEquals("historical non-json", second.iam.getRole("unreadable").getAssumeRolePolicyDocument());
+            second.iam.deleteUser("user");
+            second.iam.createUser("user", "/team/");
+            second.iam.createUser("deleted", "/team/");
+        }
+        try (Fixture third = new Fixture(directory, mode)) {
+            String stored = third.iam.getRole("target").getAssumeRolePolicyDocument();
+            assertPolicy(trust(userId, unheld, ROOT), stored);
+            assertPolicy(trust(userId, unheld, ROOT), third.iam.renderAssumeRolePolicy(stored));
+        }
+    }
+
     @Test
     void bindingPreservesConditionsAndOtherPrincipalTypes() throws Exception {
         IamService iam = memory();

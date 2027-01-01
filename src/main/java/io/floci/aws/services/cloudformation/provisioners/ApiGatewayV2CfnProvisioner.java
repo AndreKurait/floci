@@ -49,9 +49,8 @@ import java.util.Set;
  * APIs). They are one coupled family over {@link ApiGatewayV2Service}: an authorizer, route,
  * integration, stage and deployment all belong to an api, and the api's OpenAPI {@code Body}
  * materializes routes, integrations and authorizers of its own. {@code Ref} returns the api id for
- * an Api and the id component for each child type. Deleting the Api cascades to its children, so the
- * child types own no separate delete, except the Authorizer whose delete needs the api id (kept as a
- * create-time attribute).
+ * an Api and the id component for each child type. Deleting the Api cascades to its children, and each
+ * child type also has a delete of its own, at the api id kept as a create-time attribute.
  */
 @ApplicationScoped
 public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {

@@ -177,8 +177,8 @@ class SshPublicKeyIntegrationTest {
             .formParam("Encoding", "DER")
         .when().post("/").then().statusCode(400)
             .body("ErrorResponse.Error.Code", equalTo("ValidationError"))
-            .body("ErrorResponse.Error.Message", equalTo("1 validation error detected: Value at 'encoding' failed "
-                    + "to satisfy constraint: Member must satisfy enum value set: [SSH, PEM]"));
+            .body("ErrorResponse.Error.Message", equalTo("1 validation error detected: Value at 'encoding' failed to"
+                    + " satisfy constraint: Member must satisfy enum value set: [SSH, PEM]"));
     }
 
     /**
@@ -300,7 +300,10 @@ class SshPublicKeyIntegrationTest {
             .body("ErrorResponse.Error.Message", equalTo("Invalid body for public key"));
     }
 
-    /** "The minimum bit-length of the public key is 2048 bits." */
+    /**
+     * "The minimum bit-length of the public key is 2048 bits.", answered as AWS's evaluation suite
+     * records a 1024-bit key answered (wire/iam/iam-cred-ssh-key-rsa-1024-invalid-public-key.json).
+     */
     @Test
     void aKeyShorterThanTheMinimumBitLengthIsRejected() throws Exception {
         String userName = user();

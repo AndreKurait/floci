@@ -33,6 +33,7 @@ import static org.mockito.Mockito.withSettings;
 class RequestTargetsTest {
 
     private String scheme = "http";
+    private HostAndPort authority = HostAndPort.create("host", 4566);
     private String target;
 
     @ParameterizedTest
@@ -75,6 +76,34 @@ class RequestTargetsTest {
         assertFalse(RequestTargets.isWellFormed(request()));
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"", "host", "a_b.host", "127.0.0.1", "[::1]", "[fe80::1%25eth0]"})
+    void aHostIsOne(String host) {
+        authority = HostAndPort.create(host, 4566);
+        target = "/a";
+        assertTrue(RequestTargets.isWellFormed(request()));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"host/b", "host/b?x=", "host?x=", "host#b", "host\\b", "user@host", "a host",
+            "http://host"})
+    void noHostAlone(String host) {
+        authority = HostAndPort.create(host, 4566);
+        for (String each : List.of("/a", "*", "http://host/a")) {
+            target = each;
+            assertFalse(RequestTargets.isWellFormed(request()), each);
+        }
+    }
+
+    @Test
+    void aRequestMayNameNoHost() {
+        authority = null;
+        for (String each : List.of("/a", "http://host/a")) {
+            target = each;
+            assertTrue(RequestTargets.isWellFormed(request()), each);
+        }
+    }
+
     /** A served target has one path and query, in the request and in its URI. */
     @Test
     void theRouterAndTheRestLayerReadAServedTargetAlike() {
@@ -91,7 +120,7 @@ class RequestTargetsTest {
                     URI uri = new URI(request.absoluteURI());
                     String path = uri.getRawPath().isEmpty() ? "/" : uri.getRawPath();
                     if (!path.equals(request.path()) || !Objects.equals(uri.getRawQuery(), request.query())) {
-                        differing.add(scheme + " " + target);
+                        differing.add(scheme + " " + authority + " " + target);
                     }
                 } catch (URISyntaxException e) {
                     // The REST layer serves no request whose URI it can't read.
@@ -99,17 +128,10 @@ class RequestTargetsTest {
             });
             HttpServerRequest request = request();
             for (String own : List.of("http", "https", "HTTPS", "wss", "http://host/b?")) {
-                scheme = own;
-                Set<String> pieces = new LinkedHashSet<>(List.of("/", "a", "..", "*", "?", "#", "@", "\\", "://",
-                        "http://", "HTTP://", "https://", own + "://"));
-                List<String> targets = List.of("");
-                for (int length = 1; length <= 4; length++) {
-                    targets = targets.stream().flatMap(start -> pieces.stream().map(start::concat)).toList();
-                    for (String each : targets) {
-                        target = each;
-                        router.handle(request);
-                    }
-                }
+                compareTargets(own, "host", 4, () -> router.handle(request));
+            }
+            for (String host : List.of("", "[::1]", "host/b", "host/b?", "host?", "host#", "host\\", "user@host")) {
+                compareTargets("http", host, 2, () -> router.handle(request));
             }
         } finally {
             vertx.close();
@@ -118,12 +140,28 @@ class RequestTargetsTest {
         assertTrue(served.get() > 0);
     }
 
+    /** Sends every target of up to {@code longest} pieces. */
+    private void compareTargets(String own, String host, int longest, Runnable send) {
+        scheme = own;
+        authority = HostAndPort.create(host, 4566);
+        Set<String> pieces = new LinkedHashSet<>(List.of("/", "a", "..", "*", "?", "#", "@", "\\", "://",
+                "http://", "HTTP://", "https://", own + "://"));
+        List<String> targets = List.of("");
+        for (int length = 1; length <= longest; length++) {
+            targets = targets.stream().flatMap(start -> pieces.stream().map(start::concat)).toList();
+            for (String each : targets) {
+                target = each;
+                send.run();
+            }
+        }
+    }
+
     private HttpServerRequest request() {
         return new Sent(mock(HttpServerRequestInternal.class),
                 mock(HttpServerResponse.class, withSettings().stubOnly().defaultAnswer(RETURNS_SELF)));
     }
 
-    /** The request with the target and the scheme of the case, its path and query as Vert.x reads them. */
+    /** The request with the target, scheme and host of the case, its path and query as Vert.x reads them. */
     private final class Sent extends HttpServerRequestWrapper {
 
         private final HttpServerResponse response;
@@ -160,7 +198,7 @@ class RequestTargetsTest {
 
         @Override
         public HostAndPort authority() {
-            return HostAndPort.create("host", 4566);
+            return authority;
         }
 
         @Override

@@ -201,7 +201,7 @@ class CloudFormationUpdateBesideOutsideChangeTest {
     void anUndoMakesNothingThatWasDeletedSince(int part) throws IOException {
         services.storage = storage;
         deployTheCommonStackOnce();
-        List<Step> undone = undoneByThemselves();
+        List<Step> undone = undoneByThemselves(Map.of("team", "blue"));
         List<String> types = undone.stream().map(Step::type).distinct().toList();
         List<Known> found = new ArrayList<>();
         for (int number = 0; number < undone.size(); number++) {
@@ -218,8 +218,11 @@ class CloudFormationUpdateBesideOutsideChangeTest {
         compare(found, "made-by-an-undo.tsv", types, part, "The rollback of an update made what was deleted since");
     }
 
-    /** A step for each set of requests that changes a type with an undo of its own, but not for one that creates it. */
-    private static List<Step> undoneByThemselves() throws IOException {
+    /**
+     * A step for each set of requests that changes a type with an undo of its own, but not for one that creates it.
+     * The stack of each step has {@code tags} before its update.
+     */
+    private static List<Step> undoneByThemselves(Map<String, String> tags) throws IOException {
         Map<String, String> policies = CloudFormationTagUpdateTest.rollbackPolicies();
         Map<String, Set<Set<String>>> seen = new HashMap<>();
         List<Step> undone = new ArrayList<>();
@@ -228,7 +231,7 @@ class CloudFormationUpdateBesideOutsideChangeTest {
             Set<String> creates = actions(type, CfnHandlerRequests.Work.CREATE);
             Set<String> updates = actions(type, CfnHandlerRequests.Work.UPDATE);
             ObjectNode first = first(one);
-            Map<String, JsonNode> changed = changed(one, first, Map.of());
+            Map<String, JsonNode> changed = changed(one, first, tags);
             for (String property : changed.keySet()) {
                 Set<String> requests = requests(type, property);
                 Set<String> needed = requests.isEmpty() ? updates : requests;

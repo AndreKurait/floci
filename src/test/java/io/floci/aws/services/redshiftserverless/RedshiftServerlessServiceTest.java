@@ -27,7 +27,6 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
-import org.mockito.InOrder;
 import org.mockito.Mockito;
 import tools.jackson.core.type.TypeReference;
 
@@ -66,7 +65,6 @@ import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
-import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
@@ -77,9 +75,9 @@ import static org.mockito.Mockito.when;
 class RedshiftServerlessServiceTest {
     private static final String REGION = "us-east-1";
     private static final String ACCOUNT_ID = "123456789012";
-    private static final String COPY_ROLE = "arn:aws:iam::" + ACCOUNT_ID + ":role/copy";
-    private static final String UNLOAD_ROLE = "arn:aws:iam::" + ACCOUNT_ID + ":role/unload";
     private static final String OTHER_ACCOUNT_ID = "222222222222";
+    private static final String LOAD_ROLE = "arn:aws:iam::" + ACCOUNT_ID + ":role/load";
+    private static final String UNLOAD_ROLE = "arn:aws:iam::" + ACCOUNT_ID + ":role/unload";
 
     private RedshiftServerlessService service;
     private AccountAwareStorageBackend<Namespace> store;
@@ -853,8 +851,8 @@ class RedshiftServerlessServiceTest {
         @SuppressWarnings("unchecked")
         ArgumentCaptor<Supplier<Optional<RedshiftServerlessRuntime.AdminCredentials>>> supplier =
                 ArgumentCaptor.forClass(Supplier.class);
-        verify(runtime).start(any(), any(), any(), any(), any(), any(), any(), anyBoolean(), supplier.capture(), any(),
-                any());
+        verify(runtime).start(any(), any(), any(), any(), any(), any(), any(), anyBoolean(), supplier.capture(),
+                any(), any());
 
         assertEquals(new RedshiftServerlessRuntime.AdminCredentials("root", "Secret123"),
                 supplier.getValue().get().orElseThrow());
@@ -862,79 +860,6 @@ class RedshiftServerlessServiceTest {
 
         assertEquals(new RedshiftServerlessRuntime.AdminCredentials("renamed", "Changed123"),
                 supplier.getValue().get().orElseThrow());
-    }
-
-    @Test
-    void aWorkgroupStartsWithTheRolesOfItsNamespace() {
-        createWithRoles("role-ns", COPY_ROLE, COPY_ROLE, UNLOAD_ROLE);
-
-        createWorkgroup("role-wg", "role-ns");
-
-        assertStartedWith(false, roles(COPY_ROLE, COPY_ROLE, UNLOAD_ROLE));
-    }
-
-    /** The namespace may have been stored by a Floci that gave its workgroup none. */
-    @Test
-    void aRestartGivesAWorkgroupTheRolesItsNamespaceHasByThen() {
-        createWithRoles("role-ns", null, COPY_ROLE);
-        createWorkgroup("role-wg", "role-ns");
-        service.updateNamespace("role-ns", null, null, UNLOAD_ROLE, List.of(UNLOAD_ROLE), null, REGION);
-        when(endpoints.restore(any(Endpoint.class))).thenAnswer(call -> call.getArgument(0));
-
-        service.onStart(null);
-
-        assertStartedWith(true, roles(UNLOAD_ROLE, UNLOAD_ROLE));
-    }
-
-    @Test
-    void anUpdateGivesTheRunningWorkgroupTheNewRolesAndTakesTheOthers() {
-        createWithRoles("role-ns", COPY_ROLE, COPY_ROLE);
-        createWorkgroup("role-wg", "role-ns");
-
-        service.updateNamespace("role-ns", null, null, UNLOAD_ROLE, List.of(UNLOAD_ROLE), null, REGION);
-        service.updateNamespace("role-ns", null, null, null, List.of(), null, REGION);
-
-        InOrder told = inOrder(runtime);
-        told.verify(runtime).updateIamRoles(ACCOUNT_ID, REGION, "role-wg", roles(UNLOAD_ROLE, UNLOAD_ROLE));
-        told.verify(runtime).updateIamRoles(ACCOUNT_ID, REGION, "role-wg", roles(UNLOAD_ROLE));
-    }
-
-    /** As for a cluster, whose default role an empty one takes away. */
-    @Test
-    void anEmptyDefaultRoleIsNone() {
-        createWithRoles("role-ns", COPY_ROLE, COPY_ROLE);
-        createWorkgroup("role-wg", "role-ns");
-
-        service.updateNamespace("role-ns", null, null, "", null, null, REGION);
-
-        verify(runtime).updateIamRoles(ACCOUNT_ID, REGION, "role-wg", roles(null, COPY_ROLE));
-    }
-
-    @Test
-    void restoringANamespaceUpdateGivesTheWorkgroupTheFormerRoles() {
-        createWithRoles("role-ns", COPY_ROLE, COPY_ROLE);
-        createWorkgroup("role-wg", "role-ns");
-        RedshiftServerlessService.NamespaceUpdateSnapshot snapshot = service.snapshotNamespaceUpdate("role-ns", REGION);
-        service.updateNamespace("role-ns", null, null, UNLOAD_ROLE, List.of(UNLOAD_ROLE), null, REGION);
-        clearInvocations(runtime);
-
-        service.restoreNamespaceUpdate(snapshot, REGION);
-
-        verify(runtime).updateIamRoles(ACCOUNT_ID, REGION, "role-wg", roles(COPY_ROLE, COPY_ROLE));
-    }
-
-    private void createWithRoles(String namespaceName, String defaultRole, String... roles) {
-        service.createNamespace(namespaceName, "admin", null, null, defaultRole, List.of(roles), null, Map.of(),
-                REGION);
-    }
-
-    private static RedshiftServerlessRuntime.NamespaceRoles roles(String defaultRole, String... roles) {
-        return new RedshiftServerlessRuntime.NamespaceRoles(List.of(roles), defaultRole);
-    }
-
-    private void assertStartedWith(boolean adopt, RedshiftServerlessRuntime.NamespaceRoles roles) {
-        verify(runtime).start(any(), any(), eq("role-wg"), any(), any(), any(), any(), eq(adopt), any(), any(),
-                eq(roles));
     }
 
     @Test
@@ -1084,6 +1009,72 @@ class RedshiftServerlessServiceTest {
 
         assertEquals("custom-key", updated.getKmsKeyId());
         assertEquals("arn:aws:iam::000000000000:role/r", updated.getDefaultIamRoleArn());
+    }
+
+    @Test
+    void aWorkgroupStartsAndRecoversWithTheRolesOfItsNamespace() {
+        service.createNamespace("role-ns", "root", null, null, null, LOAD_ROLE, List.of(LOAD_ROLE, UNLOAD_ROLE),
+                null, Map.of(), REGION);
+        createWorkgroup("role-wg", "role-ns");
+        when(endpoints.restore(any(Endpoint.class))).thenAnswer(invocation -> invocation.getArgument(0));
+
+        service.onStart(null);
+
+        for (boolean adopt : new boolean[] {false, true}) {
+            verify(runtime).start(any(), any(), eq("role-wg"), any(), any(), any(), any(), eq(adopt), any(),
+                    eq(roles(LOAD_ROLE, LOAD_ROLE, UNLOAD_ROLE)), any());
+        }
+    }
+
+    @Test
+    void aNamespaceUpdateGivesTheRunningWorkgroupTheRolesAsTheyAreStored() {
+        create("role-ns");
+        createWorkgroup("role-wg", "role-ns");
+
+        service.updateNamespace("role-ns", null, null, LOAD_ROLE, List.of(LOAD_ROLE), null, REGION);
+        service.updateNamespace("role-ns", null, null, "", null, null, REGION);
+        service.updateNamespace("role-ns", null, null, null, List.of(), null, REGION);
+
+        assertEquals(List.of(roles(LOAD_ROLE, LOAD_ROLE), roles(null, LOAD_ROLE), roles(null)),
+                updatedRoles("role-wg"));
+    }
+
+    @Test
+    void rolesThatCannotBeStoredAreTakenBackFromTheWorkgroup() {
+        service.createNamespace("role-ns", "root", null, null, null, LOAD_ROLE, List.of(LOAD_ROLE), null, Map.of(),
+                REGION);
+        createWorkgroup("role-wg", "role-ns");
+        doThrow(new IllegalStateException("disk full")).doCallRealMethod().when(store)
+                .put(eq(REGION + "::role-ns"), any(Namespace.class));
+
+        assertThrows(IllegalStateException.class, () -> service.updateNamespace("role-ns", null, null, UNLOAD_ROLE,
+                List.of(UNLOAD_ROLE), null, REGION));
+
+        assertEquals(roles(LOAD_ROLE, LOAD_ROLE), updatedRoles("role-wg").getLast());
+    }
+
+    @Test
+    void restoringANamespaceUpdateGivesTheWorkgroupThePreviousRoles() {
+        service.createNamespace("role-ns", "root", null, null, null, LOAD_ROLE, List.of(LOAD_ROLE), null, Map.of(),
+                REGION);
+        createWorkgroup("role-wg", "role-ns");
+        RedshiftServerlessService.NamespaceUpdateSnapshot snapshot = service.snapshotNamespaceUpdate("role-ns", REGION);
+        service.updateNamespace("role-ns", null, null, UNLOAD_ROLE, List.of(UNLOAD_ROLE), null, REGION);
+
+        service.restoreNamespaceUpdate(snapshot, REGION);
+
+        assertEquals(List.of(roles(UNLOAD_ROLE, UNLOAD_ROLE), roles(LOAD_ROLE, LOAD_ROLE)), updatedRoles("role-wg"));
+    }
+
+    private static RedshiftServerlessRuntime.IamRoles roles(String defaultArn, String... arns) {
+        return new RedshiftServerlessRuntime.IamRoles(List.of(arns), defaultArn);
+    }
+
+    private List<RedshiftServerlessRuntime.IamRoles> updatedRoles(String workgroupName) {
+        ArgumentCaptor<RedshiftServerlessRuntime.IamRoles> roles =
+                ArgumentCaptor.forClass(RedshiftServerlessRuntime.IamRoles.class);
+        verify(runtime, atLeastOnce()).updateIamRoles(eq(ACCOUNT_ID), eq(REGION), eq(workgroupName), roles.capture());
+        return roles.getAllValues();
     }
 
     @Test

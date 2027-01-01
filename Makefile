@@ -373,7 +373,7 @@ PREFIX ?= $(HOME)/.local
 .DEFAULT_GOAL := help
 .PHONY: help dev build test native native-host run-native native-install native-image compat-image native-up native-down native-logs clean-sidecars clean-volumes compat docker-tests \
         docs-sync docs-check docs-test partition-check partition-baseline partition-audit partition-test rename-test \
-        slr-check slr-table slr-fetch slr-verify slr-docs-fetch slr-docs-verify slr-refusals-fetch slr-refusals-verify identity-center-guide-fetch identity-center-guide-verify cross-account-pass-role-fetch cross-account-pass-role-verify lambda-source-refusals-fetch lambda-source-refusals-verify redshift-data-credentials-fetch redshift-data-credentials-verify resource-policy-requirements-fetch resource-policy-requirements-verify iam-access-denied-messages-fetch iam-access-denied-messages-verify iam-quotas-fetch iam-quotas-verify control-catalog-fetch control-catalog-verify memorydb-parameters-fetch memorydb-parameters-verify amazonmq-configurations-fetch amazonmq-configurations-verify tag-policy-resource-types-fetch tag-policy-resource-types-verify sam-policies-fetch sam-policies-verify s3-policy-refusals-fetch s3-policy-refusals-verify sts-policy-arn-answers-fetch sts-policy-arn-answers-verify codebuild-sharing-actions-fetch codebuild-sharing-actions-verify stepfunctions-sdk-integrations-fetch stepfunctions-sdk-integrations-verify scheduler-role-trust-fetch scheduler-role-trust-verify scheduler-templated-targets-fetch scheduler-templated-targets-verify scheduler-unsupported-actions-fetch scheduler-unsupported-actions-verify slr-audit slr-test snapshot-mine snapshot-mine-test dynamodb-stream-view-type-fetch dynamodb-stream-view-type-verify dynamodb-throttling-fetch dynamodb-throttling-verify iam-delegation-owner-permissions-fetch iam-delegation-owner-permissions-verify kinesisanalytics-maintenance-windows-fetch kinesisanalytics-maintenance-windows-verify rds-sqlserver-options-fetch rds-sqlserver-options-verify organizations-full-aws-access-fetch organizations-full-aws-access-verify \
+        slr-check slr-table slr-fetch slr-verify slr-docs-fetch slr-docs-verify slr-refusals-fetch slr-refusals-verify identity-center-guide-fetch identity-center-guide-verify cross-account-pass-role-fetch cross-account-pass-role-verify lambda-source-refusals-fetch lambda-source-refusals-verify redshift-data-credentials-fetch redshift-data-credentials-verify resource-policy-requirements-fetch resource-policy-requirements-verify iam-access-denied-messages-fetch iam-access-denied-messages-verify iam-quotas-fetch iam-quotas-verify control-catalog-fetch control-catalog-verify memorydb-parameters-fetch memorydb-parameters-verify amazonmq-configurations-fetch amazonmq-configurations-verify tag-policy-resource-types-fetch tag-policy-resource-types-verify sam-policies-fetch sam-policies-verify s3-policy-refusals-fetch s3-policy-refusals-verify sts-policy-arn-answers-fetch sts-policy-arn-answers-verify codebuild-sharing-actions-fetch codebuild-sharing-actions-verify stepfunctions-sdk-integrations-fetch stepfunctions-sdk-integrations-verify scheduler-role-trust-fetch scheduler-role-trust-verify scheduler-templated-targets-fetch scheduler-templated-targets-verify scheduler-unsupported-actions-fetch scheduler-unsupported-actions-verify slr-audit slr-test snapshot-mine snapshot-mine-test dynamodb-stream-view-type-fetch dynamodb-stream-view-type-verify dynamodb-throttling-fetch dynamodb-throttling-verify iam-delegation-owner-permissions-fetch iam-delegation-owner-permissions-verify kinesisanalytics-maintenance-windows-fetch kinesisanalytics-maintenance-windows-verify rds-sqlserver-options-fetch rds-sqlserver-options-verify iam-principal-refusals-fetch iam-principal-refusals-verify iam-quota-refusals-fetch iam-quota-refusals-verify iam-validation-answers-fetch iam-validation-answers-verify organizations-full-aws-access-fetch organizations-full-aws-access-verify \
         aws-data-sync aws-data-sync-botocore aws-data-check aws-data-check-botocore aws-data-test aws-capture-test botocore-bump eks-addons-sync ec2-instance-types-sync eks-access-policies-sync \
         iam-namespaces-sync iam-namespaces-check iam-namespaces-verify iam-namespaces-test \
         iam-action-resources-sync iam-action-resources-check iam-action-resources-verify \
@@ -687,6 +687,12 @@ rds-sqlserver-options-verify: ## Fail when the pages src/main/resources/aws/rds-
 iam-quotas-verify: ## Fail when the pages src/main/resources/aws/iam-quotas.json vendors no longer say what the file does (network)
 	$(PYTHON) tools/aws/fetch_iam_quotas.py --verify
 
+iam-principal-refusals-fetch: ## Read what IAM answers a policy naming a principal it refuses, as AWS's evaluation suite records it, into src/main/resources/aws/iam-principal-refusals.json (network; commit the result)
+	$(PYTHON) tools/aws/fetch_iam_principal_refusals.py
+
+iam-principal-refusals-verify: ## Fail when the recordings and checks src/main/resources/aws/iam-principal-refusals.json vendors no longer say what the file does (network)
+	$(PYTHON) tools/aws/fetch_iam_principal_refusals.py --verify
+
 tag-policy-resource-types-fetch: ## Read the resource types tag policies take, as the Organizations user guide lists them, into src/main/resources/aws/tag-policy-resource-types.json (network; commit the result)
 	$(PYTHON) tools/aws/fetch_tag_policy_resource_types.py
 
@@ -705,11 +711,23 @@ iam-delegation-owner-permissions-fetch: ## Read what IAM lets the owner of a del
 iam-delegation-owner-permissions-verify: ## Fail when AWS no longer says what src/main/resources/aws/iam-delegation-owner-permissions.json vendors (network)
 	$(PYTHON) tools/aws/fetch_iam_delegation_owner_permissions.py --verify
 
-organizations-full-aws-access-fetch: ## Read the policy AWS manages in every organization, from botocore's example and the guide, into src/main/resources/aws/organizations-full-aws-access.json (network; commit the result)
+organizations-full-aws-access-fetch: ## Read the policies AWS manages in every organization, from botocore's example, the API Reference and the guide, into src/main/resources/aws/organizations-full-aws-access.json (network; commit the result)
 	$(PYTHON) tools/aws/fetch_organizations_full_aws_access.py
 
 organizations-full-aws-access-verify: ## Fail when AWS no longer gives what src/main/resources/aws/organizations-full-aws-access.json vendors (network)
 	$(PYTHON) tools/aws/fetch_organizations_full_aws_access.py --verify
+
+iam-quota-refusals-fetch: ## Read what IAM answers a request past one of its quotas or limits, from AWS's evaluation suite and AWS's emulator, into src/main/resources/aws/iam-quota-refusals.json (network; commit the result)
+	$(PYTHON) tools/aws/fetch_iam_quota_refusals.py
+
+iam-quota-refusals-verify: ## Fail when AWS's evaluation suite or AWS's emulator no longer gives what src/main/resources/aws/iam-quota-refusals.json vendors (network)
+	$(PYTHON) tools/aws/fetch_iam_quota_refusals.py --verify
+
+iam-validation-answers-fetch: ## Read what IAM and STS answer a request member breaking its constraints, and every other refusal, from AWS's evaluation suite and AWS's emulator, into src/main/resources/aws/iam-validation-answers.json (network; commit the result, then run aws-data-sync-botocore)
+	$(PYTHON) tools/aws/fetch_iam_validation_answers.py
+
+iam-validation-answers-verify: ## Fail when AWS's evaluation suite or AWS's emulator no longer gives what src/main/resources/aws/iam-validation-answers.json vendors (network)
+	$(PYTHON) tools/aws/fetch_iam_validation_answers.py --verify
 
 scheduler-role-trust-fetch: ## Read what EventBridge Scheduler assumes a schedule's role with, from its user guide, into src/main/resources/aws/scheduler-role-trust.json (network; commit the result)
 	$(PYTHON) tools/aws/fetch_scheduler_role_trust.py
@@ -2314,7 +2332,8 @@ CODEARTIFACT_REQUEST_SHAPES_PATHS := src/main/resources/aws/codeartifact-request
 STS_SESSION_LIMITS_PATHS := src/main/resources/aws/sts-request-shapes.json \
 	tools/aws/sources/sts-session-limits.json tools/aws/fetch_sts_session_limits.py \
 	tools/aws/test_fetch_sts_session_limits.py tools/aws/regen_sts_shapes.py tools/aws/test_regen_sts_shapes.py \
-	tools/aws/fetch_iam_identifiers.py tools/aws/fetch_sqs_redrive_permissions.py tools/aws/regen_iam_passed_roles.py
+	tools/aws/fetch_iam_identifiers.py tools/aws/fetch_sqs_redrive_permissions.py tools/aws/regen_iam_passed_roles.py \
+	tools/aws/validation_answers.py tools/aws/test_validation_answers.py src/main/resources/aws/iam-validation-answers.json
 SLR_RECORDINGS_PATHS := tools/slr/recordings.json tools/slr/service_linked_roles.py \
 	tools/slr/test_service_linked_roles.py
 # The fetcher keeps a policy its page names only when the managed policy catalog holds it, so the catalog and the
@@ -2374,6 +2393,15 @@ RDS_SQLSERVER_OPTIONS_PATHS := src/main/resources/aws/rds-sqlserver-options.json
 IAM_QUOTAS_PATHS := src/main/resources/aws/iam-quotas.json tools/aws/fetch_iam_quotas.py \
 	tools/aws/test_fetch_iam_quotas.py tools/aws/vendored_sources.py tools/aws/fetch_eks_conditions.py \
 	tools/aws/fetch_glue_catalog_arns.py tools/aws/fetch_iam_identifiers.py
+# The fetcher reads the suite's checks as the access denied forms' and the managed session policies' fetchers do, and
+# each code's status from botocore's IAM model, so those and the modules that read the model are its sources too, as
+# is the vendored policy grammar it reads the elements naming principals from.
+IAM_PRINCIPAL_REFUSALS_PATHS := src/main/resources/aws/iam-principal-refusals.json \
+	tools/aws/fetch_iam_principal_refusals.py tools/aws/test_fetch_iam_principal_refusals.py \
+	tools/aws/sources/iam-principal-types.json \
+	tools/aws/vendored_sources.py tools/aws/fetch_access_denied_forms.py tools/aws/fetch_sts_policy_arn_answers.py \
+	tools/aws/request_shapes.py tools/aws/regen_partitions.py tools/aws/regen_query_services.py \
+	tools/aws/requirements.txt
 TAG_POLICY_RESOURCE_TYPES_PATHS := src/main/resources/aws/tag-policy-resource-types.json \
 	tools/aws/fetch_tag_policy_resource_types.py tools/aws/test_fetch_tag_policy_resource_types.py \
 	tools/aws/vendored_sources.py tools/aws/fetch_eks_conditions.py tools/aws/fetch_glue_catalog_arns.py \
@@ -2402,6 +2430,17 @@ IAM_DELEGATION_OWNER_PATHS := src/main/resources/aws/iam-delegation-owner-permis
 	tools/aws/vendored_sources.py
 ORGANIZATIONS_FULL_AWS_ACCESS_PATHS := src/main/resources/aws/organizations-full-aws-access.json \
 	tools/aws/fetch_organizations_full_aws_access.py tools/aws/test_fetch_organizations_full_aws_access.py \
+	tools/aws/vendored_sources.py tools/aws/requirements.txt
+IAM_QUOTA_REFUSALS_PATHS := src/main/resources/aws/iam-quota-refusals.json \
+	tools/aws/fetch_iam_quota_refusals.py tools/aws/test_fetch_iam_quota_refusals.py \
+	tools/aws/fetch_access_denied_forms.py tools/aws/fetch_eks_conditions.py tools/aws/request_shapes.py \
+	tools/aws/regen_partitions.py tools/aws/regen_query_services.py tools/aws/vendored_sources.py \
+	tools/aws/requirements.txt
+# The fetcher reads AWS's emulator through the quota refusals fetcher's reader of its IAM crate.
+IAM_VALIDATION_ANSWERS_PATHS := src/main/resources/aws/iam-validation-answers.json \
+	tools/aws/fetch_iam_validation_answers.py tools/aws/test_fetch_iam_validation_answers.py \
+	tools/aws/fetch_iam_quota_refusals.py tools/aws/fetch_access_denied_forms.py tools/aws/fetch_eks_conditions.py \
+	tools/aws/regen_partitions.py tools/aws/regen_query_services.py tools/aws/request_shapes.py \
 	tools/aws/vendored_sources.py tools/aws/requirements.txt
 SCHEDULER_ROLE_TRUST_PATHS := src/main/resources/aws/scheduler-role-trust.json \
 	tools/aws/fetch_scheduler_role_trust.py tools/aws/test_fetch_scheduler_role_trust.py \
@@ -2526,7 +2565,10 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 	check redshift-role-trust-verify "$(REDSHIFT_ROLE_TRUST_PATHS)" "what Amazon Redshift assumes a role with"; \
 	check scheduler-role-trust-verify "$(SCHEDULER_ROLE_TRUST_PATHS)" "what EventBridge Scheduler assumes a role with"; \
 	check iam-delegation-owner-permissions-verify "$(IAM_DELEGATION_OWNER_PATHS)" "what the owner of a delegation request can do"; \
-	check organizations-full-aws-access-verify "$(ORGANIZATIONS_FULL_AWS_ACCESS_PATHS)" "the policy AWS manages in every organization"; \
+	check organizations-full-aws-access-verify "$(ORGANIZATIONS_FULL_AWS_ACCESS_PATHS)" "the policies AWS manages in every organization"; \
+	check iam-principal-refusals-verify "$(IAM_PRINCIPAL_REFUSALS_PATHS)" "what IAM answers a policy naming a principal it refuses"; \
+	check iam-quota-refusals-verify "$(IAM_QUOTA_REFUSALS_PATHS)" "what IAM answers a request past one of its limits"; \
+	check iam-validation-answers-verify "$(IAM_VALIDATION_ANSWERS_PATHS)" "what IAM and STS answer a request they refuse"; \
 	check sam-policies-verify "$(SAM_POLICIES_PATHS)" "the policies the SAM translator writes"; \
 	check codebuild-sharing-actions-verify "$(CODEBUILD_SHARING_ACTIONS_PATHS)" "the actions a CodeBuild resource policy may allow"; \
 	check s3-policy-refusals-verify "$(S3_POLICY_REFUSALS_PATHS)" "what S3 answers a policy it refuses"; \

@@ -193,10 +193,13 @@ AWS::RedshiftServerless::Namespace	RedshiftIdcApplicationArn	accepted and ignore
 AWS::RedshiftServerless::Namespace	SystemTableIntegration	accepted and ignored
 AWS::RedshiftServerless::Workgroup	RecoveryPointId	documented as ignored (docs/services/cloudformation.md, Redshift Serverless)
 AWS::RedshiftServerless::Workgroup	Workgroup	accepted and ignored
+AWS::Route53Resolver::ResolverEndpoint	UpdateIpAddresses	accepted and ignored
 AWS::S3::Bucket	MetadataConfiguration	accepted and ignored
 AWS::S3::Bucket	MetadataTableConfiguration	accepted and ignored
 AWS::S3Tables::TableBucket	LoggingConfiguration	accepted and ignored, as the S3TablesCfnProvisioner javadoc records
 AWS::S3Tables::TableBucket	ReplicationConfiguration	accepted and ignored, as the S3TablesCfnProvisioner javadoc records
+AWS::SES::ConfigurationSet	ContactListOptions	accepted and ignored
+AWS::SES::ContactList	AttributesSchema	accepted and ignored
 AWS::SNS::Topic	DataProtectionPolicy	accepted and ignored: Floci has no message data protection, which Amazon SNS no longer offers to new customers
 AWS::SageMaker::Endpoint	DeploymentConfig	accepted and ignored: Floci replaces the container of an endpoint at once
 AWS::SageMaker::Endpoint	ExcludeRetainedVariantProperties	accepted and ignored: Floci replaces the container of an endpoint at once
