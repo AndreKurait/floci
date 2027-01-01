@@ -99,6 +99,7 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -1664,6 +1665,16 @@ class EcrRegistryManagerTest {
         when(config.services().iam().enforcementEnabled()).thenReturn(false);
         Mockito.doReturn(new InspectImageResponse()).when(inspectImage).exec();
         assertEquals(AWS_ECR_IMAGE, manager.rewriteImageUri(AWS_ECR_IMAGE, deployed));
+    }
+
+    @Test
+    void rewriteImageUri_ofADeployedImage_keepsTheTagWhileFlocisEcrIsOff() {
+        when(config.services().iam().enforcementEnabled()).thenReturn(true);
+        when(config.services().ecr().enabled()).thenReturn(false);
+
+        assertEquals(AWS_ECR_IMAGE, manager.rewriteImageUri(AWS_ECR_IMAGE,
+                AWS_ECR_IMAGE.replaceFirst(":[^:/]+$", "@sha256:" + "ab".repeat(32))));
+        verifyNoInteractions(lifecycleManager);
     }
 
     @Test

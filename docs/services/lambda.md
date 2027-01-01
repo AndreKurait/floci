@@ -2446,7 +2446,18 @@ registry. A tag that has moved there changes what the next pod runs.
 A function keeps its image when the registry loses it: Floci starts the container from the image with that digest on the Docker
 host. With IAM enforcement on, the repository must still exist and allow the pull. If neither the registry nor the Docker host
 has the image, an invocation fails with an error that names the digest. Call `UpdateFunctionCode` with the `ImageUri` to deploy
-the image that the tag names now.
+the image that the tag names now. A published version keeps its digest: publish another one after that.
+
+A tag can name an image index with an image for each architecture. The digest is that of the index then, and each function starts
+the image of the platform it runs on. Where the Docker host can hold only one of them under the digest of the index, as Docker's
+classic image store does, a function of the other architecture starts by the digest that the index names for its platform. The
+[verification of a function's session](iam.md#local-lambda-execution-identity) does not take such a container for the
+function's.
+
+With IAM enforcement off, an image that the Docker daemon holds under the function's own `ImageUri` is preferred (see
+[Locally built images](#locally-built-images)). If the tag is in Floci's ECR too, `CodeSha256` is the digest there, while the
+container runs the daemon's image. Set `FLOCI_SERVICES_ECR_PREFER_LOCAL_IMAGES=false` to start from the digest. While Floci's ECR
+is disabled, a function with a digest runs what its `ImageUri` names.
 
 A function that an earlier version of Floci stored with its digest (`Code.ResolvedImageUri` of `GetFunction` ends in
 `@sha256:...`) reports it as `CodeSha256` too, and its next container starts from it and no longer from the tag. A function stored

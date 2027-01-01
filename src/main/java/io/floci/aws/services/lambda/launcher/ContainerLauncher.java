@@ -25,7 +25,9 @@ import io.floci.aws.core.common.docker.DockerCapacityExceededException;
 import io.floci.aws.core.common.docker.DockerDaemon;
 import io.floci.aws.core.common.docker.DockerExitEvents;
 import io.floci.aws.core.common.docker.DockerFlags;
+import io.floci.aws.core.common.docker.DockerPlatform;
 import io.floci.aws.core.common.docker.DockerPlatforms;
+import io.floci.aws.core.common.docker.ImageCacheService;
 import io.floci.aws.core.common.docker.StreamedCopies;
 import io.floci.aws.core.common.docker.StreamingDocker;
 import io.floci.aws.services.appconfig.AppConfigAgent;
@@ -1096,16 +1098,39 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
             throw new IllegalStateException("Invalid persisted architectures "
                     + fn.getArchitectures() + " for function '" + fn.getFunctionName() + "'");
         }
-        if ("Image".equals(fn.getPackageType()) && config.services().iam().enforcementEnabled()
-                && EcrRegistryManager.ecrImage(spec.image(), config).isPresent()) {
-            if (imagePulls == null) {
-                throw new IllegalStateException("The image-pull authorizer is unavailable");
-            }
-            return imagePulls.pull(fn, spec.image(),
-                    credentials -> lifecycleManager.createWithCredentials(spec, platform.orElse(null), credentials));
+        boolean authorizesPull = "Image".equals(fn.getPackageType()) && config.services().iam().enforcementEnabled()
+                && EcrRegistryManager.ecrImage(spec.image(), config).isPresent();
+        if (authorizesPull && imagePulls == null) {
+            throw new IllegalStateException("The image-pull authorizer is unavailable");
         }
-        return platform.map(value -> lifecycleManager.create(spec, value))
-                .orElseGet(() -> lifecycleManager.create(spec));
+        try {
+            if (authorizesPull) {
+                return imagePulls.pull(fn, spec.image(),
+                        credentials -> lifecycleManager.createWithCredentials(spec, platform.orElse(null), credentials));
+            }
+            return platform.map(value -> lifecycleManager.create(spec, value))
+                    .orElseGet(() -> lifecycleManager.create(spec));
+        } catch (RuntimeException failure) {
+            String image = platformImage(spec.image(), fn, platform.orElse(null), failure);
+            LOG.debugv("Docker has {0} for another platform. Function {1} starts from {2}",
+                    spec.image(), fn.getFunctionName(), image);
+            return authorizesPull
+                    ? imagePulls.pull(fn, image, credentials ->
+                            lifecycleManager.createFromImage(spec, image, platform.orElse(null), credentials))
+                    : lifecycleManager.createFromImage(spec, image, platform.orElse(null), null);
+        }
+    }
+
+    /**
+     * The image of the function's platform by its own digest. Docker's classic image store keeps one image for a digest,
+     * so functions of two architectures cannot both start from the digest of the index they were deployed with.
+     */
+    private String platformImage(String image, LambdaFunction fn, String platform, RuntimeException failure) {
+        if (imagePulls == null || !"Image".equals(fn.getPackageType()) || !ImageCacheService.digestTaken(failure)) {
+            throw failure;
+        }
+        String wanted = platform != null ? platform : DockerPlatform.daemon(lifecycleManager.getDockerClient());
+        return imagePulls.platformImage(image, wanted).orElseThrow(() -> failure);
     }
 
     private List<String> configuredAdditionalDockerNetworks() {

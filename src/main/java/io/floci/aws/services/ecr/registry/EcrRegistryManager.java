@@ -351,10 +351,12 @@ public class EcrRegistryManager implements ShutdownHook {
     /**
      * {@link #rewriteImageUri(String)} of an image that was deployed as {@code deployed}, its reference by digest, so that
      * a tag that has moved since does not change what starts. An image that the daemon holds itself and
-     * {@code prefer-local-images} prefers stays the one its tag names.
+     * {@code prefer-local-images} prefers stays the one its tag names. So does an image while Floci's ECR is off: the
+     * digest is that of Floci's registry, and the image comes from another then.
      */
     public String rewriteImageUri(String image, String deployed) {
-        return rewriteImageUri(deployed == null || isLocallyBuilt(image) ? image : deployed);
+        return rewriteImageUri(deployed == null || !config.services().ecr().enabled() || isLocallyBuilt(image)
+                ? image : deployed);
     }
 
     /**
