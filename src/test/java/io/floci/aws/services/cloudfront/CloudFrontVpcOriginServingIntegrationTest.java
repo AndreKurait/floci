@@ -122,6 +122,23 @@ class CloudFrontVpcOriginServingIntegrationTest {
                 .extract().asString());
     }
 
+    /** The domain name of a VPC origin says nothing of where its requests go. */
+    @Test
+    void aBucketsWebsiteEndpointAsDomainNameStillReachesTheListener() throws Exception {
+        LoadBalancer balancer = vpc.loadBalancer("vpco-website");
+        int port = listen(balancer, ProtocolEnum.HTTP, ProtocolEnum.HTTP, null);
+        String bucket = "vpco-website-" + System.nanoTime();
+        given().baseUri(endpoint.toString()).when().put("/" + bucket).then().statusCode(200);
+        try {
+            String domain = distribution(vpcOrigin(balancer, port, 443, "http-only"),
+                    bucket + ".s3-website-us-east-1.amazonaws.com", null);
+
+            assertEquals("GET /orders ", ask(domain).get("/orders").then().statusCode(200).extract().asString());
+        } finally {
+            given().baseUri(endpoint.toString()).when().delete("/" + bucket).then().statusCode(204);
+        }
+    }
+
     @Test
     void theViewersHostReachesTheSameListener() throws Exception {
         LoadBalancer balancer = vpc.loadBalancer("vpco-viewer-host");

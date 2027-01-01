@@ -23,7 +23,6 @@ import java.util.Set;
 import java.util.function.Predicate;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
-import java.util.stream.Stream;
 
 /**
  * What RegisterTaskDefinition refuses of a definition with a {@code ClientException}, in Amazon ECS's words: a request

@@ -20,7 +20,6 @@ import java.util.concurrent.Callable;
 import java.util.logging.LogRecord;
 
 import static org.junit.jupiter.api.Assertions.*;
-import static org.mockito.ArgumentMatchers.startsWith;
 import static org.mockito.Mockito.*;
 
 class WebSocketHandlerFailureTest extends WebSocketHandlerFixture {

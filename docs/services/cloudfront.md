@@ -733,6 +733,15 @@ viewer field encryption and profile-reference deletion constraints are outside t
   Floci is fetched like any other custom origin. A request that the host routing would not send to the API
   (a WebSocket API, a disabled endpoint, a missing stage, or a region other than the API's) is answered 404
   `{"message":"Not Found"}` and never reaches Floci's other endpoints.
+- A custom origin whose domain is the website endpoint of a bucket that exists in this Floci
+  (`{bucket}.s3-website-{region}.amazonaws.com`, or with a dot before the Region) is served by Floci itself, with
+  the index and error documents, redirects and access checks of a direct request without credentials. A viewer's
+  `Authorization` and query string do not reach it. Neither DNS nor the private address check applies, and dot
+  segments cannot leave the origin path. As on AWS, the endpoint has no HTTPS, so an origin request over HTTPS is a
+  504, and it takes no writes, which are a 405. A bucket without a website configuration is a 404, and the endpoint of
+  another Region than the bucket's a 400. A forwarded viewer `Host` names the bucket: it serves the bucket named like
+  the distribution's alias, and is a 404 when there is none. A website endpoint of a bucket that does not exist in
+  this Floci is fetched like any other custom origin.
 - A custom origin whose domain is a [Lambda Web Function](lambda-web-functions.md) endpoint of this Floci is
   served by Floci itself, at the address the viewer reached. The origin names the endpoint's
   `domainName` with or without its port, and its protocol and ports do not matter, so neither DNS nor
