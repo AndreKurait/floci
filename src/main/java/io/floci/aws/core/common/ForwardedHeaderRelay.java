@@ -31,8 +31,8 @@ import java.util.Set;
  * settings can make the listener take the address, scheme and host of a request from those headers. This request comes
  * from Floci, so they travel in {@link #HEADER} and get their own names back when the listener has taken all three from
  * the connection and the {@code Host}. Each value starts with a secret drawn when Floci starts, and one without it is
- * dropped. Floci sends these requests over HTTP/1.1. One over HTTP/2 gets no header back, as {@link RequestTransport}
- * reads the scheme of such a request from its headers again.
+ * dropped. One over HTTP/2 gets no header back where Quarkus is set to read them, as {@link RequestTransport} reads the
+ * scheme of such a request from its headers again.
  */
 @ApplicationScoped
 public class ForwardedHeaderRelay {
@@ -46,6 +46,7 @@ public class ForwardedHeaderRelay {
     private final byte[] token;
     /** The headers Quarkus is set to read the host and the path's prefix from, in lower case. */
     private final Set<String> configuredNames;
+    private final boolean proxyForwarding;
     private final HttpServer httpServer;
     private final TlsProxyServer tlsProxy;
     private final BridgeGatewayRelay bridgeRelay;
@@ -61,6 +62,7 @@ public class ForwardedHeaderRelay {
         this.httpServer = httpServer;
         this.tlsProxy = tlsProxy;
         this.bridgeRelay = bridgeRelay;
+        this.proxyForwarding = proxy.proxyAddressForwarding();
         byte[] bytes = new byte[32];
         new SecureRandom().nextBytes(bytes);
         this.token = HexFormat.of().formatHex(bytes).getBytes(StandardCharsets.UTF_8);
@@ -131,7 +133,7 @@ public class ForwardedHeaderRelay {
             return;
         }
         request.headers().remove(HEADER);
-        if (request.version() == HttpVersion.HTTP_2) {
+        if (proxyForwarding && request.version() == HttpVersion.HTTP_2) {
             return;
         }
         // Quarkus reads the forwarding headers once, at the latest here: they are not back yet.

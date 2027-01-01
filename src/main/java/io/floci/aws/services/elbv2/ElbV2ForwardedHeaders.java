@@ -1,5 +1,6 @@
 package io.floci.aws.services.elbv2;
 
+import io.floci.aws.core.common.ForwardedHeaderRelay;
 import io.floci.aws.core.common.RequestTransport;
 import io.vertx.core.MultiMap;
 import io.vertx.core.http.HttpServerRequest;
@@ -16,9 +17,12 @@ import java.util.Set;
  * <p>{@code routing.http.xff_header_processing.mode} decides {@code X-Forwarded-For}: {@code append} (the
  * default) adds the client address to whatever the client sent, {@code preserve} leaves the header untouched
  * and {@code remove} drops it. {@code routing.http.xff_client_port.enabled} only affects {@code append}.
+ *
+ * <p>{@code relay} takes every forwarding header of the request, the client's too, to a target that is Floci itself. It
+ * is null for any other.
  */
 record ElbV2ForwardedHeaders(SocketAddress client, boolean secure, int listenerPort,
-                             String xffMode, boolean xffClientPort) {
+                             String xffMode, boolean xffClientPort, ForwardedHeaderRelay relay) {
 
     static final String XFF_MODE_ATTRIBUTE = "routing.http.xff_header_processing.mode";
     static final String XFF_CLIENT_PORT_ATTRIBUTE = "routing.http.xff_client_port.enabled";
@@ -28,10 +32,19 @@ record ElbV2ForwardedHeaders(SocketAddress client, boolean secure, int listenerP
     private static final String FORWARDED_PROTO = "X-Forwarded-Proto";
     private static final String FORWARDED_PORT = "X-Forwarded-Port";
 
+    ElbV2ForwardedHeaders(SocketAddress client, boolean secure, int listenerPort, String xffMode,
+                          boolean xffClientPort) {
+        this(client, secure, listenerPort, xffMode, xffClientPort, null);
+    }
+
     /** Behind the TLS proxy, {@code client} is the address the proxy accepted the connection from. */
     static ElbV2ForwardedHeaders of(HttpServerRequest req, SocketAddress client, int listenerPort, String xffMode,
                                     boolean xffClientPort) {
         return new ElbV2ForwardedHeaders(client, RequestTransport.isSecure(req), listenerPort, xffMode, xffClientPort);
+    }
+
+    ElbV2ForwardedHeaders through(ForwardedHeaderRelay relay) {
+        return new ElbV2ForwardedHeaders(client, secure, listenerPort, xffMode, xffClientPort, relay);
     }
 
     /** Sets the headers on {@code outbound}, which may already hold a copy of {@code inbound}. */
@@ -50,6 +63,9 @@ record ElbV2ForwardedHeaders(SocketAddress client, boolean secure, int listenerP
         }
         outbound.set(FORWARDED_PROTO, secure ? "https" : "http");
         outbound.set(FORWARDED_PORT, String.valueOf(listenerPort));
+        if (relay != null) {
+            relay.carry(outbound);
+        }
     }
 
     private String appended(List<String> received) {

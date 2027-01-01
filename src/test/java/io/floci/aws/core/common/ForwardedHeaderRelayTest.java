@@ -59,6 +59,10 @@ class ForwardedHeaderRelayTest {
         ProxyConfig proxy = RequestTransportTest.proxyConfig(Map.of("proxy-address-forwarding", "true",
                 "allow-x-forwarded", "true", "enable-forwarded-host", "true", "forwarded-host-header", "X-Front-Host",
                 "trusted-proxies", "127.0.0.1"));
+        serve(proxy);
+    }
+
+    private void serve(ProxyConfig proxy) throws Exception {
         relay = new ForwardedHeaderRelay(proxy, listener, tlsProxy, bridgeRelay);
         Router router = Router.router(vertx);
         router.route().handler(context -> context.response().putHeader(SEEN, seen(context.request())).end());
@@ -108,7 +112,7 @@ class ForwardedHeaderRelayTest {
         }
     }
 
-    /** Floci sends none over HTTP/2, where the scheme is read from the headers again. */
+    /** The scheme of an HTTP/2 request is read from the headers again. */
     @Test
     void overHttp2NoHeaderComesBack() throws Exception {
         for (PlainHttp2.Start start : PlainHttp2.Start.values()) {
@@ -116,6 +120,18 @@ class ForwardedHeaderRelayTest {
                     .toLowerCase(Locale.ROOT), relay.carried("X-Forwarded-Proto", "https"))).headers().get(SEEN);
 
             assertEquals("127.0.0.1 http localhost:" + port + " -", seen, start.name());
+        }
+    }
+
+    @Test
+    void overHttp2AHeaderComesBackWhereNoneIsReadForTheScheme() throws Exception {
+        serve(RequestTransportTest.proxyConfig(Map.of()));
+
+        for (PlainHttp2.Start start : PlainHttp2.Start.values()) {
+            String seen = PlainHttp2.get(port, start, "http", "/", Map.of(ForwardedHeaderRelay.HEADER
+                    .toLowerCase(Locale.ROOT), relay.carried("X-Forwarded-Proto", "https"))).headers().get(SEEN);
+
+            assertEquals("127.0.0.1 http localhost:" + port + " https", seen, start.name());
         }
     }
 

@@ -24,9 +24,11 @@ import java.util.Set;
  *   {@code SesExportJobS3AuthEnforcementIntegrationTest} and
  *   {@code RedshiftInterceptorIamRoleEnforcedDockerNightlyIntegrationTest} rely on it.</li>
  *   <li>{@code quarkus.http.proxy.*} trusts the {@code X-Forwarded-*} headers of every local client, as behind a
- *   reverse proxy on the same host. {@code CloudFrontFlociOriginProxyHeadersTest} and
- *   {@code ResourceHeadersToFlociIntegrationTest} rely on it, and no other class here sends a header these settings
- *   read.</li>
+ *   reverse proxy on the same host. {@code CloudFrontFlociOriginProxyHeadersTest},
+ *   {@code ResourceHeadersToFlociIntegrationTest} and {@code ElbV2FlociTargetIntegrationTest} rely on it, and no
+ *   other class here sends a header these settings read.</li>
+ *   <li>{@code floci.services.elbv2.mock=false} runs the real ELBv2 data plane.
+ *   {@code ElbV2FlociTargetIntegrationTest} relies on it.</li>
  *   <li>{@code floci.services.cloudfront.allowed-private-origin-hosts} lets
  *   {@code CloudFrontFlociOriginProxyHeadersTest} name Floci as an origin that CloudFront doesn't take for its
  *   own.</li>
@@ -52,7 +54,7 @@ import java.util.Set;
  * </ul>
  *
  * <p>Each override is inert for the other classes: each is read by a single service, S3, Bedrock
- * Runtime, EMR, the IoT MQTT broker, RDS and Lambda, and no other class here calls that service.
+ * Runtime, EMR, the IoT MQTT broker, RDS, ELBv2 and Lambda, and no other class here calls that service.
  * A class that invokes a Lambda function cannot join, since the scripted stand-in answers it, and
  * neither can one that sends an unsigned S3 request.
  *
@@ -85,6 +87,7 @@ public class S3EnforceAuthProfile implements QuarkusTestProfile {
                 Map.entry("quarkus.http.proxy.allow-x-forwarded", "true"),
                 Map.entry("quarkus.http.proxy.trusted-proxies", "127.0.0.1"),
                 Map.entry("floci.services.cloudfront.allowed-private-origin-hosts", "::ffff:127.0.0.1,0.0.0.0"),
+                Map.entry("floci.services.elbv2.mock", "false"),
                 Map.entry("floci.services.bedrock-runtime.backend", "proxy"),
                 Map.entry("floci.services.bedrock-runtime.proxy.url", "http://127.0.0.1:" + BEDROCK_PROXY_PORT + "/v1"),
                 Map.entry("floci.services.bedrock-runtime.proxy.model-mapping",
