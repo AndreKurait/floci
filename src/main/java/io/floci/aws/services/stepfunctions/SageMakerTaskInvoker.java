@@ -8,6 +8,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ServiceRegistry;
 import io.floci.aws.core.common.Utf8;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.sagemaker.SageMakerJsonHandler;
 import io.floci.aws.services.sagemaker.SageMakerModelErrorException;
@@ -75,8 +76,11 @@ public class SageMakerTaskInvoker {
         this.objectMapper = objectMapper;
     }
 
-    /** A started call: its response, and the request naming the training job a {@code .sync} Task waits on. */
-    record Job(ObjectNode named, ObjectNode response) {}
+    /**
+     * A started call: its response, the request naming the training job a {@code .sync} Task waits on, and the caller
+     * that started it.
+     */
+    record Job(ObjectNode named, ObjectNode response, Caller caller) {}
 
     /** Whether {@link #start} takes the integration, as a {@code .sync} of the API that waits or the API itself. */
     static boolean serves(StatesIntegration integration) {
@@ -89,23 +93,25 @@ public class SageMakerTaskInvoker {
         return integration.isSdk("sagemakerruntime", "invokeEndpoint");
     }
 
-    Job start(StatesIntegration integration, JsonNode input, String region) {
+    /** Makes the integration's call as {@code caller}, the Task's role. */
+    Job start(StatesIntegration integration, JsonNode input, String region, Caller caller) {
         if (!serves(integration)) {
             throw unsupported(integration);
         }
         requireEnabled(BASE_ERROR);
         JsonNode request = input != null && input.isObject() ? input : objectMapper.createObjectNode();
-        ObjectNode response = call(AslExecutor.capitalizeFirst(integration.api()), request, region);
+        ObjectNode response = call(AslExecutor.capitalizeFirst(integration.api()), request, region,
+                caller);
         ObjectNode named = objectMapper.createObjectNode();
         if (TRAINING_JOB.equals(integration.api())) {
             named.set("TrainingJobName", request.get("TrainingJobName"));
         }
-        return new Job(named, response);
+        return new Job(named, response, caller);
     }
 
     /** The Task's result once the training job completed, its {@code DescribeTrainingJob} response; empty before. */
     Optional<JsonNode> poll(Job job, String region) {
-        ObjectNode described = call("DescribeTrainingJob", job.named(), region);
+        ObjectNode described = call("DescribeTrainingJob", job.named(), region, job.caller());
         timesToMillis(described);
         return switch (JsonNodes.asText(described.path("TrainingJobStatus"))) {
             case "Completed" -> Optional.of(described);
@@ -127,7 +133,7 @@ public class SageMakerTaskInvoker {
             return;
         }
         try {
-            handle(stop, job.named(), region);
+            handle(stop, job.named(), region, job.caller());
         } catch (AwsException e) {
             if (!"ValidationException".equals(e.getErrorCode()) && !"ResourceNotFound".equals(e.getErrorCode())) {
                 throw failure(e);
@@ -202,9 +208,9 @@ public class SageMakerTaskInvoker {
         }
     }
 
-    private ObjectNode call(String action, JsonNode request, String region) {
+    private ObjectNode call(String action, JsonNode request, String region, Caller caller) {
         try {
-            return handle(action, request, region);
+            return handle(action, request, region, caller);
         } catch (AwsException e) {
             throw failure(e);
         }
@@ -215,8 +221,8 @@ public class SageMakerTaskInvoker {
                 e.getMessage());
     }
 
-    private ObjectNode handle(String action, JsonNode request, String region) {
+    private ObjectNode handle(String action, JsonNode request, String region, Caller caller) {
         return RequestScopes.callAs(null, region,
-                () -> (ObjectNode) sageMaker.handle(action, request, region).getEntity());
+                () -> (ObjectNode) sageMaker.handle(action, request, region, caller).getEntity());
     }
 }

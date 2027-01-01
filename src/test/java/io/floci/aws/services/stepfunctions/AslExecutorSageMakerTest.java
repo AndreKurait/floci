@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServiceRegistry;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.sagemaker.SageMakerJsonHandler;
 import io.floci.aws.services.sagemaker.SageMakerModelErrorException;
 import io.floci.aws.services.sagemaker.SageMakerRuntimeInvoker;
@@ -56,6 +57,7 @@ class AslExecutorSageMakerTest {
             "{\"TrainingJobName\": \"churn\", \"HyperParameters\": {\"eta\": \"0.1\"}}";
     private static final String NAMED = "{\"TrainingJobName\":\"churn\"}";
     private static final String INVOKE = "aws-sdk:sagemakerruntime:invokeEndpoint";
+    private static final Caller TASK_ROLE = Caller.role("arn:aws:iam::000000000000:role/test-role");
 
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final AtomicLong testNanos = new AtomicLong();
@@ -96,7 +98,7 @@ class AslExecutorSageMakerTest {
     @Test
     void aTrainingJobIsWaitedOnAndItsDescriptionIsTheResult() {
         AtomicInteger polls = new AtomicInteger();
-        when(sageMaker.handle(eq("DescribeTrainingJob"), any(), eq(REGION))).thenAnswer(invocation -> ok("""
+        when(sageMaker.handle(eq("DescribeTrainingJob"), any(), eq(REGION), any())).thenAnswer(invocation -> ok("""
                 {"TrainingJobName": "churn", "TrainingJobStatus": "%s", "CreationTime": 1694208924.151,
                  "ModelArtifacts": {"S3ModelArtifacts": "s3://models/churn/output/model.tar.gz"},
                  "ResourceConfig": {"InstanceCount": 1},
@@ -115,9 +117,9 @@ class AslExecutorSageMakerTest {
                  "SecondaryStatusTransitions": [{"Status": "Starting", "StartTime": 1694208924151,
                                                  "EndTime": 1694208993000}]}
                 """), json(execution.getOutput()));
-        verify(sageMaker).handle("CreateTrainingJob", json(CREATE_JOB), REGION);
-        verify(sageMaker, times(3)).handle("DescribeTrainingJob", json(NAMED), REGION);
-        verify(sageMaker, never()).handle(eq("StopTrainingJob"), any(), any());
+        verify(sageMaker).handle("CreateTrainingJob", json(CREATE_JOB), REGION, TASK_ROLE);
+        verify(sageMaker, times(3)).handle("DescribeTrainingJob", json(NAMED), REGION, TASK_ROLE);
+        verify(sageMaker, never()).handle(eq("StopTrainingJob"), any(), any(), any());
         HistoryEvent submitted = history.stream().filter(event -> event.getType().equals("TaskSubmitted"))
                 .findFirst().orElseThrow();
         assertEquals(json("{\"TrainingJobArn\":\"" + JOB_ARN + "\"}"),
@@ -150,7 +152,7 @@ class AslExecutorSageMakerTest {
         assertEquals("States.Timeout", execution.getError());
         assertEquals(List.of(new LambdaTaskAuthorizer.Permission("sagemaker:StopTrainingJob", JOB_ARN)),
                 cancelChecked(authorizer));
-        verify(sageMaker, times(allowed ? 1 : 0)).handle("StopTrainingJob", json(NAMED), REGION);
+        verify(sageMaker, times(allowed ? 1 : 0)).handle("StopTrainingJob", json(NAMED), REGION, TASK_ROLE);
     }
 
     @ParameterizedTest
@@ -172,8 +174,8 @@ class AslExecutorSageMakerTest {
         Execution execution = run(task("sagemaker:" + api), "{\"Name\":\"n\"}");
 
         assertEquals(json("{\"Arn\":\"" + action + "\"}"), json(execution.getOutput()));
-        verify(sageMaker).handle(action, json("{\"Name\":\"n\"}"), REGION);
-        verify(sageMaker, never()).handle(eq("DescribeTrainingJob"), any(), any());
+        verify(sageMaker).handle(action, json("{\"Name\":\"n\"}"), REGION, TASK_ROLE);
+        verify(sageMaker, never()).handle(eq("DescribeTrainingJob"), any(), any(), any());
     }
 
     @ParameterizedTest
@@ -277,11 +279,11 @@ class AslExecutorSageMakerTest {
     }
 
     private void answer(String action, String response) {
-        when(sageMaker.handle(eq(action), any(), any())).thenAnswer(invocation -> ok(response));
+        when(sageMaker.handle(eq(action), any(), any(), any())).thenAnswer(invocation -> ok(response));
     }
 
     private void refuse(String action, String code) {
-        when(sageMaker.handle(eq(action), any(), any())).thenThrow(new AwsException(code, "refused", 400));
+        when(sageMaker.handle(eq(action), any(), any(), any())).thenThrow(new AwsException(code, "refused", 400));
     }
 
     private Response ok(String json) {
