@@ -1,7 +1,9 @@
 package io.floci.aws.services.redshiftserverless;
 
 import io.floci.aws.core.common.jdbc.JdbcConnections;
+import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.redshiftserverless.model.ScheduledAction;
+import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.testing.DockerAvailability;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.floci.aws.testing.TcpListenerProbe;
@@ -18,6 +20,7 @@ import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 
 import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -26,6 +29,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -52,6 +56,12 @@ class RedshiftServerlessRuntimeDockerNightlyIntegrationTest {
 
     @Inject
     RedshiftServerlessService service;
+
+    @Inject
+    S3Service s3;
+
+    @Inject
+    IamService iam;
 
     private int endpointPort;
     private String workgroupArn;
@@ -352,6 +362,63 @@ class RedshiftServerlessRuntimeDockerNightlyIntegrationTest {
                     "{\"namespaceName\":\"" + namespace + "\"}").then().statusCode(200);
         }
         assertFalse(TcpListenerProbe.accepts(endpoint), "the endpoint must be closed once the workgroup is deleted");
+    }
+
+    /**
+     * Over the wire and through the Data API. AWS's own check of it runs {@code UNLOAD ... IAM_ROLE default} in a
+     * workgroup whose namespace has the role.
+     */
+    @Test
+    void copyAndUnloadMayUseTheRolesTheNamespaceHasAtTheTime() throws SQLException {
+        String role = "arn:aws:iam::000000000000:role/rt-it-transfer";
+        String copy = "COPY role_rows FROM 's3://rt-it-roles/in/' IAM_ROLE ";
+        s3.createBucket("rt-it-roles", REGION);
+        s3.putObject("rt-it-roles", "in/rows.txt", "1|alice\n".getBytes(StandardCharsets.UTF_8), "text/plain",
+                Map.of());
+        iam.createRole("rt-it-transfer", "/", """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"sts:AssumeRole","Principal":
+                  {"Service":["redshift-serverless.amazonaws.com","redshift.amazonaws.com"]}}]}
+                """, null, 0, null);
+        iam.putRolePolicy("rt-it-transfer", "S3", """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:*","Resource":"*"}]}
+                """);
+        executeAndWait("CREATE TABLE role_rows (id int, name varchar(10))");
+        assertRefused(copy + "'" + role + "'", "is not associated with");
+        assertRefused(copy + "default", "No default IAM role is associated with");
+
+        giveRoles(role, role);
+        try (Connection connection = connect("admin", ADMIN_PASSWORD);
+             Statement statement = connection.createStatement()) {
+            statement.execute(copy + "'" + role + "'");
+            statement.execute(copy + "default");
+            statement.execute("UNLOAD ('SELECT id, name FROM role_rows') TO 's3://rt-it-roles/out/' IAM_ROLE default");
+            executeAndWait(copy + "default");
+            try (ResultSet rows = statement.executeQuery("SELECT count(*) FROM role_rows")) {
+                assertTrue(rows.next());
+                assertEquals(3, rows.getInt(1));
+            }
+        }
+        assertFalse(s3.listObjects("rt-it-roles", "out/", null, 10).isEmpty());
+
+        giveRoles("", "");
+        assertRefused(copy + "'" + role + "'", "is not associated with");
+        assertRefused(copy + "default", "No default IAM role is associated with");
+    }
+
+    private static void giveRoles(String role, String defaultRole) {
+        RestAssuredJsonUtils.awsAction("RedshiftServerless", "UpdateNamespace", """
+                {"namespaceName":"%s","iamRoles":[%s],"defaultIamRoleArn":"%s"}
+                """.formatted(NAMESPACE, role.isEmpty() ? "" : "\"" + role + "\"", defaultRole))
+                .then().statusCode(200);
+    }
+
+    private void assertRefused(String sql, String reason) throws SQLException {
+        try (Connection connection = connect("admin", ADMIN_PASSWORD);
+             Statement statement = connection.createStatement()) {
+            SQLException refused = assertThrows(SQLException.class, () -> statement.execute(sql));
+            assertEquals("42501", refused.getSQLState());
+            assertTrue(refused.getMessage().contains(reason), refused.getMessage());
+        }
     }
 
     @Test

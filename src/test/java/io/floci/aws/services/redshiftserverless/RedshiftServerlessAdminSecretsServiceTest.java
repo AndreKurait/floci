@@ -19,6 +19,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -43,6 +44,7 @@ import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
@@ -198,6 +200,25 @@ class RedshiftServerlessAdminSecretsServiceTest {
                 GENERATED_PASSWORD);
         assertSame(previous, service.getNamespace(NAME, REGION));
         assertEquals(SECRET_ARN, previous.getAdminPasswordSecretArn());
+    }
+
+    /** The roles are given to the workgroup by then. */
+    @Test
+    void anUpdateWhoseSecretCannotBeDeletedGivesTheWorkgroupItsFormerRoles() {
+        createManaged();
+        attachWorkgroup();
+        AwsException failure = new AwsException("AccessDeniedException", "Cannot delete secret", 400);
+        doThrow(failure).when(secrets).deleteSecret(SECRET_ARN, null, true, REGION);
+        String role = "arn:aws:iam::" + ACCOUNT + ":role/copy";
+
+        assertSame(failure, assertThrows(AwsException.class, () -> service.updateNamespace(NAME, null,
+                ORIGINAL_PASSWORD, null, role, List.of(role), null, false, null, REGION)));
+
+        InOrder told = inOrder(runtime);
+        told.verify(runtime).updateIamRoles(ACCOUNT, REGION, WORKGROUP,
+                new RedshiftServerlessRuntime.NamespaceRoles(List.of(role), role));
+        told.verify(runtime).updateIamRoles(ACCOUNT, REGION, WORKGROUP,
+                new RedshiftServerlessRuntime.NamespaceRoles(List.of(), null));
     }
 
     @Test
