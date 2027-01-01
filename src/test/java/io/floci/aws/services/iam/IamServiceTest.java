@@ -1,11 +1,16 @@
 package io.floci.aws.services.iam;
 
+import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.ClosedAccountLookup;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
+import io.floci.aws.core.common.SshPublicKeys;
 import io.floci.aws.core.common.Totp;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.services.acm.CertificateGenerator;
+import io.floci.aws.services.acm.model.KeyAlgorithm;
 import io.floci.aws.services.iam.model.AccessKey;
 import io.floci.aws.services.iam.model.AccountPasswordPolicy;
 import io.floci.aws.services.iam.model.CallerContext;
@@ -17,14 +22,19 @@ import io.floci.aws.services.iam.model.IamPolicy;
 import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.iam.model.IamUser;
 import io.floci.aws.services.iam.model.InstanceProfile;
+import io.floci.aws.services.iam.model.LambdaExecutionBinding;
 import io.floci.aws.services.iam.model.LoginProfile;
 import io.floci.aws.services.iam.model.OpenIDConnectProvider;
 import io.floci.aws.services.iam.model.OrganizationRootFeatures;
+import io.floci.aws.services.iam.model.PolicySource;
 import io.floci.aws.services.iam.model.PolicyVersion;
 import io.floci.aws.services.iam.model.SessionCredential;
+import io.floci.aws.services.iam.model.VerifiedIdentityContext;
 import io.floci.aws.services.iam.model.VirtualMfaDevice;
+import io.floci.aws.testing.AwsRefusals;
 import io.floci.aws.testing.ManualClock;
 import io.floci.aws.testing.MutableClock;
+import io.floci.aws.testing.StorageFactories;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.inject.Instance;
@@ -33,11 +43,17 @@ import jakarta.ws.rs.core.MultivaluedMap;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mockito;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.security.KeyPairGenerator;
+import java.security.interfaces.RSAPublicKey;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -45,6 +61,7 @@ import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.Comparator;
 import java.util.HashSet;
@@ -52,12 +69,14 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.OptionalInt;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiPredicate;
@@ -69,6 +88,7 @@ import static io.floci.aws.testing.IamTestPolicies.EMPTY_POLICY_DOCUMENT;
 import static io.floci.aws.testing.IamTestPolicies.IDENTITY_POLICY;
 import static io.floci.aws.testing.IamTestPolicies.policyDocument;
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.when;
 
 class IamServiceTest {
 
@@ -87,7 +107,8 @@ class IamServiceTest {
     // IAM User Guide includes "only when the principal uses temporary credentials".
     private static void assertSessionCaller(IamService.CallerArns expected, IamService.CallerArns actual) {
         assertNotNull(actual.tokenIssueTime());
-        assertEquals(expected.withTokenIssueTime(actual.tokenIssueTime()), actual);
+        assertEquals(expected.withTokenIssueTime(actual.tokenIssueTime())
+                .withVerifiedIdentityContext(new VerifiedIdentityContext(Map.of())), actual);
     }
 
     private static IamService iamService(boolean seedDeployerPrincipal) {
@@ -145,6 +166,13 @@ class IamServiceTest {
         assertFalse(service.isRoleSession("ASIAUSER", "user-token"));
         assertFalse(service.isRoleSession("ASIAFEDERATED", "federated-token"));
         assertFalse(service.isRoleSession("ASIAUNKNOWN", "token"));
+        // An EC2 instance-profile session is not role chaining: on AWS a process on the instance may
+        // assume a role for longer than an hour (an SDK config session may ask for 8 h).
+        SessionCredential instance = new SessionCredential("ASIAINSTANCE", "secret", "instance-token",
+                role.getArn(), clock.instant().plusSeconds(60), null, "000000000000");
+        instance.setEc2InstanceId("i-0abc000000000001");
+        service.registerEc2InstanceSession(instance);
+        assertFalse(service.isRoleSession("ASIAINSTANCE", "instance-token"));
         clock.advance(Duration.ofSeconds(60));
         assertFalse(service.isRoleSession("ASIACHAIN", "token"));
     }
@@ -225,6 +253,114 @@ class IamServiceTest {
     }
 
     @Test
+    void genericSessionSourceIdentityRequiresCurrentTokenAndSurvivesResolution() {
+        MutableClock clock = new MutableClock();
+        StorageBackend<String, SessionCredential> sessions = new InMemoryStorage<>();
+        IamService service = new IamService(new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new InMemoryStorage<>(), sessions, new RegionResolver("us-east-1", "000000000000"), false, clock);
+        IamRole role = service.createRole("source-role", "/source/", EMPTY_POLICY_DOCUMENT, null, 3600, null);
+        service.registerSession("ASIASOURCE", "secret", "token", role.getArn(),
+                clock.instant().plusSeconds(900), null, "000000000000", "source-session",
+                role.getRoleId() + ":source-session", Map.of(), Map.of(), "original");
+        assertEquals("original", service.findSourceIdentity("ASIASOURCE", "token"));
+        assertNull(service.findSourceIdentity("ASIASOURCE", "wrong"));
+        assertNull(service.findSourceIdentity("ASIASOURCE", null));
+        assertNull(service.findSourceIdentity("absent", "token"));
+        assertEquals("original", service.resolveCallerArns("ASIASOURCE").orElseThrow().sourceIdentity());
+        clock.advance(Duration.ofSeconds(901));
+        assertEquals("original", service.findSourceIdentity("ASIASOURCE", "token"));
+        assertTrue(service.resolveCallerArns("ASIASOURCE").isEmpty());
+        assertNull(service.findSourceIdentity("ASIASOURCE", "token"));
+    }
+
+    @Test
+    void aSessionHasEndedFromItsExpiryOnWhetherOrNotItIsStillStored() {
+        MutableClock clock = new MutableClock();
+        IamService service = iamServiceOn(clock);
+        IamRole role = service.createRole("live-role", "/", EMPTY_POLICY_DOCUMENT, null, 3600, null);
+        service.registerSession("ASIALIVES", "secret", "token", role.getArn(), clock.instant().plusSeconds(900), null,
+                "000000000000", "live", role.getRoleId() + ":live", Map.of(), Map.of(), null);
+        assertFalse(service.sessionEnded("ASIALIVES"));
+
+        clock.advance(Duration.ofSeconds(901));
+        assertTrue(service.isKnownAccessKey("ASIALIVES"));
+        assertTrue(service.sessionEnded("ASIALIVES"));
+        assertTrue(service.resolveCallerArns("ASIALIVES").isEmpty());
+        assertFalse(service.isKnownAccessKey("ASIALIVES"));
+        assertTrue(service.sessionEnded("ASIALIVES"));
+
+        for (String noSession : Arrays.asList("AKIAUSER", "000000000000", "test", "", null)) {
+            assertFalse(service.sessionEnded(noSession), noSession);
+        }
+    }
+
+    /** Without enforcement a temporary key that names no session is served as its account, so nobody is refused. */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void theCallerWhoseSessionHasEndedIsRefusedUnderEnforcement(boolean enforced, @TempDir Path directory) {
+        MutableClock clock = new MutableClock();
+        EmulatorConfig config = StorageFactories.config(directory, "000000000000");
+        when(config.services().iam().enforcementEnabled()).thenReturn(enforced);
+        IamService service = new IamService(StorageFactories.open(config, "memory"), config,
+                new RegionResolver("us-east-1", "000000000000"), clock);
+        IamRole role = service.createRole("live-role", "/", EMPTY_POLICY_DOCUMENT, null, 3600, null);
+        service.registerSession("ASIALIVES", "secret", "token", role.getArn(), clock.instant().plusSeconds(900), null,
+                "000000000000", "live", role.getRoleId() + ":live", Map.of(), Map.of(), null);
+        for (String served : Arrays.asList("ASIALIVES", "AKIAUSER", "000000000000", "test", null)) {
+            assertDoesNotThrow(() -> service.refuseEndedSession(served), served);
+            assertTrue(service.delegatedRoleBoundaryArn(served).isEmpty(), served);
+        }
+
+        clock.advance(Duration.ofSeconds(901));
+        assertTrue(service.resolveCallerArns("ASIALIVES").isEmpty());
+
+        for (Executable request : List.<Executable>of(() -> service.refuseEndedSession("ASIALIVES"),
+                () -> service.delegatedRoleBoundaryArn("ASIALIVES"))) {
+            if (enforced) {
+                AwsRefusals.assertRefused("ExpiredTokenException", 403,
+                        "The security token included in the request has expired.", request);
+            } else {
+                assertDoesNotThrow(request);
+            }
+        }
+    }
+
+    @Test
+    void sessionTagPersistenceIsolationRolePathExpiryAndRevocation() throws Exception {
+        AccountAwareStorageBackend<SessionCredential> sessions = new AccountAwareStorageBackend<>(
+                new InMemoryStorage<>(), null, "000000000000");
+        IamService service = iamService(false, new InMemoryStorage<>(), sessions);
+        IamRole role = service.createRole("tag-role", "/team/", EMPTY_POLICY_DOCUMENT, null, 3600, null);
+        service.tagRole("tag-role", Map.of("Project", "role", "Team", "attached"));
+        Instant expiration = Instant.now().plusSeconds(3600);
+        Map<String, String> mutableTags = new LinkedHashMap<>(Map.of("project", "session"));
+        service.registerSession("ASIATAGGED", "secret", "token", role.getArn(), expiration, null,
+                "000000000000", "tagged", role.getRoleId() + ":tagged", mutableTags);
+        mutableTags.put("project", "mutated");
+        service.registerSession("ASIAUNTAGGED", "secret", "token", role.getArn(), expiration, null,
+                "000000000000", "untagged", role.getRoleId() + ":untagged");
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
+        SessionCredential stored = sessions.getForAccount("000000000000", "ASIATAGGED").orElseThrow();
+        sessions.putForAccount("000000000000", "ASIATAGGED",
+                mapper.readValue(mapper.writeValueAsBytes(stored), SessionCredential.class));
+        IamService.CallerArns tagged = service.resolveCallerArns("ASIATAGGED").orElseThrow();
+        assertEquals(role.getArn(), tagged.principalArn());
+        assertEquals(Map.of("project", "session", "Team", "attached"), tagged.principalTags());
+        assertEquals(Map.of("Project", "role", "Team", "attached"),
+                service.resolveCallerArns("ASIAUNTAGGED").orElseThrow().principalTags());
+        service.tagRole("tag-role", Map.of("Project", "new-role", "Team", "changed"));
+        assertEquals(Map.of("project", "session", "Team", "changed"),
+                service.resolveCallerArns("ASIATAGGED").orElseThrow().principalTags());
+        assertTrue(service.isExpiredSession("ASIATAGGED", expiration.plusSeconds(1)));
+        assertNull(service.resolveCallerContext("ASIATAGGED", expiration.plusSeconds(1)));
+        assertTrue(service.resolveCallerArns("ASIATAGGED").isEmpty());
+        service.unregisterSession("000000000000", "ASIAUNTAGGED");
+        assertTrue(service.resolveCallerArns("ASIAUNTAGGED").isEmpty());
+        assertEquals("new-role", service.getRole("tag-role").getTags().get("Project"));
+    }
+
+    @Test
     void updateRoleDescriptionAnswersTheRoleAndMovesNothingElse() {
         // "This operation performs the same function as the Description parameter in the UpdateRole
         // operation", and UpdateRole answers no shape at all, so the role comes back from here.
@@ -292,6 +428,45 @@ class IamServiceTest {
         // Refused whole: the description that came with the duration was not written either.
         assertEquals("edited again", iamService.getRole(roleName).getDescription());
         assertEquals(3600, iamService.getRole(roleName).getMaxSessionDuration());
+    }
+
+    @Test
+    void aRoleKeepsTheSigninLimitItWasCreatedWithAndNoneWhereNoneWasGiven() {
+        iamService.createRole("limited", "/", EMPTY_POLICY_DOCUMENT, null, 3600, 7200, Map.of(), null);
+        iamService.createRole("plain", "/", EMPTY_POLICY_DOCUMENT, null, 3600, Map.of());
+
+        assertEquals(7200, iamService.getRole("limited").getMaxSigninSessionDuration());
+        assertNull(iamService.getRole("plain").getMaxSigninSessionDuration());
+    }
+
+    @Test
+    void updateRoleSetsTheSigninLimitAndTheResetFlagTakesItOffBeforeAValueBesideItIsApplied() {
+        iamService.createRole("R", "/", EMPTY_POLICY_DOCUMENT, null, 3600, 7200, Map.of(), null);
+
+        iamService.updateRole("R", "described", 0, null, false);
+        assertEquals(7200, iamService.getRole("R").getMaxSigninSessionDuration());
+        assertEquals("described", iamService.getRole("R").getDescription());
+
+        iamService.updateRole("R", null, 0, 10800, false);
+        assertEquals(10800, iamService.getRole("R").getMaxSigninSessionDuration());
+
+        iamService.updateRole("R", null, 0, null, true);
+        assertNull(iamService.getRole("R").getMaxSigninSessionDuration());
+
+        iamService.updateRole("R", null, 0, 5400, true);
+        assertEquals(5400, iamService.getRole("R").getMaxSigninSessionDuration());
+    }
+
+    @Test
+    void aServiceLinkedRoleRefusesASigninLimitLikeADuration() {
+        String roleName = iamService.createServiceLinkedRole("es.amazonaws.com", null, "created with")
+                .getRoleName();
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> iamService.updateRole(roleName, null, 0, 7200, false));
+        assertEquals("UnmodifiableEntity", refused.getErrorCode());
+        assertThrows(AwsException.class, () -> iamService.updateRole(roleName, null, 0, null, true));
+        assertNull(iamService.getRole(roleName).getMaxSigninSessionDuration());
     }
 
     @Test
@@ -576,12 +751,10 @@ class IamServiceTest {
         // The principal keys ride along from the same lookup: a role session is typed as an
         // assumed role, its aws:userid is the stored role-id:session-name, and it has no
         // aws:username, which the guide lists as not present for a role.
-        // It carries what its credentials say about MFA as well, which for a session minted
-        // without a device is the key present and false.
+        // AssumeRole authenticates MFA on the request; its credentials carry neither MFA context key.
         assertSessionCaller(new IamService.CallerArns("arn:aws:sts::123456789012:assumed-role/TestRole/s",
                         "arn:aws:iam::123456789012:role/team/TestRole",
-                        IamService.CallerArns.TYPE_ASSUMED_ROLE, "AROATESTROLEID:s", null)
-                        .withSessionMfa(new IamService.CallerArns.SessionMfa(false, 0)),
+                        IamService.CallerArns.TYPE_ASSUMED_ROLE, "AROATESTROLEID:s", null),
                 service.resolveCallerArns("ASIALIVESESSION").orElseThrow());
         // An expired session answers for neither, never for one and not the other.
         assertTrue(service.resolveCallerArns("ASIAEXPIREDSESSION").isEmpty());
@@ -658,7 +831,7 @@ class IamServiceTest {
         IamRole role = iamService.createRole("Tagged", "/", EMPTY_POLICY_DOCUMENT, null, 3600, null);
         role.setTags(Map.of("Team", "role-team", "Owner", "platform"));
         iamService.registerSession("ASIASESSIONTAGS", "secret", "token", role.getArn(),
-                Instant.now().plusSeconds(3600), null, "000000000000", "tagged", "AROATAGGED:tagged");
+                Instant.now().plusSeconds(3600), null, "000000000000", "tagged", role.getRoleId() + ":tagged");
         iamService.recordSessionTags("ASIASESSIONTAGS", Map.of("Team", "session-team", "Project", "atlas"),
                 List.of());
 
@@ -765,7 +938,7 @@ class IamServiceTest {
         IamRole role = iamService.createRole("Worker", "/teams/platform/", EMPTY_POLICY_DOCUMENT, null, 3600, null);
         role.setTags(Map.of("Team", "platform"));
         iamService.registerSession("ASIATAGGEDROLE", "secret", "token", role.getArn(),
-                Instant.now().plusSeconds(3600), null, "000000000000", "worker", "AROAWORKER:worker");
+                Instant.now().plusSeconds(3600), null, "000000000000", "worker", role.getRoleId() + ":worker");
         Map<String, List<String>> context = new LinkedHashMap<>();
         iamService.resolveCallerArns("ASIATAGGEDROLE").orElseThrow().putPrincipalKeys(context);
         assertEquals(List.of("platform"), context.get("aws:PrincipalTag/Team"));
@@ -773,6 +946,23 @@ class IamServiceTest {
         context.clear();
         iamService.resolveCallerArns("ASIATAGGEDROLE").orElseThrow().putPrincipalKeys(context);
         assertFalse(context.containsKey("aws:PrincipalTag/Team"));
+    }
+
+    @Test
+    void replacedRoleDoesNotSupplyTagsToPreviouslyIssuedSession() {
+        IamRole role = iamService.createRole("Worker", "/teams/platform/", EMPTY_POLICY_DOCUMENT, null, 3600, null);
+        role.setTags(Map.of("Team", "original"));
+        iamService.registerAssumeRoleSession("ASIAREPLACEDROLE", "secret", "token", role.getArn(),
+                Instant.now().plusSeconds(3600), null, "000000000000", "worker",
+                role.getRoleId() + ":worker", false, null, Map.of("Project", "session"));
+        iamService.deleteRole("Worker");
+        IamRole replacement = iamService.createRole("Worker", "/teams/platform/", EMPTY_POLICY_DOCUMENT,
+                null, 3600, null);
+        replacement.setTags(Map.of("Team", "replacement"));
+
+        IamService.CallerArns caller = iamService.resolveCallerArns("ASIAREPLACEDROLE").orElseThrow();
+        assertEquals(Map.of("Project", "session"), caller.principalTags());
+        assertEquals(role.getArn(), caller.principalArn());
     }
 
     @Test
@@ -1092,6 +1282,37 @@ class IamServiceTest {
                 Instant.now().plusSeconds(3600), null, "000000000000", "AKIAFOREIGNEXAMPLE");
 
         assertNotACredential(service, "ASIAFROMFOREIGNKEY");
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void aLongTermKeyOfAClosedAccountHasNoSecretWhereTheRequestIsNotCheckedForItsAccount() {
+        AccountAwareStorageBackend<AccessKey> accessKeys = new AccountAwareStorageBackend<>(
+                new InMemoryStorage<>(), null, "000000000000");
+        accessKeys.putForAccount("111122223333", "AKIACLOSEDEXAMPLE",
+                new AccessKey("AKIACLOSEDEXAMPLE", "closed-secret", "worker"));
+        accessKeys.put("AKIAOWNEXAMPLE", new AccessKey("AKIAOWNEXAMPLE", "own-secret", "worker"));
+        IamService service = iamService(false, accessKeys, new InMemoryStorage<>());
+        assertEquals("closed-secret",
+                service.findSecretKeyInAnyAccount("AKIACLOSEDEXAMPLE", null).orElseThrow().secretAccessKey());
+        assertEquals("own-secret", service.findSecretKey("AKIAOWNEXAMPLE").orElseThrow());
+        Instance<ClosedAccountLookup> lookup = Mockito.mock(Instance.class);
+        Mockito.when(lookup.isResolvable()).thenReturn(true);
+        service.closedAccountLookup = lookup;
+
+        Mockito.when(lookup.get()).thenReturn("111122223333"::equals);
+        assertTrue(service.findSecretKeyInAnyAccount("AKIACLOSEDEXAMPLE", null).isEmpty());
+        assertTrue(service.findSecretKeyInAnyAccount("AKIAOWNEXAMPLE", null).isPresent());
+        assertTrue(service.findSecretKey("AKIAOWNEXAMPLE").isPresent());
+
+        Mockito.when(lookup.get()).thenReturn("000000000000"::equals);
+        assertTrue(service.findSecretKey("AKIAOWNEXAMPLE").isEmpty());
+        assertTrue(service.findSecretKey("AKIAOWNEXAMPLE", null).isEmpty());
+        assertTrue(service.findSecretKeyForVerification("AKIAOWNEXAMPLE", null, "s3").isEmpty());
+        assertTrue(service.findSecretKeyInAnyAccount("AKIAOWNEXAMPLE", null).isEmpty());
+        assertTrue(service.findSecretKeyInAnyAccount("AKIACLOSEDEXAMPLE", null).isPresent());
+        // The key still names its account, which is how a request carrying it is refused where the account is checked.
+        assertEquals(Optional.of("111122223333"), service.resolveAccountId("AKIACLOSEDEXAMPLE"));
     }
 
     @Test
@@ -1957,6 +2178,79 @@ class IamServiceTest {
         assertEquals("AWSServiceRoleForEs", es.getRoleName());
     }
 
+    /**
+     * AWSServiceName goes into the role's path and its trust policy, so every caller is held to the member's
+     * pattern and length with the ValidationError the API answers: a CloudFormation stack or a service of this
+     * emulator reaches here without the query check the API runs first. Nothing is created for a refused name.
+     */
+    @Test
+    void createServiceLinkedRoleHoldsEveryCallerToTheAwsServiceNamePattern() {
+        for (String bad : new String[]{"example.internal\"},\"AWS\":\"*", "a\"b.amazonaws.com",
+                "a/b.amazonaws.com", " "}) {
+            AwsException refused = assertThrows(AwsException.class,
+                    () -> iamService.createServiceLinkedRole(bad, null, null), bad);
+            assertEquals("ValidationError", refused.getErrorCode(), bad);
+            assertEquals(400, refused.getHttpStatus(), bad);
+            assertEquals("1 validation error detected: Value at 'aWSServiceName' failed to satisfy constraint: "
+                    + "Member must satisfy regular expression pattern: [\\w+=,.@-]+", refused.getMessage(), bad);
+        }
+        AwsException tooLong = assertThrows(AwsException.class,
+                () -> iamService.createServiceLinkedRole("a".repeat(115) + ".amazonaws.com", null, null));
+        assertEquals("ValidationError", tooLong.getErrorCode());
+        assertTrue(tooLong.getMessage().contains("Member must have length less than or equal to 128"),
+                tooLong.getMessage());
+        assertTrue(iamService.listRoles("/").isEmpty());
+    }
+
+    /** The trust policy is the one AWS writes: one Allow statement, and the service its only principal. */
+    @Test
+    void aServiceLinkedRoleTrustsTheServiceAlone() throws Exception {
+        IamRole role = iamService.createServiceLinkedRole("guardduty.amazonaws.com", null, null);
+        JsonNode trust = JacksonConfig.jsonMapper().readTree(role.getAssumeRolePolicyDocument());
+        assertEquals(1, trust.path("Statement").size());
+        JsonNode statement = trust.path("Statement").get(0);
+        assertEquals("Allow", statement.path("Effect").asString());
+        assertEquals(1, statement.path("Action").size());
+        assertEquals("sts:AssumeRole", statement.path("Action").get(0).asString());
+        assertEquals(List.of("Service"), List.copyOf(statement.path("Principal").propertyNames()));
+        assertEquals(1, statement.path("Principal").path("Service").size());
+        assertEquals("guardduty.amazonaws.com", statement.path("Principal").path("Service").get(0).asString());
+    }
+
+    @Test
+    void createServiceLinkedRoleAttachesTheOpenSearchManagedPolicy() {
+        IamRole role = iamService.createServiceLinkedRole("opensearchservice.amazonaws.com", null, null);
+
+        assertEquals(List.of("arn:aws:iam::aws:policy/aws-service-role/AmazonOpenSearchServiceRolePolicy"),
+                role.getAttachedPolicyArns());
+        List<IamPolicy> attached = iamService.listAttachedRolePolicies(role.getRoleName(), null);
+        assertEquals(1, attached.size());
+        assertEquals("AmazonOpenSearchServiceRolePolicy", attached.getFirst().getPolicyName());
+        assertEquals("/aws-service-role/", attached.getFirst().getPath());
+        assertTrue(attached.getFirst().getDefaultDocument().contains("ec2:CreateNetworkInterface"),
+                "the attached document is the bundled one");
+    }
+
+    @Test
+    void createServiceLinkedRoleForAServiceWithNoKnownPolicyAttachesNone() {
+        assertTrue(ServiceLinkedRoles.policies("bugbust.amazonaws.com").isEmpty());
+        IamRole role = iamService.createServiceLinkedRole("bugbust.amazonaws.com", null, null);
+
+        assertTrue(role.getAttachedPolicyArns().isEmpty());
+        assertTrue(iamService.listAttachedRolePolicies(role.getRoleName(), null).isEmpty());
+    }
+
+    /** A role its page gives two policies starts with both, in the page's order (AWSServiceRoleForWellArchitected). */
+    @Test
+    void createServiceLinkedRoleAttachesEveryPolicyItsPageNames() {
+        IamRole role = iamService.createServiceLinkedRole("wellarchitected.amazonaws.com", null, null);
+
+        assertEquals(List.of(
+                "arn:aws:iam::aws:policy/aws-service-role/AWSWellArchitectedOrganizationsServiceRolePolicy",
+                "arn:aws:iam::aws:policy/aws-service-role/AWSWellArchitectedDiscoveryServiceRolePolicy"),
+                role.getAttachedPolicyArns());
+    }
+
     @Test
     void createRoleRefusesThePathAndNamePrefixReservedForServiceLinkedRoles() {
         // The messages are the ones AWS's fidelity checks recorded it answering.
@@ -2018,67 +2312,22 @@ class IamServiceTest {
                     trusting("{\"AWS\":\"" + refused + "\"}")));
             assertEquals("Invalid principal in policy: \"AWS\":\"" + refused + "\"", updated.getMessage());
         }
-        assertTrue(iamService.getRole("truster").getAssumeRolePolicyDocument().contains("user/team/alice"));
+        assertTrue(iamService.renderAssumeRolePolicy(iamService.getRole("truster").getAssumeRolePolicyDocument())
+                .contains("user/team/alice"));
     }
 
-    /**
-     * A trust policy keeps each role or user it names by unique id: a principal deleted is decided and shown as that
-     * id, a role created again under its name is shown by the ARN again but still not trusted, and a user renamed is
-     * decided and shown under its new ARN, as the IAM User Guide says and AWS's evaluation suite records.
-     */
+    /** A stack going back writes the trust policy the role had, one stored naming a user group included. */
     @Test
-    void aTrustPolicyKeepsItsPrincipalsByUniqueId() {
-        IamRole trusted = iamService.createRole("trusted", "/", EMPTY_POLICY_DOCUMENT, null, 3600, null);
-        IamUser alice = iamService.createUser("alice", "/");
-        String trustedArn = "arn:aws:iam::000000000000:role/trusted";
-        String aliceArn = "arn:aws:iam::000000000000:user/alice";
-        String written = trusting("{\"AWS\":[\"" + trustedArn + "\",\"" + aliceArn + "\"]}");
-        IamRole truster = iamService.createRole("truster", "/", written, null, 3600, null);
+    void aTrustPolicyTheRoleHadIsPutBackWithTheUserGroupItNames() {
+        iamService.createGroup("builders", "/");
+        iamService.createRole("truster", "/", trusting("{\"AWS\":\"arn:aws:iam::000000000000:root\"}"),
+                null, 3600, null);
+        String former = trusting("{\"AWS\":\"arn:aws:iam::000000000000:group/builders\"}");
+        assertThrows(AwsException.class, () -> iamService.updateAssumeRolePolicy("truster", former));
 
-        assertEquals(written, iamService.decidedTrustPolicy(truster));
-        assertEquals(written, iamService.shownTrustPolicy(truster));
+        iamService.updateFormerAssumeRolePolicy("truster", former);
 
-        iamService.deleteRole("trusted");
-        iamService.updateUser("alice", "alicia", "/team/");
-        String renamed = "arn:aws:iam::000000000000:user/team/alicia";
-        String gone = trusting("{\"AWS\":[\"" + trusted.getRoleId() + "\",\"" + renamed + "\"]}");
-        assertEquals(gone, iamService.decidedTrustPolicy(truster));
-        assertEquals(gone, iamService.shownTrustPolicy(truster));
-
-        iamService.createRole("trusted", "/", EMPTY_POLICY_DOCUMENT, null, 3600, null);
-        assertEquals(gone, iamService.decidedTrustPolicy(truster));
-        assertEquals(trusting("{\"AWS\":[\"" + trustedArn + "\",\"" + renamed + "\"]}"),
-                iamService.shownTrustPolicy(truster));
-        assertEquals(alice.getUserId(), iamService.getUser("alicia").getUserId());
-
-        // Saving the policy again keeps the role now held under the ARN.
-        iamService.updateAssumeRolePolicy("truster", written.replace(aliceArn, renamed));
-        assertEquals(written.replace(aliceArn, renamed), iamService.decidedTrustPolicy(truster));
-    }
-
-    /**
-     * A role stored before trust policies kept their principals keeps, once IAM starts, each role or user its policy
-     * names by the id IAM holds it under then, so a user deleted and created again under that ARN is not trusted.
-     */
-    @Test
-    void aRoleStoredBeforeTrustPoliciesKeptPrincipalsKeepsThemAtStartup() {
-        AccountAwareStorageBackend<IamRole> roles = new AccountAwareStorageBackend<>(new InMemoryStorage<>(), null,
-                "000000000000");
-        IamService service = iamServiceOn(roles, new InMemoryStorage<>());
-        IamUser alice = service.createUser("alice", "/");
-        String aliceArn = "arn:aws:iam::000000000000:user/alice";
-        String written = trusting("{\"AWS\":\"" + aliceArn + "\"}");
-        IamRole stored = service.createRole("truster", "/", written, null, 3600, null);
-        stored.setAssumeRolePolicyPrincipalIds(null);
-        roles.put("truster", stored);
-
-        service.keepStoredTrustPolicyPrincipals();
-
-        assertEquals(Map.of(aliceArn, alice.getUserId()), service.getRole("truster").getAssumeRolePolicyPrincipalIds());
-        service.deleteUser("alice");
-        service.createUser("alice", "/");
-        assertEquals(trusting("{\"AWS\":\"" + alice.getUserId() + "\"}"),
-                service.decidedTrustPolicy(service.getRole("truster")));
+        assertTrue(iamService.getRole("truster").getAssumeRolePolicyDocument().contains("group/builders"));
     }
 
     @Test
@@ -2099,13 +2348,14 @@ class IamServiceTest {
                 EMPTY_POLICY_DOCUMENT)).getMessage());
         assertEquals(recorded, assertThrows(AwsException.class,
                 () -> iamService.deleteRolePermissionsBoundary(roleName)).getMessage());
+        assertEquals(recorded, assertThrows(AwsException.class, () -> iamService.detachRolePolicy(roleName,
+                "arn:aws:iam::aws:policy/ReadOnlyAccess")).getMessage());
 
-        // Nothing recorded DetachRolePolicy's refusal, so it keeps this emulator's own sentence.
-        AwsException detach = assertThrows(AwsException.class,
-                () -> iamService.detachRolePolicy(roleName, "arn:aws:iam::aws:policy/ReadOnlyAccess"));
-        assertEquals("UnmodifiableEntity", detach.getErrorCode());
+        // Nothing recorded DeleteRolePolicy's refusal, so it keeps this emulator's own sentence.
+        AwsException inline = assertThrows(AwsException.class, () -> iamService.deleteRolePolicy(roleName, "inline"));
+        assertEquals("UnmodifiableEntity", inline.getErrorCode());
         assertEquals("Role " + roleName + " is a service-linked role for es.amazonaws.com; "
-                + "request the change through that service.", detach.getMessage());
+                + "request the change through that service.", inline.getMessage());
     }
 
     /**
@@ -2148,6 +2398,8 @@ class IamServiceTest {
         iamService.replaceRolePolicies(roleName, List.of(policy), Map.of(), null, 3600);
         assertEquals(List.of(policy), iamService.getRole(roleName).getAttachedPolicyArns());
         iamService.replaceRolePolicies(roleName, List.of(), Map.of(), null, 0);
+        assertEquals(refusal, assertThrows(AwsException.class, () -> iamService.deleteRole(roleName)).getMessage(),
+                "a role reprovisioned stays Identity Center's");
         iamService.deleteIdentityCenterRole(roleName);
         assertThrows(AwsException.class, () -> iamService.getRole(roleName));
     }
@@ -2425,6 +2677,66 @@ class IamServiceTest {
         assertEquals(400, error.getHttpStatus());
     }
 
+    /**
+     * A principal no row covers gets a derived name, and a CustomSuffix is joined to whatever name a principal has, so
+     * either can spell, ignoring case, the role AWS mints for another service. Made, it would hold the name, and that
+     * service's own create would be refused as taken; so it is refused instead, and nothing is made.
+     */
+    @Test
+    void aServiceLinkedRoleCannotTakeTheNameOfAnotherServicesRole() {
+        String[][] squats = {
+            // a derived name and a suffix spelling a built-in name
+            {"amazonssm.amazonaws.com", "AccountDiscovery", "AWSServiceRoleForAmazonssm_AccountDiscovery",
+                "accountdiscovery.ssm.amazonaws.com"},
+            // a derived name alone spelling one
+            {"amazonguardduty.amazonaws.com", null, "AWSServiceRoleForAmazonguardduty", "guardduty.amazonaws.com"},
+            {"apigateway.amazonaws.com", null, "AWSServiceRoleForApigateway", "ops.apigateway.amazonaws.com"},
+            // a covered principal's name that a suffix extends into another row's
+            {"observabilityadmin.amazonaws.com", "TelemetryEnablement",
+                "AWSServiceRoleForObservabilityAdmin_TelemetryEnablement",
+                "telemetry-enablement.observabilityadmin.amazonaws.com"},
+            // a derived name in the CustomSuffix form of a service that takes a suffix
+            {"autoscaling_custom.amazonaws.com", null, "AWSServiceRoleForAutoscaling_custom",
+                "autoscaling.amazonaws.com"},
+            {"autoscaling_x.amazonaws.com", "custom", "AWSServiceRoleForAutoscaling_x_custom",
+                "autoscaling.amazonaws.com"},
+        };
+        for (String[] squat : squats) {
+            AwsException refused = assertThrows(AwsException.class,
+                    () -> iamService.createServiceLinkedRole(squat[0], squat[1], null), squat[0]);
+            assertEquals("InvalidInput", refused.getErrorCode(), squat[0]);
+            assertEquals(400, refused.getHttpStatus(), squat[0]);
+            assertEquals("Service role name " + squat[2] + " is reserved for the service-linked role of " + squat[3]
+                    + (squat[1] == null ? "." : ", please try a different suffix."), refused.getMessage(), squat[0]);
+        }
+        assertTrue(iamService.listRoles("/").isEmpty(), "no role is made under a name another service holds");
+
+        assertEquals("AWSServiceRoleForAmazonSSM_AccountDiscovery",
+                iamService.ensureServiceLinkedRole("accountdiscovery.ssm.amazonaws.com", null, null).getRoleName());
+        assertEquals("AWSServiceRoleForAmazonGuardDuty",
+                iamService.ensureServiceLinkedRole("guardduty.amazonaws.com", null, null).getRoleName());
+        assertEquals("AWSServiceRoleForAutoScaling_custom",
+                iamService.createServiceLinkedRole("autoscaling.amazonaws.com", "custom", null).getRoleName());
+    }
+
+    /**
+     * The reservation is of other services' names only. A covered service takes its own suffixed names, a derived name
+     * no service holds is made, and the suffixed form of a service that refuses a suffix is no service's name.
+     */
+    @Test
+    void aServiceLinkedRoleTakesItsOwnNamesAndOnesNoServiceHolds() {
+        assertEquals("AWSServiceRoleForAutoScaling_AccountDiscovery",
+                iamService.createServiceLinkedRole("autoscaling.amazonaws.com", "AccountDiscovery", null).getRoleName());
+        assertEquals("AWSServiceRoleForSuffixprobe_AccountDiscovery",
+                iamService.createServiceLinkedRole("suffixprobe.amazonaws.com", "AccountDiscovery", null).getRoleName());
+        assertEquals(ServiceLinkedRoles.CustomSuffixSupport.REFUSED,
+                ServiceLinkedRoles.customSuffixSupport("ecs.amazonaws.com"));
+        assertEquals("AWSServiceRoleForEcs_internal",
+                iamService.createServiceLinkedRole("ecs_internal.amazonaws.com", null, null).getRoleName());
+        assertEquals("AWSServiceRoleForObservabilityAdmin_Custom",
+                iamService.createServiceLinkedRole("observabilityadmin.amazonaws.com", "Custom", null).getRoleName());
+    }
+
     @Test
     void deleteRoleWithAttachedPolicyFails() {
         iamService.createRole("LambdaExec", "/", EMPTY_POLICY_DOCUMENT, null, 0, null);
@@ -2564,12 +2876,67 @@ class IamServiceTest {
         iamService.restoreRolePolicy("R", "inline", legacy);
         assertEquals(legacy, iamService.getRole("R").getInlinePolicies().get("inline"));
 
+        // Catches: a user or group whose stored document the writes now refuse, which the rollback of a
+        // failed inline policy update could not put back.
+        iamService.createUser("U", "/");
+        assertThrows(AwsException.class, () -> iamService.putUserPolicy("U", "inline", legacy));
+        iamService.restoreUserPolicy("U", "inline", legacy);
+        assertEquals(legacy, iamService.getUser("U").getInlinePolicies().get("inline"));
+        iamService.createGroup("G", "/");
+        assertThrows(AwsException.class, () -> iamService.putGroupPolicy("G", "inline", legacy));
+        iamService.restoreGroupPolicy("G", "inline", legacy);
+        assertEquals(legacy, iamService.getGroup("G").getInlinePolicies().get("inline"));
+
         String noActions = "{\"Statement\":[{\"Effect\":\"Allow\"}]}";
         IamPolicy policy = iamService.createPolicy("P", "/", null, policyDocument("one"), null);
         assertThrows(AwsException.class,
                 () -> iamService.createPolicyVersion(policy.getArn(), noActions, false));
         PolicyVersion restored = iamService.restorePolicyVersion(policy.getArn(), noActions, false);
         assertEquals(noActions, restored.getDocument());
+    }
+
+    /** A document longer than the sizes the writes are held to is put back too, for the same reason. */
+    @Test
+    void aRestoreIsNotHeldToTheSizesAWriteIsHeldTo() {
+        String trust = sizedDocument("\"Principal\":{\"Service\":\"ec2.amazonaws.com\"},\"Action\":\"sts:AssumeRole\"",
+                IamQuotas.trustPolicySize(OptionalInt.empty()));
+        iamService.createRole("R", "/", EMPTY_POLICY_DOCUMENT, null, 3600, null);
+        AwsException longTrust = assertThrows(AwsException.class,
+                () -> iamService.updateAssumeRolePolicy("R", trust));
+        assertEquals("Cannot exceed quota for ACLSizePerRole: 2048", longTrust.getMessage());
+        iamService.restoreAssumeRolePolicy("R", trust);
+        assertEquals(trust, iamService.getRole("R").getAssumeRolePolicyDocument());
+
+        String managed = sizedDocument("\"Action\":\"s3:GetObject\",\"Resource\":\"*\"", IamQuotas.managedPolicySize());
+        String policyArn = iamService.createPolicy("P", "/", null, IDENTITY_POLICY, null).getArn();
+        AwsException longPolicy = assertThrows(AwsException.class,
+                () -> iamService.createPolicyVersion(policyArn, managed, true));
+        assertEquals("Cannot exceed quota for PolicySize: 6144", longPolicy.getMessage());
+        assertEquals(managed, iamService.restorePolicyVersion(policyArn, managed, true).getDocument());
+    }
+
+    /** A boundary AWS keeps for service-linked roles caps who had it before, so a rollback puts it back. */
+    @Test
+    void aRestoredBoundaryCanBeAPolicyAwsReserves() {
+        String reserved = "arn:aws:iam::aws:policy/aws-service-role/APIGatewayServiceRolePolicy";
+        iamService.createUser("U", "/");
+        iamService.createRole("R", "/", EMPTY_POLICY_DOCUMENT, null, 3600, null);
+        AwsException ofUser = assertThrows(AwsException.class,
+                () -> iamService.putUserPermissionsBoundary("U", reserved));
+        assertEquals("Cannot attach AWS reserved policy to an IAM user.", ofUser.getMessage());
+        AwsException ofRole = assertThrows(AwsException.class,
+                () -> iamService.putRolePermissionsBoundary("R", reserved));
+        assertEquals("Cannot attach AWS reserved policy to an IAM role.", ofRole.getMessage());
+
+        iamService.restoreUserPermissionsBoundary("U", reserved);
+        assertEquals(reserved, iamService.getUser("U").getPermissionsBoundaryArn());
+        iamService.restoreRolePermissionsBoundary("R", reserved);
+        assertEquals(reserved, iamService.getRole("R").getPermissionsBoundaryArn());
+    }
+
+    private static String sizedDocument(String members, int filling) {
+        return "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\"," + members
+                + ",\"Condition\":{\"StringEquals\":{\"aws:SourceAccount\":\"" + "1".repeat(filling) + "\"}}}]}";
     }
 
     @Test
@@ -2651,8 +3018,7 @@ class IamServiceTest {
         String arn = policy.getArn();
         for (int i = 2; i <= 4; i++) {
             policy.getVersions().put("v" + i,
-                    new io.floci.aws.services.iam.model.PolicyVersion(
-                            "v" + i, policyDocument(i), false));
+                    new PolicyVersion("v" + i, policyDocument(i), false, Instant.EPOCH));
         }
         policy.setNextVersionNumber(null); // Jackson leaves this null when absent from old JSON
         PolicyVersion next = iamService.createPolicyVersion(arn, policyDocument("next"), false);
@@ -3372,10 +3738,92 @@ class IamServiceTest {
         IamService service = iamService(false, new InMemoryStorage<>(), sessions);
 
         service.registerLambdaExecutionRoleSession(accountId, accessKeyId, "secret", "token",
-                "arn:aws:iam::222233334444:role/JobRole", "run-1", null, policy);
+                "arn:aws:iam::222233334444:role/JobRole", "run-1", null, policy, List.of());
 
         assertEquals(policy, sessions.getForAccount(accountId, accessKeyId).orElseThrow().getSessionPolicyDocument());
         assertEquals(policy, service.resolveCallerContext(accessKeyId).sessionPolicyDocument());
+    }
+
+    @Test
+    void explicitRoleSessionRetainsIdentityPartitionTokenAndCleanupOwnership() {
+        String accountId = "222233334444";
+        String accessKeyId = "ASIASERVICEROLETEST";
+        AccountAwareStorageBackend<SessionCredential> sessions = new AccountAwareStorageBackend<>(
+                new InMemoryStorage<>(), null, "000000000000");
+        IamService service = iamService(false, new InMemoryStorage<>(), sessions,
+                new RegionResolver("us-gov-west-1", accountId));
+        IamRole role = service.createRole("worker", "/service-role/", EMPTY_POLICY_DOCUMENT, null, 3600, null);
+        Instant expires = Instant.now().plusSeconds(900);
+        service.registerSessionForAccount(accountId, accessKeyId, "secret", "token", role.getArn(), expires,
+                null, "service-call", role.getRoleId() + ":service-call");
+        SessionCredential stored = sessions.getForAccount(accountId, accessKeyId).orElseThrow();
+        assertEquals(expires, stored.getExpiration());
+        assertEquals(accountId, stored.getOriginAccountId());
+        assertEquals("service-call", stored.getRoleSessionName());
+        assertFalse(stored.isLambdaExecutionRole());
+        assertTrue(sessions.getForAccount("000000000000", accessKeyId).isEmpty());
+        IamService.CallerArns principal = service.resolveCallerArns(accessKeyId).orElseThrow();
+        assertEquals(role.getArn(), principal.principalArn());
+        assertEquals("arn:aws-us-gov:sts::" + accountId + ":assumed-role/worker/service-call", principal.callerArn());
+        assertEquals(role.getRoleId() + ":service-call", principal.userId());
+        assertEquals("secret", service.findSecretKey(accessKeyId, "token").orElseThrow());
+        assertTrue(service.findSecretKey(accessKeyId, "wrong-token").isEmpty());
+        assertTrue(service.findSecretKey(accessKeyId, null).isEmpty());
+        service.unregisterSession(accountId, accessKeyId);
+        assertTrue(service.resolveCallerArns(accessKeyId).isEmpty());
+        assertTrue(service.findSecretKey(accessKeyId, "token").isEmpty());
+        assertTrue(sessions.getForAccount(accountId, accessKeyId).isEmpty());
+    }
+
+    @Test
+    void explicitRoleSessionExpiryRemovesOnlyTheOwnedCredential() {
+        String accountId = "222233334444";
+        AccountAwareStorageBackend<SessionCredential> sessions = new AccountAwareStorageBackend<>(
+                new InMemoryStorage<>(), null, "000000000000");
+        IamService service = iamService(false, new InMemoryStorage<>(), sessions);
+        String roleArn = "arn:aws:iam::" + accountId + ":role/service-role/worker";
+        service.registerSessionForAccount(accountId, "ASIAEXPIREDSERVICE", "secret", "token", roleArn,
+                Instant.now().minusSeconds(1), null, "expired", "AROAEXAMPLE:expired");
+        service.registerSessionForAccount("333344445555", "ASIAOTHERSERVICE", "secret", "other-token", roleArn,
+                Instant.now().plusSeconds(900), null, "other", "AROAEXAMPLE:other");
+        assertTrue(service.resolveCallerArns("ASIAEXPIREDSERVICE").isEmpty());
+        assertTrue(sessions.getForAccount(accountId, "ASIAEXPIREDSERVICE").isEmpty());
+        assertTrue(sessions.getForAccount("333344445555", "ASIAOTHERSERVICE").isPresent());
+    }
+
+    @Test
+    void inspectedAssumeRoleSessionRetainsTokenIssueTime() {
+        Instant issuedAt = Instant.parse("2026-11-19T10:00:00Z");
+        IamService service = iamServiceOn(Clock.fixed(issuedAt, ZoneOffset.UTC));
+        service.registerAssumeRoleSession("ASIAISSUEDTIME", "secret", "token",
+                "arn:aws:iam::000000000000:role/worker", issuedAt.plusSeconds(3600),
+                null, "000000000000", "worker", "AROAEXAMPLE:worker", false);
+
+        assertEquals(issuedAt, service.issuedSessionCandidates("ASIAISSUEDTIME").getFirst().getIssuedAt());
+    }
+
+    @Test
+    void lambdaSessionBindingUsesUniqueExactKeysBeyondThePrincipalScanLimit() {
+        String account = "222233334444";
+        String role = "arn:aws:iam::222233334444:role/LambdaRole";
+        String key = "ASIALARGESESSIONREGISTRY";
+        AccountAwareStorageBackend<SessionCredential> sessions = AccountAwareStorageBackend.inMemory("000000000000");
+        IamService service = iamService(false, new InMemoryStorage<>(), sessions);
+        for (int i = 0; i < 5000; i++) {
+            sessions.putForAccount(account, "unrelated-" + i,
+                    new SessionCredential("unrelated-" + i, "secret", "token", role, null, null, account));
+        }
+        service.registerLambdaExecutionRoleSession(account, key, "secret", role);
+        LambdaExecutionBinding binding = new LambdaExecutionBinding(account, "us-east-1", "fn",
+                "arn:aws:lambda:us-east-1:222233334444:function:fn", "$LATEST", role,
+                "code", "revision", null, null);
+        service.bindLambdaExecution(account, key, binding);
+        assertEquals(binding, service.lambdaIdentitySession(key).orElseThrow().getLambdaExecution());
+        assertTrue(service.issuedSessionCandidates("missing").isEmpty());
+        assertThrows(IllegalStateException.class, () -> service.issuedSessionCandidates(null));
+        service.registerLambdaExecutionRoleSession("333344445555", key, "other-secret", role);
+        assertEquals(2, service.issuedSessionCandidates(key).size());
+        assertTrue(service.lambdaIdentitySession(key).isEmpty());
     }
 
     @Test
@@ -3739,21 +4187,52 @@ class IamServiceTest {
      * principal, and the ARN of anything else is the simulator's invalid ARN.
      */
     @Test
-    void simulatePrincipalPolicyReadsAGroupAndRefusesAnyOtherEntity() {
+    void aPolicySourceIsAUserAGroupOrARoleWithThePoliciesItHolds() {
+        String policy = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"s3:GetObject\","
+                + "\"Resource\":\"*\"}]}";
+        iamService.createUser("bob", "/");
         iamService.createGroup("admins", "/");
-        iamService.putGroupPolicy("admins", "inline", "{\"Version\":\"2012-10-17\",\"Statement\":"
-                + "[{\"Effect\":\"Allow\",\"Action\":\"*\",\"Resource\":\"*\"}]}");
-        assertEquals(1, iamService.resolvePrincipalContext("arn:aws:iam::000000000000:group/admins",
-                PolicyExclusions.NONE).identityPolicies().size());
+        iamService.addUserToGroup("admins", "bob");
+        iamService.putGroupPolicy("admins", "reads", policy);
 
-        AwsException missing = assertThrows(AwsException.class,
-                () -> iamService.resolvePrincipalContext("arn:aws:iam::000000000000:group/absent"));
+        CallerContext group = iamService.resolvePolicySource("arn:aws:iam::000000000000:group/admins",
+                PolicyExclusions.NONE);
+        assertEquals(List.of(policy), group.identityPolicies());
+        assertEquals(new PolicySource("group_admins_reads", "IAM Policy"), group.identityPolicySource(0));
+        // Its member holds the same policy, named by the group that has it.
+        assertEquals(group.identityPolicySource(0),
+                iamService.resolvePolicySource("arn:aws:iam::000000000000:user/bob", PolicyExclusions.NONE)
+                        .identityPolicySource(0));
+        assertEquals(List.of(policy), iamService.resolveAttachedPrincipalContext(
+                "arn:aws:iam::000000000000:group/admins").identityPolicies());
+    }
+
+    @Test
+    void aPolicySourceThatIsNotThereIsNotRetrieved() {
+        for (String resource : List.of("user/absent", "group/absent", "role/absent")) {
+            AwsException refusal = assertThrows(AwsException.class, () -> iamService.resolvePolicySource(
+                    "arn:aws:iam::000000000000:" + resource, PolicyExclusions.NONE), resource);
+
+            assertEquals("NoSuchEntity", refusal.getErrorCode());
+            assertEquals("Unable to retrieve specified IAM entity.", refusal.getMessage());
+        }
+    }
+
+    @Test
+    void simulatePrincipalPolicyRejectsUnsupportedPrincipalArnType() {
+        AwsException ex = assertThrows(AwsException.class,
+                () -> iamService.resolvePrincipalContext("arn:aws:iam::000000000000:group/admins"));
+        assertEquals("InvalidInput", ex.getErrorCode());
+
+        AwsException missing = assertThrows(AwsException.class, () -> iamService.resolvePolicySource(
+                "arn:aws:iam::000000000000:group/absent", PolicyExclusions.NONE));
         assertEquals("NoSuchEntity", missing.getErrorCode());
         assertEquals(404, missing.getHttpStatus());
         assertEquals("Unable to retrieve specified IAM entity.", missing.getMessage());
 
         String profile = "arn:aws:iam::000000000000:instance-profile/web";
-        AwsException other = assertThrows(AwsException.class, () -> iamService.resolvePrincipalContext(profile));
+        AwsException other = assertThrows(AwsException.class,
+                () -> iamService.resolvePolicySource(profile, PolicyExclusions.NONE));
         assertEquals("InvalidInput", other.getErrorCode());
         assertEquals("Invalid ARN provided in the request: " + profile, other.getMessage());
     }
@@ -3923,7 +4402,7 @@ class IamServiceTest {
     void awsManagedPolicyCreateVersionRejected() {
         iamService.seedAwsManagedPolicies();
         String arn = "arn:aws:iam::aws:policy/AdministratorAccess";
-        assertThrows(AwsException.class, () -> iamService.createPolicyVersion(arn, EMPTY_POLICY_DOCUMENT, false));
+        assertThrows(AwsException.class, () -> iamService.createPolicyVersion(arn, IDENTITY_POLICY, false));
     }
 
     @Test
@@ -3990,7 +4469,7 @@ class IamServiceTest {
     void createOpenIDConnectProviderRequiresHttps() {
         AwsException error = assertThrows(AwsException.class, () -> iamService.createOpenIDConnectProvider(
                 "http://oidc.example.com/id/1", List.of(), List.of(), Map.of()));
-        assertEquals("ValidationError", error.getErrorCode());
+        assertEquals("InvalidInput", error.getErrorCode());
     }
 
     @Test
@@ -4688,6 +5167,62 @@ class IamServiceTest {
         assertEquals(Instant.parse("2026-03-01T00:00:00Z"), changed.getCreateDate());
     }
 
+    @Test
+    void aPolicyAndItsVersionsAreDatedByTheServicesClock() {
+        ManualClock clock = new ManualClock(Instant.parse("2026-03-01T00:00:00Z"));
+        IamService service = iamServiceOn(clock);
+        String arn = service.createPolicy("dated-policy", "/", null, IDENTITY_POLICY, Map.of()).getArn();
+        assertPolicyDates(service.getPolicy(arn), "2026-03-01T00:00:00Z", "2026-03-01T00:00:00Z", "v1");
+
+        clock.advance(Duration.ofDays(30));
+        service.createPolicyVersion(arn, IDENTITY_POLICY, true);
+
+        assertPolicyDates(service.getPolicy(arn), "2026-03-01T00:00:00Z", "2026-03-31T00:00:00Z", "v2");
+    }
+
+    private static void assertPolicyDates(IamPolicy policy, String created, String updated, String newestVersion) {
+        assertEquals(List.of(Instant.parse(created), Instant.parse(updated), Instant.parse(updated)),
+                List.of(policy.getCreateDate(), policy.getUpdateDate(),
+                        policy.getVersions().get(newestVersion).getCreateDate()));
+    }
+
+    @Test
+    void aUsersUploadedCredentialsAreDatedByTheServicesClock() throws Exception {
+        ManualClock clock = new ManualClock(Instant.parse("2026-03-01T00:00:00Z"));
+        IamService service = iamServiceOn(clock);
+        service.createUser("dated-user", "/");
+        String certificate = new CertificateGenerator().generateSelfSignedCertificate("dated.test.local", List.of(),
+                KeyAlgorithm.EC_prime256v1).certificatePem();
+        KeyPairGenerator keys = KeyPairGenerator.getInstance("RSA");
+        keys.initialize(2048);
+        String publicKey = SshPublicKeys.toOpenSsh((RSAPublicKey) keys.generateKeyPair().getPublic());
+
+        assertEquals(clock.instant(), service.uploadSigningCertificate("dated-user", certificate).getUploadDate());
+        assertEquals(clock.instant(), service.uploadSshPublicKey("dated-user", publicKey).getUploadDate());
+    }
+
+    /** The codes come from a device that keeps time of its own, so they are those of the wall clock all the same. */
+    @Test
+    void anMfaDeviceIsEnabledAtTheTimeOfTheServicesClock() {
+        ManualClock clock = new ManualClock(Instant.parse("2026-03-01T00:00:00Z"));
+        IamService service = iamServiceOn(clock);
+        service.createUser("dated-mfa-user", "/");
+        VirtualMfaDevice device = service.createVirtualMfaDevice("dated-device", "/", Map.of());
+        String[] codes = consecutiveCodes(device.getBase32Seed());
+
+        service.enableMfaDevice("dated-mfa-user", device.getSerialNumber(), codes[0], codes[1]);
+
+        assertEquals(clock.instant(), service.getVirtualMfaDevice(device.getSerialNumber()).getEnableDate());
+    }
+
+    @Test
+    void anOpenIdConnectProviderIsDatedByTheServicesClock() {
+        ManualClock clock = new ManualClock(Instant.parse("2026-03-01T00:00:00Z"));
+
+        assertEquals(clock.instant(), iamServiceOn(clock).createOpenIDConnectProvider(OIDC_URL,
+                List.of("sts.amazonaws.com"), List.of(THUMBPRINT), Map.of()).getCreateDate());
+    }
+
     /** Toggling only passwordResetRequired is not a password change, so the timestamp must not move. */
     @Test
     void updateLoginProfileWithoutAPasswordChangeLeavesPasswordLastChangedAlone() {
@@ -4795,6 +5330,54 @@ class IamServiceTest {
     }
 
     @Test
+    void instanceProfileProvenanceExpiresAndIsRetiredWithTheSession() {
+        SessionCredential session = new SessionCredential(
+                "ASIAPROFILEKEY", "secret", "token", "arn:aws:iam::000000000000:role/nodes/worker",
+                Instant.now().plusSeconds(3600), null, "000000000000");
+        session.setEc2InstanceId("i-1234567890abcdef0");
+        session.setEc2InstanceArn("arn:aws:ec2:us-east-1:000000000000:instance/i-1234567890abcdef0");
+        session.setEc2RoleId("AROAWORKER");
+        iamService.registerEc2InstanceSession(session);
+
+        assertSame(session, iamService.ec2InstanceProfileSession(session.getAccessKeyId()).orElseThrow());
+        assertEquals(session.getEc2InstanceId(),
+                iamService.findEc2SessionInstanceId(session.getAccessKeyId()).orElseThrow());
+        assertTrue(iamService.findSecretKey(session.getAccessKeyId(), "wrong-token").isEmpty());
+        assertEquals("secret", iamService.findSecretKey(session.getAccessKeyId(), "token").orElseThrow());
+        session.setExpiration(Instant.now().minusSeconds(1));
+        assertTrue(iamService.ec2InstanceProfileSession(session.getAccessKeyId()).isEmpty());
+        session.setExpiration(Instant.now().plusSeconds(3600));
+        iamService.registerEc2InstanceSession(session);
+        iamService.unregisterSession("000000000000", session.getAccessKeyId());
+        assertTrue(iamService.ec2InstanceProfileSession(session.getAccessKeyId()).isEmpty());
+    }
+
+    @Test
+    void ordinaryAssumedRoleSessionNamesCannotSupplyInstanceProfileProvenance() {
+        iamService.registerSession("ASIAORDINARYKEY", "secret", "token",
+                "arn:aws:iam::000000000000:role/nodes/worker", Instant.now().plusSeconds(3600), null,
+                "000000000000", "i-1234567890abcdef0", "AROAWORKER:i-1234567890abcdef0");
+        assertTrue(iamService.ec2InstanceProfileSession("ASIAORDINARYKEY").isEmpty());
+        assertTrue(iamService.findEc2SessionInstanceId("ASIAORDINARYKEY").isEmpty());
+    }
+
+    @Test
+    void instanceIdentityAndLegacyProfileRecordsDoNotBecomeProfileProvenance() {
+        SessionCredential session = new SessionCredential(
+                "ASIAIDENTITYKEY", "secret", "token", "arn:aws:iam::000000000000:role/aws:ec2-instance",
+                Instant.now().plusSeconds(3600), null, "000000000000");
+        session.setEc2InstanceId("i-1234567890abcdef0");
+        session.setEc2InstanceArn("arn:aws:ec2:us-east-1:000000000000:instance/i-1234567890abcdef0");
+        iamService.registerEc2InstanceSession(session);
+        assertTrue(iamService.ec2InstanceProfileSession(session.getAccessKeyId()).isEmpty());
+        session.setEc2RoleId(" ");
+        assertTrue(iamService.ec2InstanceProfileSession(session.getAccessKeyId()).isEmpty());
+        session.setEc2RoleId("AROAWORKER");
+        session.setEc2InstanceArn(null);
+        assertTrue(iamService.ec2InstanceProfileSession(session.getAccessKeyId()).isEmpty());
+    }
+
+    @Test
     void resolveCallerUserIdReturnsEc2AssumedRoleIdForEc2Session() {
         SessionCredential session = new SessionCredential(
                 "ASIAEC2KEY", "test-secret", "token", "arn:aws:iam::000000000000:role/ec2role",
@@ -4856,5 +5439,172 @@ class IamServiceTest {
         Optional<String> nullOpt = iamService.resolveCallerUserId("ASIATOKENCHECKKEY", null);
         assertTrue(nullOpt.isEmpty());
     }
-}
 
+    @Test
+    void sessionMfaProvenancePreservesUnknownAndKnownFalse() throws Exception {
+        for (Boolean state : new Boolean[] {null, false, true}) {
+            SessionCredential original = new SessionCredential();
+            original.setMultiFactorAuthPresent(state);
+            ObjectMapper mapper = new ObjectMapper();
+            SessionCredential restored = mapper.readValue(mapper.writeValueAsBytes(original), SessionCredential.class);
+            assertEquals(state, restored.getMultiFactorAuthPresent());
+            IamService.CallerArns caller = IamService.CallerArns.accountRoot("arn:aws:iam::000000000000:root",
+                    "000000000000").withMultiFactorAuthPresent(state).withTokenIssueTime(Instant.EPOCH)
+                    .withPrincipalTags(Map.of("team", "test"));
+            Map<String, List<String>> context = new LinkedHashMap<>();
+            caller.putPrincipalKeys(context);
+            assertEquals(state == null ? null : List.of(state.toString()),
+                    context.get("aws:MultiFactorAuthPresent"));
+        }
+        assertNull(new ObjectMapper().readValue("{}", SessionCredential.class).getMultiFactorAuthPresent());
+    }
+
+    @Test
+    void temporarySessionWithoutMfaIsFalseAndFederatedSessionOmitsMfa() {
+        iamService.registerIssuedSession("ASIAUNKNOWN", "secret", "token", null,
+                Instant.now().plusSeconds(3600), null, "000000000000", "test");
+        iamService.registerIssuedSession("ASIAFEDERATED", "secret", "token",
+                "arn:aws:sts::000000000000:federated-user/test", Instant.now().plusSeconds(3600),
+                null, "000000000000", "test");
+        assertEquals(Boolean.FALSE, iamService.resolveCallerArns("ASIAUNKNOWN").orElseThrow()
+                .multiFactorAuthPresent());
+        assertNull(iamService.resolveCallerArns("ASIAFEDERATED").orElseThrow().multiFactorAuthPresent());
+        iamService.registerVerifiedSessionToken("ASIANONMFA", "secret", "token", Instant.now().plusSeconds(3600),
+                "000000000000", "test", null);
+        assertEquals(Boolean.FALSE, iamService.resolveCallerArns("ASIANONMFA").orElseThrow()
+                .multiFactorAuthPresent());
+    }
+
+    @Test
+    void alreadyVerifiedRequestMfaKeepsSessionTokenProvenanceAfterReload() throws Exception {
+        AccountAwareStorageBackend<SessionCredential> sessions = new AccountAwareStorageBackend<>(
+                new InMemoryStorage<>(), null, "000000000000");
+        IamService service = iamService(false, new InMemoryStorage<>(), sessions);
+        service.createUser("verified-issuer", "/");
+        AccessKey key = service.createAccessKey("verified-issuer");
+        VirtualMfaDevice device = service.createVirtualMfaDevice("verified-device", "/", Map.of());
+        Instant authenticatedAt = Instant.now();
+        long step = Totp.stepAt(authenticatedAt);
+        service.enableMfaDevice("verified-issuer", device.getSerialNumber(),
+                Totp.codeAt(device.getBase32Seed(), step - 1), Totp.codeAt(device.getBase32Seed(), step));
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
+        for (boolean authenticated : List.of(true, false)) {
+            String sessionKey = authenticated ? "ASIAVERIFIEDMFA" : "ASIAVERIFIEDPLAIN";
+            service.registerVerifiedSessionToken(sessionKey, "secret", "token", authenticatedAt.plusSeconds(3600),
+                    "000000000000", key.getAccessKeyId(), authenticated ? authenticatedAt : null);
+            SessionCredential stored = sessions.getForAccount("000000000000", sessionKey).orElseThrow();
+            SessionCredential reloaded = mapper.readValue(mapper.writeValueAsBytes(stored), SessionCredential.class);
+            sessions.putForAccount("000000000000", sessionKey, reloaded);
+            assertTrue(reloaded.isSessionTokenCredential());
+            assertEquals(authenticated, reloaded.getMultiFactorAuthPresent());
+            assertEquals(authenticated ? authenticatedAt : null, reloaded.getMfaAuthenticatedAt());
+            assertEquals(authenticated, service.resolveCallerArns(sessionKey).orElseThrow().multiFactorAuthPresent());
+        }
+        assertFalse(mapper.readValue("{\"accessKeyId\":\"ASIAOLD\"}", SessionCredential.class)
+                .isSessionTokenCredential());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void mfaIssuanceCannotChangeTheVerifiedUserIntoRootAfterKeyRemoval() {
+        StorageBackend<String, AccessKey> keys = Mockito.spy(new InMemoryStorage<String, AccessKey>());
+        IamService service = iamService(false, keys);
+        IamUser user = service.createUser("mfa-stable-issuer", "/");
+        AccessKey key = service.createAccessKey(user.getUserName());
+        Instant now = Instant.now();
+        AtomicBoolean removeAfterRead = new AtomicBoolean(true);
+        Mockito.doAnswer(invocation -> {
+            Optional<AccessKey> observed = (Optional<AccessKey>) invocation.callRealMethod();
+            if (removeAfterRead.compareAndSet(true, false)) {
+                keys.delete(key.getAccessKeyId());
+            }
+            return observed;
+        }).when(keys).get(key.getAccessKeyId());
+        service.registerVerifiedSessionToken("ASIASTABLEISSUER", "secret", "token", now.plusSeconds(3600),
+                "000000000000", key.getAccessKeyId(), now);
+        IamService.CallerArns caller = service.resolveCallerArns("ASIASTABLEISSUER").orElseThrow();
+        assertEquals(user.getArn(), caller.principalArn());
+        assertEquals(user.getUserId(), caller.userId());
+        assertEquals(Boolean.TRUE, caller.multiFactorAuthPresent());
+        assertTrue(keys.get(key.getAccessKeyId()).isEmpty());
+    }
+
+    @Test
+    void mfaAgeUsesAuthenticationTimeAndAdvancesAtResolution() throws Exception {
+        Instant authenticated = Instant.parse("2026-10-26T12:00:00Z");
+        Clock clock = Mockito.mock(Clock.class);
+        Mockito.when(clock.instant()).thenReturn(authenticated);
+        AccountAwareStorageBackend<SessionCredential> sessions = new AccountAwareStorageBackend<>(
+                new InMemoryStorage<>(), null, "000000000000");
+        IamService service = new IamService(new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(), sessions,
+                new RegionResolver("us-east-1", "000000000000"), false, clock);
+        service.registerIssuedSession("ASIAMFAAGE", "secret", "token", null,
+                authenticated.plusSeconds(3600), null, "000000000000", "test");
+        SessionCredential stored = sessions.getForAccount("000000000000", "ASIAMFAAGE").orElseThrow();
+        stored.setMultiFactorAuthPresent(true);
+        stored.setMultiFactorAuthenticatedAt(authenticated.minusSeconds(5));
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
+        sessions.putForAccount("000000000000", "ASIAMFAAGE",
+                mapper.readValue(mapper.writeValueAsBytes(stored), SessionCredential.class));
+        for (long seconds : List.of(0L, 54L, 55L, 56L)) {
+            Mockito.when(clock.instant()).thenReturn(authenticated.plusSeconds(seconds).plusMillis(999));
+            IamService.CallerArns caller = service.resolveCallerArns("ASIAMFAAGE").orElseThrow();
+            Map<String, List<String>> context = new LinkedHashMap<>();
+            caller.withPrincipalTags(Map.of("team", "test")).withTokenIssueTime(authenticated)
+                    .withMultiFactorAuthPresent(true).putPrincipalKeys(context);
+            assertEquals(List.of(Long.toString(seconds + 5)), context.get("aws:MultiFactorAuthAge"));
+        }
+        Mockito.when(clock.instant()).thenReturn(authenticated.minusSeconds(10));
+        Map<String, List<String>> context = new LinkedHashMap<>();
+        service.resolveCallerArns("ASIAMFAAGE").orElseThrow().putPrincipalKeys(context);
+        assertEquals(List.of("0"), context.get("aws:MultiFactorAuthAge"));
+        Mockito.when(clock.instant()).thenReturn(authenticated.plusSeconds(3601));
+        assertTrue(service.resolveCallerArns("ASIAMFAAGE").isEmpty());
+    }
+
+    @Test
+    void mfaAgeRequiresVerifiedProvenanceAndAuthenticationInstant() {
+        AccountAwareStorageBackend<SessionCredential> sessions = new AccountAwareStorageBackend<>(
+                new InMemoryStorage<>(), null, "000000000000");
+        IamService service = iamService(false, new InMemoryStorage<>(), sessions);
+        int index = 0;
+        for (Boolean present : new Boolean[] {null, false, true}) {
+            for (Instant authenticated : new Instant[] {null, Instant.now().minusSeconds(30)}) {
+                String key = "ASIAAGEABSENT" + index++;
+                service.registerIssuedSession(key, "secret", "token", null,
+                        Instant.now().plusSeconds(3600), null, "000000000000", "test");
+                SessionCredential stored = sessions.getForAccount("000000000000", key).orElseThrow();
+                stored.setMultiFactorAuthPresent(present);
+                stored.setMultiFactorAuthenticatedAt(authenticated);
+                sessions.putForAccount("000000000000", key, stored);
+                Map<String, List<String>> context = new LinkedHashMap<>();
+                service.resolveCallerArns(key).orElseThrow().putPrincipalKeys(context);
+                assertEquals(Boolean.TRUE.equals(present) && authenticated != null,
+                        context.containsKey("aws:MultiFactorAuthAge"));
+            }
+        }
+    }
+
+    @Test
+    void sourceIdentityRequiresCurrentMatchingSessionAndSurvivesCallerResolution() {
+        MutableClock clock = new MutableClock();
+        StorageBackend<String, SessionCredential> sessions = new InMemoryStorage<>();
+        IamService service = new IamService(new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new InMemoryStorage<>(), sessions, new RegionResolver("us-east-1", "000000000000"), false, clock);
+        IamRole role = service.createRole("source-role", "/source/", EMPTY_POLICY_DOCUMENT, null, 3600, null);
+        service.registerAssumeRoleSession("ASIASOURCE", "secret", "token", role.getArn(),
+                clock.instant().plusSeconds(900), null, "000000000000", "source-session",
+                role.getRoleId() + ":source-session", false, null, Map.of(), Map.of(), "original");
+        assertEquals("original", service.findSourceIdentity("ASIASOURCE", "token"));
+        assertNull(service.findSourceIdentity("ASIASOURCE", "wrong"));
+        assertNull(service.findSourceIdentity("ASIASOURCE", null));
+        assertNull(service.findSourceIdentity("absent", "token"));
+        assertEquals("original", service.resolveCallerArns("ASIASOURCE").orElseThrow().sourceIdentity());
+        clock.advance(Duration.ofSeconds(901));
+        assertEquals("original", service.findSourceIdentity("ASIASOURCE", "token"));
+        assertTrue(service.resolveCallerArns("ASIASOURCE").isEmpty());
+        assertNull(service.findSourceIdentity("ASIASOURCE", "token"));
+    }
+}

@@ -1,22 +1,37 @@
 package io.floci.aws.services.opensearch;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.config.EmulatorConfig.OpenSearchServiceConfig.EndpointStrategy;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.concurrent.ResetGate;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.lifecycle.ShutdownOrder;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.opensearch.model.AdvancedSecurityOptions;
 import io.floci.aws.services.opensearch.model.ClusterConfig;
+import io.floci.aws.services.opensearch.model.CrossClusterConnection;
 import io.floci.aws.services.opensearch.model.Domain;
+import io.floci.aws.services.opensearch.model.DomainEndpointOptions;
+import io.floci.aws.services.opensearch.model.EbsOptions;
+import io.floci.aws.services.opensearch.model.EncryptionAtRestOptions;
+import io.floci.aws.services.opensearch.model.NodeToNodeEncryptionOptions;
+import io.floci.aws.services.opensearch.model.OpenSearchPackage;
 import io.floci.aws.services.opensearch.model.VolumeOwnership;
 import io.floci.aws.testing.InMemoryStorageFactory;
-import io.floci.aws.testing.KeptPrincipalFixture;
+import io.floci.aws.testing.ParkingStore;
+import io.floci.aws.testing.SideBySideStops;
+import io.floci.aws.testing.StateResets;
 import io.floci.aws.testing.StorageTestBackends;
+import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageBackend;
 import org.bouncycastle.crypto.generators.OpenBSDBCrypt;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.api.io.TempDir;
 import org.mockito.InOrder;
 import org.mockito.Mockito;
@@ -29,21 +44,30 @@ import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
+import java.util.function.Predicate;
 
+import static io.floci.aws.testing.ParkingStoreAssertions.assertOperationWaitsForParkedStore;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anySet;
 import static org.mockito.Mockito.atLeast;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
@@ -65,9 +89,13 @@ class OpenSearchServiceTest {
     private static final String ROLE_ARN = "arn:aws:iam::000000000000:role/LambdaRole";
 
     private OpenSearchService service;
+    private EmulatorConfig config;
     private AccountAwareStorageBackend<Domain> domainStore;
     private OpenSearchDomainManager domainManager;
-    private EmulatorConfig config;
+    private OpenSearchSettingAccess settingAccess;
+    private OpenSearchDomainKeys keys;
+    private OpenSearchConnectionStore connections;
+    private OpenSearchPackageStore packages;
     private RegionResolver regionResolver;
     private EmulatorConfig.OpenSearchServiceConfig osConfig;
     private EmulatorConfig.OpenSearchServiceConfig.FineGrainedAccessControlConfig fineGrainedAccessControl;
@@ -78,6 +106,8 @@ class OpenSearchServiceTest {
     @BeforeEach
     void setUp() {
         domainManager = mock(OpenSearchDomainManager.class);
+        settingAccess = mock(OpenSearchSettingAccess.class);
+        keys = mock(OpenSearchDomainKeys.class);
         config = mock(EmulatorConfig.class);
         EmulatorConfig.ServicesConfig servicesConfig = mock(EmulatorConfig.ServicesConfig.class);
         osConfig = mock(EmulatorConfig.OpenSearchServiceConfig.class);
@@ -88,10 +118,68 @@ class OpenSearchServiceTest {
         when(osConfig.fineGrainedAccessControl()).thenReturn(fineGrainedAccessControl);
 
         regionResolver = new RegionResolver(US_EAST_1, ACCOUNT);
-        domainStore = AccountAwareStorageBackend.inMemory(ACCOUNT);
-        service = new OpenSearchService(domainStore, config, regionResolver, domainManager,
-                new OpenSearchConnectionStore(new InMemoryStorageFactory(ACCOUNT)),
-                new OpenSearchPackageStore(new InMemoryStorageFactory(ACCOUNT)));
+        domainStore = Mockito.spy(AccountAwareStorageBackend.<Domain>inMemory(ACCOUNT));
+        connections = new OpenSearchConnectionStore(new InMemoryStorageFactory(ACCOUNT));
+        packages = new OpenSearchPackageStore(new InMemoryStorageFactory(ACCOUNT));
+        service = new OpenSearchService(domainStore, config, regionResolver, domainManager, settingAccess, keys,
+                connections, packages);
+    }
+
+    // Catches: a domain stored under a key its caller may not use, or an update that gives a domain one.
+    @Test
+    void aDomainIsGivenOnlyAKeyItsCallerMayUse() {
+        Caller caller = Caller.role("arn:aws:iam::" + ACCOUNT + ":role/search");
+        AwsException refusal = new AwsException("AccessDeniedException", "not authorized", 403);
+        String arn = "arn:aws:es:us-east-1:" + ACCOUNT + ":domain/keyed";
+        Mockito.doThrow(refusal).when(keys).requireUsable("CreateDomain", caller, "alias/refused", arn);
+        Mockito.doThrow(refusal).when(keys).requireUsable("UpdateDomainConfig", caller, "alias/refused", arn);
+
+        assertSame(refusal, assertThrows(AwsException.class, () -> createKeyed("alias/refused", caller)));
+        assertThrows(AwsException.class, () -> service.describeDomain("keyed", US_EAST_1));
+        createKeyed("alias/search", caller);
+        Mockito.verify(keys).requireUsable("CreateDomain", caller, "alias/search", arn);
+
+        for (boolean dryRun : List.of(true, false)) {
+            assertSame(refusal, assertThrows(AwsException.class,
+                    () -> updateKeyed(encrypted(true, "alias/refused"), dryRun, caller)));
+        }
+        assertEquals("alias/search",
+                service.describeDomain("keyed", US_EAST_1).getEncryptionAtRestOptions().getKmsKeyId());
+    }
+
+    // Catches: a key asked for again where the domain has it, or one asked for that the domain isn't encrypted with;
+    // a key that comes back into use without being asked for.
+    @Test
+    void anUpdateAsksOnlyForAKeyTheDomainIsNotEncryptedWithYet() {
+        Caller caller = Caller.role("arn:aws:iam::" + ACCOUNT + ":role/search");
+        createKeyed("alias/search", caller);
+        Mockito.clearInvocations(keys);
+        updateKeyed(encrypted(true, "alias/search"), false, caller);
+        updateKeyed(null, false, caller);
+        updateKeyed(encrypted(true, null), false, caller);
+        updateKeyed(encrypted(false, "alias/search"), false, caller);
+        Mockito.verifyNoInteractions(keys);
+
+        updateKeyed(encrypted(true, "alias/search"), false, caller);
+        Mockito.verify(keys).requireUsable("UpdateDomainConfig", caller, "alias/search",
+                "arn:aws:es:us-east-1:" + ACCOUNT + ":domain/keyed");
+    }
+
+    private void createKeyed(String key, Caller caller) {
+        service.createDomain("keyed", "OpenSearch_2.19", null, null, null, null,
+                new OpenSearchService.DomainOptions(null, null, encrypted(true, key), null, null), US_EAST_1, caller);
+    }
+
+    private void updateKeyed(EncryptionAtRestOptions encryption, boolean dryRun, Caller caller) {
+        service.updateDomainConfig("keyed", null, null, null, null,
+                new OpenSearchService.DomainOptions(null, null, encryption, null, null), US_EAST_1, dryRun, caller);
+    }
+
+    private static EncryptionAtRestOptions encrypted(boolean enabled, String key) {
+        EncryptionAtRestOptions options = new EncryptionAtRestOptions();
+        options.setEnabled(enabled);
+        options.setKmsKeyId(key);
+        return options;
     }
 
     @Test
@@ -126,19 +214,198 @@ class OpenSearchServiceTest {
                 "an update that leaves MasterUserOptions out keeps the plugin's master user");
     }
 
-    /** A domain's access policy keeps each role or user it names by unique id ({@link KeptPrincipalFixture}). */
+    /** A setting the domain did not have goes, which an UpdateDomainConfig that leaves it out does not do. */
     @Test
-    void anAccessPolicyKeepsItsPrincipalsByUniqueId() {
-        KeptPrincipalFixture fixture = new KeptPrincipalFixture(tempDir.resolve("iam"));
-        service.useIamService(fixture.iam());
-        String policy = KeptPrincipalFixture.policy("es:ESHttpGet", "*");
-        Domain domain = service.createDomain("kept", "OpenSearch_2.19", null, null, null, policy,
-                OpenSearchService.DomainOptions.EMPTY, US_EAST_1);
+    void aRestoredDomainHasNoSettingThatItDidNotHave() {
+        String policy = "{\"Version\":\"2012-10-17\",\"Statement\":[]}";
+        OpenSearchService.DomainOptions none = new OpenSearchService.DomainOptions(null, null, null, null, null);
+        service.createDomain("undone", "OpenSearch_2.19", null, null, null, null, none, US_EAST_1);
+        AdvancedSecurityOptions fineGrained = new AdvancedSecurityOptions();
+        fineGrained.setEnabled(true);
+        ClusterConfig three = new ClusterConfig();
+        three.setInstanceCount(3);
+        service.updateDomainConfig("undone", null, three, null, policy, new OpenSearchService.DomainOptions(null,
+                fineGrained, null, null, null, Map.of("override_main_response_version", "true"), null, null, null,
+                Map.of()), US_EAST_1);
+        service.updateDomainConfig("undone", null, null, null, null, none, US_EAST_1);
+        assertEquals(policy, service.describeDomain("undone", US_EAST_1).getAccessPolicies());
 
-        assertEquals(policy, service.accessPoliciesAsKept(domain));
+        service.restoreDomainConfig("undone", "OpenSearch_2.17", new ClusterConfig(), new EbsOptions(), null, none,
+                US_EAST_1);
 
-        String kept = fixture.recreateRole(policy);
-        assertEquals(kept, service.accessPoliciesAsKept(domain));
+        Domain restored = service.describeDomain("undone", US_EAST_1);
+        assertEquals("OpenSearch_2.17", restored.getEngineVersion());
+        assertNull(restored.getAccessPolicies());
+        assertNull(restored.getAdvancedSecurityOptions());
+        assertEquals(Map.of(), restored.getAdvancedOptions());
+        assertEquals(new ClusterConfig().getInstanceCount(), restored.getClusterConfig().getInstanceCount());
+    }
+
+    // Catches: a stack's rollback that turns off the encryption a cross-cluster connection made since needs.
+    @Test
+    void aRestoredDomainKeepsWhatItsConnectionNeeds() {
+        OpenSearchService.DomainOptions none = new OpenSearchService.DomainOptions(null, null, null, null, null);
+        AdvancedSecurityOptions fineGrained = new AdvancedSecurityOptions();
+        fineGrained.setEnabled(true);
+        NodeToNodeEncryptionOptions encryption = new NodeToNodeEncryptionOptions();
+        encryption.setEnabled(true);
+        OpenSearchService.DomainOptions secured =
+                new OpenSearchService.DomainOptions(null, fineGrained, null, encryption, null);
+        service.createDomain("connected", "OpenSearch_2.19", null, null, null, null, secured, US_EAST_1);
+        service.createDomain("peer", "OpenSearch_2.17", null, null, null, null, secured, US_EAST_1);
+        CrossClusterConnection.Side active = new CrossClusterConnection.Side(CrossClusterConnection.ACTIVE, null);
+        CrossClusterConnection connection = new CrossClusterConnection("cs-1", "peer", "DIRECT", "ENABLED", null,
+                new CrossClusterConnection.Peer(ACCOUNT, "connected", US_EAST_1),
+                new CrossClusterConnection.Peer(ACCOUNT, "peer", US_EAST_1), active, active);
+        connections.put(connection);
+
+        assertEquals("ValidationException", assertThrows(AwsException.class,
+                () -> restore("OpenSearch_2.19", none)).getErrorCode());
+        assertEquals("ValidationException", assertThrows(AwsException.class,
+                () -> restore("OpenSearch_2.15", secured)).getErrorCode());
+        Domain kept = service.describeDomain("connected", US_EAST_1);
+        assertEquals("OpenSearch_2.19", kept.getEngineVersion());
+        assertTrue(kept.getNodeToNodeEncryptionOptions().isEnabled());
+
+        restore("OpenSearch_2.17", secured);
+        connections.delete(connection);
+        restore("OpenSearch_2.15", none);
+        assertNull(service.describeDomain("connected", US_EAST_1).getNodeToNodeEncryptionOptions());
+    }
+
+    // Catches: a stack's rollback that turns off what a custom plugin associated since needs, or that leaves the domain
+    // with the plugin's package for another engine version.
+    @Test
+    void aRestoredDomainKeepsWhatItsPluginNeeds() {
+        OpenSearchService.DomainOptions none = new OpenSearchService.DomainOptions(null, null, null, null, null);
+        NodeToNodeEncryptionOptions encryption = new NodeToNodeEncryptionOptions();
+        encryption.setEnabled(true);
+        DomainEndpointOptions https = new DomainEndpointOptions();
+        https.setEnforceHttps(true);
+        OpenSearchService.DomainOptions secured =
+                new OpenSearchService.DomainOptions(null, null, encrypted(true, null), encryption, https);
+        service.createDomain("connected", "OpenSearch_2.19", null, null, null, null, secured, US_EAST_1);
+        packages.put(plugin("F1", "OpenSearch_2.19",
+                Map.of("connected", new OpenSearchPackage.Association(1, 0, null, null, null))));
+
+        assertEquals("ValidationException", assertThrows(AwsException.class,
+                () -> restore("OpenSearch_2.19", none)).getErrorCode());
+        assertEquals("ValidationException", assertThrows(AwsException.class,
+                () -> restore("OpenSearch_2.17", secured)).getErrorCode());
+        Domain kept = service.describeDomain("connected", US_EAST_1);
+        assertEquals("OpenSearch_2.19", kept.getEngineVersion());
+        assertTrue(kept.getDomainEndpointOptions().isEnforceHttps());
+
+        packages.put(plugin("F2", "OpenSearch_2.17", Map.of()));
+        restore("OpenSearch_2.17", secured);
+        assertEquals(List.of("F2"), packages.plugins(ACCOUNT, US_EAST_1, "connected").stream()
+                .map(OpenSearchPackage::id).toList());
+    }
+
+    private static OpenSearchPackage plugin(String id, String engineVersion,
+                                            Map<String, OpenSearchPackage.Association> associations) {
+        return new OpenSearchPackage(id, "example", OpenSearchPackage.PLUGIN, null, engineVersion, ACCOUNT, US_EAST_1,
+                0, 0, null, null, List.of(new OpenSearchPackage.Version(1, null, 0, null, null)), associations, null);
+    }
+
+    private void restore(String version, OpenSearchService.DomainOptions options) {
+        service.restoreDomainConfig("connected", version, new ClusterConfig(), new EbsOptions(), null, options,
+                US_EAST_1);
+    }
+
+    @Test
+    void aDomainReportsTheEndpointTheStrategyAsksForOnceItHasOne() {
+        Domain domain = service.createDomain("logs", "OpenSearch_2.19", null, null, null, null, null, US_EAST_1);
+        when(domainManager.clientEndpoint(domain)).thenReturn("http://floci:9400");
+
+        assertEquals("floci:9400", service.endpointHost(domain));
+        when(osConfig.endpointStrategy()).thenReturn(EndpointStrategy.AWS);
+        OpenSearchService inAwssForm = new OpenSearchService(domainStore, config, new RegionResolver(US_EAST_1, ACCOUNT),
+                domainManager, settingAccess, keys, connections, packages);
+        assertEquals(OpenSearchDomainHost.of(domain), inAwssForm.endpointHost(domain));
+
+        for (OpenSearchService either : List.of(service, inAwssForm)) {
+            when(domainManager.clientEndpoint(domain)).thenReturn("");
+            assertEquals("", either.endpointHost(domain), "a domain that still starts has no endpoint");
+            when(domainManager.clientEndpoint(domain)).thenReturn(null);
+            assertEquals("", either.endpointHost(domain));
+        }
+    }
+
+    @Test
+    void aRequestsHostFindsItsDomainByNameAndByIdWhereTwoAccountsHaveOne() {
+        Domain own = service.createDomain("logs", "OpenSearch_2.19", null, null, null, null, null, US_EAST_1);
+        OpenSearchDomainHost ownHost = OpenSearchDomainHost.parse(OpenSearchDomainHost.of(own)).orElseThrow();
+        OpenSearchDomainHost copiedFromAws = OpenSearchDomainHost
+                .parse("search-logs-abcdefghijklmnopqrstuvwxyz.us-east-1.es.amazonaws.com").orElseThrow();
+
+        assertEquals(own.getArn(), service.findDomainByHost(ownHost).orElseThrow().getArn());
+        assertEquals(own.getArn(), service.findDomainByHost(copiedFromAws).orElseThrow().getArn());
+        assertTrue(service.findDomainByHost(new OpenSearchDomainHost("logs", ownHost.id(), EU_WEST_1)).isEmpty());
+
+        Domain foreign = new Domain();
+        foreign.setDomainName("logs");
+        foreign.setArn("arn:aws:es:us-east-1:" + OTHER_ACCOUNT + ":domain/logs");
+        domainStore.putForAccount(OTHER_ACCOUNT, "us-east-1::logs", foreign);
+        OpenSearchDomainHost foreignHost = OpenSearchDomainHost.parse(OpenSearchDomainHost.of(foreign)).orElseThrow();
+        assertEquals(own.getArn(), service.findDomainByHost(ownHost).orElseThrow().getArn());
+        assertEquals(foreign.getArn(), service.findDomainByHost(foreignHost).orElseThrow().getArn());
+        assertTrue(service.findDomainByHost(copiedFromAws).isEmpty(), "nothing tells whose it is");
+
+        foreign.setDeleted(true);
+        domainStore.putForAccount(OTHER_ACCOUNT, "us-east-1::logs", foreign);
+        assertEquals(own.getArn(), service.findDomainByHost(copiedFromAws).orElseThrow().getArn());
+        assertTrue(service.findDomainByHost(foreignHost).isEmpty(), "the only domain of that name is another account's");
+    }
+
+    @Test
+    void aDomainWithAChosenIdAnswersAtTheAddressThatAClientKnows() {
+        OpenSearchService chosen = withDomainIds(ACCOUNT + "/us-east-1/logs=abcdefghijklmnopqrstuvwxyz",
+                OTHER_ACCOUNT + "/us-east-1/logs=zyxwvutsrqponmlkjihgfedcba");
+        Domain own = chosen.createDomain("logs", "OpenSearch_2.19", null, null, null, null, null, US_EAST_1);
+        String address = "search-logs-abcdefghijklmnopqrstuvwxyz.us-east-1.es.amazonaws.com";
+        OpenSearchDomainHost host = OpenSearchDomainHost.parse(address).orElseThrow();
+        OpenSearchDomainHost another = OpenSearchDomainHost
+                .parse("search-logs-zyxwvutsrqponmlkjihgfedcba.us-east-1.es.amazonaws.com").orElseThrow();
+
+        assertEquals(address, OpenSearchDomainHost.of(own));
+        assertEquals(own.getArn(), chosen.findDomainByHost(host).orElseThrow().getArn());
+        assertTrue(chosen.findDomainByHost(another).isEmpty(), "the address of a domain that is not there yet");
+
+        Domain foreign = new Domain();
+        foreign.setDomainName("logs");
+        foreign.setArn("arn:aws:es:us-east-1:" + OTHER_ACCOUNT + ":domain/logs");
+        foreign.setHostId(another.id());
+        domainStore.putForAccount(OTHER_ACCOUNT, "us-east-1::logs", foreign);
+        assertEquals(own.getArn(), chosen.findDomainByHost(host).orElseThrow().getArn());
+        assertEquals(foreign.getArn(), chosen.findDomainByHost(another).orElseThrow().getArn());
+    }
+
+    // Catches: a client of one account's domain that reaches the domain another account has under the same name.
+    @Test
+    void anIdChosenForAnotherAccountsDomainNeverLeadsToTheOnlyOneOfItsName() {
+        OpenSearchService chosen = withDomainIds(OTHER_ACCOUNT + "/us-east-1/logs=zyxwvutsrqponmlkjihgfedcba");
+        Domain own = chosen.createDomain("logs", "OpenSearch_2.19", null, null, null, null, null, US_EAST_1);
+
+        assertTrue(chosen.findDomainByHost(OpenSearchDomainHost
+                .parse("search-logs-zyxwvutsrqponmlkjihgfedcba.us-east-1.es.amazonaws.com").orElseThrow()).isEmpty());
+        assertEquals(own.getArn(), chosen.findDomainByHost(OpenSearchDomainHost
+                .parse("search-logs-abcdefghijklmnopqrstuvwxyz.us-east-1.es.amazonaws.com").orElseThrow())
+                .orElseThrow().getArn());
+    }
+
+    @Test
+    void anIdThatAwsWouldNotGiveOrThatTwoDomainsWouldHaveIsRefused() {
+        assertThrows(IllegalArgumentException.class, () -> withDomainIds(ACCOUNT + "/us-east-1/logs=00short"));
+        assertThrows(IllegalArgumentException.class, () -> withDomainIds(
+                ACCOUNT + "/us-east-1/logs=abcdefghijklmnopqrstuvwxyz",
+                OTHER_ACCOUNT + "/us-east-1/logs=abcdefghijklmnopqrstuvwxyz"));
+    }
+
+    private OpenSearchService withDomainIds(String... entries) {
+        when(osConfig.domainIds()).thenReturn(Optional.of(List.of(entries)));
+        return new OpenSearchService(domainStore, config, new RegionResolver(US_EAST_1, ACCOUNT), domainManager,
+                settingAccess, keys, connections, packages);
     }
 
     @Test
@@ -209,6 +476,42 @@ class OpenSearchServiceTest {
      */
     @Test
     void concurrentCreatesOfOneNameStartOneContainerAndRefuseTheSecond() throws Exception {
+        CountDownLatch firstStarting = new CountDownLatch(1);
+        CountDownLatch releaseFirst = new CountDownLatch(1);
+        CountDownLatch secondStarting = new CountDownLatch(1);
+        AtomicInteger starts = new AtomicInteger();
+        when(domainManager.tryStartDomain(any())).thenAnswer(invocation -> {
+            if (starts.incrementAndGet() == 1) {
+                firstStarting.countDown();
+                assertTrue(releaseFirst.await(10, TimeUnit.SECONDS), "the test never released the first start");
+            } else {
+                secondStarting.countDown();
+            }
+            return true;
+        });
+
+        CompletableFuture<Domain> first = CompletableFuture.supplyAsync(() -> service.createDomain(
+                "raced-domain", "OpenSearch_2.11", null, null, null, US_EAST_1));
+        try {
+            assertTrue(firstStarting.await(10, TimeUnit.SECONDS), "the first create never started its container");
+            CompletableFuture<Domain> second = CompletableFuture.supplyAsync(() -> service.createDomain(
+                    "raced-domain", "OpenSearch_2.11", null, null, null, US_EAST_1));
+            await().atMost(Duration.ofSeconds(10)).pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(1))
+                    .until(() -> secondStarting.getCount() == 0 || second.isDone());
+            releaseFirst.countDown();
+
+            first.get(10, TimeUnit.SECONDS);
+            ExecutionException refused = assertThrows(ExecutionException.class, () -> second.get(10, TimeUnit.SECONDS));
+            AwsException cause = assertInstanceOf(AwsException.class, refused.getCause());
+            assertEquals("ResourceAlreadyExistsException", cause.getErrorCode());
+            assertEquals(1, starts.get());
+        } finally {
+            releaseFirst.countDown();
+        }
+    }
+
+    @Test
+    void duplicateCreateIsRefusedBeforeTheFirstContainerStartReturns() throws Exception {
         CountDownLatch firstStarting = new CountDownLatch(1);
         CountDownLatch releaseFirst = new CountDownLatch(1);
         when(domainManager.tryStartDomain(any())).thenAnswer(invocation -> {
@@ -362,8 +665,7 @@ class OpenSearchServiceTest {
         wal.load();
         AccountAwareStorageBackend<Domain> walStore = new AccountAwareStorageBackend<>(wal, null, ACCOUNT);
         OpenSearchService walService = new OpenSearchService(walStore, config, regionResolver, domainManager,
-                new OpenSearchConnectionStore(new InMemoryStorageFactory(ACCOUNT)),
-                new OpenSearchPackageStore(new InMemoryStorageFactory(ACCOUNT)));
+                settingAccess, keys, connections, packages);
         CountDownLatch starting = new CountDownLatch(1);
         CountDownLatch refusing = new CountDownLatch(1);
         Mockito.doAnswer(invocation -> {
@@ -595,6 +897,81 @@ class OpenSearchServiceTest {
      * before keys named the Region, in place, without migrating it; nothing for an ARN of another account or Region, or
      * of no domain.
      */
+    /** Tags are an authorization input: a store that refuses the write leaves the tags the next reader sees. */
+    /**
+     * A tag write that found the domain before it was deleted must not store it again: the write takes the domain's
+     * lock, reads the stored domain there, and finds none.
+     */
+    @Test
+    void aTagWriteAfterADeleteDoesNotResurrectTheDomain() {
+        when(domainManager.tryStartDomain(any())).thenReturn(false);
+        String arn = service.createDomain("doomed", "OpenSearch_2.11", null, null, Map.of("env", "prod"), US_EAST_1)
+                .getArn();
+        AtomicBoolean deleted = new AtomicBoolean();
+        Mockito.doAnswer(call -> {
+            Object found = call.callRealMethod();
+            if (deleted.compareAndSet(false, true)) {
+                service.deleteDomain("doomed", US_EAST_1);
+            }
+            return found;
+        }).when(domainStore).getForAccountMigratingLegacyKeys(any(), any(), any(), any());
+
+        AwsException gone = assertThrows(AwsException.class, () -> service.addTags(arn, Map.of("extra", "x")));
+
+        assertEquals("ResourceNotFoundException", gone.getErrorCode());
+        assertTrue(service.findDomain("doomed", US_EAST_1).isEmpty());
+        assertTrue(domainStore.scanAllAccounts().isEmpty());
+    }
+
+    /**
+     * Every writer of a stored domain takes the lock the tag writers take, so a tag write parked in the store holds
+     * each of them back and neither write is lost.
+     */
+    @Test
+    void everyDomainWriterWaitsForATagWriteInFlight() throws Exception {
+        waitsForATagWrite(guarded -> guarded.updateDomainConfig("guarded", null, null, null, null,
+                OpenSearchService.DomainOptions.EMPTY, US_EAST_1));
+        waitsForATagWrite(guarded -> guarded.upgradeDomain("guarded", "OpenSearch_2.13", US_EAST_1));
+        waitsForATagWrite(OpenSearchService::pollReadiness);
+        assertNull(waitsForATagWrite(guarded -> guarded.deleteDomain("guarded", US_EAST_1)));
+    }
+
+    /**
+     * Parks a tag write of a domain in the store, asserts {@code writer} waits for it, and returns the stored domain
+     * once both are done, null when {@code writer} deleted it.
+     */
+    private Domain waitsForATagWrite(Consumer<OpenSearchService> writer) throws Exception {
+        ParkingStore<Domain> parking = new ParkingStore<>();
+        OpenSearchService guarded = new OpenSearchService(new AccountAwareStorageBackend<>(parking, null, ACCOUNT),
+                config, new RegionResolver(US_EAST_1, ACCOUNT), domainManager, settingAccess, keys, connections,
+                packages);
+        when(domainManager.tryStartDomain(any())).thenReturn(true);
+        when(domainManager.isReady(any())).thenReturn(true);
+        String arn = guarded.createDomain("guarded", "OpenSearch_2.11", null, null, Map.of("owner", "platform"),
+                US_EAST_1).getArn();
+        parking.parkNextWrite();
+        assertOperationWaitsForParkedStore(parking, () -> guarded.addTags(arn, Map.of("env", "dev")),
+                () -> writer.accept(guarded));
+        return guarded.findDomain("guarded", US_EAST_1).orElse(null);
+    }
+
+    @Test
+    void aRefusedTagWriteLeavesTheTagsOfADomain() {
+        when(domainManager.tryStartDomain(any())).thenReturn(false);
+        Map<String, String> tags = Map.of("owner", "platform", "env", "prod");
+        String arn = service.createDomain("tagged", "OpenSearch_2.11", null, null, tags, US_EAST_1).getArn();
+        assertEquals(tags, service.storedTags(arn));
+        Mockito.doThrow(new IllegalStateException("the store refused the write")).when(domainStore)
+                .putForAccount(Mockito.anyString(), Mockito.anyString(), any());
+
+        assertThrows(IllegalStateException.class, () -> service.addTags(arn, Map.of("env", "dev", "extra", "x")));
+        assertEquals(tags, service.storedTags(arn));
+        assertEquals(tags, service.listTags(arn));
+        assertThrows(IllegalStateException.class, () -> service.removeTags(arn, List.of("owner", "env")));
+        assertEquals(tags, service.storedTags(arn));
+        assertEquals(tags, service.listTags(arn));
+    }
+
     @Test
     void storedTagsAreTheTagsOfTheDomainTheArnNamesAndTaggingPutsANewMap() {
         when(domainManager.tryStartDomain(any())).thenReturn(false);
@@ -706,6 +1083,25 @@ class OpenSearchServiceTest {
         assertThrows(AwsException.class, () -> service.describeDomain("legacy-record", EU_WEST_1));
     }
 
+    // Catches: a name taken as the key of another domain, which is then moved from under its own name.
+    @Test
+    void aNameThatReadsAsTheKeyOfAnotherDomainNamesNone() {
+        for (String name : List.of("orders", "a::b")) {
+            Domain domain = new Domain();
+            domain.setDomainName(name);
+            domain.setAccountId(ACCOUNT);
+            domain.setArn(AwsArnUtils.Arn.of("es", US_EAST_1, ACCOUNT, "domain/" + name).toString());
+            domainStore.putForAccount(ACCOUNT, "orders".equals(name) ? US_EAST_1 + "::orders" : name, domain);
+        }
+
+        assertThrows(AwsException.class, () -> service.describeDomain(US_EAST_1 + "::orders", US_EAST_1));
+        assertThrows(AwsException.class,
+                () -> service.describeDomain(ACCOUNT + "/" + US_EAST_1 + "::orders", US_EAST_1));
+
+        assertEquals("orders", service.describeDomain("orders", US_EAST_1).getDomainName());
+        assertEquals("a::b", service.describeDomain("a::b", US_EAST_1).getDomainName());
+    }
+
     /**
      * A pre-scoping record whose ARN names another region is invisible from, and does not
      * collide with, a same-named create in this region.
@@ -771,6 +1167,44 @@ class OpenSearchServiceTest {
         when(domainManager.isReady(any())).thenReturn(true);
         service.pollReadiness();
         assertFalse(domainStore.getForAccount(ACCOUNT, US_EAST_1 + "::home").orElseThrow().isProcessing());
+    }
+
+    /**
+     * The restore stores the domain as it is stored when it ends, with what the restart set on it: a tag write made
+     * while the container started is kept, on a store that hands out copies, as a persistent one does.
+     */
+    @Test
+    void theRestoreKeepsATagWriteMadeWhileTheContainerStarted() {
+        InMemoryStorage<String, Domain> copying = new InMemoryStorage<>() {
+            @Override
+            public synchronized Optional<Domain> get(String key) {
+                return super.get(key).map(domain -> JacksonConfig.jsonMapper().convertValue(domain, Domain.class));
+            }
+
+            @Override
+            public synchronized List<Domain> scan(Predicate<String> keyFilter) {
+                return super.scan(keyFilter).stream()
+                        .map(domain -> JacksonConfig.jsonMapper().convertValue(domain, Domain.class)).toList();
+            }
+        };
+        AccountAwareStorageBackend<Domain> store = new AccountAwareStorageBackend<>(copying, null, ACCOUNT);
+        OpenSearchService restarted = new OpenSearchService(store, config, new RegionResolver(US_EAST_1, ACCOUNT),
+                domainManager, settingAccess, keys, connections, packages);
+        Domain stored = storedDomain("tagged", ACCOUNT, US_EAST_1);
+        stored.setTags(Map.of("owner", "platform"));
+        store.putForAccount(ACCOUNT, US_EAST_1 + "::tagged", stored);
+        when(domainManager.tryRestartDomain(any())).thenAnswer(start -> {
+            Domain domain = start.getArgument(0);
+            domain.setContainerId("new-container");
+            restarted.addTags(domain.getArn(), Map.of("env", "dev"));
+            return true;
+        });
+
+        restarted.restorePersistedRuntime().join();
+
+        Domain restored = store.getForAccount(ACCOUNT, US_EAST_1 + "::tagged").orElseThrow();
+        assertEquals(Map.of("owner", "platform", "env", "dev"), restored.getTags());
+        assertEquals("new-container", restored.getContainerId());
     }
 
     /** A domain whose container outlived Floci keeps it, and starts none. */
@@ -1087,12 +1521,145 @@ class OpenSearchServiceTest {
     @Test
     void shutdownStopsStartsBeforeItStopsTheContainers() {
         storedDomain("running", ACCOUNT, US_EAST_1);
+        storedDomain("other", ACCOUNT, US_EAST_1);
+        // One deleted before, whose container Docker kept.
+        Domain deleted = new Domain();
+        when(domainManager.unrecordedDomains(Mockito.argThat(recorded -> recorded.size() == 2)))
+                .thenReturn(List.of(deleted));
+        SideBySideStops stops = new SideBySideStops(3);
+        Mockito.doAnswer(stops).when(domainManager).stopDomain(any());
 
         service.shutdown();
 
+        stops.assertBegunTogether();
         InOrder order = Mockito.inOrder(domainManager);
         order.verify(domainManager).markShuttingDown();
-        order.verify(domainManager).stopDomain(any());
+        order.verify(domainManager, Mockito.times(3)).stopDomain(any());
+        verify(domainManager).stopDomain(deleted);
+    }
+
+    // Catches: a reset that forgets the domains and leaves their containers, fronts and ports behind.
+    @Test
+    void aResetRemovesEveryAccountsDomainsBeforeTheWipe() {
+        when(domainManager.tryStartDomain(any())).thenReturn(true);
+        service.createDomain("own", null, null, null, null, US_EAST_1);
+        storedDomain("other", OTHER_ACCOUNT, EU_WEST_1);
+
+        reset(() -> {
+            verify(domainManager).removeDomainForReset(named("own"));
+            verify(domainManager).removeDomainForReset(named("other"));
+            verify(domainManager).removeContainersForReset();
+            for (Executable change : List.<Executable>of(
+                    () -> service.createDomain("late", null, null, null, null, US_EAST_1),
+                    () -> service.deleteDomain("own", US_EAST_1))) {
+                assertEquals("ServiceUnavailable", assertThrows(AwsException.class, change).getErrorCode());
+            }
+        });
+
+        assertTrue(domainStore.scanAllAccounts().isEmpty());
+        assertTrue(service.createDomain("own", null, null, null, null, US_EAST_1).isProcessing());
+    }
+
+    // Catches: a domain forgotten although its container or its volume is still there.
+    @Test
+    void aDomainThatCannotBeRemovedFailsTheResetAndStaysForTheNextOne() {
+        storedDomain("stuck", ACCOUNT, US_EAST_1);
+        storedDomain("gone", ACCOUNT, US_EAST_1);
+        Mockito.doThrow(new IllegalStateException("volume in use")).doNothing()
+                .when(domainManager).removeDomainForReset(named("stuck"));
+
+        assertThrows(IllegalStateException.class, () -> reset(() -> fail("the storage is kept")));
+
+        assertEquals(List.of("stuck"), domainStore.scanAllAccounts().stream().map(Domain::getDomainName).toList());
+        reset(() -> { });
+        verify(domainManager, Mockito.times(1)).removeDomainForReset(named("gone"));
+        verify(domainManager, Mockito.times(2)).removeDomainForReset(named("stuck"));
+        assertTrue(domainStore.scanAllAccounts().isEmpty());
+    }
+
+    // Catches: a container the restore or a first start brings up after the reset has looked for what to remove.
+    @Test
+    void aResetIsRefusedWhileDomainsAreStillStarting() throws Exception {
+        service.gate = new ResetGate("OpenSearch", Duration.ofMillis(50));
+        storedDomain("first", ACCOUNT, US_EAST_1);
+        storedDomain("second", OTHER_ACCOUNT, EU_WEST_1);
+        CountDownLatch restoring = new CountDownLatch(1);
+        CountDownLatch restored = new CountDownLatch(1);
+        when(domainManager.tryRestartDomain(any())).thenAnswer(start -> {
+            restoring.countDown();
+            return restored.await(10, TimeUnit.SECONDS);
+        });
+        CompletableFuture<Void> restore = service.restorePersistedRuntime();
+        assertTrue(restoring.await(10, TimeUnit.SECONDS));
+        assertResetIsRefused();
+        restored.countDown();
+        restore.get(10, TimeUnit.SECONDS);
+
+        CountDownLatch downloaded = new CountDownLatch(1);
+        when(domainManager.needsImagePull(any())).thenReturn(true);
+        when(domainManager.tryStartDomain(any())).thenAnswer(start -> downloaded.await(10, TimeUnit.SECONDS));
+        service.createDomain("pulled", null, null, null, null, US_EAST_1);
+        assertResetIsRefused();
+        verify(domainManager, Mockito.never()).removeDomainForReset(any());
+        downloaded.countDown();
+        await().atMost(10, TimeUnit.SECONDS).until(() -> !service.gate.isWorking(ACCOUNT));
+        reset(() -> { });
+
+        verify(domainManager, Mockito.times(3)).removeDomainForReset(any());
+        assertTrue(domainStore.scanAllAccounts().isEmpty());
+    }
+
+    @Test
+    void aResetLooksForNoContainersOfMockDomains() {
+        when(osConfig.mock()).thenReturn(true);
+        service.createDomain("own", null, null, null, null, US_EAST_1);
+
+        reset(() -> { });
+
+        Mockito.verifyNoInteractions(domainManager);
+        assertTrue(domainStore.scanAllAccounts().isEmpty());
+    }
+
+    // Catches: a purge that takes another account's domains, or a create of the closed account that comes after it.
+    @Test
+    void aPurgeRemovesTheAccountsDomainsAndRefusesNewOnesUntilAReset() {
+        storedDomain("first", ACCOUNT, US_EAST_1);
+        storedDomain("second", ACCOUNT, EU_WEST_1);
+        storedDomain("other", OTHER_ACCOUNT, EU_WEST_1);
+        Mockito.doThrow(new IllegalStateException("daemon busy")).doNothing()
+                .when(domainManager).removeDomain(named("first"));
+
+        assertThrows(IllegalStateException.class, () -> service.purgeAccount(ACCOUNT));
+        assertEquals("first", service.describeDomain("first", US_EAST_1).getDomainName());
+        service.purgeAccount(ACCOUNT);
+
+        verify(domainManager, Mockito.times(2)).removeDomain(named("first"));
+        verify(domainManager, Mockito.times(2)).removeDomain(named("second"));
+        verify(domainManager, Mockito.never()).removeDomain(named("other"));
+        assertEquals("AccessDeniedException", assertThrows(AwsException.class,
+                () -> service.createDomain("late", null, null, null, null, US_EAST_1)).getErrorCode());
+        reset(() -> { });
+        assertEquals("late", service.createDomain("late", null, null, null, null, US_EAST_1).getDomainName());
+    }
+
+    private void assertResetIsRefused() {
+        assertEquals("ServiceUnavailable", assertThrows(AwsException.class,
+                () -> reset(() -> fail("the storage is kept"))).getErrorCode());
+    }
+
+    private static Domain named(String name) {
+        return Mockito.argThat(domain -> domain != null && name.equals(domain.getDomainName()));
+    }
+
+    /** Resets the state, with {@code atTheWipe} run before the storage goes. */
+    private void reset(Runnable atTheWipe) {
+        StorageFactory factory = mock(StorageFactory.class);
+        Mockito.doAnswer(wipe -> {
+            atTheWipe.run();
+            domainStore.clear();
+            return null;
+        }).when(factory).clearAll(anySet());
+        StateResets.reset(factory, service);
     }
 
     /** A domain stored in {@code account} and {@code region} whose record names the container it ran on. */

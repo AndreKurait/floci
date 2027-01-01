@@ -30,8 +30,15 @@ IAM type, or with a placeholder other than one, or one spelling other than one r
 bucket policy naming an identity CloudFront does not hold ("Invalid principal in policy", as AWS's evaluation suite's
 check bucket-policy-rejects-an-origin-identity-that-does-not-exist asserts).
 
+And it gives each OpenID Connect provider many organizations share with the condition keys a role's trust policy has to
+evaluate one of (`identityProviderControls`), from the table of the guide's page on identity-provider controls: one
+entry for each URL a row names, the URL without its scheme, as an OIDC provider's ARN names it, with the row's keys that
+are its own, a claim of the row after the URL (`gitlab.com:sub`), or a condition key of STS the row gives as the claim
+itself (`sts:RoleSessionName`). A URL with no key, a key that is none of the row's, or a provider two rows give other
+keys is refused.
+
 `--check` is offline: the file is what the vendored source, the IAM ARN formats and the Service Reference's resource
-types give.
+types and condition keys give.
 
 Run from anywhere in the repo:
     python3 tools/aws/regen_iam_principal_types.py          # rewrite the generated file
@@ -56,6 +63,7 @@ NAMED_VARIABLE_RE = re.compile(r"\$\{(\w+)}")
 # The variable an ARN format ends with, the resource's own.
 LAST_VARIABLE_RE = re.compile(r"\$\{(\w+)}$")
 PLACEHOLDER_RE = re.compile(r"<([^<>]+)>")
+SCHEME = "https://"
 
 
 def principal_types(source: dict) -> list[str]:
@@ -165,8 +173,32 @@ def origin_access_identity(source: dict, formats: dict[str, list[str]],
     return {"principal": principal, "id": variable, "type": iam_type, "of": f"{namespace}:{kind}"}
 
 
+def identity_provider_controls(source: dict, sts_keys: list[str]) -> list[dict]:
+    """Each provider of the source's rows, by its URL without the scheme, with the condition keys a trust policy has to
+    evaluate one of: the row's claims under the provider's own prefix, or one of `sts_keys`, STS's condition keys, the
+    row gives as a claim."""
+    controls = {}
+    for row in source["identityProviderControls"]["providers"]:
+        left = set(row["keys"])
+        for url in row["urls"]:
+            provider = url.removeprefix(SCHEME)
+            own = {f"{provider}:{claim}" for claim in row["claims"]} | (set(row["claims"]) & set(sts_keys))
+            keys = [key for key in row["keys"] if key in own]
+            if not keys or controls.get(provider, keys) != keys:
+                raise ValueError(f"{SOURCE.name} gives {row['name']}'s {url} "
+                                 f"{'other condition keys too' if keys else 'no condition key of its claims'}")
+            controls[provider] = keys
+            left -= set(keys)
+        if left:
+            raise ValueError(f"{SOURCE.name} gives {row['name']} condition keys of no claim and URL of its own: "
+                             f"{sorted(left)}")
+    if not controls:
+        raise ValueError(f"{SOURCE.name} names no shared OpenID Connect provider")
+    return [{"provider": provider, "keys": keys} for provider, keys in controls.items()]
+
+
 def build(source: dict, generator: str, formats: dict[str, list[str]],
-          resource_formats: dict[str, dict[str, str]]) -> dict:
+          resource_formats: dict[str, dict[str, str]], sts_keys: list[str]) -> dict:
     return {
         "_source": {
             "source": str(SOURCE.relative_to(REPO_ROOT)),
@@ -179,13 +211,17 @@ def build(source: dict, generator: str, formats: dict[str, list[str]],
                     "the values it allows where it gives them; and the IAM resource type of each principal its page "
                     "on the Principal element says IAM resolves the ARN of when the policy is saved, and of each "
                     "entity it says a policy cannot name as a principal; and the principal a CloudFront origin access "
-                    "identity is named by, as the CloudFront Developer Guide gives it, with the variable of its id.",
+                    "identity is named by, as the CloudFront Developer Guide gives it, with the variable of its id; "
+                    "and the condition keys a role's trust policy has to evaluate one of for each OpenID Connect "
+                    "provider many organizations share, as the IAM User Guide's page on identity-provider controls "
+                    "lists them.",
         },
         "principalTypes": principal_types(source),
         "policyBlocks": policy_blocks(source),
         "resolvedOnSave": resolved_on_save(source, formats),
         "neverPrincipals": never_principals(source, formats),
         "originAccessIdentity": origin_access_identity(source, formats, resource_formats),
+        "identityProviderControls": identity_provider_controls(source, sts_keys),
     }
 
 
@@ -197,8 +233,9 @@ def main(argv: list[str] | None = None) -> int:
     try:
         source = json.loads(SOURCE.read_text(encoding="utf-8"))
         formats = json.loads(ACTION_RESOURCES.read_text(encoding="utf-8"))["resourceArnFormats"]
-        resource_formats = json.loads(REQUEST_RESOURCES.read_text(encoding="utf-8"))["arnFormats"]
-        fresh = render(build(source, generator_name(__file__), formats, resource_formats))
+        reference = json.loads(REQUEST_RESOURCES.read_text(encoding="utf-8"))
+        fresh = render(build(source, generator_name(__file__), formats, reference["arnFormats"],
+                             reference["policyConditionKeys"]["sts"]["keys"]))
         current = args.output.read_text(encoding="utf-8") if args.check else None
     except OSError as e:
         print(f"error: could not read a source ({e})", file=sys.stderr)
@@ -218,7 +255,7 @@ def main(argv: list[str] | None = None) -> int:
     built = json.loads(fresh)
     print(f"wrote {shown} ({len(built['principalTypes'])} principal types, {len(built['resolvedOnSave'])} resolved "
           f"when a policy is saved, {len(built['neverPrincipals'])} never a principal, the principal of an origin "
-          f"access identity)")
+          f"access identity, {len(built['identityProviderControls'])} shared OpenID Connect providers)")
     return 0
 
 

@@ -26,11 +26,20 @@ RESOURCE_FORMATS = {
                    "origin-access-identity": "arn:${Partition}:cloudfront::${Account}:origin-access-identity/${Id}"},
     "s3": {"accesspoint": "arn:${Partition}:s3:${Region}:${Account}:accesspoint/${AccessPointName}"},
 }
+PROVIDERS = [
+    {"name": "GitHub", "urls": ["https://github.example"], "claims": ["sub", "job"],
+     "keys": ["github.example:sub", "github.example:job"]},
+    {"name": "Two", "urls": ["https://one.example/a", "https://two.example"], "claims": ["sub"],
+     "keys": ["one.example/a:sub", "two.example:sub"]},
+    {"name": "Sentinel", "urls": ["https://sts.example/id"], "claims": ["sts:RoleSessionName"],
+     "keys": ["sts:RoleSessionName"]},
+]
+STS_KEYS = ["sts:ExternalId", "sts:RoleSessionName"]
 
 
 def source(types: list[str] | None = None, resolved: list[dict] | None = None,
            never: list[dict] | None = None, origin: str = ORIGIN, renamed: str = "user",
-           blocks: dict | None = None) -> dict:
+           blocks: dict | None = None, providers: list[dict] | None = None) -> dict:
     return {
         "_source": {"pages": ["https://docs.aws.amazon.com/page.html"]},
         "principalTypes": {"types": ["AWS", "Federated", "Service", "CanonicalUser"] if types is None else types,
@@ -40,11 +49,13 @@ def source(types: list[str] | None = None, resolved: list[dict] | None = None,
         "neverPrincipals": NEVER if never is None else never,
         "originAccessIdentity": {"principal": origin, "sentence": "..."},
         "renamed": {"entity": renamed, "sentence": "..."},
+        "identityProviderControls": {"providers": PROVIDERS if providers is None else providers},
     }
 
 
 def build(given: dict, resource_formats: dict | None = None) -> dict:
-    return r.build(given, "generator", FORMATS, RESOURCE_FORMATS if resource_formats is None else resource_formats)
+    return r.build(given, "generator", FORMATS, RESOURCE_FORMATS if resource_formats is None else resource_formats,
+                   STS_KEYS)
 
 
 def test_the_types_are_taken_in_the_grammar_order():
@@ -132,7 +143,8 @@ def test_check_compares_the_file_with_what_its_source_gives(tmp_path, monkeypatc
     monkeypatch.setattr(r, "SOURCE", src)
     monkeypatch.setattr(r, "ACTION_RESOURCES", formats)
     resource_formats = tmp_path / "iam-request-resources.json"
-    resource_formats.write_text(json.dumps({"arnFormats": RESOURCE_FORMATS}))
+    resource_formats.write_text(json.dumps({"arnFormats": RESOURCE_FORMATS,
+                                            "policyConditionKeys": {"sts": {"keys": STS_KEYS}}}))
     monkeypatch.setattr(r, "REQUEST_RESOURCES", resource_formats)
     monkeypatch.setattr(r, "REPO_ROOT", tmp_path)
     output = tmp_path / "iam-principal-types.json"
@@ -150,3 +162,28 @@ def test_the_generated_file_is_what_the_vendored_page_gives():
 def test_a_renamed_entity_iam_does_not_resolve_when_a_policy_is_saved_is_refused(renamed):
     with pytest.raises(ValueError, match="says a policy follows a renamed"):
         build(source(renamed=renamed))
+
+
+def test_each_shared_provider_has_the_condition_keys_of_its_own_url_and_claims():
+    assert build(source())["identityProviderControls"] == [
+        {"provider": "github.example", "keys": ["github.example:sub", "github.example:job"]},
+        {"provider": "one.example/a", "keys": ["one.example/a:sub"]},
+        {"provider": "two.example", "keys": ["two.example:sub"]},
+        {"provider": "sts.example/id", "keys": ["sts:RoleSessionName"]},
+    ]
+
+
+def shared(**changed) -> dict:
+    return {**PROVIDERS[0], **changed}
+
+
+@pytest.mark.parametrize("providers, message", [
+    ([], "names no shared OpenID Connect provider"),
+    ([PROVIDERS[0], shared(claims=["sub"], keys=["github.example:sub"])], "github.example other condition keys too"),
+    ([shared(urls=["https://github.example", "https://other.example"])], "no condition key of its claims"),
+    ([shared(claims=["sub"])], r"condition keys of no claim and URL of its own: \['github.example:job'\]"),
+    ([shared(claims=["sts:Other"], keys=["sts:Other"])], "no condition key of its claims"),
+])
+def test_a_shared_provider_without_a_key_of_its_own_or_with_two_sets_of_them_is_refused(providers, message):
+    with pytest.raises(ValueError, match=message):
+        build(source(providers=providers))

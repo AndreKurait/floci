@@ -26,7 +26,7 @@ class NetworkFirewallPolicyPrincipalsTest {
     void aResourcePolicyKeepsItsPrincipalsByUniqueId() {
         KeptPrincipalFixture fixture = new KeptPrincipalFixture(dir);
         NetworkFirewallResourcePolicies policies = new NetworkFirewallResourcePolicies(new InMemoryStorage<>(),
-                new InMemoryStorage<>(), JacksonConfig.jsonMapper(), fixture.iam());
+                fixture.principals(), JacksonConfig.jsonMapper());
         String policy = KeptPrincipalFixture.policy("network-firewall:ListRuleGroups", RULE_GROUP_ARN);
         policies.put(RULE_GROUP_ARN, policy);
 

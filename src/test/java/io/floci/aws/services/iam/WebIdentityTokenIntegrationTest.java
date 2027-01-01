@@ -1,6 +1,8 @@
 package io.floci.aws.services.iam;
 
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.testing.EnforcementFixtures;
+import io.floci.aws.testing.UniqueNames;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.ExtractableResponse;
 import io.restassured.response.Response;
@@ -12,6 +14,7 @@ import tools.jackson.databind.ObjectMapper;
 import java.time.Instant;
 import java.util.Base64;
 import java.util.List;
+import java.util.UUID;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
@@ -248,8 +251,46 @@ class WebIdentityTokenIntegrationTest {
     }
 
     /**
+     * Within a partition the token is no web identity for a role and its issuer no OIDC provider, as AWS's Emulator
+     * Evaluation Suite records it in {@code get-web-identity-token-rejected-by-assume-role-with-web-identity}. The
+     * issuer of another partition is a provider like any other.
+     */
+    @Test
+    void withinThePartitionTheTokenIsNoWebIdentityAndItsIssuerNoProvider() {
+        String issuer = enabledIssuer();
+        String jwt = token("RS256").when().post("/").then().statusCode(200).extract().path(TOKEN);
+        String roleName = UniqueNames.Hex8.unique("outbound-");
+        String roleArn = iam("CreateRole").formParam("RoleName", roleName)
+                .formParam("AssumeRolePolicyDocument", EnforcementFixtures.serviceTrust("ec2.amazonaws.com"))
+                .when().post("/").then().statusCode(200).extract().path("CreateRoleResponse.CreateRoleResult.Role.Arn");
+        try {
+            sts("AssumeRoleWithWebIdentity").formParam("RoleArn", roleArn).formParam("RoleSessionName", "session")
+                    .formParam("WebIdentityToken", jwt).when().post("/").then().statusCode(400)
+                    .body(CODE, equalTo("InvalidIdentityToken"))
+                    .body(MESSAGE, equalTo("AssumeRoleWithWebIdentity with STS-issued tokens is not yet supported."));
+        } finally {
+            iam("DeleteRole").formParam("RoleName", roleName).when().post("/").then().statusCode(200);
+        }
+
+        for (String own : List.of(issuer, "https://" + UUID.randomUUID() + ".tokens.sts.global.api.aws")) {
+            iam("CreateOpenIDConnectProvider").formParam("Url", own).when().post("/").then().statusCode(400)
+                    .body(CODE, equalTo("InvalidInput"))
+                    .body(MESSAGE, equalTo("Creating an OIDC provider with an STS issuer URL from the same partition"
+                            + " is not supported. Within a partition, use AssumeRole instead of web identity"
+                            + " federation."));
+        }
+        String provider = iam("CreateOpenIDConnectProvider")
+                .formParam("Url", "https://" + UUID.randomUUID() + ".tokens.sts.global.api.amazonwebservices.com.cn")
+                .when().post("/").then().statusCode(200).extract()
+                .path("CreateOpenIDConnectProviderResponse.CreateOpenIDConnectProviderResult.OpenIDConnectProviderArn");
+        iam("DeleteOpenIDConnectProvider").formParam("OpenIDConnectProviderArn", provider)
+                .when().post("/").then().statusCode(200);
+    }
+
+    /**
      * "You can specify Scope only when SubjectMode is OriginIdentity and you request exactly one
-     * audience", so a scope beside the default subject mode, or beside two audiences, is refused.
+     * audience", so a scope beside the default subject mode, or beside two audiences, is refused: the
+     * first in the sentence AWS is recorded answering, the second in the reference's.
      */
     @Test
     void aScopeNeedsTheOriginIdentityModeAndOneAudience() {
@@ -257,13 +298,13 @@ class WebIdentityTokenIntegrationTest {
 
         token("RS256").formParam("Scope", "read write").when().post("/").then().statusCode(400)
             .body(CODE, equalTo("ValidationError"))
-            .body(MESSAGE, equalTo("You can specify Scope only when SubjectMode is OriginIdentity and you"
-                    + " request exactly one audience."));
+            .body(MESSAGE, equalTo("Scope can be specified only when SubjectMode is OriginIdentity."));
         token("RS256").formParam("Scope", "read").formParam("SubjectMode", "OriginIdentity")
             .formParam("Audience.member.2", "other")
         .when().post("/").then().statusCode(400)
             .body(CODE, equalTo("ValidationError"))
-            .body(MESSAGE, containsString("You can specify Scope only when SubjectMode is OriginIdentity"));
+            .body(MESSAGE, equalTo("You can specify Scope only when SubjectMode is OriginIdentity and you"
+                    + " request exactly one audience."));
     }
 
     /**
@@ -334,14 +375,15 @@ class WebIdentityTokenIntegrationTest {
             eleven.formParam("Audience.member." + audience, "app" + audience);
         }
         eleven.when().post("/").then().statusCode(400)
-            .body(MESSAGE, containsString("Value at 'audience' failed to satisfy constraint:"
-                    + " Member must have length less than or equal to 10"));
+            .body(MESSAGE, equalTo("1 validation error detected: Value '[app1, app2, app3, app4, app5, app6, app7,"
+                    + " app8, app9, app10, app11]' at 'audience' failed to satisfy constraint: Member must have"
+                    + " length less than or equal to 10"));
     }
 
     /**
      * {@code jwtAlgorithmType} publishes a fixed length of 5 and no enum, so the length is the
-     * declared constraint, answered for the length it fixes rather than for a bound a value sits
-     * under, and the two values the Reference names are read from it.
+     * declared constraint, answered with the bound the value breaks, and an algorithm of that length
+     * outside the two the Reference names has AWS's own refusal.
      */
     @Test
     void aSigningAlgorithmIsHeldToItsLengthAndThenToTheTwoValues() {
@@ -349,11 +391,12 @@ class WebIdentityTokenIntegrationTest {
 
         token("RS25").when().post("/").then().statusCode(400)
             .body(MESSAGE, containsString("Value 'RS25' at 'signingAlgorithm' failed to satisfy"
-                    + " constraint: Member must have length equal to 5"));
+                    + " constraint: Member must have length greater than or equal to 5"));
 
         token("HS256").when().post("/").then().statusCode(400)
-            .body(MESSAGE, containsString("Value 'HS256' at 'signingAlgorithm' failed to satisfy"
-                    + " constraint: Member must satisfy enum value set: [RS256, ES384]"));
+            .body(CODE, equalTo("ValidationError"))
+            .body(MESSAGE, equalTo("Requested SigningAlgorithm is not supported. See the GetWebIdentityToken"
+                    + " documentation for supported algorithms"));
     }
 
     /**
@@ -420,7 +463,7 @@ class WebIdentityTokenIntegrationTest {
                     .formParam("Tags.member." + tag + ".Value", "value" + tag);
         }
         fiftyOne.when().post("/").then().statusCode(400)
-            .body(MESSAGE, containsString("Value at 'tags' failed to satisfy constraint: Member"
-                    + " must have length less than or equal to 50"));
+            .body(MESSAGE, containsString("Tag(key=Key51, value=value51)]' at 'tags' failed to satisfy"
+                    + " constraint: Member must have length less than or equal to 50"));
     }
 }

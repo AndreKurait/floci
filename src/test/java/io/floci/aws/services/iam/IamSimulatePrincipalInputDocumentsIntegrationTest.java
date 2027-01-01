@@ -15,6 +15,7 @@ import java.util.stream.Collectors;
 import static io.floci.aws.testing.IamSimulationRequests.answer;
 import static io.floci.aws.testing.IamSimulationRequests.level;
 import static io.floci.aws.testing.IamSimulationRequests.strings;
+import static io.floci.aws.testing.UniqueNames.DecimalNanos.unique;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
@@ -76,10 +77,6 @@ class IamSimulatePrincipalInputDocumentsIntegrationTest {
 
     private static RequestSpecification iam(String action) {
         return given().header("Authorization", IAM_AUTH).formParam("Action", action);
-    }
-
-    private static String unique(String prefix) {
-        return prefix + "-" + System.nanoTime();
     }
 
     private static String document(String effect, String action) {
@@ -270,9 +267,10 @@ class IamSimulatePrincipalInputDocumentsIntegrationTest {
                 () -> assertEquals("explicitDeny", notPrincipalDenyWithBoundary,
                         "NotPrincipal deny for a listed user with a permissions boundary"),
                 () -> assertEquals("implicitDeny", conditionalResult.getString(DECISION)),
-                () -> assertEquals(List.of("aws:SourceVpce"), strings(conditionalResult,
+                () -> assertEquals(List.of(), strings(conditionalResult,
                         "SimulatePrincipalPolicyResponse.SimulatePrincipalPolicyResult"
-                                + ".EvaluationResults.member.MissingContextValues.member")));
+                                + ".EvaluationResults.member.MissingContextValues.member"),
+                        "A resource policy's keys are not named"));
     }
 
     @Test
@@ -380,8 +378,8 @@ class IamSimulatePrincipalInputDocumentsIntegrationTest {
                         .formParam("CallerArn", "")
                     .when().post("/").then().statusCode(400)
                         .body(CODE, equalTo("ValidationError"))
-                        .body(MESSAGE, equalTo("1 validation error detected: Value '' at 'callerArn' failed to"
-                                + " satisfy constraint: Member must have length greater than or equal to 1")));
+                        .body(MESSAGE, equalTo("1 validation error detected: Value '' at 'callerArn' failed to satisfy"
+                                + " constraint: Member must have length greater than or equal to 1")));
     }
 
     /** Every index the request numbers is read, the bare spelling and a gap among them. */
@@ -487,8 +485,8 @@ class IamSimulatePrincipalInputDocumentsIntegrationTest {
     /**
      * The constraints ahead of the operation hold either document to the shape the model declares
      * for a policy document, so one past the declared maximum is answered before the simulation
-     * runs rather than parsed into a document that matches nothing. Each list is answered as one value, in the
-     * whole-list form AWS's evaluation suite records for the simulators' policy lists.
+     * runs rather than parsed into a document that matches nothing. The sentence names the list and
+     * gives the constraints of its members.
      */
     @Test
     void eitherDocumentIsHeldToTheShapeTheModelDeclares() {
@@ -498,15 +496,17 @@ class IamSimulatePrincipalInputDocumentsIntegrationTest {
                 .formParam(BOUNDARY + "1", "a".repeat(PAST_THE_MAXIMUM))
             .when().post("/").then().statusCode(400)
                 .body(CODE, equalTo("ValidationError"))
-                .body(MESSAGE, containsString("' at 'permissionsBoundaryPolicyInputList' failed to satisfy constraint:"
-                        + " Member must satisfy constraint: [Member must have length less than or equal to"));
+                .body(MESSAGE, containsString("at 'permissionsBoundaryPolicyInputList' failed to satisfy"
+                        + " constraint: Member must satisfy constraint: [Member must have length less than or equal to"
+                        + " " + (PAST_THE_MAXIMUM - 1)));
 
         simulate(user, "s3:GetObject")
                 .formParam(INPUT + "2", "a".repeat(PAST_THE_MAXIMUM))
             .when().post("/").then().statusCode(400)
                 .body(CODE, equalTo("ValidationError"))
-                .body(MESSAGE, containsString("' at 'policyInputList' failed to satisfy constraint:"
-                        + " Member must satisfy constraint: [Member must have length less than or equal to"));
+                .body(MESSAGE, containsString("at 'policyInputList' failed to satisfy"
+                        + " constraint: Member must satisfy constraint: [Member must have length less than or equal to"
+                        + " " + (PAST_THE_MAXIMUM - 1)));
     }
 
     /** The custom simulator requires the list, which the walk answers as the required member. */

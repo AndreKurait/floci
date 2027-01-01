@@ -4,10 +4,12 @@ import io.floci.aws.config.ContainerCaBundle;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.NetworkExposureGuard;
 import io.floci.aws.core.common.AccountPurgeable;
+import io.floci.aws.core.common.AccountResolver;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.Digests;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
@@ -19,20 +21,23 @@ import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.SsrfProtection;
 import io.floci.aws.core.common.StarWildcard;
-import io.floci.aws.core.common.XmlBuilder;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.core.storage.AccountAwareStorageBackend.AccountEntry;
 import io.floci.aws.core.storage.StorageFactory;
-import io.floci.aws.services.firehose.FirehoseService;
-import io.floci.aws.services.firehose.model.Record;
+import io.floci.aws.core.storage.TagCommits;
+import io.floci.aws.services.firehose.FirehoseResourceType;
 import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.PolicyDocument;
+import io.floci.aws.services.iam.PolicyPrincipalIds;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
+import io.floci.aws.services.sns.model.ArchivedMessage;
 import io.floci.aws.services.sns.model.PlatformApplication;
 import io.floci.aws.services.sns.model.PlatformEndpoint;
 import io.floci.aws.services.sns.model.PushNotification;
@@ -40,6 +45,7 @@ import io.floci.aws.services.sns.model.SentSms;
 import io.floci.aws.services.sns.model.SmsSandboxPhoneNumber;
 import io.floci.aws.services.sns.model.Subscription;
 import io.floci.aws.services.sns.model.Topic;
+import io.floci.aws.services.sqs.SqsKeyAuthorizer;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.sqs.model.MessageAttributeValue;
 import io.floci.core.json.CoreJackson;
@@ -49,6 +55,7 @@ import io.floci.core.storage.StorageBackend;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import jakarta.inject.Provider;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
 import tools.jackson.core.type.TypeReference;
@@ -59,6 +66,7 @@ import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import javax.net.ssl.SSLContext;
+
 import java.io.IOException;
 import java.math.BigDecimal;
 import java.net.InetAddress;
@@ -69,11 +77,12 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
-import java.util.ArrayDeque;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Collections;
@@ -99,6 +108,7 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
@@ -114,9 +124,10 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
     private static final Set<String> SMS_ATTRIBUTE_NAMES = Set.of("MonthlySpendLimit",
             "DeliveryStatusIAMRole", "DeliveryStatusSuccessSamplingRate", "DefaultSenderID",
             "DefaultSMSType", "UsageReportS3Bucket");
+    private static final String CONFIRMATION_WAS_AUTHENTICATED = "ConfirmationWasAuthenticated";
     private static final Set<String> READ_ONLY_SUBSCRIPTION_ATTRIBUTES = Set.of("PendingConfirmation",
-            "ConfirmationToken", "ConfirmationWasAuthenticated", "SubscriptionArn", "TopicArn", "Protocol",
-            "Endpoint", "Owner");
+            "ConfirmationToken", CONFIRMATION_WAS_AUTHENTICATED, "SubscriptionArn", "TopicArn", "Protocol",
+            "Endpoint", "Owner", SnsMessageArchive.REPLAY_STATUS);
     private static final Set<String> ARN_ENDPOINT_PROTOCOLS = Set.of("sqs", "lambda", "firehose");
     private static final Pattern SMS_SENDER_ID = Pattern.compile("(?=.*[A-Za-z])[A-Za-z0-9]{1,11}");
     /** The format AWS accepts for a number it opts in or checks the opt-out status of. */
@@ -139,6 +150,9 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
     /** Includes the original send and two immediate retries for local SQS fan-out. */
     private static final int SQS_SUBSCRIPTION_DELIVERY_ATTEMPTS = 3;
     private static final String SUBSCRIPTION_REDRIVE_POLICY = "RedrivePolicy";
+    /** The subscription attributes that an empty value takes away. */
+    private static final Set<String> SUBSCRIPTION_POLICIES =
+            Set.of("DeliveryPolicy", "FilterPolicy", SUBSCRIPTION_REDRIVE_POLICY);
     /** Default value of the {@code MaximumMessageSize} topic attribute, and the ceiling below
      *  which a topic carries no subscription restrictions. AWS raised the maximum to 1 MiB in
      *  September 2026 but left the default at 256 KiB, so an unconfigured topic is unchanged. */
@@ -150,7 +164,8 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
     private static final Set<String> LARGE_PAYLOAD_PROTOCOLS = Set.of("sqs", "firehose", "lambda");
     private static final String SUBSCRIPTION_ROLE_ARN = "SubscriptionRoleArn";
     private static final Pattern IAM_ROLE_ARN = Pattern.compile(
-            "arn:" + AwsArnUtils.PARTITION_REGEX + ":iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_/-]+");
+            "arn:" + AwsArnUtils.PARTITION_REGEX + ":iam::[0-9]{12}:"
+                    + IamResourceType.ROLE.prefix() + "[A-Za-z0-9+=,.@_/-]+");
     /** How many subscriptions a topic above {@link #DEFAULT_MAX_MESSAGE_SIZE} may carry. */
     private static final int LARGE_PAYLOAD_SUBSCRIPTION_LIMIT = 100;
     private static final String MAXIMUM_MESSAGE_SIZE = "MaximumMessageSize";
@@ -164,7 +179,11 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
     private static final String CONTROL_TOWER_AGGREGATE_SECURITY_TOPIC =
             "aws-controltower-AggregateSecurityNotifications";
     private static final List<String> PENDING_CONFIRMATION_PROTOCOLS =
-            List.of("http", "https", "email", "email-json", "sms");
+            List.of("http", "https", "email", "email-json");
+    private static final String SUBSCRIPTION_PRINCIPAL = "SubscriptionPrincipal";
+    private static final Set<String> SUBSCRIPTION_STATE_ATTRIBUTES = Set.of("PendingConfirmation",
+            "ConfirmationToken", CONFIRMATION_WAS_AUTHENTICATED, SUBSCRIPTION_PRINCIPAL,
+            SnsMessageArchive.REPLAY_STATUS);
     /** Mobile-push platforms Floci mocks. iOS and Android only — anything else is rejected. */
     private static final Set<String> SUPPORTED_PUSH_PLATFORMS = Set.of(
             "APNS", "APNS_SANDBOX", "GCM", "FCM");
@@ -175,14 +194,13 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
     private static final int MAX_BODY_POLICY_DEPTH = CoreJackson.JACKSON2_MAX_NESTING_DEPTH;
 
     /**
-     * Reserved names used to distinguish a policy clause in a {@code $or} array from a leaf
-     * rule object. A genuine nested {@code $or} is allowed.
+     * Operator names that may not appear as a field name inside a {@code $or} array; their
+     * presence is one of the conditions AWS uses to decide whether {@code $or} is an operator.
+     * A {@code $or} that is an operator itself may stand there.
      */
     private static final Set<String> RESERVED_POLICY_KEYWORDS = Set.of(
             "$or", "anything-but", "exists", "prefix", "suffix", "numeric", "cidr",
             "equals-ignore-case", "wildcard");
-    private static final Set<String> NESTED_EXCLUSION_MATCH_TYPES = Set.of(
-            "prefix", "suffix", "equals-ignore-case", "wildcard", "cidr", "numeric");
 
     private final StorageBackend<String, Topic> topicStore;
     private final StorageBackend<String, Subscription> subscriptionStore;
@@ -196,15 +214,19 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
     private final RegionResolver regionResolver;
     private final SqsService sqsService;
     private final LambdaService lambdaService;
-    private final FirehoseService firehoseService;
+    private final ServiceCallAuthorizer serviceCallAuthorizer;
+    private final SnsFirehoseDelivery firehoseDelivery;
+
+    /** Decides whether SNS may use the key an encrypted queue it delivers to is encrypted with. */
+    private final Provider<SqsKeyAuthorizer> sqsKeyAuthorizer;
+
     private final String baseUrl;
     private final ObjectMapper objectMapper;
     private final HttpClient httpClient;
     private final SnsMessageSigner messageSigner;
-    // Decides whether an endpoint's resource policy lets SNS deliver to it; null in unit tests, which allow every delivery.
-    private final ServiceCallAuthorizer serviceCallAuthorizer;
-    /** Keeps the principals a topic's policy names by unique id; none outside a running emulator. */
-    private final IamService iamService;
+    private final SnsMessageArchive archive;
+    private final Clock clock;
+    private final SnsSequenceNumbers sequenceNumbers;
     private final Map<String, Instant> fifoDeduplicationCache = new ConcurrentHashMap<>();
     private final RetryScheduler retryScheduler;
     // HTTP and HTTPS retries waiting on the scheduler, bounded so a failing endpoint cannot pile them up.
@@ -214,22 +236,16 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
     // Accounts purged since the last reset, whose deliveries still in flight are dropped the same way.
     private final Set<String> purgedAccounts = ConcurrentHashMap.newKeySet();
     private static final HexFormat HEX = HexFormat.of();
+    /** Holds the principals topic policies name; null where nothing does, as in tests of the topics alone. */
+    private IamService iamService;
     
-    public SnsService(StorageFactory storageFactory, EmulatorConfig config,
-                      RegionResolver regionResolver, SqsService sqsService,
-                      LambdaService lambdaService, FirehoseService firehoseService,
-                      ObjectMapper objectMapper, SnsMessageSigner messageSigner,
-                      ServiceCallAuthorizer serviceCallAuthorizer) {
-        this(storageFactory, config, regionResolver, sqsService, lambdaService, firehoseService, objectMapper,
-                messageSigner, serviceCallAuthorizer, null);
-    }
-
     @Inject
     public SnsService(StorageFactory storageFactory, EmulatorConfig config,
                       RegionResolver regionResolver, SqsService sqsService,
-                      LambdaService lambdaService, FirehoseService firehoseService,
+                      LambdaService lambdaService, SnsFirehoseDelivery firehoseDelivery,
                       ObjectMapper objectMapper, SnsMessageSigner messageSigner,
-                      ServiceCallAuthorizer serviceCallAuthorizer, IamService iamService) {
+                      SnsMessageArchive archive, ServiceCallAuthorizer serviceCallAuthorizer,
+                      Provider<SqsKeyAuthorizer> sqsKeyAuthorizer) {
         this(
                 storageFactory.create("sns", "sns-topics.json",
                         new TypeReference<Map<String, Topic>>() {
@@ -255,36 +271,34 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
                 regionResolver,
                 sqsService,
                 lambdaService,
-                firehoseService,
+                firehoseDelivery,
                 config.effectiveBaseUrl(),
                 objectMapper,
                 messageSigner,
+                archive,
+                serviceCallAuthorizer, sqsKeyAuthorizer, Clock.systemUTC(),
                 ContainerCaBundle.sslContext(config).orElse(null),
-                RetryScheduler.daemon(),
-                serviceCallAuthorizer,
-                iamService
+                RetryScheduler.daemon()
         );
     }
 
-    /**
-     * Package-private constructor for testing (no HTTP client — HTTP delivery is skipped).
-     */
+    /** Package-private constructor for testing (no HTTP client: HTTP delivery is skipped). */
     SnsService(StorageBackend<String, Topic> topicStore,
                StorageBackend<String, Subscription> subscriptionStore,
                RegionResolver regionResolver, SqsService sqsService,
-               LambdaService lambdaService) {
-        this(topicStore, subscriptionStore, regionResolver, sqsService, lambdaService, null);
+               LambdaService lambdaService,
+               ServiceCallAuthorizer serviceCallAuthorizer, Provider<SqsKeyAuthorizer> sqsKeyAuthorizer) {
+        this(topicStore, subscriptionStore, regionResolver, sqsService, lambdaService, null,
+                serviceCallAuthorizer, sqsKeyAuthorizer);
     }
 
     SnsService(StorageBackend<String, Topic> topicStore,
                StorageBackend<String, Subscription> subscriptionStore,
                RegionResolver regionResolver, SqsService sqsService,
-               LambdaService lambdaService,
-               FirehoseService firehoseService) {
-        this(topicStore, subscriptionStore,
-                new InMemoryStorage<>(),
-                new InMemoryStorage<>(),
-                regionResolver, sqsService, lambdaService, firehoseService);
+               LambdaService lambdaService, SnsFirehoseDelivery firehoseDelivery,
+               ServiceCallAuthorizer serviceCallAuthorizer, Provider<SqsKeyAuthorizer> sqsKeyAuthorizer) {
+        this(topicStore, subscriptionStore, new InMemoryStorage<>(), new InMemoryStorage<>(),
+                regionResolver, sqsService, lambdaService, firehoseDelivery, serviceCallAuthorizer, sqsKeyAuthorizer);
     }
 
     SnsService(StorageBackend<String, Topic> topicStore,
@@ -292,9 +306,10 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
                StorageBackend<String, PlatformApplication> platformAppStore,
                StorageBackend<String, PlatformEndpoint> platformEndpointStore,
                RegionResolver regionResolver, SqsService sqsService,
-               LambdaService lambdaService) {
+               LambdaService lambdaService,
+               ServiceCallAuthorizer serviceCallAuthorizer, Provider<SqsKeyAuthorizer> sqsKeyAuthorizer) {
         this(topicStore, subscriptionStore, platformAppStore, platformEndpointStore,
-                regionResolver, sqsService, lambdaService, null);
+                regionResolver, sqsService, lambdaService, null, serviceCallAuthorizer, sqsKeyAuthorizer);
     }
 
     SnsService(StorageBackend<String, Topic> topicStore,
@@ -302,8 +317,23 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
                StorageBackend<String, PlatformApplication> platformAppStore,
                StorageBackend<String, PlatformEndpoint> platformEndpointStore,
                RegionResolver regionResolver, SqsService sqsService,
-               LambdaService lambdaService,
-               FirehoseService firehoseService) {
+               LambdaService lambdaService, SnsFirehoseDelivery firehoseDelivery,
+               ServiceCallAuthorizer serviceCallAuthorizer, Provider<SqsKeyAuthorizer> sqsKeyAuthorizer) {
+        this(topicStore, subscriptionStore, platformAppStore, platformEndpointStore, regionResolver, sqsService,
+                lambdaService, firehoseDelivery, serviceCallAuthorizer, sqsKeyAuthorizer, Clock.systemUTC());
+    }
+
+    /** As above, with the clock that dates messages and measures the FIFO deduplication window. */
+    SnsService(StorageBackend<String, Topic> topicStore,
+               StorageBackend<String, Subscription> subscriptionStore,
+               StorageBackend<String, PlatformApplication> platformAppStore,
+               StorageBackend<String, PlatformEndpoint> platformEndpointStore,
+               RegionResolver regionResolver, SqsService sqsService,
+               LambdaService lambdaService, SnsFirehoseDelivery firehoseDelivery,
+               ServiceCallAuthorizer serviceCallAuthorizer, Provider<SqsKeyAuthorizer> sqsKeyAuthorizer,
+               Clock clock) {
+        this.clock = clock;
+        this.sequenceNumbers = new SnsSequenceNumbers(clock);
         this.topicStore = topicStore;
         this.subscriptionStore = subscriptionStore;
         this.platformAppStore = platformAppStore;
@@ -311,17 +341,19 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
         this.smsStore = new InMemoryStorage<>();
         this.smsAttributesStore = new InMemoryStorage<>();
         this.smsSandboxStore = new InMemoryStorage<>();
+        registerLegacyOwners(topicStore, subscriptionStore);
         this.regionResolver = regionResolver;
         this.sqsService = sqsService;
         this.lambdaService = lambdaService;
-        this.firehoseService = firehoseService;
+        this.serviceCallAuthorizer = Objects.requireNonNull(serviceCallAuthorizer);
+        this.sqsKeyAuthorizer = Objects.requireNonNull(sqsKeyAuthorizer);
+        this.firehoseDelivery = firehoseDelivery;
         this.baseUrl = "http://localhost:4566";
         this.objectMapper = JacksonConfig.jsonMapper();
         this.httpClient = null;
         this.messageSigner = SnsMessageSigner.inMemory(baseUrl);
+        this.archive = SnsMessageArchive.inMemory();
         this.retryScheduler = RetryScheduler.daemon();
-        this.serviceCallAuthorizer = null;
-        this.iamService = null;
     }
 
     SnsService(StorageBackend<String, Topic> topicStore,
@@ -330,36 +362,11 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
                StorageBackend<String, PlatformEndpoint> platformEndpointStore,
                StorageBackend<String, SentSms> smsStore,
                RegionResolver regionResolver, SqsService sqsService,
-               LambdaService lambdaService, String baseUrl, ObjectMapper objectMapper) {
-        this(topicStore, subscriptionStore, platformAppStore, platformEndpointStore,
-                smsStore, regionResolver, sqsService, lambdaService, null, baseUrl, objectMapper);
-    }
-
-    SnsService(StorageBackend<String, Topic> topicStore,
-               StorageBackend<String, Subscription> subscriptionStore,
-               StorageBackend<String, PlatformApplication> platformAppStore,
-               StorageBackend<String, PlatformEndpoint> platformEndpointStore,
-               StorageBackend<String, SentSms> smsStore,
-               RegionResolver regionResolver, SqsService sqsService,
-               LambdaService lambdaService, FirehoseService firehoseService,
-               String baseUrl, ObjectMapper objectMapper) {
-        this(topicStore, subscriptionStore, platformAppStore, platformEndpointStore,
-                smsStore, new InMemoryStorage<>(), regionResolver, sqsService,
-                lambdaService, firehoseService, baseUrl, objectMapper);
-    }
-
-    SnsService(StorageBackend<String, Topic> topicStore,
-               StorageBackend<String, Subscription> subscriptionStore,
-               StorageBackend<String, PlatformApplication> platformAppStore,
-               StorageBackend<String, PlatformEndpoint> platformEndpointStore,
-               StorageBackend<String, SentSms> smsStore,
-               StorageBackend<String, Map<String, String>> smsAttributesStore,
-               RegionResolver regionResolver, SqsService sqsService,
-               LambdaService lambdaService, FirehoseService firehoseService,
-               String baseUrl, ObjectMapper objectMapper) {
+               LambdaService lambdaService, String baseUrl, ObjectMapper objectMapper,
+               ServiceCallAuthorizer serviceCallAuthorizer, Provider<SqsKeyAuthorizer> sqsKeyAuthorizer) {
         this(topicStore, subscriptionStore, platformAppStore, platformEndpointStore, smsStore,
-                smsAttributesStore, regionResolver, sqsService, lambdaService, firehoseService,
-                baseUrl, objectMapper, SnsMessageSigner.inMemory(baseUrl));
+                new InMemoryStorage<>(), regionResolver, sqsService, lambdaService, null, baseUrl, objectMapper,
+                serviceCallAuthorizer, sqsKeyAuthorizer);
     }
 
     SnsService(StorageBackend<String, Topic> topicStore,
@@ -369,11 +376,28 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
                StorageBackend<String, SentSms> smsStore,
                StorageBackend<String, Map<String, String>> smsAttributesStore,
                RegionResolver regionResolver, SqsService sqsService,
-               LambdaService lambdaService, FirehoseService firehoseService,
-               String baseUrl, ObjectMapper objectMapper, SnsMessageSigner messageSigner) {
+               LambdaService lambdaService, SnsFirehoseDelivery firehoseDelivery,
+               String baseUrl, ObjectMapper objectMapper,
+               ServiceCallAuthorizer serviceCallAuthorizer, Provider<SqsKeyAuthorizer> sqsKeyAuthorizer) {
+        this(topicStore, subscriptionStore, platformAppStore, platformEndpointStore, smsStore,
+                smsAttributesStore, regionResolver, sqsService, lambdaService, firehoseDelivery,
+                baseUrl, objectMapper, SnsMessageSigner.inMemory(baseUrl), serviceCallAuthorizer, sqsKeyAuthorizer);
+    }
+
+    SnsService(StorageBackend<String, Topic> topicStore,
+               StorageBackend<String, Subscription> subscriptionStore,
+               StorageBackend<String, PlatformApplication> platformAppStore,
+               StorageBackend<String, PlatformEndpoint> platformEndpointStore,
+               StorageBackend<String, SentSms> smsStore,
+               StorageBackend<String, Map<String, String>> smsAttributesStore,
+               RegionResolver regionResolver, SqsService sqsService,
+               LambdaService lambdaService, SnsFirehoseDelivery firehoseDelivery,
+               String baseUrl, ObjectMapper objectMapper, SnsMessageSigner messageSigner,
+               ServiceCallAuthorizer serviceCallAuthorizer, Provider<SqsKeyAuthorizer> sqsKeyAuthorizer) {
         this(topicStore, subscriptionStore, platformAppStore, platformEndpointStore, smsStore,
                 smsAttributesStore, new InMemoryStorage<>(), regionResolver, sqsService,
-                lambdaService, firehoseService, baseUrl, objectMapper, messageSigner);
+                lambdaService, firehoseDelivery, baseUrl, objectMapper, messageSigner,
+                serviceCallAuthorizer, sqsKeyAuthorizer);
     }
 
     SnsService(StorageBackend<String, Topic> topicStore,
@@ -384,11 +408,13 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
                StorageBackend<String, Map<String, String>> smsAttributesStore,
                StorageBackend<String, SmsSandboxPhoneNumber> smsSandboxStore,
                RegionResolver regionResolver, SqsService sqsService,
-               LambdaService lambdaService, FirehoseService firehoseService,
-               String baseUrl, ObjectMapper objectMapper, SnsMessageSigner messageSigner) {
+               LambdaService lambdaService, SnsFirehoseDelivery firehoseDelivery,
+               String baseUrl, ObjectMapper objectMapper, SnsMessageSigner messageSigner,
+               ServiceCallAuthorizer serviceCallAuthorizer, Provider<SqsKeyAuthorizer> sqsKeyAuthorizer) {
         this(topicStore, subscriptionStore, platformAppStore, platformEndpointStore, smsStore,
                 smsAttributesStore, smsSandboxStore, regionResolver, sqsService, lambdaService,
-                firehoseService, baseUrl, objectMapper, messageSigner, null, RetryScheduler.daemon(), null, null);
+                firehoseDelivery, baseUrl, objectMapper, messageSigner, SnsMessageArchive.inMemory(),
+                serviceCallAuthorizer, sqsKeyAuthorizer, Clock.systemUTC(), null, RetryScheduler.daemon());
     }
 
     /** Package-private constructor for testing with a scheduler that need not wait out real retry delays. */
@@ -399,27 +425,30 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
                StorageBackend<String, SentSms> smsStore,
                StorageBackend<String, Map<String, String>> smsAttributesStore,
                RegionResolver regionResolver, SqsService sqsService,
-               LambdaService lambdaService, FirehoseService firehoseService,
+               LambdaService lambdaService, SnsFirehoseDelivery firehoseDelivery,
                String baseUrl, ObjectMapper objectMapper, SnsMessageSigner messageSigner,
-               RetryScheduler retryScheduler) {
+               RetryScheduler retryScheduler,
+               ServiceCallAuthorizer serviceCallAuthorizer, Provider<SqsKeyAuthorizer> sqsKeyAuthorizer) {
         this(topicStore, subscriptionStore, platformAppStore, platformEndpointStore, smsStore,
                 smsAttributesStore, new InMemoryStorage<>(), regionResolver, sqsService, lambdaService,
-                firehoseService, baseUrl, objectMapper, messageSigner, null, retryScheduler, null, null);
+                firehoseDelivery, baseUrl, objectMapper, messageSigner, SnsMessageArchive.inMemory(),
+                serviceCallAuthorizer, sqsKeyAuthorizer, Clock.systemUTC(), null, retryScheduler);
     }
 
     private SnsService(StorageBackend<String, Topic> topicStore,
-                       StorageBackend<String, Subscription> subscriptionStore,
-                       StorageBackend<String, PlatformApplication> platformAppStore,
-                       StorageBackend<String, PlatformEndpoint> platformEndpointStore,
-                       StorageBackend<String, SentSms> smsStore,
-                       StorageBackend<String, Map<String, String>> smsAttributesStore,
-                       StorageBackend<String, SmsSandboxPhoneNumber> smsSandboxStore,
-                       RegionResolver regionResolver, SqsService sqsService,
-                       LambdaService lambdaService, FirehoseService firehoseService,
-                       String baseUrl, ObjectMapper objectMapper, SnsMessageSigner messageSigner,
-                       SSLContext sslContext, RetryScheduler retryScheduler,
-                       ServiceCallAuthorizer serviceCallAuthorizer, IamService iamService) {
-        this.iamService = iamService;
+               StorageBackend<String, Subscription> subscriptionStore,
+               StorageBackend<String, PlatformApplication> platformAppStore,
+               StorageBackend<String, PlatformEndpoint> platformEndpointStore,
+               StorageBackend<String, SentSms> smsStore,
+               StorageBackend<String, Map<String, String>> smsAttributesStore,
+               StorageBackend<String, SmsSandboxPhoneNumber> smsSandboxStore,
+               RegionResolver regionResolver, SqsService sqsService,
+               LambdaService lambdaService, SnsFirehoseDelivery firehoseDelivery,
+               String baseUrl, ObjectMapper objectMapper, SnsMessageSigner messageSigner, SnsMessageArchive archive,
+               ServiceCallAuthorizer serviceCallAuthorizer, Provider<SqsKeyAuthorizer> sqsKeyAuthorizer,
+               Clock clock, SSLContext sslContext, RetryScheduler retryScheduler) {
+        this.clock = clock;
+        this.sequenceNumbers = new SnsSequenceNumbers(clock);
         this.topicStore = topicStore;
         this.subscriptionStore = subscriptionStore;
         this.platformAppStore = platformAppStore;
@@ -427,16 +456,54 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
         this.smsStore = smsStore;
         this.smsAttributesStore = smsAttributesStore;
         this.smsSandboxStore = smsSandboxStore;
+        registerLegacyOwners(topicStore, subscriptionStore);
         this.regionResolver = regionResolver;
         this.sqsService = sqsService;
         this.lambdaService = lambdaService;
-        this.firehoseService = firehoseService;
+        this.serviceCallAuthorizer = Objects.requireNonNull(serviceCallAuthorizer);
+        this.sqsKeyAuthorizer = Objects.requireNonNull(sqsKeyAuthorizer);
+        this.firehoseDelivery = firehoseDelivery;
         this.baseUrl = baseUrl;
         this.objectMapper = objectMapper;
         this.httpClient = deliveryClient(sslContext);
         this.messageSigner = messageSigner;
+        this.archive = archive;
         this.retryScheduler = retryScheduler;
-        this.serviceCallAuthorizer = serviceCallAuthorizer;
+    }
+
+    /**
+     * Tells each store whose entries carry an ARN which account owns an entry saved before accounts. The SMS
+     * stores hold no ARN, so every entry of theirs is the default account's. The platform applications and endpoints
+     * were first saved after accounts kept their own, so none is without one.
+     */
+    private static void registerLegacyOwners(StorageBackend<String, Topic> topicStore,
+                                             StorageBackend<String, Subscription> subscriptionStore) {
+        AccountAwareStorageBackend.registerLegacyOwner(topicStore, topic -> accountOfArn(topic.getTopicArn()));
+        AccountAwareStorageBackend.registerLegacyOwner(subscriptionStore, SnsService::subscriptionHolder);
+    }
+
+    /** The account an ARN names, or null for a value that is no ARN: the default account's, for a legacy entry. */
+    private static String accountOfArn(String arn) {
+        return arn != null && AwsArnUtils.isArn(arn) ? AwsArnUtils.parse(arn).accountId() : null;
+    }
+
+    /**
+     * The account that subscribed, which is the account whose store holds the subscription: the subscription's ARN
+     * names the account of the topic, which another account may have subscribed to.
+     */
+    private static String subscriptionHolder(Subscription subscription) {
+        if (AccountResolver.isAccountId(subscription.getOwner())) {
+            return subscription.getOwner();
+        }
+        if (AccountResolver.isAccountId(subscription.getAccountId())) {
+            return subscription.getAccountId();
+        }
+        return accountOfArn(subscription.getSubscriptionArn());
+    }
+
+    /** The role SNS puts a Firehose subscription's records as; null for one saved without attributes. */
+    private static String subscriptionRole(Subscription subscription) {
+        return subscription.getAttributes() == null ? null : subscription.getAttributes().get(SUBSCRIPTION_ROLE_ARN);
     }
 
     // The client HTTP and HTTPS subscriptions are posted to. Pin to HTTP/1.1 like AWS SNS: the default
@@ -725,6 +792,53 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
                 "The phone number is not in the SMS sandbox.", 404);
     }
 
+    /** A native, read-only projection: no legacy migration, synthesized policy or subscription scan. */
+    public synchronized DriftTopic readTopicForDrift(String topicArn, String region, String account) {
+        AwsArnUtils.Arn arn;
+        try {
+            arn = AwsArnUtils.parse(topicArn);
+        } catch (IllegalArgumentException | NullPointerException invalid) {
+            throw new AwsException("ValidationError", "Invalid SNS physical topic ARN for drift", 400);
+        }
+        if (!"sns".equals(arn.service()) || !region.equals(arn.region()) || !account.equals(arn.accountId())
+                || !AwsRegions.partitionFor(region).equals(arn.partition()) || arn.resource().isEmpty()
+                || arn.resource().contains(":") || arn.resource().contains("/")) {
+            throw new AwsException("ValidationError", "SNS physical topic is outside the stack scope", 400);
+        }
+        String key = topicKey(region, topicArn);
+        Topic topic;
+        if (topicStore instanceof AccountAwareStorageBackend<Topic> aware) {
+            topic = aware.getForAccount(account, key)
+                    .or(() -> aware.getLegacyForAccount(account, key)).orElse(null);
+        } else {
+            topic = topicStore.get(key).orElse(null);
+        }
+        if (topic == null) {
+            return new DriftTopic(topicArn, arn.resource(), null, Map.of(), Map.of(), true);
+        }
+        if (!topicArn.equals(topic.getTopicArn()) || !arn.resource().equals(topic.getName())
+                || topic.getAttributes() == null || topic.getTags() == null
+                || topic.getCreatedAt() == null
+                || topic.getAttributes().containsKey("TopicArn")
+                && !topicArn.equals(topic.getAttributes().get("TopicArn"))) {
+            throw new AwsException("ValidationError", "Stored SNS topic identity is corrupt or foreign", 400);
+        }
+        try {
+            return new DriftTopic(topicArn, topic.getName(), topic.getCreatedAt(),
+                    topic.getAttributes(), topic.getTags(), false);
+        } catch (NullPointerException invalid) {
+            throw new AwsException("ValidationError", "Stored SNS topic attributes or tags are corrupt", 400);
+        }
+    }
+
+    public record DriftTopic(String arn, String name, Instant createdAt, Map<String, String> attributes,
+                             Map<String, String> tags, boolean absent) {
+        public DriftTopic {
+            attributes = Map.copyOf(attributes);
+            tags = Map.copyOf(tags);
+        }
+    }
+
     public Topic createTopic(String name, Map<String, String> attributes,
                              Map<String, String> tags, String region) {
         return createTopicWithStatus(name, attributes, tags, region).topic();
@@ -745,6 +859,8 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
         if (attributes != null) {
             attributes.forEach((attribute, value) -> requireSupportedValue(attribute, value, true));
             requireSnsPolicyActions(attributes.get("Policy"));
+            SnsMessageArchive.requireArchivePolicy(attributes.get(SnsMessageArchive.ARCHIVE_POLICY),
+                    name.endsWith(".fifo"));
         }
         String topicArn = regionResolver.buildArn("sns", region, name);
         String key = topicKey(region, topicArn);
@@ -756,7 +872,10 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
         Topic topic = new Topic(name, topicArn);
         if (attributes != null) {
             topic.getAttributes().putAll(attributes);
-            keepPolicyPrincipals(topic);
+            topic.setPolicyPrincipalIds(PolicyPrincipalIds.keptBy(iamService, attributes.get("Policy")));
+        }
+        if (!SnsMessageArchive.archives(topic)) {
+            topic.getAttributes().remove(SnsMessageArchive.ARCHIVE_POLICY);
         }
         if (tags != null) topic.getTags().putAll(tags);
 
@@ -769,12 +888,16 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
             }
         }
 
+        if (SnsMessageArchive.archives(topic)) {
+            topic.setArchivedSince(now());
+        }
         topicStore.put(key, topic);
         LOG.infov("Created SNS topic: {0} in region {1}", name, region);
         return new TopicCreation(topic, true);
     }
 
     public void deleteTopic(String topicArn, String region) {
+        SnsSubscriptionChecks.requireArn("TopicArn", topicArn);
         requireSnsArn(topicArn);
         runAsTopicOwner(topicArn, () -> deleteTopicOfOwner(topicArn, region));
     }
@@ -782,17 +905,32 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
     private void deleteTopicOfOwner(String topicArn, String region) {
         String key = topicKey(region, topicArn);
         // AWS documents DeleteTopic as idempotent: a topic that does not exist is not an error.
-        if (topicStore.get(key).isEmpty()) {
+        Optional<Topic> topic = findTopic(topicArn, region);
+        if (topic.isEmpty()) {
             return;
         }
+        // "you can not delete a topic with an active message archive policy"
+        if (SnsMessageArchive.archives(topic.get())) {
+            throw new AwsException("InvalidState", "Invalid state: the topic has an active ArchivePolicy, which must be"
+                    + " deactivated before the topic can be deleted", 400);
+        }
         Set<String> deleted = new HashSet<>();
-        // Held with subscribe's write so a subscription cannot land after the topic's cleanup.
         synchronized (this) {
             for (Subscription sub : subscriptionsByTopic(topicArn, region)) {
-                subscriptionStore.delete(subKey(region, sub.getSubscriptionArn()));
                 deleted.add(sub.getSubscriptionArn());
             }
-            topicStore.delete(key);
+            if (subscriptionStore instanceof AccountAwareStorageBackend<Subscription> aware) {
+                aware.deleteAllAccountsMatching(sub -> topicArn.equals(sub.getTopicArn()));
+            } else {
+                for (AccountEntry<Subscription> entry : subscriptionEntriesByTopic(topicArn, region)) {
+                    subscriptionStore.delete(entry.key());
+                }
+            }
+            if (topicStore instanceof AccountAwareStorageBackend<Topic> aware) {
+                aware.deleteForAccount(topicOwner(topicArn), key);
+            } else {
+                topicStore.delete(key);
+            }
         }
         cancelPendingRetries(deleted);
         LOG.infov("Deleted SNS topic: {0}", topicArn);
@@ -807,18 +945,28 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
         return pageOfList(listTopics(region), Topic::getTopicArn, nextToken, "topics");
     }
 
+    /** The ARN of the topic the account has in the Region under {@code name}. */
+    public Optional<String> findTopicArn(String name, String region) {
+        String topicArn = regionResolver.buildArn("sns", region, name);
+        return topicExists(topicArn, region) ? Optional.of(topicArn) : Optional.empty();
+    }
+
     public boolean topicExists(String topicArn, String region) {
         return findTopic(topicArn, region).isPresent();
     }
 
-    /** The topic in the account its ARN names, which for a Publish is not necessarily the caller's. */
+    /** The topic in the account its ARN names, which is not necessarily the caller's. */
     private Optional<Topic> findTopic(String topicArn, String region) {
         if (topicStore instanceof AccountAwareStorageBackend<Topic> aware) {
-            String accountId = AwsArnUtils.accountOrDefault(topicArn, regionResolver.getAccountId());
-            return aware.getForAccountMigratingLegacy(accountId, topicKey(region, topicArn),
+            return aware.getForAccountMigratingLegacy(topicOwner(topicArn), topicKey(region, topicArn),
                     topic -> topicArn.equals(topic.getTopicArn()));
         }
         return topicStore.get(topicKey(region, topicArn));
+    }
+
+    /** The account a topic ARN names, or the caller's for a value that names none. */
+    private String topicOwner(String topicArn) {
+        return AwsArnUtils.accountOrDefault(topicArn, regionResolver.getAccountId());
     }
 
     public Map<String, String> getTopicAttributes(String topicArn, String region) {
@@ -826,37 +974,36 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
     }
 
     private Map<String, String> topicAttributesOfOwner(String topicArn, String region) {
-        String key = topicKey(region, topicArn);
-        Topic topic = topicStore.get(key)
-                .orElseThrow(() -> new AwsException("NotFound", "Topic does not exist.", 404));
+        Topic topic = findTopic(topicArn, region)
+                .orElseThrow(() -> new AwsException("NotFound", "Topic does not exist", 404));
+        String owner = topicOwner(topicArn);
         LinkedHashMap<String, String> attrs = new LinkedHashMap<>(topic.getAttributes());
-        if (attrs.containsKey("Policy")) {
-            attrs.put("Policy", policyAsKept(topic));
-        }
         List<Subscription> subs = subscriptionsByTopic(topicArn, region);
         long confirmed = subs.stream()
-                .filter(s -> !"true".equals(s.getAttributes().get("PendingConfirmation")))
+                .filter(s -> !isPending(s))
                 .count();
         long pending = subs.stream()
-                .filter(s -> "true".equals(s.getAttributes().get("PendingConfirmation")))
+                .filter(SnsService::isPending)
                 .count();
         attrs.put("SubscriptionsConfirmed", String.valueOf(confirmed));
         attrs.put("SubscriptionsPending", String.valueOf(pending));
         attrs.put("SubscriptionsDeleted", "0");
         attrs.put("TopicArn", topicArn);
+        SnsMessageArchive.beginning(topic, clock.instant())
+                .ifPresent(oldest -> attrs.put("BeginningArchiveTime", MESSAGE_TIMESTAMP.format(oldest)));
         attrs.putIfAbsent("DisplayName", "");
-        attrs.putIfAbsent("Owner", regionResolver.getAccountId());
+        attrs.putIfAbsent("Owner", owner);
         attrs.putIfAbsent("EffectiveDeliveryPolicy", "{\"http\":{\"defaultHealthyRetryPolicy\":{\"minDelayTarget\":20,\"maxDelayTarget\":20,\"numRetries\":3,\"numMaxDelayRetries\":0,\"numNoDelayRetries\":0,\"numMinDelayRetries\":0,\"backoffFunction\":\"linear\"},\"disableSubscriptionOverrides\":false}}");
-        if (!attrs.containsKey("Policy") || attrs.get("Policy") == null || attrs.get("Policy").isBlank()) {
-            attrs.put("Policy", defaultTopicPolicy(topicArn, regionResolver.getAccountId()).toString());
-        }
+        String policy = shownPolicy(topic);
+        attrs.put("Policy", policy == null || policy.isBlank()
+                ? defaultTopicPolicy(topicArn, owner).toString() : policy);
         return attrs;
     }
 
     /**
      * The access policy of the topic an ARN names, read in the account and Region the ARN names
-     * rather than the caller's: its {@code Policy} attribute, or the default a new topic has when
-     * that is not set. Empty when there is no such topic.
+     * rather than the caller's: its {@code Policy} attribute as it is shown, or the default a new
+     * topic has when that is not set. Empty when there is no such topic.
      */
     public Optional<String> findTopicPolicy(String topicArn) {
         AwsArnUtils.Arn arn = AwsArnUtils.parse(topicArn);
@@ -866,11 +1013,18 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
                         stored -> topicArn.equals(stored.getTopicArn()))
                 : topicStore.get(key);
         return topic.map(stored -> {
-            String policy = policyAsKept(stored);
+            String policy = shownPolicy(stored);
             return policy == null || policy.isBlank()
                     ? defaultTopicPolicy(topicArn, arn.accountId()).toString()
                     : policy;
         });
+    }
+
+    /** The access policy set on the topic, empty while it has the one a new topic gets. */
+    public Optional<String> customTopicPolicy(String topicArn, String region) {
+        String policy = getTopicAttributes(topicArn, region).get("Policy");
+        return Optional.of(policy)
+                .filter(held -> !held.equals(defaultTopicPolicy(topicArn, topicOwner(topicArn)).toString()));
     }
 
     /**
@@ -905,9 +1059,8 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
 
     private void setTopicAttributeOfOwner(String topicArn, String attributeName, String attributeValue,
                                           String region) {
-        String key = topicKey(region, topicArn);
-        Topic topic = topicStore.get(key)
-                .orElseThrow(() -> new AwsException("NotFound", "Topic does not exist.", 404));
+        Topic topic = findTopic(topicArn, region)
+                .orElseThrow(() -> new AwsException("NotFound", "Topic does not exist", 404));
         if (MAXIMUM_MESSAGE_SIZE.equals(attributeName)
                 && validateMaximumMessageSize(attributeValue, false) > DEFAULT_MAX_MESSAGE_SIZE) {
             requireLargePayloadSubscriptions(topicArn, region);
@@ -918,14 +1071,97 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
         }
         if (FIFO_TOPIC.equals(attributeName)) {
             requireSameTopicType(topicArn, attributeValue);
-            topic.getAttributes().put(FIFO_TOPIC, "true");
+            commitAttributes(topicArn, region, topic, changed -> changed.put(FIFO_TOPIC, "true"));
+        } else if (SnsMessageArchive.ARCHIVE_POLICY.equals(attributeName)) {
+            SnsMessageArchive.requireArchivePolicy(attributeValue, isFifo(topic));
+            // The topic of an empty policy has none, as GetTopicAttributes answers it.
+            commitArchivePolicy(topicArn, region, topic,
+                    SnsMessageArchive.archives(attributeValue) ? attributeValue : null);
+        } else if ("Policy".equals(attributeName)) {
+            commitAttributes(topicArn, region, topic, PolicyPrincipalIds.keptBy(iamService, attributeValue),
+                    changed -> changed.put(attributeName, attributeValue));
         } else {
-            topic.getAttributes().put(attributeName, attributeValue);
+            commitAttributes(topicArn, region, topic, changed -> changed.put(attributeName, attributeValue));
         }
-        if ("Policy".equals(attributeName)) {
-            keepPolicyPrincipals(topic);
+    }
+
+    @Inject
+    void policyPrincipals(IamService iamService) {
+        this.iamService = iamService;
+    }
+
+    /** The policy set on the topic as it is shown and evaluated ({@link PolicyPrincipalIds#shownBy}). */
+    private String shownPolicy(Topic topic) {
+        Map<String, String> ids = topic.getPolicyPrincipalIds();
+        return PolicyPrincipalIds.shownBy(iamService, topic.getAttributes().get("Policy"), ids);
+    }
+
+    /** Stores the policy, null for none; one that no longer archives takes the archived messages with it. */
+    private void commitArchivePolicy(String topicArn, String region, Topic topic, String policy) {
+        Instant since = topic.getArchivedSince();
+        boolean archives = SnsMessageArchive.archives(policy);
+        topic.setArchivedSince(!archives ? null : since == null ? now() : since);
+        try {
+            commitAttributes(topicArn, region, topic, changed -> {
+                if (policy == null) {
+                    changed.remove(SnsMessageArchive.ARCHIVE_POLICY);
+                } else {
+                    changed.put(SnsMessageArchive.ARCHIVE_POLICY, policy);
+                }
+            });
+        } catch (RuntimeException notStored) {
+            topic.setArchivedSince(since);
+            throw notStored;
         }
-        topicStore.put(key, topic);
+        if (!archives) {
+            archive.clear(topicArn);
+        }
+    }
+
+    private static boolean isFifo(Topic topic) {
+        return "true".equals(topic.getAttributes().get(FIFO_TOPIC));
+    }
+
+    /** A new attribute map: {@code attributes} with {@code change} applied; the map given is never changed. */
+    private static Map<String, String> changed(Map<String, String> attributes, Consumer<Map<String, String>> change) {
+        Map<String, String> next = new HashMap<>(attributes);
+        change.accept(next);
+        return next;
+    }
+
+    /**
+     * Gives the topic a new attribute map, the old one with {@code change} applied, and stores it in the account its
+     * ARN names, where {@link #findTopic} read it. The topic's policy is among the attributes and IAM reads it, so a
+     * store that refuses the write leaves the topic the attributes it had, and a map a reader took is never changed.
+     * Callers hold the service monitor, which every write of a stored topic takes.
+     */
+    private void commitAttributes(String topicArn, String region, Topic topic, Consumer<Map<String, String>> change) {
+        commitAttributes(topicArn, region, topic, topic.getPolicyPrincipalIds(), change);
+    }
+
+    /**
+     * As above, {@code policyIds} being the unique ids of the principals of the policy the topic has then. They are
+     * set after the policy and read before it ({@link #shownPolicy}), so no policy is read with the ids of a later one.
+     */
+    private void commitAttributes(String topicArn, String region, Topic topic, Map<String, String> policyIds,
+                                  Consumer<Map<String, String>> change) {
+        Map<String, String> previous = topic.getAttributes();
+        Map<String, String> previousIds = topic.getPolicyPrincipalIds();
+        topic.setAttributes(changed(previous, change));
+        topic.setPolicyPrincipalIds(policyIds);
+        TagCommits.commit(() -> saveTopic(topicArn, region, topic), previous, restored -> {
+            topic.setPolicyPrincipalIds(previousIds);
+            topic.setAttributes(restored);
+        });
+    }
+
+    private void saveTopic(String topicArn, String region, Topic topic) {
+        String key = topicKey(region, topicArn);
+        if (topicStore instanceof AccountAwareStorageBackend<Topic> aware) {
+            aware.putForAccount(topicOwner(topicArn), key, topic);
+        } else {
+            topicStore.put(key, topic);
+        }
     }
 
     /** Whether a topic's name, or the ARN that ends in it, is one of a FIFO topic. */
@@ -999,11 +1235,15 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
 
     /** Exists for CloudFormation rollback: SetTopicAttributes cannot unset an attribute. */
     public synchronized void removeTopicAttribute(String topicArn, String attributeName, String region) {
-        String key = topicKey(region, topicArn);
-        Topic topic = topicStore.get(key)
-                .orElseThrow(() -> new AwsException("NotFound", "Topic does not exist.", 404));
-        topic.getAttributes().remove(attributeName);
-        topicStore.put(key, topic);
+        Topic topic = findTopic(topicArn, region)
+                .orElseThrow(() -> new AwsException("NotFound", "Topic does not exist", 404));
+        if (SnsMessageArchive.ARCHIVE_POLICY.equals(attributeName)) {
+            runAsTopicOwner(topicArn, () -> commitArchivePolicy(topicArn, region, topic, null));
+            return;
+        }
+        commitAttributes(topicArn, region, topic,
+                "Policy".equals(attributeName) ? null : topic.getPolicyPrincipalIds(),
+                changed -> changed.remove(attributeName));
     }
 
     /**
@@ -1032,8 +1272,7 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
 
     private void addPermissionOfOwner(String topicArn, String label, List<String> accountIds,
                                       List<String> actionNames, String region) {
-        String key = topicKey(region, topicArn);
-        Topic topic = topicStore.get(key).orElseThrow(SnsService::permissionTopicNotFound);
+        Topic topic = findTopic(topicArn, region).orElseThrow(SnsService::permissionTopicNotFound);
         for (String action : actionNames) {
             if (!RequestResources.policyActionNames(SNS).contains(action)) {
                 throw actionOutOfServiceScope();
@@ -1041,23 +1280,25 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
         }
         ObjectNode policy = topicPolicy(topic, topicArn);
         ArrayNode statements = (ArrayNode) policy.get("Statement");
+        String partition = AwsRegions.partitionFor(region);
+        ObjectNode statement = objectMapper.createObjectNode();
+        statement.put("Sid", label);
+        statement.put("Effect", "Allow");
+        putOneOrMany(statement.putObject("Principal"), "AWS", accountIds.stream()
+                .map(accountId -> AwsArnUtils.Arn.global(partition, "iam", accountId, IamResourceType.ROOT.prefix()).toString())
+                .toList());
+        putOneOrMany(statement, "Action", actionNames.stream().map(action -> "SNS:" + action).toList());
+        statement.put("Resource", topicArn);
         for (JsonNode existing : statements) {
+            if (existing.equals(statement)) {
+                return;
+            }
             if (label.equals(JsonNodes.asText(existing.path("Sid"), null))) {
                 throw new AwsException("InvalidParameter", "Invalid parameter: Statement already exists", 400);
             }
         }
-        String partition = AwsRegions.partitionFor(region);
-        ObjectNode statement = statements.addObject();
-        statement.put("Sid", label);
-        statement.put("Effect", "Allow");
-        putOneOrMany(statement.putObject("Principal"), "AWS", accountIds.stream()
-                .map(accountId -> AwsArnUtils.Arn.global(partition, "iam", accountId, "root").toString())
-                .toList());
-        putOneOrMany(statement, "Action", actionNames.stream().map(action -> "SNS:" + action).toList());
-        statement.put("Resource", topicArn);
-        topic.getAttributes().put("Policy", policy.toString());
-        keepPolicyPrincipals(topic);
-        topicStore.put(key, topic);
+        statements.add(statement);
+        commitAttributes(topicArn, region, topic, changed -> changed.put("Policy", policy.toString()));
     }
 
     /**
@@ -1072,8 +1313,7 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
     }
 
     private void removePermissionOfOwner(String topicArn, String label, String region) {
-        String key = topicKey(region, topicArn);
-        Topic topic = topicStore.get(key).orElseThrow(SnsService::permissionTopicNotFound);
+        Topic topic = findTopic(topicArn, region).orElseThrow(SnsService::permissionTopicNotFound);
         ObjectNode policy = topicPolicy(topic, topicArn);
         ArrayNode statements = (ArrayNode) policy.get("Statement");
         boolean removed = false;
@@ -1084,33 +1324,15 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
             }
         }
         if (removed) {
-            topic.getAttributes().put("Policy", policy.toString());
-            keepPolicyPrincipals(topic);
-            topicStore.put(key, topic);
+            commitAttributes(topicArn, region, topic, changed -> changed.put("Policy", policy.toString()));
         }
-    }
-
-    /**
-     * Keeps each role or user the {@code Policy} attribute of {@code topic} names by the unique id IAM holds it under
-     * as the policy is saved, as the IAM User Guide says "the principal ID appears in resource-based policies" once one
-     * is deleted.
-     */
-    private void keepPolicyPrincipals(Topic topic) {
-        topic.setPolicyPrincipalIds(iamService == null ? null
-                : iamService.keptPolicyPrincipals(topic.getAttributes().get("Policy")));
-    }
-
-    /** The {@code Policy} attribute of {@code topic} as it is shown and decided, by the ids it keeps. */
-    private String policyAsKept(Topic topic) {
-        String policy = topic.getAttributes().get("Policy");
-        return iamService == null ? policy : iamService.resourcePolicyAsKept(policy, topic.getPolicyPrincipalIds());
     }
 
     /** The topic's policy as a document to edit, the default one if none is set, with its statements in a list. */
     private ObjectNode topicPolicy(Topic topic, String topicArn) {
-        String stored = policyAsKept(topic);
+        String stored = topic.getAttributes().get("Policy");
         if (stored == null || stored.isBlank()) {
-            return defaultTopicPolicy(topicArn, regionResolver.getAccountId());
+            return defaultTopicPolicy(topicArn, topicOwner(topicArn));
         }
         JsonNode parsed;
         try {
@@ -1223,7 +1445,7 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
 
     /** The topic's configured {@code MaximumMessageSize}, or the AWS default when unset. */
     private int topicMaxMessageSize(String topicArn, String region) {
-        return topicStore.get(topicKey(region, topicArn))
+        return findTopic(topicArn, region)
                 .map(SnsService::maxMessageSize)
                 .orElse(DEFAULT_MAX_MESSAGE_SIZE);
     }
@@ -1261,7 +1483,14 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
 
     public Subscription subscribe(String topicArn, String protocol, String endpoint, String region,
                                   Map<String, String> attributes) {
-        return subscribeWithStatus(topicArn, protocol, endpoint, region, attributes).subscription();
+        return subscribe(topicArn, protocol, endpoint, region, attributes, null);
+    }
+
+    /** As above, for the identity {@code principal}, which a new subscription reports; null for one not known. */
+    public Subscription subscribe(String topicArn, String protocol, String endpoint, String region,
+                                  Map<String, String> attributes, String principal) {
+        SnsSubscriptionChecks.requireProtocol(protocol);
+        return subscribe(topicArn, protocol, endpoint, region, attributes, principal, false).subscription();
     }
 
     public record SubscriptionCreation(Subscription subscription, boolean created) {
@@ -1270,15 +1499,50 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
     public SubscriptionCreation subscribeWithStatus(String topicArn, String protocol,
                                                     String endpoint, String region,
                                                     Map<String, String> attributes) {
+        SnsSubscriptionChecks.requireProtocol(protocol);
+        return subscribe(topicArn, protocol, endpoint, region, attributes, null, false);
+    }
+
+    /**
+     * Makes a subscription again that the topic had before a stack update that failed. SNS had taken its values, so
+     * they are not asked again.
+     */
+    public SubscriptionCreation restoreSubscription(String topicArn, String protocol, String endpoint, String region,
+                                                    Map<String, String> attributes) {
+        return subscribe(topicArn, protocol, endpoint, region, attributes, null, true);
+    }
+
+    private SubscriptionCreation subscribe(String topicArn, String givenProtocol, String endpoint, String region,
+                                           Map<String, String> attributes, String principal, boolean restoring) {
+        String protocol = SnsSubscriptionChecks.protocol(givenProtocol);
         if (findTopic(topicArn, region).isEmpty() && !ensureControlTowerManagedTopic(topicArn, region)) {
-            throw new AwsException("NotFound", "Topic does not exist.", 404);
+            throw new AwsException("NotFound", "Topic does not exist", 404);
         }
         String subscriber = regionResolver.getAccountId();
         requireEndpointOfSubscriber(protocol, endpoint, subscriber, topicArn, attributes);
+        // One the topic has is answered as it is, however it came to have it.
+        if (!restoring && listSubscriptionsByTopic(topicArn, region).stream()
+                .noneMatch(held -> isOf(held, protocol, endpoint))) {
+            SnsSubscriptionChecks.require(givenProtocol, endpoint, attributes);
+        }
         // A subscription belongs to the topic, so it is stored with the topic's account, where the
         // topic's own fan-out looks for it, whichever account asked to subscribe.
-        return asTopicOwner(topicArn,
-                () -> subscribeToTopic(topicArn, protocol, endpoint, region, attributes, subscriber));
+        return asTopicOwner(topicArn, () -> {
+            if (attributes == null || !attributes.containsKey(SnsMessageArchive.REPLAY_POLICY)) {
+                return subscribeToTopic(topicArn, protocol, endpoint, region, attributes, subscriber, principal);
+            }
+            SnsSubscriptionChecks.inSubscribe(() ->
+                    requireReplayPolicy(topicArn, attributes.get(SnsMessageArchive.REPLAY_POLICY), region));
+            requireArchiveToReplay(topicArn, attributes.get(SnsMessageArchive.REPLAY_POLICY), region);
+            return archive.inOrder(topicArn, () -> {
+                SubscriptionCreation made =
+                        subscribeToTopic(topicArn, protocol, endpoint, region, attributes, subscriber, principal);
+                if (made.created()) {
+                    replayArchive(made.subscription(), region);
+                }
+                return made;
+            });
+        });
     }
 
     private void requireEndpointOfSubscriber(String protocol, String endpoint, String subscriber, String topicArn,
@@ -1338,9 +1602,24 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
     }
 
     private SubscriptionCreation subscribeToTopic(String topicArn, String protocol, String endpoint, String region,
-                                                  Map<String, String> attributes, String subscriber) {
+                                                  Map<String, String> attributes, String subscriber,
+                                                  String principal) {
         if (protocol == null || protocol.isBlank()) {
             throw new AwsException("InvalidParameter", "Protocol is required.", 400);
+        }
+        String endpointKind = switch (protocol) {
+            case "lambda" -> "Lambda";
+            case "sqs" -> "SQS";
+            case "firehose" -> "Firehose";
+            default -> null;
+        };
+        if (endpointKind != null && endpoint != null && AwsArnUtils.isArn(endpoint)) {
+            // Measured (us-east-1, 2026-12-17): a Lambda, SQS or Firehose endpoint ARN naming a Region no partition
+            // publishes.
+            String endpointRegion = AwsArnUtils.parse(endpoint).region();
+            if (!endpointRegion.isEmpty() && regionResolver != null && regionResolver.refusesRegion(endpointRegion)) {
+                throw new AwsException("InvalidParameter", "Invalid parameter: " + endpointKind + " endpoint ARN", 400);
+            }
         }
         if (("http".equals(protocol) && endpoint != null && !endpoint.startsWith("http://"))
                 || ("https".equals(protocol) && endpoint != null && !endpoint.startsWith("https://"))) {
@@ -1356,39 +1635,42 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
         if (topicMaxMessageSize(topicArn, region) > DEFAULT_MAX_MESSAGE_SIZE) {
             requireLargePayloadProtocol(protocol);
         }
+        if (attributes != null) {
+            attributes.keySet().forEach(SnsService::requireWritableAttribute);
+        }
 
         String queueOwner = "sqs".equals(protocol) && endpoint != null
                 ? endpointAccount(protocol, endpoint, AwsArnUtils.accountOrDefault(topicArn, subscriber)) : null;
         boolean foreignQueue = queueOwner != null && !subscriber.equals(queueOwner);
-        Subscription subscription;
+        Subscription subscription = null;
+        boolean created = false;
         synchronized (this) {
             if (topicStore.get(topicKey(region, topicArn)).isEmpty()) {
-                throw new AwsException("NotFound", "Topic does not exist.", 404);
+                throw new AwsException("NotFound", "Topic does not exist", 404);
             }
-            validateFilterMatchTypes(attributes == null ? null : attributes.get("FilterPolicy"), "Attributes");
             for (Subscription existing : subscriptionsByTopic(topicArn, region)) {
-                if (protocol.equals(existing.getProtocol())
-                        && Objects.equals(endpoint, existing.getEndpoint())) {
+                if (isOf(existing, protocol, endpoint)) {
                     requireMatchingSubscriptionAttributes(existing, attributes);
-                    return new SubscriptionCreation(existing, false);
+                    subscription = existing;
+                    break;
                 }
             }
-
-            String subscriptionArn = topicArn + ":" + UUID.randomUUID().toString();
-            subscription = new Subscription(subscriptionArn, topicArn, protocol, endpoint, subscriber);
-            subscription.setAccountId(regionResolver.getAccountId());
-            if (attributes != null) subscription.getAttributes().putAll(attributes);
-
-            if (PENDING_CONFIRMATION_PROTOCOLS.contains(protocol) || foreignQueue) {
-                String token = UUID.randomUUID().toString().replace("-", "")
-                        + UUID.randomUUID().toString().replace("-", "");
-                subscription.getAttributes().put("PendingConfirmation", "true");
-                subscription.getAttributes().put("ConfirmationToken", token);
-                LOG.infov("Subscription pending confirmation for {0} ({1}) to topic {2} in {3}",
-                        endpoint, protocol, topicArn, region);
+            if (subscription == null) {
+                String subscriptionArn = topicArn + ":" + UUID.randomUUID().toString();
+                subscription = new Subscription(subscriptionArn, topicArn, protocol, endpoint,
+                        subscriber);
+                subscription.setAccountId(regionResolver.getAccountId());
+                subscription.setSubscriptionPrincipal(principal);
+                if (attributes != null) {
+                    subscription.getAttributes().putAll(attributes);
+                }
+                if (PENDING_CONFIRMATION_PROTOCOLS.contains(protocol) || foreignQueue) {
+                    subscription.getAttributes().put("PendingConfirmation", "true");
+                    subscription.getAttributes().put("ConfirmationToken", SnsConfirmationTokens.issue());
+                }
+                subscriptionStore.put(subKey(region, subscriptionArn), subscription);
+                created = true;
             }
-
-            subscriptionStore.put(subKey(region, subscriptionArn), subscription);
         }
         if (attributes == null || attributes.isEmpty()) {
             LOG.infov("Subscribed {0} ({1}) to topic {2} in {3}", endpoint, protocol, topicArn, region);
@@ -1396,14 +1678,28 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
             LOG.infov("Subscribed {0} ({1}) to topic {2} in {3} with attributes: {4}", endpoint, protocol, topicArn, region, attributes);
         }
 
-        if (("http".equals(protocol) || "https".equals(protocol)) && endpoint != null) {
+        if (isPending(subscription)
+                && Set.of("http", "https").contains(protocol) && endpoint != null) {
             sendSubscriptionConfirmation(subscription, topicArn, region);
         }
-        if (foreignQueue) {
+        if (foreignQueue && isPending(subscription)) {
             sendQueueSubscriptionConfirmation(subscription, topicArn, region);
         }
 
-        return new SubscriptionCreation(subscription, true);
+        return new SubscriptionCreation(subscription, created);
+    }
+
+    /**
+     * Whether the endpoint of {@code subscription} has yet to confirm. A phone number never has to: one that an
+     * earlier version of Floci stored as pending counts as confirmed.
+     */
+    static boolean isPending(Subscription subscription) {
+        return "true".equals(subscription.getAttributes().get("PendingConfirmation"))
+                && !"sms".equals(subscription.getProtocol());
+    }
+
+    private static boolean isOf(Subscription held, String protocol, String endpoint) {
+        return Objects.equals(protocol, held.getProtocol()) && Objects.equals(endpoint, held.getEndpoint());
     }
 
     private boolean ensureControlTowerManagedTopic(String topicArn, String region) {
@@ -1417,30 +1713,124 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
     }
 
     public String confirmSubscription(String topicArn, String token, String region) {
-        if (findTopic(topicArn, region).isEmpty()) {
-            throw new AwsException("NotFound", "Topic does not exist.", 404);
-        }
-        return asTopicOwner(topicArn, () -> confirmOnTopic(topicArn, token, region));
+        return confirmSubscription(topicArn, token, false, region);
     }
 
-    private String confirmOnTopic(String topicArn, String token, String region) {
-        // Held with topic deletion so a confirmation cannot write a subscription back after its topic is gone.
-        synchronized (this) {
-            for (Subscription sub : subscriptionsByTopic(topicArn, region)) {
-                if (token.equals(sub.getAttributes().get("ConfirmationToken"))) {
-                    sub.getAttributes().put("PendingConfirmation", "false");
-                    sub.getAttributes().remove("ConfirmationToken");
-                    subscriptionStore.put(subKey(region, sub.getSubscriptionArn()), sub);
-                    LOG.infov("Confirmed subscription {0} for topic {1}", sub.getSubscriptionArn(), topicArn);
-                    return sub.getSubscriptionArn();
-                }
-            }
+    /**
+     * Confirms the subscription that holds {@code token}. Measured: a token used before answers with its subscription
+     * again, and {@code topicArn} may name another topic than the subscription's own. Here the two topics have to be of
+     * one account and Region.
+     *
+     * @param authenticateOnUnsubscribe whether only a signed {@code Unsubscribe} removes the subscription from then on,
+     *                                  as the request's {@code AuthenticateOnUnsubscribe} says; the first confirmation
+     *                                  decides it
+     */
+    public String confirmSubscription(String topicArn, String token, boolean authenticateOnUnsubscribe,
+                                      String region) {
+        if (!AwsArnUtils.isArnFor(topicArn, "sns") || token == null || token.isBlank()) {
+            throw new AwsException("InvalidParameter", "TopicArn and Token are required.", 400);
         }
-        throw new AwsException("AuthorizationError", "Token is invalid for this topic.", 403);
+        // The confirmation link is unsigned. Its topic identifies the owner and Region; the
+        // emulator's default account and the recipient's identity must not select another store.
+        String topicRegion = AwsArnUtils.parse(topicArn).region();
+        return asTopicOwner(topicArn, () -> {
+            if (findTopic(topicArn, topicRegion).isEmpty()) {
+                throw new AwsException("NotFound", "Topic does not exist", 404);
+            }
+            Subscription held = subscriptionHolding(token, topicArn, topicRegion).value();
+            return archive.inOrder(held.getTopicArn(), () -> {
+                if (confirm(token, held.getTopicArn(), authenticateOnUnsubscribe, topicRegion)) {
+                    subscriptionStore.get(subKey(topicRegion, held.getSubscriptionArn()))
+                            .ifPresent(confirmed -> replayArchive(confirmed, topicRegion));
+                }
+                return held.getSubscriptionArn();
+            });
+        });
+    }
+
+    /** The subscription {@code token} was sent for, to a topic of the account and Region of {@code topicArn}. */
+    private AccountEntry<Subscription> subscriptionHolding(String token, String topicArn, String region) {
+        String account = AwsArnUtils.accountOrDefault(topicArn, regionResolver.getAccountId());
+        return subscriptionEntries(region, sub -> account.equals(AwsArnUtils.accountOrDefault(sub.getTopicArn(), null))
+                && sub.getAttributes() != null && token.equals(sub.getAttributes().get("ConfirmationToken")))
+                .stream().findFirst().orElseThrow(() -> SnsConfirmationTokens.refusal(token));
+    }
+
+    /** Confirms the subscription; false for one that is confirmed already, which stays as it is. */
+    private boolean confirm(String token, String topicArn, boolean authenticateOnUnsubscribe, String region) {
+        synchronized (this) {
+            AccountEntry<Subscription> entry = subscriptionHolding(token, topicArn, region);
+            Subscription sub = entry.value();
+            if (!"true".equals(sub.getAttributes().get("PendingConfirmation"))) {
+                return false;
+            }
+            // A record kept under a pre-multi-account key moves to its account's key first, as its own
+            // write, so the committing write below is the only one that stores the new attributes.
+            if (subscriptionStore instanceof AccountAwareStorageBackend<Subscription> aware) {
+                aware.getForAccountMigratingLegacy(entry.accountId(), entry.key(),
+                        legacy -> sub.getSubscriptionArn().equals(legacy.getSubscriptionArn()));
+            }
+            // A store that refuses the write leaves the subscription pending: delivery and authorization read these
+            // attributes. The token stays, for a request sent again.
+            Map<String, String> previous = sub.getAttributes();
+            sub.setAttributes(changed(previous, next -> {
+                next.put("PendingConfirmation", "false");
+                next.put(CONFIRMATION_WAS_AUTHENTICATED, String.valueOf(authenticateOnUnsubscribe));
+            }));
+            TagCommits.commit(() -> {
+                if (subscriptionStore instanceof AccountAwareStorageBackend<Subscription> aware) {
+                    aware.putForAccount(entry.accountId(), entry.key(), sub);
+                } else {
+                    subscriptionStore.put(entry.key(), sub);
+                }
+            }, previous, sub::setAttributes);
+            LOG.infov("Confirmed subscription {0} for topic {1}", sub.getSubscriptionArn(), topicArn);
+            return true;
+        }
     }
 
     public void unsubscribe(String subscriptionArn, String region) {
+        SnsSubscriptionChecks.requireArn("SubscriptionArn", subscriptionArn);
         asSubscriptionHolder(subscriptionArn, region, () -> {
+            requireNotPending(subscriptionArn, region);
+            // AWS answers success for one that is gone, which one that somebody else holds is not.
+            if (subscriptionHeldByCaller(subscriptionArn, region)
+                    || AwsArnUtils.isArn(subscriptionArn) && subscriptionOwner(subscriptionArn).isPresent()) {
+                removeSubscription(subscriptionArn, region);
+            }
+            return null;
+        });
+    }
+
+    /** Removes a subscription a stack made, one that still waits for its confirmation too. */
+    public void discardSubscription(String subscriptionArn, String region) {
+        asSubscriptionHolder(subscriptionArn, region, () -> {
+            removeSubscription(subscriptionArn, region);
+            return null;
+        });
+    }
+
+    /** Refuses to unsubscribe an endpoint that has not confirmed. */
+    private void requireNotPending(String subscriptionArn, String region) {
+        if (subscriptionStore.get(subKey(region, subscriptionArn)).filter(SnsService::isPending).isPresent()) {
+            throw new AwsException("InvalidParameter", "Invalid parameter: SubscriptionArn Reason:"
+                    + " Cannot unsubscribe a subscription that is pending confirmation", 400);
+        }
+    }
+
+    /**
+     * Unsubscribes for a request without a signature, as the {@code UnsubscribeURL} of a delivered message sends it. A
+     * subscription confirmed with {@code AuthenticateOnUnsubscribe} refuses it and stays.
+     */
+    public void unsubscribeUnsigned(String subscriptionArn, String region) {
+        SnsSubscriptionChecks.requireArn("SubscriptionArn", subscriptionArn);
+        asSubscriptionHolder(subscriptionArn, region, () -> {
+            if (subscriptionStore.get(subKey(region, subscriptionArn)).filter(subscription -> "true".equals(
+                    subscription.getAttributes().get(CONFIRMATION_WAS_AUTHENTICATED))).isPresent()) {
+                throw new AwsException("AuthorizationError",
+                        "This subscription may only be deleted by an authorized user.", 403);
+            }
+            requireNotPending(subscriptionArn, region);
             removeSubscription(subscriptionArn, region);
             return null;
         });
@@ -1466,7 +1856,7 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
     private void removeSubscription(String subscriptionArn, String region) {
         String key = subKey(region, subscriptionArn);
         if (subscriptionStore.get(key).isEmpty()) {
-            throw new AwsException("NotFound", "Subscription does not exist.", 404);
+            throw new AwsException("NotFound", "Subscription does not exist", 404);
         }
         subscriptionStore.delete(key);
         cancelPendingRetries(Set.of(subscriptionArn));
@@ -1487,8 +1877,9 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
     }
 
     public PaginatedResult<Subscription> listSubscriptionsByTopic(String topicArn, String nextToken, String region) {
-        if (topicArn != null && findTopic(topicArn, region).isEmpty()) {
-            throw new AwsException("NotFound", "Topic does not exist.", 404);
+        SnsSubscriptionChecks.requireArn("TopicArn", topicArn);
+        if (findTopic(topicArn, region).isEmpty()) {
+            throw new AwsException("NotFound", "Topic does not exist", 404);
         }
         return pageOfList(asTopicOwner(topicArn, () -> subscriptionsByTopic(topicArn, region)),
                 Subscription::getSubscriptionArn, nextToken, "subscriptions:" + topicArn);
@@ -1522,6 +1913,18 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
                           String subject, String messageStructure,
                           Map<String, MessageAttributeValue> messageAttributes,
                           String messageGroupId, String messageDeduplicationId, String region) {
+        return publishMessage(topicArn, targetArn, phoneNumber, message, subject, messageStructure, messageAttributes,
+                messageGroupId, messageDeduplicationId, region).messageId();
+    }
+
+    /** What Publish answers; {@code sequenceNumber} is null for anything but a FIFO topic. */
+    public record PublishedMessage(String messageId, String sequenceNumber) {
+    }
+
+    public PublishedMessage publishMessage(String topicArn, String targetArn, String phoneNumber, String message,
+                                           String subject, String messageStructure,
+                                           Map<String, MessageAttributeValue> messageAttributes,
+                                           String messageGroupId, String messageDeduplicationId, String region) {
         if (topicArn == null && targetArn == null && phoneNumber == null) {
             throw new AwsException("InvalidParameter", "TopicArn or TargetArn is required.", 400);
         }
@@ -1535,13 +1938,13 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
         if (phoneNumber != null) {
             checkContent(message, subject, messageAttributes);
             requireWithinMaxMessageSize(payloadSize, DEFAULT_MAX_MESSAGE_SIZE);
-            return recordSms(phoneNumber, message, subject, region);
+            return new PublishedMessage(recordSms(phoneNumber, message, subject, region), null);
         }
 
         String effectiveArn = topicArn != null ? topicArn : targetArn;
         if (isEndpointArn(effectiveArn)) {
-            return publishToEndpoint(effectiveArn, message, subject, messageStructure,
-                    messageAttributes, payloadSize, region);
+            return new PublishedMessage(publishToEndpoint(effectiveArn, message, subject, messageStructure,
+                    messageAttributes, payloadSize, region), null);
         }
         if (isPlatformApplicationArn(effectiveArn)) {
             throw new AwsException("InvalidParameter",
@@ -1550,7 +1953,7 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
         }
 
         Topic topic = findTopic(effectiveArn, region)
-                .orElseThrow(() -> new AwsException("NotFound", "Topic does not exist.", 404));
+                .orElseThrow(() -> new AwsException("NotFound", "Topic does not exist", 404));
         return asTopicOwner(effectiveArn, () -> publishToTopic(topic, effectiveArn, payloadSize, message, subject,
                 messageStructure, messageAttributes, messageGroupId, messageDeduplicationId, region));
     }
@@ -1562,6 +1965,13 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
         SnsPublishChecks.checkSubject(subject);
     }
 
+    /**
+     * Runs a publish's fan-out as the account that owns the topic. A Publish may name another
+     * account's topic: AWS resolves the topic in the account its ARN names and authorizes the
+     * caller by that topic's access policy, which IAM enforcement evaluates against the topic's
+     * own account before the request reaches this service. Delivery then happens on the topic
+     * owner's behalf, so every account-scoped lookup it makes must see the owner, not the caller.
+     */
     /**
      * Runs {@code work} as the account that owns the topic {@code topicArn} names. A request may name another
      * account's topic, as the actions the Amazon SNS developer guide's "Valid Amazon SNS policy actions" table says a
@@ -1586,14 +1996,14 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
         });
     }
 
-    private String publishToTopic(Topic topic, String effectiveArn, int payloadSize, String message,
-                                  String subject, String messageStructure,
-                                  Map<String, MessageAttributeValue> messageAttributes,
-                                  String messageGroupId, String messageDeduplicationId, String region) {
+    private PublishedMessage publishToTopic(Topic topic, String effectiveArn, int payloadSize, String message,
+                                            String subject, String messageStructure,
+                                            Map<String, MessageAttributeValue> messageAttributes,
+                                            String messageGroupId, String messageDeduplicationId, String region) {
         checkContent(message, subject, messageAttributes);
         validateTopicMessageStructure(message, messageStructure);
 
-        boolean isFifo = "true".equals(topic.getAttributes().get(FIFO_TOPIC));
+        boolean isFifo = isFifo(topic);
         boolean contentBased = "true".equals(topic.getAttributes().get("ContentBasedDeduplication"));
         SnsPublishChecks.checkGroupAndDeduplication(isFifo, contentBased, messageGroupId, messageDeduplicationId);
         requireWithinMaxMessageSize(payloadSize, maxMessageSize(topic));
@@ -1601,31 +2011,144 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
         String dedupId = deduplicationId(message, messageDeduplicationId, isFifo && contentBased);
         if (isFifo && isDuplicate(effectiveArn, messageGroupId, dedupId, isGroupScopedDeduplication(topic))) {
             LOG.debugv("FIFO dedup: skipping duplicate for topic {0}, dedupId {1}", effectiveArn, dedupId);
-            return UUID.randomUUID().toString();
+            return new PublishedMessage(UUID.randomUUID().toString(), sequenceNumbers.next());
         }
 
         String messageId = UUID.randomUUID().toString();
-        Notification notification = new Notification(messageId,
-                MESSAGE_TIMESTAMP.format(Instant.now()), signatureVersion(topic), new HashMap<>());
+        String sequenceNumber = isFifo ? sequenceNumbers.next() : null;
+        fanOut(topic, new ArchivedMessage(effectiveArn, messageId, now(), message, subject, messageStructure,
+                messageAttributes, messageGroupId, dedupId, encryptionKey(topic), sequenceNumber),
+                signatureVersion(topic), () -> subscriptionsByTopic(effectiveArn, region));
+        LOG.debugv("Published message {0} to topic {1}", messageId, effectiveArn);
+        return new PublishedMessage(messageId, sequenceNumber);
+    }
+
+    /** The time now, in milliseconds as a notification shows it. */
+    private Instant now() {
+        return clock.instant().truncatedTo(ChronoUnit.MILLIS);
+    }
+
+    private static String encryptionKey(Topic topic) {
+        String key = topic.getAttributes().get("KmsMasterKeyId");
+        return key == null || key.isBlank() ? null : key;
+    }
+
+    /**
+     * Archives a published message where the topic does and delivers it to the topic's subscriptions, those that are
+     * confirmed, that their replay has not paused and whose filter policy it matches.
+     */
+    private void fanOut(Topic topic, ArchivedMessage message, String signatureVersion,
+                        Supplier<List<Subscription>> subscriptions) {
+        if (!SnsMessageArchive.archives(topic)) {
+            deliverToAll(message, signatureVersion, subscriptions.get());
+            return;
+        }
+        archive.inOrder(message.topicArn(), () -> {
+            archive.add(topic, message, clock.instant());
+            deliverToAll(message, signatureVersion, subscriptions.get());
+            return null;
+        });
+    }
+
+    private void deliverToAll(ArchivedMessage message, String signatureVersion, List<Subscription> subscriptions) {
+        Notification notification = new Notification(message.messageId(),
+                MESSAGE_TIMESTAMP.format(message.publishedAt()), message.sequenceNumber(), signatureVersion,
+                new HashMap<>(), false);
         JsonNode parsedBody = null;
         boolean bodyParseAttempted = false;
-        for (Subscription sub : subscriptionsByTopic(effectiveArn, region)) {
-            if ("true".equals(sub.getAttributes().get("PendingConfirmation"))) {
-                LOG.debugv("Skipping delivery to pending subscription {0}", sub.getSubscriptionArn());
+        for (Subscription sub : subscriptions) {
+            if (isPending(sub) || pausedByReplay(sub, message)) {
+                LOG.debugv("Skipping delivery to pending or paused subscription {0}", sub.getSubscriptionArn());
                 continue;
             }
             if (!bodyParseAttempted && isMessageBodyScope(sub)) {
-                parsedBody = tryParseBody(message);
+                parsedBody = tryParseBody(message.message());
                 bodyParseAttempted = true;
             }
-            if (!matchesFilterPolicy(sub, parsedBody, messageAttributes)) {
-                continue;
-            }
-            deliverMessage(sub, message, subject, messageAttributes, notification, effectiveArn, messageGroupId, dedupId,
-                    messageStructure);
+            deliverMatching(sub, message, parsedBody, notification);
         }
-        LOG.debugv("Published message {0} to topic {1}", messageId, effectiveArn);
-        return messageId;
+    }
+
+    private void deliverMatching(Subscription sub, ArchivedMessage message, JsonNode parsedBody,
+                                 Notification notification) {
+        if (matchesFilterPolicy(sub, parsedBody, message.attributes())) {
+            deliverMessage(sub, message.message(), message.subject(), message.attributes(), notification,
+                    message.topicArn(), message.messageGroupId(), message.deduplicationId(),
+                    message.messageStructure());
+        }
+    }
+
+    /**
+     * "While the subscription is paused, newly published messages will not be delivered to the subscribed endpoint."
+     */
+    private static boolean pausedByReplay(Subscription sub, ArchivedMessage message) {
+        return replayOf(sub).filter(replay -> replay.endedBy(message.publishedAt())).isPresent();
+    }
+
+    /** The replay its policy asks for; empty too for a policy an earlier version stored without reading it. */
+    private static Optional<SnsMessageArchive.Replay> replayOf(Subscription sub) {
+        String policy = sub.getAttributes().get(SnsMessageArchive.REPLAY_POLICY);
+        try {
+            return policy == null ? Optional.empty() : SnsMessageArchive.replay(policy);
+        } catch (AwsException unreadable) {
+            LOG.debugv("Subscription {0} has no readable replay policy: {1}", sub.getSubscriptionArn(),
+                    unreadable.getMessage());
+            return Optional.empty();
+        }
+    }
+
+    /**
+     * Delivers the archived messages the subscription's replay policy names, once it is confirmed, and notes how the
+     * replay ended. The caller holds the topic's order of deliveries, so new messages follow them.
+     */
+    private void replayArchive(Subscription sub, String region) {
+        Optional<SnsMessageArchive.Replay> replay = replayOf(sub);
+        if (replay.isEmpty() || isPending(sub)) {
+            return;
+        }
+        String topicArn = sub.getTopicArn();
+        String status = SnsMessageArchive.COMPLETED;
+        try {
+            Topic topic = findTopic(topicArn, region)
+                    .orElseThrow(() -> new AwsException("NotFound", "Topic does not exist", 404));
+            for (ArchivedMessage message : archive.replayed(topic, replay.get(), clock.instant())) {
+                deliverMatching(sub, message, isMessageBodyScope(sub) ? tryParseBody(message.message()) : null,
+                        new Notification(message.messageId(), MESSAGE_TIMESTAMP.format(message.publishedAt()),
+                                message.sequenceNumber(), signatureVersion(topic), new HashMap<>(), true));
+            }
+        } catch (AwsException refused) {
+            LOG.warnv("SNS cannot replay the archive of {0} to {1}: {2}", topicArn, sub.getEndpoint(),
+                    refused.getMessage());
+            status = SnsMessageArchive.FAILED;
+        }
+        noteReplay(sub.getSubscriptionArn(), status, region);
+    }
+
+    private synchronized void noteReplay(String subscriptionArn, String status, String region) {
+        String key = subKey(region, subscriptionArn);
+        subscriptionStore.get(key).ifPresent(sub -> {
+            Map<String, String> previous = sub.getAttributes();
+            sub.setAttributes(changed(previous, next -> next.put(SnsMessageArchive.REPLAY_STATUS, status)));
+            TagCommits.commit(() -> subscriptionStore.put(key, sub), previous, sub::setAttributes);
+        });
+    }
+
+    /** Refuses a replay policy that is not one of the guide, and any on a topic that is not a FIFO topic. */
+    private void requireReplayPolicy(String topicArn, String policy, String region) {
+        if (SnsMessageArchive.replay(policy).isPresent()
+                && !findTopic(topicArn, region).map(SnsService::isFifo).orElse(true)) {
+            throw new AwsException("InvalidParameter",
+                    "Invalid parameter: ReplayPolicy: only a subscription to a FIFO topic can replay messages", 400);
+        }
+    }
+
+    /** For a new subscription alone: SetSubscriptionAttributes takes a policy for an archive the topic gets later. */
+    private void requireArchiveToReplay(String topicArn, String policy, String region) {
+        if (SnsMessageArchive.replay(policy).isPresent()
+                && !findTopic(topicArn, region).map(SnsMessageArchive::archives).orElse(false)) {
+            throw new AwsException("InvalidParameter",
+                    "Invalid parameter: ReplayPolicy: the topic has no active ArchivePolicy", 400);
+        }
     }
 
     private static String deduplicationId(String message, String requestedId, boolean contentBased) {
@@ -1687,17 +2210,24 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
         String key = platformAppKey(region, arn);
         PlatformApplication app = platformAppStore.get(key)
                 .orElseThrow(() -> new AwsException("NotFound",
-                        "PlatformApplication does not exist.", 404));
+                        "PlatformApplication does not exist", 404));
         return new LinkedHashMap<>(app.getAttributes());
     }
 
-    public void setPlatformApplicationAttributes(String arn, Map<String, String> attributes, String region) {
+    /**
+     * Gives the application a new attribute map and stores it, under the service monitor, so a store that refuses the
+     * write leaves the application the attributes it had (an application with Enabled false refuses its endpoints).
+     */
+    public synchronized void setPlatformApplicationAttributes(String arn, Map<String, String> attributes, String region) {
         String key = platformAppKey(region, arn);
         PlatformApplication app = platformAppStore.get(key)
                 .orElseThrow(() -> new AwsException("NotFound",
-                        "PlatformApplication does not exist.", 404));
-        if (attributes != null) app.getAttributes().putAll(attributes);
-        platformAppStore.put(key, app);
+                        "PlatformApplication does not exist", 404));
+        Map<String, String> previous = app.getAttributes();
+        if (attributes != null) {
+            app.setAttributes(changed(previous, next -> next.putAll(attributes)));
+        }
+        TagCommits.put(platformAppStore, key, app, previous, app::setAttributes);
     }
 
     public List<PlatformApplication> listPlatformApplications(String region) {
@@ -1714,7 +2244,7 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
         String appKey = platformAppKey(region, platformApplicationArn);
         PlatformApplication app = platformAppStore.get(appKey)
                 .orElseThrow(() -> new AwsException("NotFound",
-                        "PlatformApplication does not exist.", 404));
+                        "PlatformApplication does not exist", 404));
         if ("false".equalsIgnoreCase(app.getAttributes().get("Enabled"))) {
             throw new AwsException("PlatformApplicationDisabled",
                     "Platform application is disabled.", 400);
@@ -1762,23 +2292,35 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
 
     public Map<String, String> getEndpointAttributes(String endpointArn, String region) {
         PlatformEndpoint endpoint = platformEndpointStore.get(endpointKey(region, endpointArn))
-                .orElseThrow(() -> new AwsException("NotFound", "Endpoint does not exist.", 404));
+                .orElseThrow(() -> new AwsException("NotFound", "Endpoint does not exist", 404));
         return new LinkedHashMap<>(endpoint.getAttributes());
     }
 
-    public void setEndpointAttributes(String endpointArn, Map<String, String> attributes, String region) {
+    /**
+     * Gives the endpoint a new attribute map and stores it, under the service monitor; a store that refuses the write
+     * leaves the endpoint the attributes and the token it had (an endpoint with Enabled false is not delivered to).
+     */
+    public synchronized void setEndpointAttributes(String endpointArn, Map<String, String> attributes, String region) {
         String key = endpointKey(region, endpointArn);
         PlatformEndpoint endpoint = platformEndpointStore.get(key)
-                .orElseThrow(() -> new AwsException("NotFound", "Endpoint does not exist.", 404));
+                .orElseThrow(() -> new AwsException("NotFound", "Endpoint does not exist", 404));
+        Map<String, String> previous = endpoint.getAttributes();
+        String previousToken = endpoint.getToken();
         if (attributes != null) {
-            endpoint.getAttributes().putAll(attributes);
+            endpoint.setAttributes(changed(previous, next -> next.putAll(attributes)));
             String newToken = attributes.get("Token");
             if (newToken != null) endpoint.setToken(newToken);
         }
-        platformEndpointStore.put(key, endpoint);
+        TagCommits.put(platformEndpointStore, key, endpoint, previous, restored -> {
+            endpoint.setAttributes(restored);
+            endpoint.setToken(previousToken);
+        });
     }
 
     public List<PlatformEndpoint> listEndpointsByPlatformApplication(String platformApplicationArn, String region) {
+        if (platformAppStore.get(platformAppKey(region, platformApplicationArn)).isEmpty()) {
+            throw new AwsException("NotFound", "PlatformApplication does not exist", 404);
+        }
         String prefix = "endpoint::" + region + "::";
         List<PlatformEndpoint> result = new ArrayList<>();
         for (String key : platformEndpointStore.keys()) {
@@ -1809,14 +2351,14 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
                                      Map<String, MessageAttributeValue> messageAttributes,
                                      int payloadSize, String region) {
         PlatformEndpoint endpoint = platformEndpointStore.get(endpointKey(region, endpointArn))
-                .orElseThrow(() -> new AwsException("NotFound", "Endpoint does not exist.", 404));
+                .orElseThrow(() -> new AwsException("NotFound", "Endpoint does not exist", 404));
         if (!"true".equalsIgnoreCase(endpoint.getAttributes().getOrDefault("Enabled", "true"))) {
             throw new AwsException("EndpointDisabled",
                     "Endpoint " + endpointArn + " disabled", 400);
         }
         PlatformApplication app = platformAppStore.get(platformAppKey(region, endpoint.getPlatformApplicationArn()))
                 .orElseThrow(() -> new AwsException("NotFound",
-                        "PlatformApplication does not exist.", 404));
+                        "PlatformApplication does not exist", 404));
         if ("false".equalsIgnoreCase(app.getAttributes().get("Enabled"))) {
             throw new AwsException("PlatformApplicationDisabled",
                     "Platform application is disabled.", 400);
@@ -1838,7 +2380,7 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
         String messageId = UUID.randomUUID().toString();
         recordPushNotification(new PushNotification(
                 endpoint.getArn(), app.getArn(), app.getPlatform(), endpoint.getToken(),
-                payload, subject, messageAttributes, messageId, Instant.now()));
+                payload, subject, messageAttributes, messageId, clock.instant()));
         LOG.debugv("Captured push notification {0} -> {1} ({2})", messageId, endpoint.getArn(), app.getPlatform());
         return messageId;
     }
@@ -1904,20 +2446,20 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
     }
 
     private static boolean isEndpointArn(String arn) {
-        return arn != null && arn.contains(":endpoint/");
+        return arn != null && arn.contains((":" + SnsResourceType.PLATFORM_ENDPOINT.prefix()));
     }
 
     private static boolean isPlatformApplicationArn(String arn) {
-        return arn != null && arn.contains(":app/");
+        return arn != null && arn.contains((":" + SnsResourceType.PLATFORM_APPLICATION.prefix()));
     }
 
     private String platformApplicationArn(String region, String platform, String name) {
-        return regionResolver.buildArn("sns", region, "app/" + platform + "/" + name);
+        return regionResolver.buildArn("sns", region, SnsResourceType.PLATFORM_APPLICATION.prefix() + platform + "/" + name);
     }
 
     private String platformEndpointArn(String region, String platform, String appName) {
         return regionResolver.buildArn("sns", region,
-                "endpoint/" + platform + "/" + appName + "/" + UUID.randomUUID());
+                SnsResourceType.PLATFORM_ENDPOINT.prefix() + platform + "/" + appName + "/" + UUID.randomUUID());
     }
 
     private static String platformAppKey(String region, String arn) {
@@ -1951,22 +2493,27 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
     }
 
     public Map<String, String> getSubscriptionAttributes(String subscriptionArn, String region) {
+        SnsSubscriptionChecks.requireSubscriptionId(subscriptionArn);
         return asSubscriptionHolder(subscriptionArn, region, () -> subscriptionAttributes(subscriptionArn, region));
     }
 
     private Map<String, String> subscriptionAttributes(String subscriptionArn, String region) {
         String key = subKey(region, subscriptionArn);
         Subscription sub = subscriptionStore.get(key)
-                .orElseThrow(() -> new AwsException("NotFound", "Subscription does not exist.", 404));
+                .orElseThrow(() -> new AwsException("NotFound", "Subscription does not exist", 404));
         LinkedHashMap<String, String> attrs = new LinkedHashMap<>(sub.getAttributes());
         attrs.put("SubscriptionArn", sub.getSubscriptionArn());
         attrs.put("TopicArn", sub.getTopicArn());
         attrs.put("Protocol", sub.getProtocol());
         attrs.put("Endpoint", sub.getEndpoint() != null ? sub.getEndpoint() : "");
         attrs.put("Owner", sub.getOwner() != null ? sub.getOwner() : "");
+        if (sub.getSubscriptionPrincipal() != null) {
+            attrs.put(SUBSCRIPTION_PRINCIPAL, sub.getSubscriptionPrincipal());
+        }
         attrs.put("RawMessageDelivery", attrs.getOrDefault("RawMessageDelivery", "false"));
-        attrs.putIfAbsent("PendingConfirmation", "false");
-        attrs.putIfAbsent("ConfirmationWasAuthenticated", "false");
+        attrs.put("PendingConfirmation", String.valueOf(isPending(sub)));
+        // One that needed no confirmation counts as confirmed by the request that made it, which was signed.
+        attrs.putIfAbsent(CONFIRMATION_WAS_AUTHENTICATED, String.valueOf(!isPending(sub)));
         // AWS reports FilterPolicyScope, stored or default, only alongside a filter policy.
         String filterPolicy = attrs.get("FilterPolicy");
         if (filterPolicy == null || filterPolicy.isEmpty()) {
@@ -1975,11 +2522,26 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
             attrs.putIfAbsent("FilterPolicyScope", "MessageAttributes");
         }
         attrs.remove("ConfirmationToken");
+        if (attrs.containsKey(SnsMessageArchive.REPLAY_POLICY)) {
+            attrs.putIfAbsent(SnsMessageArchive.REPLAY_STATUS, SnsMessageArchive.PENDING);
+        }
         return attrs;
     }
 
     public void setSubscriptionAttribute(String subscriptionArn, String attributeName,
                                          String attributeValue, String region) {
+        writeSubscriptionAttribute(subscriptionArn, attributeName, attributeValue, region, false);
+    }
+
+    /** Gives a subscription back the attribute it had before a stack update that failed, a value SNS had taken. */
+    public void restoreSubscriptionAttribute(String subscriptionArn, String attributeName, String attributeValue,
+                                             String region) {
+        writeSubscriptionAttribute(subscriptionArn, attributeName, attributeValue, region, true);
+    }
+
+    private void writeSubscriptionAttribute(String subscriptionArn, String attributeName, String attributeValue,
+                                            String region, boolean restoring) {
+        requireWritableAttribute(attributeName);
         if (SUBSCRIPTION_REDRIVE_POLICY.equals(attributeName)) {
             String caller = regionResolver.getAccountId();
             String owner = RequestScopes.callAs(AwsArnUtils.accountOrDefault(subscriptionArn, caller),
@@ -1989,25 +2551,30 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
                     AwsArnUtils.accountOrDefault(subscriptionArn, caller));
         }
         asSubscriptionHolder(subscriptionArn, region, () -> {
-            updateSubscriptionAttribute(subscriptionArn, attributeName, attributeValue, region, true);
+            if (SnsMessageArchive.REPLAY_POLICY.equals(attributeName)) {
+                setReplayPolicy(subscriptionArn, attributeValue, region);
+            } else {
+                updateSubscriptionAttribute(subscriptionArn, attributeName, attributeValue, region, restoring);
+            }
             return null;
         });
     }
 
-    /**
-     * Restores a filter captured from a live subscription by CloudFormation before an update.
-     * A policy persisted by older releases may not pass the current write-time validation.
-     * This is not an API entry point; ownership and locking are the same as for ordinary writes.
-     */
-    public void restoreSubscriptionFilterPolicy(String subscriptionArn, String policy, String region) {
-        asSubscriptionHolder(subscriptionArn, region, () -> {
-            updateSubscriptionAttribute(subscriptionArn, "FilterPolicy", policy, region, false);
+    /** "Starting a replay will replace the existing replay." An empty policy ends it, and with it a pause. */
+    private void setReplayPolicy(String subscriptionArn, String policy, String region) {
+        String key = subKey(region, subscriptionArn);
+        String topicArn = subscriptionStore.get(key).map(Subscription::getTopicArn)
+                .orElseThrow(() -> new AwsException("NotFound", "Subscription does not exist", 404));
+        requireReplayPolicy(topicArn, policy, region);
+        archive.inOrder(topicArn, () -> {
+            updateSubscriptionAttribute(subscriptionArn, SnsMessageArchive.REPLAY_POLICY, policy, region, false);
+            subscriptionStore.get(key).ifPresent(sub -> replayArchive(sub, region));
             return null;
         });
     }
 
     private void updateSubscriptionAttribute(String subscriptionArn, String attributeName,
-                                             String attributeValue, String region, boolean validatePolicy) {
+                                             String attributeValue, String region, boolean restoring) {
         if (attributeName == null || attributeName.isBlank()) {
             throw new AwsException("InvalidParameter", "AttributeName is required.", 400);
         }
@@ -2018,15 +2585,38 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
         // Held with topic deletion so an update cannot write a subscription back after its topic is gone.
         synchronized (this) {
             Subscription sub = subscriptionStore.get(key)
-                    .orElseThrow(() -> new AwsException("NotFound", "Subscription does not exist.", 404));
+                    .orElseThrow(() -> new AwsException("NotFound", "Subscription does not exist", 404));
             if ("firehose".equals(sub.getProtocol()) && SUBSCRIPTION_ROLE_ARN.equals(attributeName)) {
                 requireFirehoseRoleArn(attributeValue);
             }
-            if (validatePolicy && "FilterPolicy".equals(attributeName)) {
-                validateFilterMatchTypes(attributeValue, "FilterPolicy");
+            // A value the subscription has is no change, however it came to have it.
+            if (!restoring && !Objects.equals(attributeValue, sub.getAttributes().get(attributeName))) {
+                SnsSubscriptionChecks.requireAttribute(sub.getProtocol(), attributeName, attributeValue);
             }
-            sub.getAttributes().put(attributeName, attributeValue);
-            subscriptionStore.put(key, sub);
+            // A store that refuses the write leaves the subscription the attributes it had (role ARN, filter policy,
+            // redrive policy): delivery and authorization read them.
+            Map<String, String> previous = sub.getAttributes();
+            boolean replay = SnsMessageArchive.REPLAY_POLICY.equals(attributeName);
+            boolean cleared = replay ? SnsMessageArchive.replay(attributeValue).isEmpty()
+                    : SUBSCRIPTION_POLICIES.contains(attributeName)
+                    && (attributeValue == null || attributeValue.isEmpty());
+            sub.setAttributes(changed(previous, next -> {
+                if (replay) {
+                    next.remove(SnsMessageArchive.REPLAY_STATUS);
+                }
+                if (cleared) {
+                    next.remove(attributeName);
+                } else {
+                    next.put(attributeName, attributeValue);
+                }
+            }));
+            TagCommits.commit(() -> subscriptionStore.put(key, sub), previous, sub::setAttributes);
+        }
+    }
+
+    private static void requireWritableAttribute(String name) {
+        if (name != null && SUBSCRIPTION_STATE_ATTRIBUTES.contains(name)) {
+            throw new AwsException("InvalidParameter", "Invalid parameter: AttributeName", 400);
         }
     }
 
@@ -2038,6 +2628,7 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
         }
     }
 
+    /** The entries SNS took, each an ID, a message ID and a sequence number or null, and those it refused. */
     public record BatchPublishResult(List<String[]> successful, List<String[]> failed) {
     }
 
@@ -2051,7 +2642,7 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
     public BatchPublishResult publishBatch(String topicArn, List<Map<String, Object>> entries, String region) {
         checkBatchMembers(entries);
         Topic topic = findTopic(topicArn, region)
-                .orElseThrow(() -> new AwsException("NotFound", "Topic does not exist.", 404));
+                .orElseThrow(() -> new AwsException("NotFound", "Topic does not exist", 404));
         return asTopicOwner(topicArn, () -> publishBatchToTopic(topic, topicArn, entries, region));
     }
 
@@ -2072,7 +2663,7 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
             SnsPublishChecks.checkAttributes(SnsPublishChecks.attributesOf(entry));
         }
 
-        boolean isFifo = "true".equals(topic.getAttributes().get(FIFO_TOPIC));
+        boolean isFifo = isFifo(topic);
         boolean contentBased = "true".equals(topic.getAttributes().get("ContentBasedDeduplication"));
         List<String[]> successful = new ArrayList<>();
         List<String[]> failed = new ArrayList<>();
@@ -2095,9 +2686,12 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
         }
 
         boolean groupScopedDedup = isGroupScopedDeduplication(topic);
-        String timestamp = MESSAGE_TIMESTAMP.format(Instant.now());
+        Instant publishedAt = now();
         String version = signatureVersion(topic);
-        List<Subscription> subscriptions = subscriptionsByTopic(topicArn, region);
+        // A subscription made during the batch replays what is archived so far and gets the rest here.
+        List<Subscription> atStart = SnsMessageArchive.archives(topic) ? null : subscriptionsByTopic(topicArn, region);
+        Supplier<List<Subscription>> subscriptions =
+                () -> atStart == null ? subscriptionsByTopic(topicArn, region) : atStart;
         for (Map<String, Object> entry : accepted) {
             String id = (String) entry.get("Id");
             String message = (String) entry.get("Message");
@@ -2107,75 +2701,59 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
             String messageDeduplicationId = deduplicationId(message, (String) entry.get("MessageDeduplicationId"),
                     isFifo && contentBased);
             if (isFifo && isDuplicate(topicArn, messageGroupId, messageDeduplicationId, groupScopedDedup)) {
-                successful.add(new String[]{id, UUID.randomUUID().toString()});
+                successful.add(new String[]{id, UUID.randomUUID().toString(), sequenceNumbers.next()});
                 continue;
             }
 
             String messageId = UUID.randomUUID().toString();
-            Notification notification = new Notification(messageId, timestamp, version, new HashMap<>());
-            Map<String, MessageAttributeValue> attrs = SnsPublishChecks.attributesOf(entry);
-            JsonNode parsedBody = null;
-            boolean bodyParseAttempted = false;
-            for (Subscription sub : subscriptions) {
-                if ("true".equals(sub.getAttributes().get("PendingConfirmation"))) continue;
-                if (!bodyParseAttempted && isMessageBodyScope(sub)) {
-                    parsedBody = tryParseBody(message);
-                    bodyParseAttempted = true;
-                }
-                if (!matchesFilterPolicy(sub, parsedBody, attrs)) continue;
-                deliverMessage(sub, message, subject, attrs, notification, topicArn, messageGroupId, messageDeduplicationId,
-                        messageStructure);
-            }
+            String sequenceNumber = isFifo ? sequenceNumbers.next() : null;
+            fanOut(topic, new ArchivedMessage(topicArn, messageId, publishedAt, message, subject, messageStructure,
+                    SnsPublishChecks.attributesOf(entry), messageGroupId, messageDeduplicationId,
+                    encryptionKey(topic), sequenceNumber), version, subscriptions);
             LOG.debugv("Batch published message {0} (id={1}) to {2}", messageId, id, topicArn);
-            successful.add(new String[]{id, messageId});
+            successful.add(new String[]{id, messageId, sequenceNumber});
         }
         return new BatchPublishResult(successful, failed);
     }
 
     /**
      * Gives the topic a new map holding its tags and {@code tags}. Tag calls run one at a time, so two of them never
-     * lose one's tags, and a lookup reads one whole set. The topic is the one {@code resourceArn} names, in the account
-     * that owns it ({@link #asTopicOwner}): the SNS API reference gives the member as "The ARN of the topic to which to
-     * add tags", and an ARN names one resource "unambiguously across all of AWS" (IAM User Guide), never the caller's
-     * topic of that name.
+     * lose one's tags, and a lookup reads one whole set.
      */
     public synchronized void tagResource(String resourceArn, Map<String, String> tags, String region) {
         runAsTopicOwner(resourceArn, () -> {
             String key = topicKey(region, resourceArn);
             Topic topic = topicStore.get(key)
                     .orElseThrow(SnsResourceNotFoundException::new);
+            // A store that refuses the write leaves the topic the tags it had: IAM reads them for aws:ResourceTag.
+            Map<String, String> previous = topic.getTags();
             if (tags != null) {
-                Map<String, String> merged = new LinkedHashMap<>(topic.getTags());
-                merged.putAll(tags);
+                Map<String, String> merged = TagCommits.with(previous, tags);
                 requireTagLimit(merged);
                 topic.setTags(merged);
             }
-            topicStore.put(key, topic);
+            TagCommits.put(topicStore, key, topic, previous, topic::setTags);
         });
     }
 
     /** The TagLimitExceeded error of the SNS API reference: "Can't add more than 50 tags to a topic." */
     private static void requireTagLimit(Map<String, String> tags) {
-        if (tags != null && tags.size() > MAX_TAGS_PER_TOPIC) {
+        if (tags != null && SystemTags.counted(tags) > MAX_TAGS_PER_TOPIC) {
             throw new AwsException("TagLimitExceeded", "Can't add more than 50 tags to a topic.", 400);
         }
     }
 
-    /**
-     * Gives the topic a new map without {@code tagKeys}, one tag call at a time, on the topic {@code resourceArn} names
-     * ("The ARN of the topic from which to remove tags"), as {@link #tagResource}.
-     */
+    /** Gives the topic a new map without {@code tagKeys}, one tag call at a time, as {@link #tagResource}. */
     public synchronized void untagResource(String resourceArn, List<String> tagKeys, String region) {
         runAsTopicOwner(resourceArn, () -> {
             String key = topicKey(region, resourceArn);
             Topic topic = topicStore.get(key)
                     .orElseThrow(SnsResourceNotFoundException::new);
+            Map<String, String> previous = topic.getTags();
             if (tagKeys != null) {
-                Map<String, String> remaining = new LinkedHashMap<>(topic.getTags());
-                tagKeys.forEach(remaining::remove);
-                topic.setTags(remaining);
+                topic.setTags(TagCommits.without(previous, tagKeys));
             }
-            topicStore.put(key, topic);
+            TagCommits.put(topicStore, key, topic, previous, topic::setTags);
         });
     }
 
@@ -2184,12 +2762,37 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
      * read for the ARN's Region; none when there is no such topic.
      */
     Map<String, String> topicTagsInAccount(String account, String topicArn) {
+        return topicInAccount(account, topicArn).map(Topic::getTags).orElse(Map.of());
+    }
+
+    /** Whether the topic whose ARN is {@code topicArn} is held in {@code account}, read in place. */
+    boolean holdsTopicInAccount(String account, String topicArn) {
+        return topicInAccount(account, topicArn).isPresent();
+    }
+
+    private Optional<Topic> topicInAccount(String account, String topicArn) {
         return AccountAwareStorageBackend.readInAccount(topicStore, account,
-                        topicKey(AwsArnUtils.parse(topicArn).region(), topicArn))
-                .map(Topic::getTags).orElse(Map.of());
+                topicKey(AwsArnUtils.parse(topicArn).region(), topicArn));
+    }
+
+    /** The account that made the subscription, as the topic's account holds it; empty when it holds none. */
+    public Optional<String> subscriptionOwner(String subscriptionArn) {
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(subscriptionArn);
+        return AccountAwareStorageBackend.readInAccount(subscriptionStore, arn.accountId(),
+                subKey(arn.region(), subscriptionArn)).map(Subscription::getOwner);
+    }
+
+    /**
+     * Whether the calling account's own store holds a subscription under {@code subscriptionArn}: a record made
+     * before a subscriber's subscriptions were kept in the topic's account stays in the subscriber's, whatever
+     * account the ARN names, and Unsubscribe removes it there.
+     */
+    public boolean subscriptionHeldByCaller(String subscriptionArn, String region) {
+        return subscriptionStore.get(subKey(region, subscriptionArn)).isPresent();
     }
 
     public Map<String, String> listTagsForResource(String resourceArn, String region) {
+        SnsSubscriptionChecks.requireArn("ResourceArn", resourceArn);
         return asTopicOwner(resourceArn, () -> new LinkedHashMap<>(topicStore.get(topicKey(region, resourceArn))
                 .orElseThrow(SnsResourceNotFoundException::new).getTags()));
     }
@@ -2206,7 +2809,7 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
             resources.add(new ExplorerResource(
                     arn, "sns:topic", "sns",
                     parsed.region(), parsed.accountId(),
-                    topic.getCreatedAt() != null ? topic.getCreatedAt() : Instant.now(),
+                    topic.getCreatedAt() != null ? topic.getCreatedAt() : clock.instant(),
                     topic.getTags() != null ? topic.getTags() : Map.of()));
         }
         return resources;
@@ -2291,67 +2894,6 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
             LOG.warnv("Failed to parse filter policy for {0}: {1}", sub.getSubscriptionArn(), e.getMessage());
             return false;
         }
-    }
-
-    /**
-     * Reject unknown match types before storing a policy. Property names are not match types:
-     * descend into nested policy objects and real $or clauses, but inspect object members in
-     * ordinary rule arrays. A nonempty policy must also parse as a JSON object.
-     */
-    private void validateFilterMatchTypes(String policyJson, String parameter) {
-        if (policyJson == null || policyJson.isBlank()) {
-            return;
-        }
-        JsonNode policy;
-        try {
-            policy = objectMapper.readTree(policyJson);
-        } catch (JacksonException ignored) {
-            throw invalidFilterPolicy(parameter, "failed to parse JSON.");
-        }
-        if (policy == null || !policy.isObject()) {
-            throw invalidFilterPolicy(parameter, "Filter is not an object");
-        }
-        Deque<JsonNode> pending = new ArrayDeque<>();
-        pending.add(policy);
-        while (!pending.isEmpty()) {
-            for (Map.Entry<String, JsonNode> entry : pending.removeFirst().properties()) {
-                JsonNode value = entry.getValue();
-                if (isOrOperator(entry.getKey(), value)) {
-                    for (JsonNode clause : value) {
-                        pending.addLast(clause);
-                    }
-                } else if (value.isObject()) {
-                    pending.addLast(value);
-                } else if (value.isArray()) {
-                    for (JsonNode rule : value) {
-                        if (rule.isObject()) {
-                            for (String name : rule.propertyNames()) {
-                                requireKnownMatchType(name, parameter);
-                            }
-                            JsonNode exclusion = rule.get("anything-but");
-                            if (exclusion != null && exclusion.isObject()) {
-                                for (String name : exclusion.propertyNames()) {
-                                    if (!NESTED_EXCLUSION_MATCH_TYPES.contains(name)) {
-                                        throw invalidFilterPolicy(parameter, "Unrecognized match type " + XmlBuilder.cleaned(name));
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    private static void requireKnownMatchType(String name, String parameter) {
-        if (!RESERVED_POLICY_KEYWORDS.contains(name) || "$or".equals(name)) {
-            throw invalidFilterPolicy(parameter, "Unrecognized match type " + XmlBuilder.cleaned(name));
-        }
-    }
-
-    private static AwsException invalidFilterPolicy(String parameter, String reason) {
-        String prefix = "Attributes".equals(parameter) ? "Attributes Reason: FilterPolicy" : "FilterPolicy";
-        return new AwsException("InvalidParameter", "Invalid parameter: " + prefix + ": " + reason, 400);
     }
 
     /**
@@ -2641,7 +3183,7 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
         boolean present = actual != null && !actual.isMissingNode() && !actual.isNull();
         String stringValue = present && actual.isString() ? JsonNodes.asText(actual) : null;
         if (rule.has("prefix")) {
-            return stringValue != null && stringValue.startsWith(JsonNodes.asText(rule.get("prefix")));
+            return stringValue != null && stringValue.startsWith(JsonNodes.documentText(rule.get("prefix")));
         }
         if (rule.has("suffix")) {
             return matchesStringOperator("suffix", rule.get("suffix"), stringValue);
@@ -2849,12 +3391,17 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
 
     /**
      * AWS reads {@code $or} as an operator only when its value is an array holding at least two
-     * objects, none of which use a reserved match type as a field name. A genuine nested
-     * {@code $or} group is itself an operator, not a reserved field. Anything else is an
-     * ordinary key named {@code $or} and is matched as one.
+     * objects, none of which use a reserved operator name as a field name. A clause may hold a
+     * {@code $or} of its own. Anything else is an ordinary key named {@code $or} and is matched as
+     * one.
      */
     private static boolean isOrOperator(String key, JsonNode value) {
-        if (!"$or".equals(key) || value == null || !value.isArray() || value.size() < 2) {
+        return holdsOrClauses(key, value) && value.size() > 1;
+    }
+
+    /** Whether {@code value} is what {@link #isOrOperator} asks for, however few objects it holds. */
+    static boolean holdsOrClauses(String key, JsonNode value) {
+        if (!"$or".equals(key) || value == null || !value.isArray() || value.isEmpty()) {
             return false;
         }
         for (JsonNode clause : value) {
@@ -2864,12 +3411,17 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
             Iterator<String> names = clause.propertyNames().iterator();
             while (names.hasNext()) {
                 String name = names.next();
-                if (RESERVED_POLICY_KEYWORDS.contains(name) && !isOrOperator(name, clause.get(name))) {
+                if (RESERVED_POLICY_KEYWORDS.contains(name) && !holdsOrClauses(name, clause.get(name))) {
                     return false;
                 }
             }
         }
         return true;
+    }
+
+    /** The match types of event-ruler, which also has {@code exactly}; SNS's guide does not name that one. */
+    static boolean isMatchType(String name) {
+        return "exactly".equals(name) || !"$or".equals(name) && RESERVED_POLICY_KEYWORDS.contains(name);
     }
 
     /**
@@ -2882,7 +3434,7 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
             return shouldExist ? actualValue != null : actualValue == null;
         }
         if (rule.has("prefix") && actualValue != null) {
-            return actualValue.startsWith(JsonNodes.asText(rule.get("prefix")));
+            return actualValue.startsWith(JsonNodes.documentText(rule.get("prefix")));
         }
         if (rule.has("suffix")) {
             return matchesStringOperator("suffix", rule.get("suffix"), actualValue);
@@ -2946,15 +3498,16 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
             return false;
         }
         String name = operator.propertyNames().iterator().next();
-        if (!NESTED_EXCLUSION_MATCH_TYPES.contains(name)) {
-            return false;
-        }
         JsonNode operand = operator.get(name);
-        if (!"numeric".equals(name)) {
+        if ("prefix".equals(name) || "suffix".equals(name) || "equals-ignore-case".equals(name)
+                || "wildcard".equals(name) || "cidr".equals(name)) {
             if (operand == null || !operand.isString()) {
                 return false;
             }
             return !matchesStringOperator(name, operand, stringValue);
+        }
+        if (!"numeric".equals(name)) {
+            return false;
         }
         BigDecimal number = null;
         try {
@@ -3145,12 +3698,12 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
     private boolean containsValue(JsonNode node, String value) {
         if (node.isArray()) {
             for (JsonNode element : node) {
-                if (JsonNodes.asText(element).equals(value)) return true;
+                if (JsonNodes.documentText(element).equals(value)) return true;
             }
             return false;
         }
         LOG.warnv("FilterPolicy 'anything-but' expected an array but got a scalar; treating as single-value list");
-        return JsonNodes.asText(node).equals(value);
+        return JsonNodes.documentText(node).equals(value);
     }
 
     /**
@@ -3207,7 +3760,7 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
                 ? "group:" + messageGroupId.length() + ":" + messageGroupId + deduplicationId
                 : "topic:" + deduplicationId;
         String cacheKey = topicArn + ":" + scopedId;
-        Instant now = Instant.now();
+        Instant now = clock.instant();
         Instant existing = fifoDeduplicationCache.get(cacheKey);
         if (existing != null && existing.plus(FIFO_DEDUP_WINDOW).isAfter(now)) {
             return true;
@@ -3266,26 +3819,48 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
     }
 
     private List<Subscription> subscriptionsByTopic(String topicArn, String region) {
-        List<Subscription> result = new ArrayList<>();
+        return subscriptionEntriesByTopic(topicArn, region).stream().map(AccountEntry::value).toList();
+    }
+
+    private List<AccountEntry<Subscription>> subscriptionEntriesByTopic(String topicArn, String region) {
+        return subscriptionEntries(region, sub -> topicArn.equals(sub.getTopicArn()));
+    }
+
+    private List<AccountEntry<Subscription>> subscriptionEntries(String region, Predicate<Subscription> wanted) {
         String prefix = "sub::" + region + "::";
-        List<Subscription> regional;
         if (subscriptionStore instanceof AccountAwareStorageBackend<Subscription> aware) {
-            String rawPrefix = AccountAwareStorageBackend.rawKey(aware.accountId(), prefix);
-            regional = aware.scanRaw(raw -> raw.startsWith(rawPrefix));
-        } else {
-            regional = subscriptionStore.scan(k -> k.startsWith(prefix));
+            return aware.scanAllAccountEntries(key -> key.startsWith(prefix)).stream()
+                    .filter(entry -> wanted.test(entry.value())).toList();
         }
-        for (Subscription sub : regional) {
-            if (topicArn.equals(sub.getTopicArn())) {
-                result.add(sub);
+        List<AccountEntry<Subscription>> result = new ArrayList<>();
+        for (String k : subscriptionStore.keys()) {
+            if (k.startsWith(prefix)) {
+                subscriptionStore.get(k).ifPresent(sub -> {
+                    if (wanted.test(sub)) {
+                        result.add(new AccountEntry<>(regionResolver.getAccountId(), k, sub));
+                    }
+                });
             }
         }
         return result;
     }
 
-    /** What every subscriber of one published message shares. AWS stamps and signs a publish once. */
-    private record Notification(String messageId, String timestamp, String signatureVersion,
-                                Map<String, String> signatures) { }
+    /**
+     * What every subscriber of one published message shares. AWS stamps and signs a publish once. A replayed message
+     * "retains the same content, MessageId, and Timestamp as the original" and is marked as replayed.
+     */
+    private record Notification(String messageId, String timestamp, String sequenceNumber, String signatureVersion,
+                                Map<String, String> signatures, boolean replayed) {
+
+        void mark(ObjectNode notification) {
+            if (sequenceNumber != null) {
+                notification.put("SequenceNumber", sequenceNumber);
+            }
+            if (replayed) {
+                notification.put("Replayed", true);
+            }
+        }
+    }
 
     private void deliverMessage(Subscription sub, String message, String subject,
                                 Map<String, MessageAttributeValue> messageAttributes, Notification notification,
@@ -3315,7 +3890,8 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
                             ? toSqsMessageAttributes(messageAttributes)
                             : Collections.emptyMap();
                     deliverToSqsSubscription(sub, queueUrl, body, messageId, messageGroupId,
-                            queueUrl.endsWith(".fifo") ? messageDeduplicationId : null, sqsAttributes, region, rawDelivery);
+                            queueUrl.endsWith(".fifo") ? messageDeduplicationId : null, sqsAttributes, region,
+                            rawDelivery);
                 }
                 case "lambda" -> {
                     String region = extractRegionFromArn(sub.getEndpoint());
@@ -3392,7 +3968,7 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
                     LOG.debugv("Delivered SNS message to platform endpoint: {0}", endpointArn);
                 }
                 case "firehose" -> {
-                    if (firehoseService == null) {
+                    if (firehoseDelivery == null) {
                         break;
                     }
                     String streamName;
@@ -3403,8 +3979,8 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
                         region = arn.region().isEmpty() ? extractRegionFromArn(topicArn) : arn.region();
                         accountId = arn.accountId().isEmpty() ? regionResolver.getAccountId() : arn.accountId();
                         String resource = arn.resource();
-                        streamName = resource.startsWith("deliverystream/")
-                                ? resource.substring("deliverystream/".length())
+                        streamName = resource.startsWith(FirehoseResourceType.DELIVERY_STREAM.prefix())
+                                ? resource.substring(FirehoseResourceType.DELIVERY_STREAM.prefix().length())
                                 : resource;
                     } else {
                         streamName = sub.getEndpoint();
@@ -3423,8 +3999,17 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
                             ? protocolMessage
                             : buildSnsEnvelope(protocolMessage, subject, messageAttributes, topicArn, notification,
                                     null);
-                    byte[] data = body.getBytes(StandardCharsets.UTF_8);
-                    firehoseService.putRecord(accountId, region, streamName, new Record(data));
+                    Optional<String> refusal = firehoseDelivery.put(
+                            new SnsFirehoseDelivery.Stream(accountId, region, streamName),
+                            body.getBytes(StandardCharsets.UTF_8), subscriptionRole(sub), subscriptionHolder(sub),
+                            topicArn);
+                    if (refusal.isPresent()) {
+                        if (!sendToSubscriptionDeadLetterQueue(sub, body, messageId, messageGroupId,
+                                Collections.emptyMap(), region, "a refusal of its role")) {
+                            LOG.warnv("SNS did not deliver to {0}: {1}", sub.getEndpoint(), refusal.get());
+                        }
+                        break;
+                    }
                     LOG.debugv("Delivered SNS message to Firehose: {0} ({1}) raw={2}", sub.getEndpoint(), streamName, rawDelivery);
                 }
                 case "email", "email-json" -> LOG.infov("SNS email delivery (stub): to={0}, subject={1}, message={2}",
@@ -3442,7 +4027,7 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
             // times larger. A topic left at the 262144-byte default clears an ordinary queue
             // with room to spare; a queue configured with a smaller MaximumMessageSize crosses
             // the limit more easily. Either way the message is dropped here.
-            LOG.warnv("Failed to deliver SNS message to {0}: {1}", sub.getEndpoint(), e.getMessage());
+            LOG.warnv(e, "Failed to deliver SNS message to {0}: {1}", sub.getEndpoint(), e.getMessage());
         }
     }
 
@@ -3536,13 +4121,21 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
      * us-east-1, 2026-12-20). Decided only under IAM enforcement.
      */
     private boolean endpointAdmitsTopic(String namespace, String endpointArn, String topicArn) {
-        if (serviceCallAuthorizer == null) {
-            return true;
-        }
         List<String> actions = IamAuthorizedActions.grantedTo("sns", namespace);
         String topicAccount = AwsArnUtils.parse(topicArn).accountId();
         return !actions.isEmpty() && actions.stream().allMatch(action -> serviceCallAuthorizer.authorize("sns",
-                action, endpointArn, topicArn, topicAccount) == Decision.ALLOW);
+                action, endpointArn, topicArn, topicAccount) == Decision.ALLOW)
+                && mayUseQueueKey(namespace, endpointArn, topicArn, topicAccount);
+    }
+
+    /**
+     * Whether the policy of the key a queue is encrypted with lets SNS send to it for the topic: the SQS developer
+     * guide gives the key's policy as what allows {@code sns.amazonaws.com}, for a topic's own queue too. An endpoint
+     * that is not a queue, and a queue with no key, have none to check.
+     */
+    private boolean mayUseQueueKey(String namespace, String endpointArn, String topicArn, String topicAccount) {
+        return !"sqs".equals(namespace)
+                || sqsKeyAuthorizer.get().serviceRefusal("sns", endpointArn, topicArn, topicAccount).isEmpty();
     }
 
     /**
@@ -3593,6 +4186,7 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
             }
             snsNode.put("Message", message);
             snsNode.put("Timestamp", notification.timestamp());
+            notification.mark(snsNode);
             messageSigner.sign(snsNode, notification.signatureVersion(), "SigningCertUrl", notification.signatures());
             snsNode.put("UnsubscribeUrl", unsubscribeUrl(subscriptionArn));
             ObjectNode attrs = snsNode.putObject("MessageAttributes");
@@ -3654,6 +4248,7 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
                 node.put("Subject", subject);
             }
             node.put("Message", message);
+            notification.mark(node);
             if (subscriptionArn != null) {
                 messageSigner.sign(node, notification.signatureVersion(), "SigningCertURL", notification.signatures());
                 node.put("UnsubscribeURL", unsubscribeUrl(subscriptionArn));
@@ -3700,6 +4295,7 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
                 node.put("Subject", subject);
             }
             node.put("Message", message);
+            notification.mark(node);
             messageSigner.sign(node, notification.signatureVersion(), "SigningCertURL", notification.signatures());
             node.put("UnsubscribeURL", unsubscribeUrl(subscriptionArn));
             ObjectNode attrs = node.putObject("MessageAttributes");
@@ -3735,21 +4331,34 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
         node.put("Type", "SubscriptionConfirmation");
         node.put("MessageId", UUID.randomUUID().toString());
         node.put("TopicArn", topicArn);
-        node.put("Timestamp", MESSAGE_TIMESTAMP.format(Instant.now()));
+        node.put("Timestamp", MESSAGE_TIMESTAMP.format(clock.instant()));
         node.put("Message", "You have chosen to subscribe to the topic " + topicArn
                 + ".\nTo confirm the subscription, visit the SubscribeURL included in this message.");
         node.put("SubscribeURL", baseUrl + "/?Action=ConfirmSubscription&TopicArn=" + topicArn + "&Token=" + token);
         node.put("Token", token);
-        messageSigner.sign(node, signatureVersion(topicStore.get(topicKey(region, topicArn)).orElse(null)),
+        messageSigner.sign(node, signatureVersion(findTopic(topicArn, region).orElse(null)),
                 "SigningCertURL");
         return objectMapper.writeValueAsString(node);
     }
 
     private void sendSubscriptionConfirmation(Subscription subscription, String topicArn, String region) {
-        if (httpClient == null) return;
+        boolean sqs = "sqs".equals(subscription.getProtocol());
+        if (!sqs && httpClient == null) {
+            return;
+        }
         try {
             String body = subscriptionConfirmationBody(subscription, topicArn, region);
 
+            if (sqs) {
+                requireSqsDeliveryAllowed(topicArn, subscription.getEndpoint());
+                AwsArnUtils.Arn queue = AwsArnUtils.parse(subscription.getEndpoint());
+                boolean fifo = queue.resource().endsWith(".fifo");
+                String messageId = JsonNodes.asText(objectMapper.readTree(body).path("MessageId"));
+                sqsService.sendMessage(sqsArnToUrl(subscription.getEndpoint()), body, null,
+                        fifo ? messageId : null, fifo ? messageId : null, Map.of(), null,
+                        ServicePrincipals.of("sns"), queue.region());
+                return;
+            }
             HttpRequest request = HttpRequest.newBuilder()
                     .uri(URI.create(subscription.getEndpoint()))
                     .timeout(Duration.ofSeconds(5))
@@ -3765,23 +4374,13 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
         }
     }
 
-    /** The queue's owner confirms the subscription from the message it receives, as with an HTTP endpoint. */
     private void sendQueueSubscriptionConfirmation(Subscription subscription, String topicArn, String region) {
-        if (sqsService == null) {
-            return;
-        }
-        try {
-            String body = subscriptionConfirmationBody(subscription, topicArn, region);
-            String queueRegion = AwsArnUtils.isArn(subscription.getEndpoint())
-                    ? extractRegionFromArn(subscription.getEndpoint()) : region;
-            boolean fifoQueue = subscription.getEndpoint().endsWith(".fifo");
-            sqsService.sendMessage(sqsArnToUrl(subscription.getEndpoint()), body,
-                    null, fifoQueue ? "SubscriptionConfirmation" : null,
-                    fifoQueue ? UUID.randomUUID().toString() : null, Map.of(), null,
-                    ServicePrincipals.of("sns"), queueRegion != null ? queueRegion : region);
-        } catch (RuntimeException e) {
-            LOG.warnv("Failed to send SubscriptionConfirmation to queue {0}: {1}",
-                    subscription.getEndpoint(), e.getMessage());
+        sendSubscriptionConfirmation(subscription, topicArn, region);
+    }
+
+    private void requireSqsDeliveryAllowed(String topicArn, String queueArn) {
+        if (!endpointAdmitsTopic("sqs", queueArn, topicArn)) {
+            throw new AwsException("AccessDenied", "SNS cannot send to the SQS queue.", 403);
         }
     }
 
@@ -4059,7 +4658,7 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
     private String recordSms(String phoneNumber, String message, String subject, String region) {
         String messageId = UUID.randomUUID().toString();
         String effectiveRegion = region != null ? region : regionResolver.getDefaultRegion();
-        SentSms sms = new SentSms(messageId, effectiveRegion, phoneNumber, message, subject, Instant.now());
+        SentSms sms = new SentSms(messageId, effectiveRegion, phoneNumber, message, subject, clock.instant());
         smsStore.put("sms::" + effectiveRegion + "::" + messageId, sms);
         LOG.debugv("SNS SMS published: messageId={0} phone={1}", messageId, phoneNumber);
         return messageId;

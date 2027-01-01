@@ -20,24 +20,23 @@ public class Topic {
     private String topicArn;
 
     @JsonProperty("Attributes")
-    private Map<String, String> attributes = new HashMap<>();
+    private volatile Map<String, String> attributes = new HashMap<>();
 
     @JsonProperty("Tags")
     private volatile Map<String, String> tags = new HashMap<>();
 
     @JsonProperty("CreatedAt")
     private Instant createdAt;
-    /**
-     * The unique id the {@code Policy} attribute keeps each role or user it names by, by the ARN it names it with, as
-     * IAM reads them when the policy is saved. Left out of a stored record when empty.
-     */
-    @JsonInclude(JsonInclude.Include.NON_EMPTY)
-    private Map<String, String> policyPrincipalIds;
 
-    public Map<String, String> getPolicyPrincipalIds() { return policyPrincipalIds; }
-    public void setPolicyPrincipalIds(Map<String, String> policyPrincipalIds) {
-        this.policyPrincipalIds = policyPrincipalIds;
-    }
+    /** When the topic's ArchivePolicy began to archive its messages, or null while it doesn't. */
+    @JsonProperty("ArchivedSince")
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private Instant archivedSince;
+
+    /** The unique id of each role, user and role session the topic's policy names, by the ARN it names it by. */
+    @JsonProperty("PolicyPrincipalIds")
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private volatile Map<String, String> policyPrincipalIds;
 
     public Topic() {}
 
@@ -66,4 +65,12 @@ public class Topic {
 
     public Instant getCreatedAt() { return createdAt; }
     public void setCreatedAt(Instant createdAt) { this.createdAt = createdAt; }
+
+    public Instant getArchivedSince() { return archivedSince; }
+    public void setArchivedSince(Instant archivedSince) { this.archivedSince = archivedSince; }
+
+    public Map<String, String> getPolicyPrincipalIds() { return policyPrincipalIds; }
+    public void setPolicyPrincipalIds(Map<String, String> policyPrincipalIds) {
+        this.policyPrincipalIds = policyPrincipalIds;
+    }
 }

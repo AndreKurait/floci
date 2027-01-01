@@ -73,7 +73,27 @@ restricting access to an Amazon S3 origin (`originAccessIdentity`):
 
 with the sentence saying so. A page saying so other than once is refused. S3 resolves such a principal against
 CloudFront and refuses one CloudFront holds no identity for ("Invalid principal in policy", as AWS's evaluation suite's
-check bucket-policy-rejects-an-origin-identity-that-does-not-exist asserts). Nothing in the output is written by hand.
+check bucket-policy-rejects-an-origin-identity-that-does-not-exist asserts).
+
+And it copies the claims the guide's page on identity-provider controls says a role's trust policy has to evaluate of
+an OpenID Connect provider many organizations share (`identityProviderControls`), each row of its table:
+
+    OIDC IdP          GitHub actions
+    OIDC URL          https://token.actions.githubusercontent.com
+    Tenancy Claim     sub or job_workflow_ref
+    Required Claims   token.actions.githubusercontent.com:sub or
+                      token.actions.githubusercontent.com:job_workflow_ref
+
+    https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_providers_oidc_secure-by-default.html
+
+and after them each row the same page of the China Regions' guide has and that one does not, as for Amazon Cognito there
+(cognito-identity.cn-north-1.amazonaws.com.cn),
+
+    https://docs.amazonaws.cn/en_us/IAM/latest/UserGuide/id_roles_providers_oidc_secure-by-default.html
+
+with the sentences saying that IAM requires them, what a role lacking them is refused with, and that the trust policy of
+an existing role is not held to them. A page saying one of those other than once, or with no such table, with a row of
+other cells or with claims it joins otherwise than by "or", is refused. Nothing in the output is written by hand.
 regen_iam_principal_types.py generates the file the policy checks read from it.
 
 Run from anywhere in the repo:
@@ -88,18 +108,22 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
+import http_fetch
 import vendored_sources
-from vendored_sources import fetch_url
 
 PAGE = "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_grammar.html"
 PRINCIPAL_PAGE = "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_elements_principal.html"
 ORIGIN_PAGE = ("https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/"
                "private-content-restricting-access-to-s3.html")
 RENAME_PAGE = "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_users_rename.html"
-PAGES = (PAGE, PRINCIPAL_PAGE, ORIGIN_PAGE, RENAME_PAGE)
+CONTROLS_PAGE = "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_providers_oidc_secure-by-default.html"
+CHINA_CONTROLS_PAGE = ("https://docs.amazonaws.cn/en_us/IAM/latest/UserGuide/"
+                       "id_roles_providers_oidc_secure-by-default.html")
+PAGES = (PAGE, PRINCIPAL_PAGE, ORIGIN_PAGE, RENAME_PAGE, CONTROLS_PAGE, CHINA_CONTROLS_PAGE)
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "tools/aws/sources/iam-principal-types.json"
-FIELDS = ("principalTypes", "blocks", "resolvedOnSave", "neverPrincipals", "originAccessIdentity", "renamed")
+FIELDS = ("principalTypes", "blocks", "resolvedOnSave", "neverPrincipals", "originAccessIdentity", "renamed",
+          "identityProviderControls")
 
 RULE_RE = re.compile(r'<principal_map_entry> = \((?P<types>"\w+"(?: \| "\w+")*)\) :')
 BLOCK_RE = re.compile(r'<(?P<block>\w+)_block> = (?:"(?P<element>\w+)"|\((?P<elements>"\w+"(?: \| "\w+")*)\)) :'
@@ -128,6 +152,16 @@ RENAMED_RE = re.compile(r"Any resource or role policies that refer to the (?P<en
                         r"path\.")
 # A principal the page gives as one ARN of the AWS principal type.
 PRINCIPAL_FORM_RE = re.compile(r'"Principal": \{ "AWS": "(?P<arn>arn:[^"\s]+)" \}')
+# The columns of the table of shared OpenID Connect providers, as its page heads them.
+CONTROL_COLUMNS = ["OIDC IdP", "OIDC URL", "Tenancy Claim", "Required Claims"]
+# What that page says IAM requires, what it refuses a role without it with, and whom it does not hold to it.
+REQUIRED_RE = re.compile(r"For recognized shared OpenID Connect \(OIDC\) identity providers \(IdPs\), IAM requires "
+                         r"explicit evaluation of specific claims in role trust policies\.")
+REFUSED_RE = re.compile(r"If identity-provider controls are not configured in the role trust policy, the role creation "
+                        r"or update will fail with a (?P<code>\w+) error\.")
+EXISTING_RE = re.compile(r"Identity-provider controls will not be evaluated by IAM for existing OIDC role trust "
+                         r"policies\.")
+CODE_RE = re.compile(r"<code\b[^>]*>(.*?)</code>", re.S)
 
 
 def text(page: str) -> str:
@@ -199,6 +233,48 @@ def renamed(page: str, resolved: list[dict]) -> dict:
     return {"entity": entity, "sentence": found[0].group(0)}
 
 
+def _once(pattern: re.Pattern, read: str, url: str, what: str) -> re.Match:
+    found = list(pattern.finditer(read))
+    if len(found) != 1:
+        raise ValueError(f"{url} says {len(found)} times, not once, {what}: its wording changed")
+    return found[0]
+
+
+def _controlled(row: str, url: str) -> dict:
+    """What a row of the table gives: the provider's name, its URLs, the claims telling its organizations apart and the
+    condition keys a trust policy has to evaluate, any one of them where the page joins them by "or"."""
+    cells = re.findall(r"<td\b[^>]*>(.*?)</td>", row, re.S)
+    if len(cells) != len(CONTROL_COLUMNS):
+        raise ValueError(f"{url} has a row of {len(cells)} cells, not {len(CONTROL_COLUMNS)}: {text(row)}")
+    urls = [text(code) for code in CODE_RE.findall(cells[1])]
+    keys = [text(code) for code in CODE_RE.findall(cells[3])]
+    joined = text(CODE_RE.sub(" ", cells[3]))
+    claims = text(cells[2]).split(" or ")
+    if not urls or not keys or not all(claims) or text(CODE_RE.sub(" ", cells[1])) or joined not in ("", "or"):
+        raise ValueError(f"{url} has a row that is not a provider, its URLs, its claims and the condition keys "
+                         f"required: {text(row)}")
+    return {"name": text(cells[0]), "urls": urls, "claims": claims, "keys": keys}
+
+
+def identity_provider_controls(page: str, url: str) -> dict:
+    """Each shared OpenID Connect provider of the page's table with the condition keys a role's trust policy has to
+    evaluate, and the sentences saying so, what a role without them is refused with and whom IAM does not hold to
+    them."""
+    read = text(page)
+    required = _once(REQUIRED_RE, read, url, "that IAM requires a trust policy to evaluate a shared provider's claims")
+    refused = _once(REFUSED_RE, read, url, "what a role whose trust policy lacks them is refused with")
+    existing = _once(EXISTING_RE, read, url, "that an existing trust policy is not held to them")
+    tables = [table for table in re.findall(r"<table\b.*?</table>", page, re.S)
+              if [text(cell) for cell in re.findall(r"<th\b[^>]*>(.*?)</th>", table, re.S)] == CONTROL_COLUMNS]
+    if len(tables) != 1:
+        raise ValueError(f"{url} has {len(tables)} tables headed {CONTROL_COLUMNS}, not one: its layout changed")
+    providers = [_controlled(row, url) for row in re.findall(r"<tr\b[^>]*>(.*?)</tr>", tables[0], re.S) if "<td" in row]
+    if not providers:
+        raise ValueError(f"{url} lists no shared provider: its layout changed")
+    return {"sentence": required.group(0), "refused": {"code": refused.group("code"), "sentence": refused.group(0)},
+            "existing": existing.group(0), "providers": providers}
+
+
 def grammar_blocks(grammar: str) -> dict[str, dict]:
     """Each block the grammar gives a rule for, by its name, with the elements it names, the values it allows where it
     gives them, and the rule as the page writes it."""
@@ -227,6 +303,9 @@ def build(fetch) -> dict:
     blocks = grammar_blocks(grammar)
     principal_page = fetch(PRINCIPAL_PAGE)
     resolved = resolved_on_save(principal_page)
+    controls = identity_provider_controls(fetch(CONTROLS_PAGE), CONTROLS_PAGE)
+    china = identity_provider_controls(fetch(CHINA_CONTROLS_PAGE), CHINA_CONTROLS_PAGE)
+    controls["providers"] += [row for row in china["providers"] if row not in controls["providers"]]
     return {
         "_source": {
             "pages": list(PAGES),
@@ -240,7 +319,9 @@ def build(fetch) -> dict:
                     "saved, with the form it gives the principal in; and each entity that page says a policy cannot "
                     "name as a principal; and the principal the CloudFront Developer Guide gives an origin access "
                     "identity in, naming it in a bucket policy; and the entity its page on renaming a user says a "
-                    "policy naming it follows to its new name or path.",
+                    "policy naming it follows to its new name or path; and the condition keys its page on "
+                    "identity-provider controls says a role's trust policy has to evaluate of each OpenID Connect "
+                    "provider many organizations share.",
         },
         "principalTypes": {"types": TYPE_RE.findall(rule.group("types")), "rule": rule.group(0)},
         "blocks": blocks,
@@ -248,7 +329,12 @@ def build(fetch) -> dict:
         "neverPrincipals": never_principals(principal_page),
         "originAccessIdentity": origin_access_identity(fetch(ORIGIN_PAGE)),
         "renamed": renamed(fetch(RENAME_PAGE), resolved),
+        "identityProviderControls": controls,
     }
+
+
+def fetch_url(url: str) -> str:
+    return http_fetch.get(url, headers={"User-Agent": "floci-tools"}, timeout=60).decode("utf-8")
 
 
 def fetch_all(fetch=fetch_url) -> dict:
@@ -263,15 +349,17 @@ def stale(vendored: dict, pages: dict) -> bool:
 
 def main(argv: list[str] | None = None, fetch=fetch_url) -> int:
     return vendored_sources.run(argv, __doc__, __file__, OUTPUT, PAGES, FIELDS, fetch, build,
-                                "the IAM User Guide's policy grammar, its pages on the Principal element and on "
-                                "renaming a user, and the CloudFront Developer Guide's page on an S3 origin",
+                                "the IAM User Guide's policy grammar, its pages on the Principal element, on "
+                                "renaming a user and on identity-provider controls, and the CloudFront Developer "
+                                "Guide's page on an S3 origin",
                                 "iam-principal-types-sync",
                                 lambda built: f"{len(built['principalTypes']['types'])} principal types, "
                                               f"{len(built['resolvedOnSave'])} resolved when a policy is saved, "
                                               f"{len(built['neverPrincipals'])} never a principal, the principal of "
                                               f"an origin access identity, a renamed {built['renamed']['entity']} "
-                                              f"followed")
+                                              f"followed, {len(built['identityProviderControls']['providers'])} "
+                                              f"shared OpenID Connect providers")
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(http_fetch.run_main(main))

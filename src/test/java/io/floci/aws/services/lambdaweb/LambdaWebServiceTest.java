@@ -8,6 +8,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.IamRole;
@@ -53,13 +54,19 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.same;
 import static org.mockito.ArgumentMatchers.startsWith;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 @ResourceLock(ParallelLocks.PORTS)
@@ -75,6 +82,7 @@ class LambdaWebServiceTest {
             .findAndAddModules()
             .build();
     private final ServiceCallAuthorizer serviceCalls = mock(ServiceCallAuthorizer.class);
+    private final LambdaWebRevisionKeys revisionKeys = mock(LambdaWebRevisionKeys.class);
     private final LambdaMicrovmsService microvms = new LambdaMicrovmsService(new RegionResolver(REGION, ACCOUNT_ID), null);
     private final IamService iamService = new IamService(new MemoryStorageFactory(),
             mock(EmulatorConfig.class, RETURNS_DEEP_STUBS), new RegionResolver(REGION, ACCOUNT_ID), Clock.systemUTC());
@@ -104,7 +112,7 @@ class LambdaWebServiceTest {
         when(config.effectiveBaseUrl()).thenReturn(baseUrl);
         LambdaWebService service = new LambdaWebService(new RegionResolver(REGION, ACCOUNT_ID), storage, config,
                 s3Service, new LambdaWebCode(storageDir.resolve("code")), mapper, null, executionRole, serviceCalls,
-                microvms, new LambdaWebPolicyPrincipals(iamService));
+                microvms, new LambdaWebPolicyPrincipals(iamService), revisionKeys);
         service.initializeStorage();
         return service;
     }
@@ -161,7 +169,7 @@ class LambdaWebServiceTest {
         ObjectNode request = createRequest("-bad-name-");
         ((ObjectNode) request.path("revisionConfig").path("buildConfig").path("codeConfig").path("s3Object"))
                 .put("bucket", "b");
-        AwsException e = error(() -> service().createFunction(REGION, request));
+        AwsException e = error(() -> service().createFunction(REGION, request, null));
         assertEquals("ValidationException", e.getErrorCode());
         assertEquals("2 validation errors detected: Value 'b' at 'revisionConfig.buildConfig.codeConfig.s3Object.bucket'"
                 + " failed to satisfy constraint: Member must have length greater than or equal to 3; Value 'b' at"
@@ -176,12 +184,12 @@ class LambdaWebServiceTest {
         assertEquals("3 validation errors detected: Value null at 'endpointConfig.endpointType' failed to satisfy"
                 + " constraint: Member must not be null; Value null at 'endpointConfig.endpointName' failed to satisfy"
                 + " constraint: Member must not be null; Value null at 'endpointConfig.authType' failed to satisfy"
-                + " constraint: Member must not be null", message(() -> service().createFunction(REGION, request)));
+                + " constraint: Member must not be null", message(() -> service().createFunction(REGION, request, null)));
 
         ObjectNode noAuth = createRequest("app");
         ((ObjectNode) noAuth.get("endpointConfig")).remove("authType");
         assertEquals("1 validation error detected: Value null at 'endpointConfig.authType' failed to satisfy constraint:"
-                + " Member must not be null", message(() -> service().createFunction(REGION, noAuth)));
+                + " Member must not be null", message(() -> service().createFunction(REGION, noAuth, null)));
     }
 
     @Test
@@ -189,23 +197,23 @@ class LambdaWebServiceTest {
         LambdaWebService service = service();
         ObjectNode text = createRequest("app");
         ((ObjectNode) text.path("revisionConfig").path("serviceConfig")).put("timeoutSeconds", "60");
-        AwsException e = error(() -> service.createFunction(REGION, text));
+        AwsException e = error(() -> service.createFunction(REGION, text, null));
         assertEquals("SerializationException", e.getErrorCode());
         assertEquals("STRING_VALUE can not be converted to an Integer", e.getMessage());
 
         ObjectNode bool = createRequest("app");
         ((ObjectNode) bool.path("revisionConfig").path("serviceConfig")).put("timeoutSeconds", true);
-        assertEquals("TRUE_VALUE can not be converted to an Integer", message(() -> service.createFunction(REGION, bool)));
+        assertEquals("TRUE_VALUE can not be converted to an Integer", message(() -> service.createFunction(REGION, bool, null)));
 
         ObjectNode big = createRequest("app");
         ((ObjectNode) big.path("revisionConfig").path("serviceConfig")).put("timeoutSeconds", 4294967299L);
         assertEquals("1 validation error detected: Value '2147483647' at 'revisionConfig.serviceConfig.timeoutSeconds'"
                 + " failed to satisfy constraint: Member must have value less than or equal to 900",
-                message(() -> service.createFunction(REGION, big)));
+                message(() -> service.createFunction(REGION, big, null)));
 
         ObjectNode number = createRequest("app");
         ((ObjectNode) number.path("revisionConfig").path("serviceConfig")).put("executionRoleArn", 12345);
-        assertEquals("NUMBER_VALUE can not be converted to a String", message(() -> service.createFunction(REGION, number)));
+        assertEquals("NUMBER_VALUE can not be converted to a String", message(() -> service.createFunction(REGION, number, null)));
     }
 
     @Test
@@ -213,13 +221,13 @@ class LambdaWebServiceTest {
         LambdaWebService service = service();
         ObjectNode list = createRequest("app");
         list.putArray("tags").add("env=test");
-        AwsException e = error(() -> service.createFunction(REGION, list));
+        AwsException e = error(() -> service.createFunction(REGION, list, null));
         assertEquals("SerializationException", e.getErrorCode());
         assertEquals("Start of list found where not expected", e.getMessage());
 
         ObjectNode text = createRequest("app");
         text.put("tags", "x");
-        assertEquals("Expected map or null", message(() -> service.createFunction(REGION, text)));
+        assertEquals("Expected map or null", message(() -> service.createFunction(REGION, text, null)));
 
         ObjectNode weights = endpointConfig("dev").put("autoDeploymentMode", "Disabled");
         weights.putObject("revisionWeights").put("revisionId", "rev-aaaaa").put("weight", 100);
@@ -234,13 +242,13 @@ class LambdaWebServiceTest {
         assertEquals("1 validation error detected: Value '{team=has;semicolon}' at 'tags' failed to satisfy constraint:"
                 + " Map value must satisfy constraint: [Member must have length less than or equal to 256, Member must"
                 + " have length greater than or equal to 0, Member must satisfy regular expression pattern:"
-                + " [a-zA-Z0-9 _\\.:/=+\\-@]*]", message(() -> service().createFunction(REGION, request)));
+                + " [a-zA-Z0-9 _\\.:/=+\\-@]*]", message(() -> service().createFunction(REGION, request, null)));
     }
 
     @Test
     void tagRulesFollowTheAwsTagMessage() {
         LambdaWebService service = service();
-        service.createFunction(REGION, createRequest("app"));
+        service.createFunction(REGION, createRequest("app"), null);
         String rule = "One or more of your tags are invalid. Please ensure none of your tag keys start with \"aws:\","
                 + " none are empty, and there are no duplicate tag keys.";
         ObjectNode nullValue = mapper.createObjectNode();
@@ -266,7 +274,7 @@ class LambdaWebServiceTest {
         LambdaWebService service = service();
         ObjectNode request = createRequest("app");
         request.putObject("tags").put("team", "data");
-        WebFunction created = service.createFunction(REGION, request);
+        WebFunction created = service.createFunction(REGION, request, null);
         String revision = created.revisions.keySet().iterator().next();
 
         assertEquals(Map.of("team", "data"), service.storedTags(ARN));
@@ -279,10 +287,34 @@ class LambdaWebServiceTest {
         assertEquals(Map.of(), service.storedTags(ARN + "-missing"));
     }
 
+    /** Tags are an authorization input: a store that refuses the write leaves the tags the next reader sees. */
+    @Test
+    void aRefusedTagWriteLeavesTheTagsOfAWebFunction() {
+        MemoryStorageFactory storage = new MemoryStorageFactory();
+        AccountAwareStorageBackend<WebFunction> functions =
+                spy(AccountAwareStorageBackend.<WebFunction>inMemory(ACCOUNT_ID));
+        storage.stores.put("lambda-web-functions.json", functions);
+        LambdaWebService service = service(storage);
+        ObjectNode request = createRequest("app");
+        request.putObject("tags").put("owner", "platform").put("env", "prod");
+        service.createFunction(REGION, request, null);
+        Map<String, String> tags = Map.of("owner", "platform", "env", "prod");
+        assertEquals(tags, service.storedTags(ARN));
+        doThrow(new IllegalStateException("the store refused the write")).when(functions).put(anyString(), any());
+
+        ObjectNode add = mapper.createObjectNode();
+        add.putObject("Tags").put("env", "dev").put("extra", "x");
+        assertThrows(IllegalStateException.class, () -> service.tagResource(REGION, ARN, add));
+        assertEquals(tags, service.storedTags(ARN));
+        assertThrows(IllegalStateException.class, () -> service.untagResource(REGION, ARN, List.of("owner", "env")));
+        assertEquals(tags, service.storedTags(ARN));
+        assertEquals(tags, service.listTags(REGION, ARN));
+    }
+
     @Test
     void untagValidatesEveryKey() {
         LambdaWebService service = service();
-        service.createFunction(REGION, createRequest("app"));
+        service.createFunction(REGION, createRequest("app"), null);
         assertEquals("1 validation error detected: Value '[]' at 'tagKeys' failed to satisfy constraint: Member must"
                 + " satisfy constraint: [Member must have length less than or equal to 128, Member must have length"
                 + " greater than or equal to 1, Member must satisfy regular expression pattern: [a-zA-Z0-9 _\\.:/=+\\-@]+]",
@@ -304,7 +336,7 @@ class LambdaWebServiceTest {
         assertEquals("1 validation error detected: Value at 'serviceConfig.environmentVariables' failed to satisfy"
                 + " constraint: Map keys must satisfy constraint: [Member must have length greater than or equal to 1,"
                 + " Member must satisfy regular expression pattern: [a-zA-Z]([a-zA-Z0-9_])*]",
-                message(() -> service.createRevision(REGION, "app", badKey)));
+                message(() -> service.createRevision(REGION, "app", badKey, null)));
 
         ObjectNode both = revisionConfig(30);
         ((ObjectNode) both.get("serviceConfig")).putObject("environmentVariables").put("1BAD", "");
@@ -313,26 +345,26 @@ class LambdaWebServiceTest {
                 + " Member must satisfy regular expression pattern: [a-zA-Z]([a-zA-Z0-9_])*]; Value at"
                 + " 'serviceConfig.environmentVariables' failed to satisfy constraint: Map value must satisfy constraint:"
                 + " [Member must have length greater than or equal to 1]",
-                message(() -> service.createRevision(REGION, "app", both)));
+                message(() -> service.createRevision(REGION, "app", both, null)));
 
         ObjectNode nullValue = revisionConfig(30);
         ((ObjectNode) nullValue.get("serviceConfig")).putObject("environmentVariables").putNull("FOO").put("BAR", "1");
-        service.createFunction(REGION, createRequest("app"));
-        WebFunctionRevision revision = service.createRevision(REGION, "app", nullValue);
+        service.createFunction(REGION, createRequest("app"), null);
+        WebFunctionRevision revision = service.createRevision(REGION, "app", nullValue, null);
         assertEquals(Map.of("BAR", "1"), revision.serviceConfig.environmentVariables);
     }
 
     @Test
     void revisionAcceptsNodejs26AndStillRejectsNodejs22() {
         LambdaWebService service = service();
-        service.createFunction(REGION, createRequest("app"));
+        service.createFunction(REGION, createRequest("app"), null);
         ObjectNode node26 = revisionConfig(30);
         ((ObjectNode) node26.path("buildConfig").path("runtimeConfig")).put("runtime", "nodejs26.x");
-        assertEquals("nodejs26.x", service.createRevision(REGION, "app", node26).buildConfig.runtime);
+        assertEquals("nodejs26.x", service.createRevision(REGION, "app", node26, null).buildConfig.runtime);
 
         ObjectNode node22 = revisionConfig(30);
         ((ObjectNode) node22.path("buildConfig").path("runtimeConfig")).put("runtime", "nodejs22.x");
-        AwsException rejected = error(() -> service.createRevision(REGION, "app", node22));
+        AwsException rejected = error(() -> service.createRevision(REGION, "app", node22, null));
         assertEquals("ValidationException", rejected.getErrorCode());
         assertEquals("The runtime nodejs22.x is invalid.", rejected.getMessage());
     }
@@ -343,7 +375,7 @@ class LambdaWebServiceTest {
         ObjectNode reserved = revisionConfig(30);
         ((ObjectNode) reserved.get("serviceConfig")).putObject("environmentVariables").put("AWS_REGION", "x");
         assertEquals("The environmentVariables cannot contain reserved keys. The request specified the reserved keys"
-                + " [AWS_REGION].", message(() -> service.createRevision(REGION, "missing", reserved)));
+                + " [AWS_REGION].", message(() -> service.createRevision(REGION, "missing", reserved, null)));
 
         ObjectNode rate = endpointConfig("dev").put("autoDeploymentMode", "Disabled");
         rate.putArray("revisionWeights").addObject().put("revisionId", "rev-aaaaa").put("weight", 100);
@@ -365,13 +397,13 @@ class LambdaWebServiceTest {
         doThrow(new AwsException("ValidationException", "cannot be assumed", 400))
                 .when(executionRole).requireAssumable(REGION, missingRole);
         LambdaWebService service = service(new MemoryStorageFactory(), "http://localhost:4566", null, executionRole);
-        service.createFunction(REGION, createRequest("app"));
+        service.createFunction(REGION, createRequest("app"), null);
 
         ObjectNode otherAccount = revisionConfig("arn:aws:iam::111122223333:role/web");
         ((ObjectNode) otherAccount.get("serviceConfig")).putObject("environmentVariables").put("AWS_REGION", "x");
         assertEquals("Invalid function name or ARN 'bad.name'",
-                message(() -> service.createRevision(REGION, "bad.name", otherAccount)));
-        AwsException denied = error(() -> service.createRevision(REGION, "missing", otherAccount));
+                message(() -> service.createRevision(REGION, "bad.name", otherAccount, null)));
+        AwsException denied = error(() -> service.createRevision(REGION, "missing", otherAccount, null));
         assertEquals("AccessDeniedException", denied.getErrorCode());
         assertEquals(403, denied.getHttpStatus());
         assertEquals("Cross-account pass role is not allowed.", denied.getMessage());
@@ -379,20 +411,20 @@ class LambdaWebServiceTest {
         ObjectNode reserved = revisionConfig(missingRole);
         ((ObjectNode) reserved.get("serviceConfig")).putObject("environmentVariables").put("AWS_REGION", "x");
         assertEquals("The environmentVariables cannot contain reserved keys. The request specified the reserved keys"
-                + " [AWS_REGION].", message(() -> service.createRevision(REGION, "app", reserved)));
+                + " [AWS_REGION].", message(() -> service.createRevision(REGION, "app", reserved, null)));
 
         ObjectNode runtime = revisionConfig(missingRole);
         ((ObjectNode) runtime.path("buildConfig").path("runtimeConfig")).put("runtime", "nodejs22.x");
-        assertEquals("cannot be assumed", message(() -> service.createRevision(REGION, "missing", runtime)));
-        assertEquals("cannot be assumed", message(() -> service.createRevision(REGION, "app", runtime)));
+        assertEquals("cannot be assumed", message(() -> service.createRevision(REGION, "missing", runtime, null)));
+        assertEquals("cannot be assumed", message(() -> service.createRevision(REGION, "app", runtime, null)));
 
         ObjectNode existing = createRequest("app");
         existing.set("revisionConfig", revisionConfig(missingRole));
-        assertEquals("cannot be assumed", message(() -> service.createFunction(REGION, existing)));
+        assertEquals("cannot be assumed", message(() -> service.createFunction(REGION, existing, null)));
         ObjectNode multiRegion = createRequest("other");
         multiRegion.set("revisionConfig", revisionConfig(missingRole));
         ((ObjectNode) multiRegion.get("endpointConfig")).put("endpointType", "MultiRegion");
-        assertEquals("cannot be assumed", message(() -> service.createFunction(REGION, multiRegion)));
+        assertEquals("cannot be assumed", message(() -> service.createFunction(REGION, multiRegion, null)));
     }
 
     @Test
@@ -408,7 +440,7 @@ class LambdaWebServiceTest {
         assertEquals("1 validation error detected: Value '" + unversioned + "' at 'serviceConfig.egressNetworkConnectorArn'"
                 + " failed to satisfy constraint: Member must satisfy regular expression pattern:"
                 + " arn:(aws[a-z-]*):lambda:[a-z0-9-]+:[0-9]{12}:network-connector:[a-zA-Z0-9_-]+:[0-9]+",
-                message(() -> service.createRevision(REGION, "missing", revisionConfig(missingRole, unversioned))));
+                message(() -> service.createRevision(REGION, "missing", revisionConfig(missingRole, unversioned), null)));
         Map<String, String> invalid = new LinkedHashMap<>();
         invalid.put("arn:aws:lambda:moon-1" + connector + "0", "Invalid region.: moon-1");
         invalid.put("arn:aws:lambda:us-east-1a" + connector + "1", "Invalid region.: us-east-1a");
@@ -423,57 +455,57 @@ class LambdaWebServiceTest {
         invalid.put("arn:aws:lambda:us-east-1:111111111111:network-connector:nc-1:0",
                 "Invalid network connector version format - must be numeric: 0");
         invalid.forEach((arn, reason) -> {
-            AwsException e = error(() -> service.createRevision(REGION, "missing", revisionConfig(missingRole, arn)));
+            AwsException e = error(() -> service.createRevision(REGION, "missing", revisionConfig(missingRole, arn), null));
             assertEquals(400, e.getHttpStatus());
             assertEquals("The egress network connector ARN: '" + arn + "' is not valid. " + reason, e.getMessage());
         });
 
         String otherAccount = "arn:aws:lambda:us-east-1:111111111111:network-connector:nc-1:1";
         assertEquals("Cross-account pass role is not allowed.", message(() -> service.createRevision(REGION, "missing",
-                revisionConfig("arn:aws:iam::111122223333:role/web", "arn:aws:lambda:us-east-1" + connector + "0"))));
+                revisionConfig("arn:aws:iam::111122223333:role/web", "arn:aws:lambda:us-east-1" + connector + "0"), null)));
         String badVersion = "arn:aws:lambda:us-east-1:111111111111:network-connector:nc-1:0";
         assertEquals("The egress network connector ARN: '" + badVersion + "' is not valid. Invalid network connector"
                 + " version format - must be numeric: 0",
-                message(() -> service.createRevision(REGION, "missing", revisionConfig(missingRole, badVersion))));
+                message(() -> service.createRevision(REGION, "missing", revisionConfig(missingRole, badVersion), null)));
         ObjectNode reserved = revisionConfig(missingRole, otherAccount);
         ((ObjectNode) reserved.get("serviceConfig")).putObject("environmentVariables").put("AWS_REGION", "x");
-        AwsException denied = error(() -> service.createRevision(REGION, "missing", reserved));
+        AwsException denied = error(() -> service.createRevision(REGION, "missing", reserved, null));
         assertEquals("AccessDeniedException", denied.getErrorCode());
         assertEquals(403, denied.getHttpStatus());
         assertEquals("Cross-account pass lambda-network-connector is not allowed.", denied.getMessage());
 
         String pastLong = "arn:aws:lambda:us-east-1" + connector + "9223372036854775808";
         assertEquals("cannot be assumed",
-                message(() -> service.createRevision(REGION, "missing", revisionConfig(missingRole, pastLong))));
+                message(() -> service.createRevision(REGION, "missing", revisionConfig(missingRole, pastLong), null)));
         assertEquals("ResourceNotFoundException",
-                error(() -> service.createRevision(REGION, "missing", revisionConfig(ROLE, pastLong))).getErrorCode());
+                error(() -> service.createRevision(REGION, "missing", revisionConfig(ROLE, pastLong), null)).getErrorCode());
     }
 
     @Test
     void aRevisionNamesAWebFunctionConnectorVersionByItsId() {
         LambdaWebService service = service();
-        service.createFunction(REGION, createRequest("app"));
+        service.createFunction(REGION, createRequest("app"), null);
         LambdaMicrovmsService.NetworkConnector web = connector("web", "WebFunction");
         LambdaMicrovmsService.NetworkConnector vm = connector("vm", "MicroVm");
 
-        WebFunctionRevision first = service.createRevision(REGION, "app", revisionConfig(ROLE, web.arn + ":1"));
+        WebFunctionRevision first = service.createRevision(REGION, "app", revisionConfig(ROLE, web.arn + ":1"), null);
         assertEquals(web.arn + ":1", first.serviceConfig.egressNetworkConnectorArn);
         assertEquals("The egress network connector " + web.arn + ":2 does not exist.",
-                message(() -> service.createRevision(REGION, "app", revisionConfig(ROLE, web.arn + ":2"))));
+                message(() -> service.createRevision(REGION, "app", revisionConfig(ROLE, web.arn + ":2"), null)));
         microvms.updateConnector(REGION, web.id, List.of("subnet-00000000000000002"), null, null, null, null);
-        service.createRevision(REGION, "app", revisionConfig(ROLE, web.arn + ":2"));
+        service.createRevision(REGION, "app", revisionConfig(ROLE, web.arn + ":2"), null);
         microvms.deleteConnector(REGION, web.arn + ":1");
         for (String gone : List.of(web.arn + ":1", web.arn.replace(web.id, "web") + ":2",
                 web.arn.replace(REGION, "us-west-2") + ":2", web.arn + ":9223372036854775807")) {
-            AwsException e = error(() -> service.createRevision(REGION, "app", revisionConfig(ROLE, gone)));
+            AwsException e = error(() -> service.createRevision(REGION, "app", revisionConfig(ROLE, gone), null));
             assertEquals(404, e.getHttpStatus());
             assertEquals("The egress network connector " + gone + " does not exist.", e.getMessage());
         }
         assertEquals("The egress network connector " + vm.arn + ":1 cannot be used because its"
                 + " associatedComputeResourceTypes do not include WebFunction.",
-                message(() -> service.createRevision(REGION, "app", revisionConfig(ROLE, vm.arn + ":1"))));
+                message(() -> service.createRevision(REGION, "app", revisionConfig(ROLE, vm.arn + ":1"), null)));
         AwsException internal = error(() -> service.createRevision(REGION, "app",
-                revisionConfig(ROLE, web.arn + ":9223372036854775808")));
+                revisionConfig(ROLE, web.arn + ":9223372036854775808"), null));
         assertEquals(500, internal.getHttpStatus());
         assertEquals("InternalServerException", internal.getErrorCode());
     }
@@ -489,19 +521,19 @@ class LambdaWebServiceTest {
         ((ObjectNode) perRegion.get("endpointConfig")).putArray("regions").add("us-west-2");
         String refused = "The endpointType PerRegion cannot be used with a revision that has an"
                 + " egressNetworkConnectorArn specified. Only the endpointType HomeRegion supports such revisions.";
-        assertEquals(refused, message(() -> service.createFunction(REGION, perRegion)));
+        assertEquals(refused, message(() -> service.createFunction(REGION, perRegion, null)));
         ((ObjectNode) perRegion.get("endpointConfig")).put("endpointType", "MultiRegion");
-        assertEquals(refused.replace("PerRegion", "MultiRegion"), message(() -> service.createFunction(REGION, perRegion)));
+        assertEquals(refused.replace("PerRegion", "MultiRegion"), message(() -> service.createFunction(REGION, perRegion, null)));
 
-        service.createFunction(REGION, createRequest("app"));
+        service.createFunction(REGION, createRequest("app"), null);
         ((ObjectNode) perRegion.get("endpointConfig")).put("endpointType", "PerRegion");
-        assertEquals(refused, message(() -> service.createFunction(REGION, perRegion)));
+        assertEquals(refused, message(() -> service.createFunction(REGION, perRegion, null)));
         ObjectNode missingConnector = createRequest("app");
         missingConnector.set("revisionConfig", revisionConfig(ROLE, connectorArn.substring(0, connectorArn.length() - 1) + "2"));
-        assertEquals("ConflictException", error(() -> service.createFunction(REGION, missingConnector)).getErrorCode());
+        assertEquals("ConflictException", error(() -> service.createFunction(REGION, missingConnector, null)).getErrorCode());
 
         String plain = service.getEndpoint(REGION, "app", "dev").revisionWeights.get(0).revisionId;
-        String connected = service.createRevision(REGION, "app", revisionConfig(ROLE, connectorArn)).revisionId;
+        String connected = service.createRevision(REGION, "app", revisionConfig(ROLE, connectorArn), null).revisionId;
         String notServed = "The revision " + connected + " has an egressNetworkConnectorArn configured and cannot be used"
                 + " by a PerRegion endpoint. Only HomeRegion endpoints support revisions with an"
                 + " egressNetworkConnectorArn configured.";
@@ -545,7 +577,7 @@ class LambdaWebServiceTest {
     @Test
     void aRejectedEndpointUpdateChangesNothing() {
         LambdaWebService service = service();
-        service.createFunction(REGION, createRequest("app"));
+        service.createFunction(REGION, createRequest("app"), null);
 
         ObjectNode partial = mapper.createObjectNode().put("authType", "IamAuth").put("description", "d");
         partial.putObject("throttleConfig").put("rateLimit", 150);
@@ -566,7 +598,7 @@ class LambdaWebServiceTest {
     void listsPageByNameWithCursorTokens() {
         LambdaWebService service = service();
         for (String name : List.of("charlie", "alpha", "bravo")) {
-            service.createFunction(REGION, createRequest(name));
+            service.createFunction(REGION, createRequest(name), null);
         }
         ObjectNode request = mapper.createObjectNode().put("maxResults", 2);
         PaginatedResult<WebFunction> first = service.listFunctions(REGION, request);
@@ -593,9 +625,9 @@ class LambdaWebServiceTest {
     @Test
     void pageTokensBelongToTheRequestThatIssuedThem() {
         LambdaWebService service = service();
-        service.createFunction(REGION, createRequest("alpha"));
-        service.createFunction(REGION, createRequest("bravo"));
-        service.createRevision(REGION, "alpha", revisionConfig(60));
+        service.createFunction(REGION, createRequest("alpha"), null);
+        service.createFunction(REGION, createRequest("bravo"), null);
+        service.createRevision(REGION, "alpha", revisionConfig(60), null);
         ObjectNode request = mapper.createObjectNode().put("maxResults", 1);
         String functionsToken = service.listFunctions(REGION, request).nextToken();
         String mismatch = "The nextToken " + functionsToken + " does not match the request. Subsequent pagination"
@@ -616,7 +648,7 @@ class LambdaWebServiceTest {
     @Test
     void readsAreSnapshotsOfTheStoredState() {
         LambdaWebService service = service();
-        service.createFunction(REGION, createRequest("app"));
+        service.createFunction(REGION, createRequest("app"), null);
         WebFunctionEndpoint endpoint = service.getEndpoint(REGION, "app", "dev");
         endpoint.description = "changed by the caller";
         endpoint.revisionWeights.clear();
@@ -631,7 +663,7 @@ class LambdaWebServiceTest {
     @Test
     void stateFilterMatchesOnlyActive() {
         LambdaWebService service = service();
-        service.createFunction(REGION, createRequest("app"));
+        service.createFunction(REGION, createRequest("app"), null);
         ObjectNode filtered = mapper.createObjectNode();
         filtered.putArray("filters").addObject().put("name", "state").putArray("values").add("Failed");
         assertTrue(service.listFunctions(REGION, filtered).items().isEmpty());
@@ -653,7 +685,7 @@ class LambdaWebServiceTest {
     @Test
     void revisionMatchesComparesTheConfigurationAfterDefaults() {
         LambdaWebService service = service();
-        WebFunction fn = service.createFunction(REGION, createRequest("app"));
+        WebFunction fn = service.createFunction(REGION, createRequest("app"), null);
         WebFunctionRevision revision = fn.revisions.values().iterator().next();
         assertTrue(service.revisionMatches(revision, revisionConfig(30)));
         assertFalse(service.revisionMatches(revision, revisionConfig(31)));
@@ -667,14 +699,14 @@ class LambdaWebServiceTest {
         ObjectNode custom = revisionConfig(30);
         ((ObjectNode) custom.get("serviceConfig")).putObject("telemetryConfig").putObject("loggingConfig")
                 .put("logGroup", "custom-group");
-        WebFunctionRevision customized = service.createRevision(REGION, "app", custom);
+        WebFunctionRevision customized = service.createRevision(REGION, "app", custom, null);
         assertFalse(service.revisionMatches(customized, revisionConfig(30)));
     }
 
     @Test
     void identifiersAcceptArnsOfTheHomeRegionAndAccount() {
         LambdaWebService service = service();
-        WebFunction fn = service.createFunction(REGION, createRequest("app"));
+        WebFunction fn = service.createFunction(REGION, createRequest("app"), null);
         WebFunctionEndpoint endpoint = fn.endpoints.get("dev");
         WebFunctionRevision revision = fn.revisions.values().iterator().next();
         assertEquals("dev", service.getEndpoint(REGION, fn.functionArn, endpoint.endpointArn).endpointName);
@@ -709,7 +741,7 @@ class LambdaWebServiceTest {
     @Test
     void endpointQuotaAndInUseMessages() {
         LambdaWebService service = service();
-        service.createFunction(REGION, createRequest("app"));
+        service.createFunction(REGION, createRequest("app"), null);
         for (int i = 2; i <= 10; i++) {
             service.createEndpoint(REGION, "app", endpointConfig("ep" + i));
         }
@@ -857,30 +889,6 @@ class LambdaWebServiceTest {
         }
         String gone = principalPolicy("Deny", "{\"AWS\":\"arn:aws:iam::000000000000:role/gone\"}", missing);
         assertEquals(invalid, message(() -> service.putResourcePolicy(REGION, missing, policy(gone))));
-    }
-
-    /**
-     * A function policy keeps each role or user it names by unique id: once the role is deleted the policy is shown and
-     * decided as that id, still after a role is created again under its name, as the IAM User Guide says "the
-     * principal ID appears in resource-based policies because AWS can no longer map it back to a valid ARN".
-     */
-    @Test
-    void aFunctionPolicyKeepsItsPrincipalsByUniqueId() {
-        LambdaWebService service = service();
-        service.createFunction(REGION, createRequest("app"));
-        String trust = "{\"Version\":\"2012-10-17\",\"Statement\":[]}";
-        String roleId = iamService.createRole("keeper", "/", trust, null, 3600, null).getRoleId();
-        String roleArn = "arn:aws:iam::" + ACCOUNT_ID + ":role/keeper";
-        String put = service.putResourcePolicy(REGION, ARN,
-                policy(principalPolicy("Allow", "{\"AWS\":\"" + roleArn + "\"}", ARN))).policy();
-        assertTrue(put.contains(roleArn), put);
-
-        iamService.deleteRole("keeper");
-        iamService.createRole("keeper", "/", trust, null, 3600, null);
-        String shown = service.getResourcePolicy(REGION, ARN).policy();
-        assertTrue(shown.contains("\"" + roleId + "\"") && !shown.contains(roleArn), shown);
-        String stored = service.storedPolicy(ARN).orElseThrow();
-        assertTrue(stored.contains("\"" + roleId + "\"") && !stored.contains(roleArn), stored);
     }
 
     @Test
@@ -1079,8 +1087,8 @@ class LambdaWebServiceTest {
     @Test
     void functionsSurviveARestart() {
         LambdaWebService first = service(new FileStorageFactory(storageDir));
-        WebFunction created = first.createFunction(REGION, createRequest("durable"));
-        first.createRevision(REGION, "durable", revisionConfig(60));
+        WebFunction created = first.createFunction(REGION, createRequest("durable"), null);
+        first.createRevision(REGION, "durable", revisionConfig(60), null);
         ObjectNode update = mapper.createObjectNode().put("description", "updated");
         first.updateEndpoint(REGION, "durable", "dev", update);
 
@@ -1112,7 +1120,7 @@ class LambdaWebServiceTest {
     @Test
     void aCloudFrontOriginNamesAnEndpointDomainWithoutCaseTrailingDotOrPort() {
         LambdaWebService service = service(new MemoryStorageFactory(), "http://Floci.Example.:4566");
-        service.createFunction(REGION, createRequest("app"));
+        service.createFunction(REGION, createRequest("app"), null);
         String domain = service.getEndpoint(REGION, "app", "dev").domainName;
         assertTrue(domain.endsWith(".001.lambda-web.us-east-1.Floci.Example.:4566"), domain);
         assertTrue(LambdaWebDataPlane.isLambdaWebHost(domain));
@@ -1127,7 +1135,7 @@ class LambdaWebServiceTest {
     @Test
     void theGlobalDomainIsServedInTheDefaultRegionWhenTheEndpointHasIt() {
         LambdaWebService service = service();
-        service.createFunction("us-west-2", createRequest("app"));
+        service.createFunction("us-west-2", createRequest("app"), null);
         String revisionId = service.getEndpoint("us-west-2", "app", "dev").revisionWeights.get(0).revisionId;
         String near = service.createEndpoint("us-west-2", "app", multiRegion("near", revisionId, REGION)).domainName;
         String far = service.createEndpoint("us-west-2", "app", multiRegion("far", revisionId, "eu-west-1")).domainName;
@@ -1156,9 +1164,9 @@ class LambdaWebServiceTest {
         byte[] v1 = LambdaCodeFixtures.nodeJsZip("v1");
         byte[] v2 = LambdaCodeFixtures.nodeJsZip("v2");
         when(s3.openObject("code", "app.zip", null)).thenReturn(object(v1));
-        String first = service.createFunction(REGION, createRequest("app")).revisions.keySet().iterator().next();
+        String first = service.createFunction(REGION, createRequest("app"), null).revisions.keySet().iterator().next();
         when(s3.openObject("code", "app.zip", null)).thenReturn(object(v2));
-        String second = service.createRevision(REGION, "app", revisionConfig(30)).revisionId;
+        String second = service.createRevision(REGION, "app", revisionConfig(30), null).revisionId;
 
         assertArrayEquals(v1, Files.readAllBytes(code.file(ACCOUNT_ID, REGION, "app", first)));
         assertArrayEquals(v2, Files.readAllBytes(code.file(ACCOUNT_ID, REGION, "app", second)));
@@ -1168,13 +1176,37 @@ class LambdaWebServiceTest {
         assertFalse(Files.exists(code.file(ACCOUNT_ID, REGION, "app", second)));
     }
 
+    // Catches: an endpoint of a closed account that still answers, its code staying on disk, and another account's
+    // code going with it.
+    @Test
+    void aPurgedAccountLeavesNoEndpointAndNoCode() throws IOException {
+        S3Service s3 = mock(S3Service.class);
+        LambdaWebService service = service(new MemoryStorageFactory(), "http://localhost:4566", s3);
+        LambdaWebCode code = new LambdaWebCode(storageDir.resolve("code"));
+        when(s3.openObject("code", "app.zip", null)).thenReturn(object(LambdaCodeFixtures.nodeJsZip("v1")));
+        String revision = service.createFunction(REGION, createRequest("app"), null).revisions.keySet().iterator().next();
+        String domain = service.getEndpoint(REGION, "app", "dev").domainName;
+        code.store("222222222222", REGION, "app", "1", new ByteArrayInputStream(new byte[] {1}));
+
+        service.purgeAccount("222222222222");
+        assertFalse(Files.exists(code.file("222222222222", REGION, "app", "1")));
+        assertTrue(Files.exists(code.file(ACCOUNT_ID, REGION, "app", revision)));
+        assertTrue(service.locate(domain).isPresent());
+
+        service.purgeAccount(ACCOUNT_ID);
+        assertFalse(Files.exists(code.file(ACCOUNT_ID, REGION, "app", revision)));
+        assertTrue(service.locate(domain).isEmpty());
+        assertTrue(service.endpointDomain(domain.substring(0, domain.lastIndexOf(':'))).isEmpty());
+        assertEquals("app", service.getFunction(REGION, "app").functionName, "the records are deleted later");
+    }
+
     @Test
     void aStartKeepsOnlyTheCopiesOfStoredRevisions() throws IOException {
         S3Service s3 = mock(S3Service.class);
         byte[] zip = LambdaCodeFixtures.nodeJsZip("code");
         when(s3.openObject("code", "app.zip", null)).thenReturn(object(zip));
         FileStorageFactory storage = new FileStorageFactory(storageDir);
-        String revisionId = service(storage, "http://localhost:4566", s3).createFunction(REGION, createRequest("app"))
+        String revisionId = service(storage, "http://localhost:4566", s3).createFunction(REGION, createRequest("app"), null)
                 .revisions.keySet().iterator().next();
         LambdaWebCode code = new LambdaWebCode(storageDir.resolve("code"));
         code.store(ACCOUNT_ID, REGION, "app", "rev-stray", new ByteArrayInputStream(new byte[] {1}));
@@ -1196,6 +1228,7 @@ class LambdaWebServiceTest {
 
         memory.retainOnly(List.of());
         memory.clear();
+        memory.deleteAccount(ACCOUNT_ID);
         assertFalse(Files.exists(storageDir.resolve("@memory")), "a run without functions leaves nothing behind");
         memory.store(ACCOUNT_ID, REGION, "app", "rev-memory", new ByteArrayInputStream(new byte[] {2}));
         memory.retainOnly(List.of());
@@ -1203,6 +1236,7 @@ class LambdaWebServiceTest {
         memory.store(ACCOUNT_ID, REGION, "app", "rev-memory", new ByteArrayInputStream(new byte[] {2}));
         memory.deleteRevision(ACCOUNT_ID, REGION, "app", "rev-kept");
         memory.deleteFunction(ACCOUNT_ID, REGION, "app");
+        memory.deleteAccount(ACCOUNT_ID);
         memory.clear();
 
         assertFalse(Files.exists(memory.file(ACCOUNT_ID, REGION, "app", "rev-memory")));
@@ -1241,17 +1275,17 @@ class LambdaWebServiceTest {
         when(s3.openObject("code", "app.zip", "v1"))
                 .thenThrow(new AwsException("NoSuchVersion", "The specified version does not exist.", 404));
         assertEquals("The specified S3 object does not exist: s3://code/app.zip (versionId=v1). Verify the object exists"
-                + " and the versionId is correct.", message(() -> service.createFunction(REGION, pinned)));
+                + " and the versionId is correct.", message(() -> service.createFunction(REGION, pinned, null)));
 
         doThrow(new AwsException("InvalidArgument", "Invalid version id specified", 400))
                 .when(s3).openObject("code", "app.zip", "v1");
         assertEquals("The S3 object s3://code/app.zip (versionId=v1) is inaccessible. Verify the request parameters and"
-                + " permissions are correct.", message(() -> service.createFunction(REGION, pinned)));
+                + " permissions are correct.", message(() -> service.createFunction(REGION, pinned, null)));
 
         when(s3.openObject("code", "app.zip", null))
                 .thenThrow(new AwsException("NoSuchKey", "The specified key does not exist.", 404));
         assertEquals("The specified S3 object does not exist: s3://code/app.zip. Verify the object exists in the bucket.",
-                message(() -> service.createFunction(REGION, createRequest("app"))));
+                message(() -> service.createFunction(REGION, createRequest("app"), null)));
     }
 
     @Test
@@ -1259,9 +1293,9 @@ class LambdaWebServiceTest {
         S3Service s3 = mock(S3Service.class);
         LambdaWebService service = service(new MemoryStorageFactory(), "http://localhost:4566", s3);
         when(s3.openObject("code", "app.zip", null)).thenReturn(object(LambdaCodeFixtures.nodeJsZip("v1")));
-        String good = service.createFunction(REGION, createRequest("app")).revisions.keySet().iterator().next();
+        String good = service.createFunction(REGION, createRequest("app"), null).revisions.keySet().iterator().next();
         when(s3.openObject("code", "app.zip", null)).thenReturn(object(NOT_A_ZIP));
-        WebFunctionRevision bad = service.createRevision(REGION, "app", revisionConfig(30));
+        WebFunctionRevision bad = service.createRevision(REGION, "app", revisionConfig(30), null);
 
         assertEquals("Failed to read zip file: zip: not a valid zip file", bad.failureReason);
         assertFalse(Files.exists(new LambdaWebCode(storageDir.resolve("code")).file(ACCOUNT_ID, REGION, "app",
@@ -1313,7 +1347,7 @@ class LambdaWebServiceTest {
         S3Service s3 = mock(S3Service.class);
         LambdaWebService service = service(new MemoryStorageFactory(), "http://localhost:4566", s3);
         when(s3.openObject("code", "app.zip", null)).thenReturn(object(NOT_A_ZIP));
-        service.createFunction(REGION, createRequest("app"));
+        service.createFunction(REGION, createRequest("app"), null);
 
         WebFunctionEndpoint dev = service.getEndpoint(REGION, "app", "dev");
         assertTrue(dev.failed);
@@ -1327,7 +1361,7 @@ class LambdaWebServiceTest {
 
         // A good revision still moves the endpoint's weights, and the endpoint stays Failed, as on AWS.
         when(s3.openObject("code", "app.zip", null)).thenReturn(object(LambdaCodeFixtures.nodeJsZip("v2")));
-        String good = service.createRevision(REGION, "app", revisionConfig(30)).revisionId;
+        String good = service.createRevision(REGION, "app", revisionConfig(30), null).revisionId;
         dev = service.getEndpoint(REGION, "app", "dev");
         assertEquals(good, dev.revisionWeights.get(0).revisionId);
         assertTrue(dev.failed);
@@ -1344,7 +1378,7 @@ class LambdaWebServiceTest {
         LambdaWebService service = service(new MemoryStorageFactory(), "http://localhost:4566", s3);
         when(s3.openObject("code", "app.zip", null)).thenReturn(object(new byte[0]));
 
-        AwsException create = error(() -> service.createFunction(REGION, createRequest("app")));
+        AwsException create = error(() -> service.createFunction(REGION, createRequest("app"), null));
         assertInstanceOf(LambdaWebInternalServerException.class, create);
         assertEquals("InternalServerException", create.getErrorCode());
         assertEquals(500, create.getHttpStatus());
@@ -1352,10 +1386,10 @@ class LambdaWebServiceTest {
                 message(() -> service.getFunction(REGION, "app")));
 
         when(s3.openObject("code", "app.zip", null)).thenReturn(object(LambdaCodeFixtures.nodeJsZip("v1")));
-        service.createFunction(REGION, createRequest("app"));
+        service.createFunction(REGION, createRequest("app"), null);
         when(s3.openObject("code", "app.zip", null)).thenReturn(object(new byte[0]));
         assertInstanceOf(LambdaWebInternalServerException.class,
-                error(() -> service.createRevision(REGION, "app", revisionConfig(30))));
+                error(() -> service.createRevision(REGION, "app", revisionConfig(30), null)));
         assertEquals(1, service.getFunction(REGION, "app").revisions.size());
         try (Stream<Path> copies = Files.walk(storageDir.resolve("code"))) {
             assertEquals(1, copies.filter(Files::isRegularFile).count());
@@ -1368,11 +1402,11 @@ class LambdaWebServiceTest {
         LambdaWebService service = service(new MemoryStorageFactory(), "http://localhost:4566", s3);
         when(s3.openObject("code", "app.zip", null))
                 .thenReturn(object(LambdaWebZips.declaring(LambdaWebCode.MAX_BYTES)));
-        WebFunctionRevision full = service.createFunction(REGION, createRequest("app")).revisions.values()
+        WebFunctionRevision full = service.createFunction(REGION, createRequest("app"), null).revisions.values()
                 .iterator().next();
         when(s3.openObject("code", "app.zip", null))
                 .thenReturn(object(LambdaWebZips.declaring(LambdaWebCode.MAX_BYTES + 1)));
-        WebFunctionRevision over = service.createRevision(REGION, "app", revisionConfig(30));
+        WebFunctionRevision over = service.createRevision(REGION, "app", revisionConfig(30), null);
 
         assertNull(full.failureReason);
         assertEquals("Uncompressed code size 536870913 bytes exceeds the maximum allowed size of 536870912 bytes",
@@ -1388,11 +1422,11 @@ class LambdaWebServiceTest {
         LambdaWebService service = service(new MemoryStorageFactory(), "http://localhost:4566", s3);
         when(s3.openObject("code", "app.zip", null))
                 .thenReturn(object(LambdaWebZips.declaring(Long.MAX_VALUE, 1)));
-        WebFunctionRevision signed = service.createFunction(REGION, createRequest("app")).revisions.values()
+        WebFunctionRevision signed = service.createFunction(REGION, createRequest("app"), null).revisions.values()
                 .iterator().next();
         when(s3.openObject("code", "app.zip", null))
                 .thenReturn(object(LambdaWebZips.declaring(Long.MAX_VALUE, Long.MAX_VALUE, 2)));
-        WebFunctionRevision unsigned = service.createRevision(REGION, "app", revisionConfig(30));
+        WebFunctionRevision unsigned = service.createRevision(REGION, "app", revisionConfig(30), null);
 
         assertEquals("Uncompressed code size 9223372036854775808 bytes exceeds the maximum allowed size of "
                 + "536870912 bytes", signed.failureReason);
@@ -1408,7 +1442,7 @@ class LambdaWebServiceTest {
         String refusal = "Zipped size must be smaller than 536870912 bytes";
         when(s3.openObject("code", "app.zip", null)).thenReturn(object(zip, LambdaWebCode.MAX_BYTES + 1));
 
-        AwsException create = error(() -> service.createFunction(REGION, createRequest("app")));
+        AwsException create = error(() -> service.createFunction(REGION, createRequest("app"), null));
         assertEquals("ValidationException", create.getErrorCode());
         assertEquals(400, create.getHttpStatus());
         assertEquals(refusal, create.getMessage());
@@ -1416,9 +1450,9 @@ class LambdaWebServiceTest {
                 message(() -> service.getFunction(REGION, "app")));
 
         when(s3.openObject("code", "app.zip", null)).thenReturn(object(zip, LambdaWebCode.MAX_BYTES));
-        service.createFunction(REGION, createRequest("app"));
+        service.createFunction(REGION, createRequest("app"), null);
         when(s3.openObject("code", "app.zip", null)).thenReturn(object(zip, LambdaWebCode.MAX_BYTES + 1));
-        assertEquals(refusal, message(() -> service.createRevision(REGION, "app", revisionConfig(30))));
+        assertEquals(refusal, message(() -> service.createRevision(REGION, "app", revisionConfig(30), null)));
         assertEquals(1, service.getFunction(REGION, "app").revisions.size());
         try (Stream<Path> copies = Files.walk(storageDir.resolve("code"))) {
             assertEquals(1, copies.filter(Files::isRegularFile).count());
@@ -1432,7 +1466,7 @@ class LambdaWebServiceTest {
         byte[] zip = LambdaCodeFixtures.nodeJsZip("");
         when(s3.openObject("code", "app.zip", null)).thenReturn(nullVersion(object(zip, LambdaWebCode.MAX_BYTES + 1)));
 
-        AwsException create = error(() -> service.createFunction(REGION, createRequest("app")));
+        AwsException create = error(() -> service.createFunction(REGION, createRequest("app"), null));
         assertEquals("ValidationException", create.getErrorCode());
         assertEquals(400, create.getHttpStatus());
         assertEquals("You must enable S3 versioning for your S3 bucket when S3ObjectStorageMode is set to REFERENCE.",
@@ -1444,7 +1478,58 @@ class LambdaWebServiceTest {
         ((ObjectNode) pinned.path("revisionConfig").path("buildConfig").path("codeConfig").path("s3Object"))
                 .put("versionId", "null");
         when(s3.openObject("code", "app.zip", "null")).thenReturn(nullVersion(object(zip)));
-        assertNull(service.createFunction(REGION, pinned).revisions.values().iterator().next().failureReason);
+        assertNull(service.createFunction(REGION, pinned, null).revisions.values().iterator().next().failureReason);
+    }
+
+    // Catches: a revision whose key is refused leaving a function, a revision or a copy of its code, or a key checked
+    // for another revision than the one made.
+    @Test
+    void aRefusedKeyLeavesNothingOfTheRevision() throws IOException {
+        S3Service s3 = mock(S3Service.class);
+        LambdaWebService service = service(new MemoryStorageFactory(), "http://localhost:4566", s3);
+        when(s3.openObject("code", "app.zip", null)).thenAnswer(inv -> object(LambdaCodeFixtures.nodeJsZip("")));
+        String key = "arn:aws:kms:us-east-1:000000000000:key/00000000-0000-0000-0000-000000000000";
+        Caller caller = Caller.role(ROLE);
+        AwsException refusal = new AwsException("ValidationException", key + " is disabled.", 400);
+        doThrow(refusal).when(revisionKeys).use(anyString(), any(), anyString(), anyString());
+        ObjectNode encrypted = createRequest("app");
+        ((ObjectNode) encrypted.get("revisionConfig")).put("kmsKeyArn", key);
+
+        assertSame(refusal, error(() -> service.createFunction(REGION, encrypted, caller)));
+        verify(revisionKeys).use(eq("CreateWebFunction"), same(caller), eq(key), startsWith(ARN + "/revision/rev-"));
+        assertEquals("ResourceNotFoundException", error(() -> service.getFunction(REGION, "app")).getErrorCode());
+
+        String standing = service.createFunction(REGION, createRequest("app"), caller).revisions.keySet().iterator()
+                .next();
+        assertSame(refusal, error(() -> service.createRevision(REGION, "app", revisionConfig(30).put("kmsKeyArn", key),
+                caller)));
+        verify(revisionKeys).use(eq("CreateWebFunctionRevision"), same(caller), eq(key),
+                startsWith(ARN + "/revision/rev-"));
+        assertEquals(Set.of(standing), service.getFunction(REGION, "app").revisions.keySet());
+        try (Stream<Path> copies = Files.walk(storageDir.resolve("code"))) {
+            assertEquals(1, copies.filter(Files::isRegularFile).count());
+        }
+    }
+
+    // Catches: the variables a caller doesn't see taken from the stored revision, whose environments need them.
+    @Test
+    void variablesLeftOutForACallerStayWithTheRevision() {
+        S3Service s3 = mock(S3Service.class);
+        LambdaWebService service = service(new MemoryStorageFactory(), "http://localhost:4566", s3);
+        when(s3.openObject("code", "app.zip", null)).thenAnswer(inv -> object(LambdaCodeFixtures.nodeJsZip("")));
+        String key = "arn:aws:kms:us-east-1:000000000000:key/00000000-0000-0000-0000-000000000000";
+        Caller caller = Caller.role(ROLE);
+        service.createFunction(REGION, createRequest("app"), caller);
+        ObjectNode encrypted = revisionConfig(30).put("kmsKeyArn", key);
+        ((ObjectNode) encrypted.get("serviceConfig")).putObject("environmentVariables").put("STAGE", "dev");
+        String revision = service.createRevision(REGION, "app", encrypted, caller).revisionId;
+
+        assertNull(service.readRevision(REGION, "app", revision, caller).serviceConfig.environmentVariables);
+        assertEquals(Map.of("STAGE", "dev"),
+                service.getRevision(REGION, "app", revision).serviceConfig.environmentVariables);
+        when(revisionKeys.decrypts(same(caller), eq(key), eq(ARN + "/revision/" + revision))).thenReturn(true);
+        assertEquals(Map.of("STAGE", "dev"),
+                service.readRevision(REGION, "app", revision, caller).serviceConfig.environmentVariables);
     }
 
     @Test
@@ -1456,7 +1541,7 @@ class LambdaWebServiceTest {
                 .thenReturn(Decision.DENY);
         when(s3.openObject("code", "app.zip", null)).thenReturn(object(new byte[0]));
 
-        AwsException create = error(() -> service.createFunction(REGION, createRequest("app")));
+        AwsException create = error(() -> service.createFunction(REGION, createRequest("app"), null));
         assertEquals("ValidationException", create.getErrorCode());
         assertEquals(400, create.getHttpStatus());
         assertEquals("Lambda service principal lambda.amazonaws.com does not have s3:GetObject and s3:GetObjectVersion"
@@ -1472,7 +1557,7 @@ class LambdaWebServiceTest {
         when(s3.openObject("code", "app.zip", null))
                 .thenReturn(object(LambdaCodeFixtures.nodeJsZip(""), LambdaWebCode.MAX_BYTES + 1));
         assertEquals("Zipped size must be smaller than 536870912 bytes",
-                message(() -> service.createFunction(REGION, createRequest("app"))));
+                message(() -> service.createFunction(REGION, createRequest("app"), null)));
     }
 
     @Test
@@ -1481,31 +1566,31 @@ class LambdaWebServiceTest {
         LambdaWebService service = service(new MemoryStorageFactory(), "http://localhost:4566", s3);
         byte[] zip = LambdaCodeFixtures.nodeJsZip("");
         when(s3.openObject("code", "app.zip", null)).thenAnswer(invocation -> object(zip));
-        String pinned = service.createFunction(REGION, createRequest("app")).revisions.keySet().iterator().next();
+        String pinned = service.createFunction(REGION, createRequest("app"), null).revisions.keySet().iterator().next();
         ObjectNode pin = endpointConfig("pin").put("autoDeploymentMode", "Disabled");
         pin.putArray("revisionWeights").addObject().put("revisionId", pinned).put("weight", 100);
         service.createEndpoint(REGION, "app", pin);
         when(s3.openObject("code", "app.zip", null)).thenAnswer(invocation -> object(NOT_A_ZIP));
-        String failed = service.createRevision(REGION, "app", revisionConfig(30)).revisionId;
+        String failed = service.createRevision(REGION, "app", revisionConfig(30), null).revisionId;
         when(s3.openObject("code", "app.zip", null)).thenAnswer(invocation -> object(zip));
         List<String> active = new ArrayList<>();
         for (int i = 0; i < 48; i++) {
-            active.add(service.createRevision(REGION, "app", revisionConfig(30)).revisionId);
+            active.add(service.createRevision(REGION, "app", revisionConfig(30), null).revisionId);
         }
         assertEquals(50, service.getFunction(REGION, "app").revisions.size());
 
-        service.createRevision(REGION, "app", revisionConfig(30));
+        service.createRevision(REGION, "app", revisionConfig(30), null);
         Set<String> kept = service.getFunction(REGION, "app").revisions.keySet();
         assertEquals(50, kept.size());
         assertFalse(kept.contains(failed));
         assertTrue(kept.contains(pinned));
 
         when(s3.openObject("code", "app.zip", null)).thenAnswer(invocation -> object(NOT_A_ZIP));
-        service.createRevision(REGION, "app", revisionConfig(30));
+        service.createRevision(REGION, "app", revisionConfig(30), null);
         assertEquals(51, service.getFunction(REGION, "app").revisions.size(), "a Failed revision cleans up nothing");
 
         when(s3.openObject("code", "app.zip", null)).thenAnswer(invocation -> object(zip));
-        service.createRevision(REGION, "app", revisionConfig(30));
+        service.createRevision(REGION, "app", revisionConfig(30), null);
         kept = service.getFunction(REGION, "app").revisions.keySet();
         assertEquals(50, kept.size());
         assertFalse(kept.contains(active.get(0)));
@@ -1522,20 +1607,20 @@ class LambdaWebServiceTest {
         LambdaWebService service = service(new MemoryStorageFactory(), "http://localhost:4566", s3);
         byte[] zip = LambdaCodeFixtures.nodeJsZip("");
         when(s3.openObject("code", "app.zip", null)).thenAnswer(invocation -> object(zip));
-        String first = service.createFunction(REGION, createRequest("app")).revisions.keySet().iterator().next();
+        String first = service.createFunction(REGION, createRequest("app"), null).revisions.keySet().iterator().next();
         when(s3.openObject("code", "app.zip", null)).thenAnswer(invocation -> object(NOT_A_ZIP));
-        String failed = service.createRevision(REGION, "app", revisionConfig(30)).revisionId;
+        String failed = service.createRevision(REGION, "app", revisionConfig(30), null).revisionId;
         for (int i = 0; i < 48; i++) {
-            service.createRevision(REGION, "app", revisionConfig(30));
+            service.createRevision(REGION, "app", revisionConfig(30), null);
         }
         when(s3.openObject("code", "app.zip", null)).thenAnswer(invocation -> object(zip));
 
-        String second = service.createRevision(REGION, "app", revisionConfig(30)).revisionId;
+        String second = service.createRevision(REGION, "app", revisionConfig(30), null).revisionId;
         Set<String> kept = service.getFunction(REGION, "app").revisions.keySet();
         assertTrue(kept.contains(first));
         assertFalse(kept.contains(failed));
 
-        service.createRevision(REGION, "app", revisionConfig(30));
+        service.createRevision(REGION, "app", revisionConfig(30), null);
         kept = service.getFunction(REGION, "app").revisions.keySet();
         assertFalse(kept.contains(first));
         assertTrue(kept.contains(second));
@@ -1613,7 +1698,7 @@ class LambdaWebServiceTest {
     @Test
     void jsonTreeOfARevisionRoundTrips() {
         LambdaWebService service = service();
-        WebFunction fn = service.createFunction(REGION, createRequest("app"));
+        WebFunction fn = service.createFunction(REGION, createRequest("app"), null);
         JsonNode tree = mapper.valueToTree(fn);
         WebFunction back = mapper.convertValue(tree, WebFunction.class);
         assertEquals(fn.revisions.keySet(), back.revisions.keySet());

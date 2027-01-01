@@ -2,9 +2,12 @@ package io.floci.aws.services.stepfunctions;
 
 import com.sun.net.httpserver.HttpServer;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.config.TlsProxyServer;
 import io.floci.aws.core.common.Digests;
+import io.floci.aws.core.common.ForwardedHeaderRelay;
 import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.PassedRoleLookups;
 import io.floci.aws.core.common.auth.CredentialScope;
 import io.floci.aws.core.common.auth.SigV4AuthorizationHeader;
 import io.floci.aws.core.common.auth.SigV4Canonicalization;
@@ -67,7 +70,7 @@ class ApiGatewayTaskInvokerTest {
     private static final String ALLOW = "{\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"execute-api:Invoke\","
             + "\"Resource\":\"arn:aws:execute-api:eu-west-1:111111111111:owned/gamma/POST/create-workflow-execution\"}]}";
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
-    private final IamService iam = iamMock();
+    private final IamService iam = mock(IamService.class);
     private final ApiGatewayService api = mock(ApiGatewayService.class);
     private final AtomicReference<String[]> credentials = new AtomicReference<>();
     private final AtomicReference<JsonNode> received = new AtomicReference<>();
@@ -78,6 +81,8 @@ class ApiGatewayTaskInvokerTest {
     private ApiGatewayTaskInvoker invoker;
     // Quarkus and the JDK test server share the HttpServer simple name.
     private final io.quarkus.vertx.http.HttpServer listener = mock(io.quarkus.vertx.http.HttpServer.class);
+    private final TlsProxyServer proxy = mock(TlsProxyServer.class);
+    private final ForwardedHeaderRelay relay = mock(ForwardedHeaderRelay.class);
     private HttpServer server;
     private StateMachine machine;
     private ObjectNode request;
@@ -89,15 +94,19 @@ class ApiGatewayTaskInvokerTest {
 
     @BeforeEach
     void setup() throws Exception {
+        when(proxy.localApiEndpoint(any())).thenAnswer(call -> call.getArgument(0));
+        when(iam.effectiveScpLevels(anyString())).thenAnswer(call -> scps.isResolvable()
+                ? scps.get().effectiveScpLevels(call.getArgument(0)) : null);
         IamPolicyEvaluator policies = new IamPolicyEvaluator(mapper);
         AssumeRolePolicyEvaluator trust = new AssumeRolePolicyEvaluator(mapper, policies);
         Instance<ResourcePolicyProvider> resourcePolicies = mock(Instance.class);
         when(resourcePolicies.isUnsatisfied()).thenReturn(true);
-        RoleResourceAccessAuthorizer access = new RoleResourceAccessAuthorizer(iam, policies, resourcePolicies, scps,
-                new ResourceArnBuilder(), mock(IamConditionContextResolver.class));
+        RoleResourceAccessAuthorizer access = new RoleResourceAccessAuthorizer(iam, policies, resourcePolicies,
+                new ResourceArnBuilder(), mock(IamConditionContextResolver.class),
+                new PassedRoleLookups(iam, List.of()));
         LambdaTaskAuthorizer authorizer = new LambdaTaskAuthorizer(iam, policies, trust, resourcePolicies, access);
         when(config.services().iam().enforcementEnabled()).thenReturn(true);
-        invoker = new ApiGatewayTaskInvoker(api, iam, trust, authorizer, config, mapper, listener);
+        invoker = new ApiGatewayTaskInvoker(api, iam, trust, authorizer, config, mapper, listener, proxy, relay);
         machine = new StateMachine();
         machine.setStateMachineArn("arn:aws:states:eu-west-1:" + ACCOUNT + ":stateMachine:Owned");
         machine.setRoleArn(ROLE);
@@ -163,6 +172,47 @@ class ApiGatewayTaskInvokerTest {
     }
 
     @Test
+    void internalListenerUsesTheProxyEndpointBeforeSigning() throws Exception {
+        URI proxyEndpoint = listener.getLocalBaseUri();
+        URI internal = URI.create("http://127.0.0.1:1");
+        when(listener.getLocalBaseUri()).thenReturn(internal);
+        when(proxy.localApiEndpoint(internal)).thenReturn(proxyEndpoint);
+        assertEquals(200, invoker.invoke(request, machine, null).path("StatusCode").asInt());
+        assertEquals(1, calls.get());
+        verify(proxy).localApiEndpoint(internal);
+    }
+
+    // With TLS on, the signed call goes through the bound public listener (here IPv4 or IPv6), the API receives the
+    // request's body, and the session minted for it is revoked afterwards.
+    @ParameterizedTest
+    @ValueSource(strings = {"127.0.0.1", "::1"})
+    void tlsUsesThePublicListenerAndRevokesSession(String host) throws Exception {
+        server.stop(0);
+        startServer(host);
+        URI publicListener = listener.getLocalBaseUri();
+        URI internal = URI.create("http://127.0.0.1:1");
+        when(listener.getLocalBaseUri()).thenReturn(internal);
+        when(proxy.localApiEndpoint(internal)).thenReturn(publicListener);
+
+        JsonNode result = invoker.invoke(request, machine, null);
+
+        assertEquals(200, result.path("StatusCode").asInt());
+        assertEquals(request.path("RequestBody"), received.get());
+        assertEquals(null, serverFailure.get());
+        verify(iam).unregisterSession(ACCOUNT, credentials.get()[0]);
+    }
+
+    @Test
+    void unavailableProxyCannotMintCredentials() {
+        when(proxy.localApiEndpoint(any())).thenReturn(null);
+        AslExecutor.FailStateException error = assertThrows(AslExecutor.FailStateException.class,
+                () -> invoker.invoke(request, machine, null));
+        assertTrue(error.getMessage().contains("listener is not ready"));
+        assertEquals(0, calls.get());
+        assertEquals(null, credentials.get());
+    }
+
+    @Test
     void signedSelectedRequestUsesOwnedRoleAndRevokesSession() throws Exception {
         JsonNode result = invoker.invoke(request, machine, null);
         assertEquals(200, result.path("StatusCode").asInt());
@@ -185,6 +235,19 @@ class ApiGatewayTaskInvokerTest {
         assertEquals(List.of("preserved"), receivedHeaders.get());
         assertEquals(null, serverFailure.get());
         verify(iam).unregisterSession(ACCOUNT, credentials.get()[0]);
+    }
+
+    /** It is signed under its own name, which the relay gives back before the API reads the request. */
+    @Test
+    void aForwardingHeaderGoesThroughTheRelay() throws Exception {
+        when(relay.carries("forwarded")).thenReturn(true);
+        when(relay.carried("forwarded", "for=192.0.2.7")).thenReturn("carried");
+        observedHeader.set(ForwardedHeaderRelay.HEADER);
+        ((ObjectNode) request.get("Headers")).putArray("Forwarded").add("for=192.0.2.7");
+
+        invoker.invoke(request, machine, null);
+
+        assertEquals(List.of("carried"), receivedHeaders.get());
     }
 
     @ParameterizedTest
@@ -258,7 +321,7 @@ class ApiGatewayTaskInvokerTest {
     }
 
     @Test
-    void optionalRequestAndResourcePolicyFeaturesRefuseBeforeTransport() {
+    void optionalRequestFeaturesRefuseBeforeTransport() {
         request.putObject("QueryParameters").putArray("key").add("value");
         denied("States.TaskFailed");
         request.remove("QueryParameters");
@@ -267,13 +330,19 @@ class ApiGatewayTaskInvokerTest {
         request.remove("AllowNullValues");
         ((ObjectNode) request.path("RequestBody")).putNull("optional");
         denied("States.TaskFailed");
-        ((ObjectNode) request.path("RequestBody")).remove("optional");
-        RestApi resourcePolicyApi = new RestApi();
-        resourcePolicyApi.setPolicy("{}");
-        when(api.getRestApi("eu-west-1", "owned")).thenReturn(resourcePolicyApi);
-        denied("States.TaskFailed");
         assertEquals(0, calls.get());
         assertEquals(null, credentials.get());
+    }
+
+    @Test
+    void resourcePolicyApisAreSentToTheListenerForEvaluation() throws Exception {
+        RestApi resourcePolicyApi = new RestApi();
+        resourcePolicyApi.setPolicy("{\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":\"*\","
+                + "\"Action\":\"execute-api:Invoke\",\"Resource\":\"*\"}]}");
+        when(api.getRestApi("eu-west-1", "owned")).thenReturn(resourcePolicyApi);
+        assertEquals(200, invoker.invoke(request, machine, null).path("StatusCode").asInt());
+        assertEquals(1, calls.get());
+        assertEquals(null, serverFailure.get());
     }
 
     @Test
@@ -362,13 +431,5 @@ class ApiGatewayTaskInvokerTest {
         AslExecutor.FailStateException error = assertThrows(AslExecutor.FailStateException.class,
                 () -> invoker.invoke(request, machine, null));
         assertEquals(expected, error.error);
-    }
-
-    /** A mock of IAM deciding a role's trust by the document the role holds, as IAM does keeping no principal's id. */
-    private static IamService iamMock() {
-        IamService iam = mock(IamService.class);
-        when(iam.decidedTrustPolicy(any()))
-                .thenAnswer(call -> call.<IamRole>getArgument(0).getAssumeRolePolicyDocument());
-        return iam;
     }
 }

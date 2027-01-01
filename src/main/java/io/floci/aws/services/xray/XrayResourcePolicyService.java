@@ -49,20 +49,12 @@ public class XrayResourcePolicyService {
     private final RegionResolver regionResolver;
     private final ObjectMapper objectMapper;
     private final Clock clock;
-    // Keeps the principals a resource policy names by unique id; none outside a running emulator.
-    private IamService iamService;
+    private final IamService iamService;
 
     @Inject
     public XrayResourcePolicyService(StorageFactory storageFactory, RequestCallerResolver callers,
                                      IamPolicyEvaluator policyEvaluator, RegionResolver regionResolver,
                                      ObjectMapper objectMapper, Clock clock, IamService iamService) {
-        this(storageFactory, callers, policyEvaluator, regionResolver, objectMapper, clock);
-        this.iamService = iamService;
-    }
-
-    public XrayResourcePolicyService(StorageFactory storageFactory, RequestCallerResolver callers,
-                                     IamPolicyEvaluator policyEvaluator, RegionResolver regionResolver,
-                                     ObjectMapper objectMapper, Clock clock) {
         this.policies = storageFactory.create(XrayService.SERVICE, "xray-resource-policies.json",
                 new TypeReference<Map<String, XrayResourcePolicy>>() {});
         this.callers = callers;
@@ -70,6 +62,7 @@ public class XrayResourcePolicyService {
         this.regionResolver = regionResolver;
         this.objectMapper = objectMapper;
         this.clock = clock;
+        this.iamService = iamService;
     }
 
     List<XrayResourcePolicy> list(JsonNode request, String region) {
@@ -102,14 +95,9 @@ public class XrayResourcePolicyService {
                             + "the future.", 400);
         }
         XrayResourcePolicy policy = new XrayResourcePolicy(name, document,
-                revision + 1, clock.instant(), iamService == null ? null : iamService.keptPolicyPrincipals(document));
+                revision + 1, clock.instant(), iamService.keptPolicyPrincipals(document));
         policies.put(XrayService.storageKey(region, name), policy);
         return asKept(policy);
-    }
-
-    /** Package-private for tests: the IAM that keeps the principals a resource policy names by unique id. */
-    void useIamService(IamService iamService) {
-        this.iamService = iamService;
     }
 
     /**
@@ -117,7 +105,7 @@ public class XrayResourcePolicyService {
      * User Guide says "the principal ID appears in resource-based policies".
      */
     private XrayResourcePolicy asKept(XrayResourcePolicy policy) {
-        return iamService == null ? policy : new XrayResourcePolicy(policy.name(),
+        return new XrayResourcePolicy(policy.name(),
                 iamService.resourcePolicyAsKept(policy.document(), policy.principalIds()), policy.revision(),
                 policy.lastUpdated());
     }

@@ -7,16 +7,13 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
 import io.floci.aws.services.rum.model.RumEvent;
-import io.floci.aws.testing.KeptPrincipalFixture;
 import io.floci.aws.testing.ManualClock;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
-import org.junit.jupiter.api.io.TempDir;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
-import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -140,19 +137,6 @@ class RumDataServiceTest {
         assertTrue(read(mapper.createObjectNode()).items().isEmpty());
     }
 
-    /** An app monitor policy keeps each role or user it names by unique id ({@link KeptPrincipalFixture}). */
-    @Test
-    void anAppMonitorPolicyKeepsItsPrincipalsByUniqueId(@TempDir Path dir) {
-        KeptPrincipalFixture fixture = new KeptPrincipalFixture(dir);
-        data.useIamService(fixture.iam());
-        String document = KeptPrincipalFixture.policy("rum:PutRumEvents", "*");
-        assertEquals(document, data.putResourcePolicy(REGION, NAME, policy(document)).document());
-
-        String kept = fixture.recreateRole(document);
-        assertEquals(kept, data.getResourcePolicy(REGION, NAME).document());
-        assertEquals(kept, data.deleteResourcePolicy(REGION, NAME, null).document());
-    }
-
     @Test
     void anAssignedPolicyRevisionGuardsLaterChanges() {
         assertCode("PolicyNotFoundException", () -> data.getResourcePolicy(REGION, NAME));
@@ -186,6 +170,20 @@ class RumDataServiceTest {
 
         assertTrue(read(mapper.createObjectNode()).items().isEmpty());
         assertCode("PolicyNotFoundException", () -> data.getResourcePolicy(REGION, NAME));
+    }
+
+    @Test
+    void aDeleteByIdLeavesTheMonitorMadeSinceUnderTheName() {
+        data.deleteAppMonitor(REGION, NAME, monitorId);
+        assertCode("ResourceNotFoundException", () -> data.deleteAppMonitor(REGION, NAME, monitorId));
+
+        String later = monitors.createAppMonitor(REGION, mapper.createObjectNode().put("Name", NAME)
+                .put("Domain", "example.com")).getId();
+        data.putRumEvents(REGION, later, batch(event("page_view", NOW, "{}")));
+        data.deleteAppMonitor(REGION, NAME, monitorId);
+
+        assertEquals(later, monitors.getAppMonitor(REGION, NAME).getId());
+        assertEquals(1, read(mapper.createObjectNode()).items().size());
     }
 
     @Test

@@ -31,7 +31,9 @@ import java.util.Optional;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.when;
 
 /**
@@ -154,7 +156,9 @@ class S3PolicyPrincipalIdsTest {
                 .replace(ops, "arn:aws:iam::123456789012:user/team/operator"));
         assertEquals(expected, JacksonConfig.jsonMapper().readTree(
                 accessPoints.getPolicy("reports", ACCESS_POINT_ACCOUNT, "us-east-1")));
-        List<ResourcePolicy> decided = new S3ResourcePolicyProvider(s3Service, resolving(accessPoints))
+        S3Service servingTheRequest = spy(s3Service);
+        doReturn(true).when(servingTheRequest).madeThrough(ACCESS_POINT);
+        List<ResourcePolicy> decided = new S3ResourcePolicyProvider(servingTheRequest, resolving(accessPoints))
                 .getResourcePolicies("s3", ACCESS_POINT + "/object/key.txt");
         assertEquals(expected, JacksonConfig.jsonMapper().readTree(decided.getFirst().policyDocument()));
 

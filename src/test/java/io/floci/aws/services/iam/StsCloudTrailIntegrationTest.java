@@ -29,6 +29,7 @@ import java.util.List;
 import java.util.UUID;
 import java.util.function.UnaryOperator;
 
+import static io.floci.aws.testing.CloudTrailRequests.acceptLogFiles;
 import static io.floci.aws.testing.CloudTrailRequests.invokeCloudTrail;
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.floci.aws.testing.TestPatterns.UUID_PATTERN;
@@ -80,11 +81,10 @@ class StsCloudTrailIntegrationTest {
         EnforcementFixtures.putUserPolicy(baseUri.getPort(), auth(ACCOUNT, "iam"), user, "assume", allowAll());
         String roleArn = EnforcementFixtures.createRole(cleanup, baseUri.getPort(), ACCOUNT, "/", "ct-sts-role-" + suffix,
                 trusting("arn:aws:iam::" + ACCOUNT + ":user/" + user), allowAll());
-        // IAM refuses a trust policy naming a user it does not hold, so the closed role trusts another user.
-        String nobody = "ct-sts-nobody-" + suffix;
-        EnforcementFixtures.createUser(cleanup, baseUri.getPort(), auth(ACCOUNT, "iam"), nobody);
+        String otherUser = "ct-sts-other-" + suffix;
+        EnforcementFixtures.createUser(cleanup, baseUri.getPort(), auth(ACCOUNT, "iam"), otherUser);
         String closedRoleArn = EnforcementFixtures.createRole(cleanup, baseUri.getPort(), ACCOUNT, "/",
-                "ct-sts-closed-" + suffix, trusting("arn:aws:iam::" + ACCOUNT + ":user/" + nobody), allowAll());
+                "ct-sts-closed-" + suffix, trusting("arn:aws:iam::" + ACCOUNT + ":user/" + otherUser), allowAll());
 
         XmlPath assumed = sts(caller.accessKeyId(), "AssumeRole", "RoleArn", roleArn,
                 "RoleSessionName", "night-" + suffix, "DurationSeconds", "900",
@@ -275,12 +275,11 @@ class StsCloudTrailIntegrationTest {
         EnforcementFixtures.putUserPolicy(baseUri.getPort(), auth(OTHER_ACCOUNT, "iam"), user, "assume", allowAll());
         String roleArn = EnforcementFixtures.createRole(cleanup, baseUri.getPort(), ACCOUNT, "/", "ct-sts-x-" + suffix,
                 trusting("arn:aws:iam::" + OTHER_ACCOUNT + ":user/" + user), allowAll());
-        // IAM refuses a trust policy naming a user it does not hold, so the closed role trusts another user.
-        String nobody = "ct-sts-x-nobody-" + suffix;
-        EnforcementFixtures.createUser(cleanup, baseUri.getPort(), auth(OTHER_ACCOUNT, "iam"), nobody);
+        String otherUser = "ct-sts-other-x-" + suffix;
+        EnforcementFixtures.createUser(cleanup, baseUri.getPort(), auth(OTHER_ACCOUNT, "iam"), otherUser);
         String closedRoleArn = EnforcementFixtures.createRole(cleanup, baseUri.getPort(), ACCOUNT, "/",
-                "ct-sts-x-closed-" + suffix, trusting("arn:aws:iam::" + OTHER_ACCOUNT + ":user/" + nobody),
-                allowAll());
+                "ct-sts-x-closed-" + suffix,
+                trusting("arn:aws:iam::" + OTHER_ACCOUNT + ":user/" + otherUser), allowAll());
 
         String requestId = sts(caller.accessKeyId(), "AssumeRole", "RoleArn", roleArn,
                 "RoleSessionName", "cross-" + suffix).statusCode(200).extract().xmlPath()
@@ -426,6 +425,7 @@ class StsCloudTrailIntegrationTest {
         given().port(baseUri.getPort()).header("Authorization", auth(ACCOUNT, "s3"))
                 .when().put("/" + bucket).then().statusCode(200);
         cleanup.register(() -> EnforcementFixtures.removeBucket(baseUri.getPort(), auth(ACCOUNT, "s3"), bucket));
+        acceptLogFiles(given().port(baseUri.getPort()).header("Authorization", auth(ACCOUNT, "s3")), bucket);
         cloudTrail("CreateTrail", "{\"Name\":\"" + trail + "\",\"S3BucketName\":\"" + bucket
                 + "\",\"IncludeGlobalServiceEvents\":" + includeGlobalServiceEvents + "}");
         cleanup.register(() -> cloudTrail("DeleteTrail", "{\"Name\":\"" + trail + "\"}"));

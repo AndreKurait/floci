@@ -228,7 +228,8 @@
     "SAMLAssertionType": {
       "type": "string",
       "min": 4,
-      "max": 100000
+      "max": 100000,
+      "sensitive": true
     },
     "Tag": {
       "type": "structure",
@@ -272,7 +273,8 @@
     "clientTokenType": {
       "type": "string",
       "min": 4,
-      "max": 20000
+      "max": 20000,
+      "sensitive": true
     },
     "contextAssertionType": {
       "type": "string",
@@ -378,7 +380,8 @@
       "pattern": "[\\d]*"
     },
     "tradeInTokenType": {
-      "type": "string"
+      "type": "string",
+      "sensitive": true
     },
     "unrestrictedSessionPolicyDocumentType": {
       "type": "string",

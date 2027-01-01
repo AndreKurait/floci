@@ -4,11 +4,14 @@ import io.floci.aws.core.common.SshPublicKeys;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.security.KeyPairGenerator;
 import java.security.interfaces.RSAPublicKey;
 import java.util.List;
 
+import static io.floci.aws.testing.UniqueNames.Base36Nanos.suffix;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
@@ -35,15 +38,15 @@ class SshPublicKeyIntegrationTest {
             + "SwhJ4SyR3/4R3Uk1e8fg3blqwTj3o8vNj1H6jwWOH4tkE/yXvzbHjKhG9JQs938QWSvb"
             + "wud3R01B3JO5KFiFFPT+fihU3qWbCaXaQR0ESPhHBILaBkYGFw==";
 
+    /** A whole ed25519 key, which IAM doesn't take. */
+    private static final String ED25519_KEY =
+            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICfp1F7DhdWZdqkYAUGCzcBsLmJeu9izpIyGpmmg7eCz";
+
     private static final String IAM_AUTH =
             "AWS4-HMAC-SHA256 Credential=test/20260227/us-east-1/iam/aws4_request";
 
     private static RequestSpecification iam(String action) {
         return given().header("Authorization", IAM_AUTH).formParam("Action", action);
-    }
-
-    private static String suffix() {
-        return Long.toString(System.nanoTime(), 36);
     }
 
     private static RSAPublicKey generated() {
@@ -255,7 +258,7 @@ class SshPublicKeyIntegrationTest {
         .when().post("/").then().statusCode(200).body(not(containsString(id)));
     }
 
-    /** Neither accepted encoding, which the model separates from material that will not parse. */
+    /** Neither accepted encoding. */
     @Test
     void somethingThatIsNeitherEncodingIsUnrecognised() {
         String userName = user();
@@ -268,17 +271,33 @@ class SshPublicKeyIntegrationTest {
             .body("ErrorResponse.Error.Message", equalTo("Invalid public key uploaded."));
     }
 
-    /** A recognised encoding carrying material that will not parse is the other error. */
-    @Test
-    void aRecognisedEncodingWithBadMaterialIsInvalid() {
+    /** Nor is one that begins as a key and holds none, which AWS is recorded answering for the first of these. */
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQDNotARealKeyBodyJustForTesting00000000000000000 test@example.com",
+            "-----BEGIN PUBLIC KEY-----\nbm90IGEga2V5\n-----END PUBLIC KEY-----\n"})
+    void anEncodingThatHoldsNoKeyIsUnrecognised(String body) {
         String userName = user();
 
         iam("UploadSSHPublicKey")
             .formParam("UserName", userName)
-            .formParam("SSHPublicKeyBody",
-                    "-----BEGIN PUBLIC KEY-----\nbm90IGEga2V5\n-----END PUBLIC KEY-----\n")
+            .formParam("SSHPublicKeyBody", body)
         .when().post("/").then().statusCode(400)
-            .body(containsString("InvalidPublicKey"));
+            .body("ErrorResponse.Error.Code", equalTo("UnrecognizedPublicKeyEncoding"))
+            .body("ErrorResponse.Error.Message", equalTo("Invalid public key uploaded."));
+    }
+
+    /** A whole key of another type is read, and can't be used. */
+    @Test
+    void aKeyOfAnotherTypeIsInvalid() {
+        String userName = user();
+
+        iam("UploadSSHPublicKey")
+            .formParam("UserName", userName)
+            .formParam("SSHPublicKeyBody", ED25519_KEY)
+        .when().post("/").then().statusCode(400)
+            .body("ErrorResponse.Error.Code", equalTo("InvalidPublicKey"))
+            .body("ErrorResponse.Error.Message", equalTo("Invalid body for public key"));
     }
 
     /**
@@ -333,7 +352,8 @@ class SshPublicKeyIntegrationTest {
             .formParam("UserName", userName)
             .formParam("SSHPublicKeyBody", SshPublicKeys.toPem(key))
         .when().post("/").then().statusCode(400)
-            .body(containsString("DuplicateSSHPublicKey"));
+            .body("ErrorResponse.Error.Code", equalTo("DuplicateSSHPublicKey"))
+            .body("ErrorResponse.Error.Message", equalTo("Duplicate SSH public key uploaded."));
     }
 
     /** And another user may hold the same key, because the duplicate rule is per user. */
@@ -423,14 +443,14 @@ class SshPublicKeyIntegrationTest {
      * without the type ever being checked.
      */
     @Test
-    void anRsaBlobRelabelledAsAnotherTypeIsInvalid() {
+    void anRsaBlobRelabelledAsAnotherTypeIsUnrecognised() {
         String userName = user();
 
         iam("UploadSSHPublicKey")
             .formParam("UserName", userName)
             .formParam("SSHPublicKeyBody", RSA_BLOB_LABELLED_ED25519)
         .when().post("/").then().statusCode(400)
-            .body(containsString("InvalidPublicKey"));
+            .body(containsString("UnrecognizedPublicKeyEncoding"));
     }
 
     /**
@@ -450,14 +470,12 @@ class SshPublicKeyIntegrationTest {
             .body(containsString("UnrecognizedPublicKeyEncoding"));
     }
 
-    /**
-     * Reading back in the encoding a key was uploaded in must return what was uploaded. A trailing
-     * comment on an OpenSSH line is the visible case: re-encoding drops it.
-     */
+    /** AWS's evaluation suite records that a line is read back without the comment it was uploaded with. */
     @Test
-    void readingBackInTheSameEncodingReturnsTheUploadedBody() {
+    void anOpenSshLineIsReadBackWithoutItsComment() {
         String userName = user();
-        String withComment = SshPublicKeys.toOpenSsh(generated()) + " someone@example.com";
+        String line = SshPublicKeys.toOpenSsh(generated());
+        String withComment = line + " someone@example.com";
         String id = upload(userName, withComment);
 
         String readBack = iam("GetSSHPublicKey")
@@ -468,8 +486,7 @@ class SshPublicKeyIntegrationTest {
             .extract().path("GetSSHPublicKeyResponse.GetSSHPublicKeyResult.SSHPublicKey"
                     + ".SSHPublicKeyBody");
 
-        assertEquals(withComment, readBack,
-                "the uploaded body must come back unchanged, comment included");
+        assertEquals(line, readBack);
     }
 
     /** And the same for PEM, whose line wrapping a re-encode would normalise. */
@@ -490,16 +507,16 @@ class SshPublicKeyIntegrationTest {
         assertEquals(pem, readBack, "the uploaded PEM must come back byte-identical");
     }
 
-    /** A type token with nothing after it is recognised as the encoding and fails as the key. */
+    /** A type token with nothing after it holds no key. */
     @Test
-    void anOpenSshLineWithNoBlobIsInvalid() {
+    void anOpenSshLineWithNoBlobIsUnrecognised() {
         String userName = user();
 
         iam("UploadSSHPublicKey")
             .formParam("UserName", userName)
             .formParam("SSHPublicKeyBody", "ssh-rsa")
         .when().post("/").then().statusCode(400)
-            .body(containsString("InvalidPublicKey"));
+            .body(containsString("UnrecognizedPublicKeyEncoding"));
     }
 
     /**
@@ -509,7 +526,7 @@ class SshPublicKeyIntegrationTest {
      * every later reader rather than quietly re-encoded away.
      */
     @Test
-    void anSshRsaBlobUnderTheWrongLabelIsInvalid() {
+    void anSshRsaBlobUnderTheWrongLabelIsUnrecognised() {
         String userName = user();
         String genuine = SshPublicKeys.toOpenSsh(generated());
         String mislabelled = "ssh-ed25519 " + genuine.split(" ")[1];
@@ -518,6 +535,6 @@ class SshPublicKeyIntegrationTest {
             .formParam("UserName", userName)
             .formParam("SSHPublicKeyBody", mislabelled)
         .when().post("/").then().statusCode(400)
-            .body(containsString("InvalidPublicKey"));
+            .body(containsString("UnrecognizedPublicKeyEncoding"));
     }
 }

@@ -7,19 +7,16 @@ import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.eventbridgev2.model.EventBusV2;
 import io.floci.aws.services.eventbridgev2.model.RetainedEventV2;
 import io.floci.aws.services.eventbridgev2.model.SubscriberV2;
-import io.floci.aws.testing.KeptPrincipalFixture;
 import io.floci.aws.testing.ManualClock;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.io.TempDir;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
-import java.nio.file.Path;
 import java.time.Instant;
 import java.util.List;
-import java.util.Optional;
 
+import static io.floci.aws.services.eventbridgev2.EventBusV2TestChecks.UNCHECKED;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -47,24 +44,10 @@ class EventBridgeV2ResourcePolicyTest {
                 AccountAwareStorageBackend.<SubscriberV2>inMemory(ACCOUNT),
                 AccountAwareStorageBackend.<RetainedEventV2>inMemory(ACCOUNT), new RegionResolver(REGION, ACCOUNT),
                 mock(EventBridgeV2Delivery.class), mock(EventBridgeV2EventSources.class), clock, true);
-        busArn = service.createEventBus(json("{\"Name\":\"orders\"}"), REGION).getArn();
+        busArn = service.createEventBus(json("{\"Name\":\"orders\"}"), REGION, UNCHECKED).getArn();
         document = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\""
                 + "arn:aws:iam::" + ACCOUNT + ":user/a\"},\"Action\":\"events:PutEvents\",\"Resource\":\""
                 + busArn + "\"}]}";
-    }
-
-    /** A bus policy keeps each role or user it names by unique id ({@link KeptPrincipalFixture}). */
-    @Test
-    void aBusPolicyKeepsItsPrincipalsByUniqueId(@TempDir Path dir) {
-        KeptPrincipalFixture fixture = new KeptPrincipalFixture(dir);
-        service.useIamService(fixture.iam());
-        document = KeptPrincipalFixture.policy("events:PutEvents", busArn);
-        assertEquals(document, service.putResourcePolicy(put(busArn, "", ""), REGION).policyDocument());
-
-        String kept = fixture.recreateRole(document);
-        assertEquals(kept, service.getResourcePolicy(request(busArn, ""), REGION).policyDocument());
-        assertEquals(kept, service.listResourcePolicies(request(busArn, ""), REGION).getFirst().policyDocument());
-        assertEquals(Optional.of(kept), service.resourcePolicy(busArn));
     }
 
     @Test
@@ -272,7 +255,7 @@ class EventBridgeV2ResourcePolicyTest {
     void aDeletedBusTakesItsPolicyWithIt() {
         service.putResourcePolicy(put(busArn, "", ""), REGION);
         service.deleteEventBus(busArn, REGION);
-        String recreated = service.createEventBus(json("{\"Name\":\"orders\"}"), REGION).getArn();
+        String recreated = service.createEventBus(json("{\"Name\":\"orders\"}"), REGION, UNCHECKED).getArn();
 
         assertThrows(AwsException.class, () -> service.getResourcePolicy(request(recreated, ""), REGION));
         assertTrue(service.listResourcePolicies(request(recreated, ""), REGION).isEmpty());

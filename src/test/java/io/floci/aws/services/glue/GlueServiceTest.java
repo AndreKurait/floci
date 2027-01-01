@@ -3,7 +3,6 @@ package io.floci.aws.services.glue;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.RegionScopedStorage;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.glue.model.AuthenticationConfiguration;
@@ -40,7 +39,6 @@ import io.floci.aws.services.glue.schemaregistry.model.SchemaId;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.resourcegroupstagging.ResourceGroupsTaggingService;
 import io.floci.aws.testing.InMemoryStorageFactory;
-import io.floci.aws.testing.KeptPrincipalFixture;
 import io.floci.aws.testing.ParkingStore;
 import io.floci.aws.testing.StorageFactories;
 import io.floci.core.storage.InMemoryStorage;
@@ -48,9 +46,11 @@ import io.floci.core.storage.PersistentStorage;
 import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
@@ -76,6 +76,7 @@ import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.IntStream;
 
+import static io.floci.aws.testing.AllowingAuthorizers.anyPasswordKey;
 import static io.floci.aws.testing.ParkingStoreAssertions.assertOperationWaitsForParkedStore;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -146,7 +147,7 @@ class GlueServiceTest {
         tableVersionStore = new InMemoryStorage<>();
         columnStatisticsStore = new InMemoryStorage<>();
         partitionStore = partitions;
-        ResourceGroupsTaggingService tagging = new ResourceGroupsTaggingService(null, regionResolver);
+        ResourceGroupsTaggingService tagging = new ResourceGroupsTaggingService(null);
         GlueCustomEntityService customEntities = new GlueCustomEntityService(storageFactory, regionResolver, JacksonConfig.jsonMapper(), tagging);
         glueService = new GlueService(
                 databaseStore,
@@ -167,7 +168,7 @@ class GlueServiceTest {
                 new InMemoryStorage<String, DataQualityRuleset>(),
                 new InMemoryStorage<String, Trigger>(),
                 new InMemoryStorage<String, Workflow>(),
-                schemaRegistryService, customEntities, regionResolver, tagging, kmsService);
+                schemaRegistryService, customEntities, regionResolver, tagging, anyPasswordKey(kmsService));
         glueService.createDatabase(new Database("db1"));
     }
 
@@ -175,6 +176,30 @@ class GlueServiceTest {
     void createDatabasePersistsCatalogIdSoReadsDoNotWriteIt() {
         assertEquals(ACCOUNT_ID, databaseStore.get("db1").orElseThrow().getCatalogId());
         assertEquals(ACCOUNT_ID, glueService.getDatabase("db1").getCatalogId());
+    }
+
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(strings = {"", "  "})
+    void aDatabaseTableOrFunctionWithoutANameIsRefused(String name) {
+        Table table = new Table();
+        table.setName(name);
+        UserDefinedFunction function = new UserDefinedFunction();
+        function.setFunctionName(name);
+
+        assertNameRefused("Database name cannot be equal to null or empty",
+                () -> glueService.createDatabase(new Database(name)));
+        assertNameRefused("Table name cannot be equal to null or empty", () -> glueService.createTable("db1", table));
+        assertNameRefused(name == null ? "Name for function can not be null"
+                : "Function name cannot be equal to null or empty",
+                () -> glueService.createUserDefinedFunction("db1", function));
+        assertEquals(List.of("db1"), glueService.getDatabases().stream().map(Database::getName).toList());
+        assertTrue(glueService.getTables("db1").isEmpty());
+    }
+
+    private static void assertNameRefused(String message, Executable create) {
+        AwsException e = assertThrows(AwsException.class, create);
+        assertEquals("InvalidInputException: " + message, e.getErrorCode() + ": " + e.getMessage());
     }
 
     @Test
@@ -561,6 +586,22 @@ class GlueServiceTest {
     }
 
     @Test
+    void theRegistryAndSchemaATableTakesItsColumnsFromAreNamedHoweverItRefersToThem() {
+        schemaRegistryService.createRegistry("r1", null, null, REGION);
+        schemaRegistryService.createSchema(new RegistryId("r1", null),
+                "users", "AVRO", "BACKWARD", null, AVRO_V1, null, REGION);
+        String version = schemaRegistryService.getSchemaVersion(new SchemaId("r1", "users", null), null, null, true,
+                REGION).getSchemaVersionId();
+        List<String> sources = List.of("arn:aws:glue:" + REGION + ":" + ACCOUNT_ID + ":registry/r1",
+                "arn:aws:glue:" + REGION + ":" + ACCOUNT_ID + ":schema/r1/users");
+
+        assertEquals(sources, glueService.schemaReferenceArns(tableReferencing("r1", "users", null, null)));
+        assertEquals(sources, glueService.schemaReferenceArns(tableReferencing("other", "name", null, version)));
+        assertEquals(List.of(), glueService.schemaReferenceArns(tableReferencing("r1", "deleted", null, null)));
+        assertEquals(List.of(), glueService.schemaReferenceArns(new Table()));
+    }
+
+    @Test
     void getTableWithValidSchemaReferenceReturnsDerivedColumns() {
         schemaRegistryService.createRegistry("r1", null, null, REGION);
         schemaRegistryService.createSchema(new RegistryId("r1", null),
@@ -783,6 +824,8 @@ class GlueServiceTest {
         assertTrue(tableStore.scan(k -> true).isEmpty());
         assertTrue(partitionStore.scan(k -> true).isEmpty());
     }
+
+    
 
     @Test
     void createPartitionRefusesValuesThatAlreadyExist() {
@@ -1870,6 +1913,26 @@ class GlueServiceTest {
         assertTrue(glueService.getCrawlers().isEmpty());
     }
 
+    /** Both names hold what they were given, a colon too, so the table {@code zz:t} of db1 is not {@code t} of db1:zz. */
+    @Test
+    void aNameWithAColonNamesNoTableOrFunctionOfAnotherDatabase() {
+        glueService.createDatabase(new Database("db1:zz"));
+        glueService.createTable("db1", namedTable("zz:t"));
+        glueService.createTable("db1:zz", namedTable("own"));
+        UserDefinedFunction function = new UserDefinedFunction();
+        function.setFunctionName("zz:f");
+        glueService.createUserDefinedFunction("db1", function);
+
+        assertThrows(AwsException.class, () -> glueService.getTable("db1:zz", "t"));
+        assertThrows(AwsException.class, () -> glueService.deleteTable("db1:zz", "t"));
+        assertThrows(AwsException.class, () -> glueService.updateTable("db1:zz", namedTable("t"), null, true));
+        assertEquals(1, glueService.batchDeleteTables("db1:zz", List.of("t")).size());
+        assertThrows(AwsException.class, () -> glueService.deleteUserDefinedFunction("db1:zz", "f"));
+        assertEquals(List.of("zz:t"), glueService.getTables("db1").stream().map(Table::getName).toList());
+        assertEquals(List.of("own"), glueService.getTables("db1:zz").stream().map(Table::getName).toList());
+        assertEquals("zz:f", glueService.getUserDefinedFunction("db1", "zz:f").getFunctionName());
+    }
+
     @Test
     void resourceTaggingWorksForJobsAndCrawlers() {
         Job job = createValidJob("tagged-job");
@@ -1920,6 +1983,15 @@ class GlueServiceTest {
     }
 
     @Test
+    void aStoredTagWithANullValueIsOneWithAnEmptyValue() {
+        glueService.createJob(createValidJob("null-tag-job"), Collections.singletonMap("team", null), REGION);
+        String jobArn = "arn:aws:glue:" + REGION + ":" + ACCOUNT_ID + ":job/null-tag-job";
+
+        assertEquals(Map.of("team", ""), glueService.storedTags(jobArn));
+        assertEquals(Collections.singletonMap("team", null), glueService.getTags(jobArn, REGION));
+    }
+
+    @Test
     void aTablesAndAFunctionsTagsGoWhenTheyOrTheirDatabaseAreDeleted() {
         String tableArn = "arn:aws:glue:" + REGION + ":" + ACCOUNT_ID + ":table/db1/tagged";
         String functionArn = "arn:aws:glue:" + REGION + ":" + ACCOUNT_ID + ":userDefinedFunction/db1/tagged_fn";
@@ -1946,6 +2018,32 @@ class GlueServiceTest {
 
         assertEquals(Map.of(), glueService.storedTags(tableArn));
         assertEquals(Map.of(), glueService.storedTags(functionArn));
+    }
+
+    @Test
+    void anArnSpellingALowerCaseNameAnotherWayTagsTheStoredResource() {
+        String glue = "arn:aws:glue:" + REGION + ":000000000000:";
+        createTaggedTableAndFunction(glue + "table/DB1/Tagged", glue + "userDefinedFunction/Db1/TAGGED_FN");
+
+        assertEquals(Map.of("team", "data"), glueService.storedTags(glue + "table/db1/tagged"));
+        assertEquals(Map.of("team", "data"), glueService.getTags(glue + "userDefinedFunction/db1/tagged_fn", REGION));
+        assertEquals(Map.of("team", "data"), glueService.getTags(glue + "table/db1/TAGGED", REGION));
+        glueService.untagResource(glue + "table/Db1/tagged", List.of("team"), REGION);
+        assertEquals(Map.of(), glueService.storedTags(glue + "table/db1/tagged"));
+    }
+
+    @Test
+    void aStoredArnLowersOnlyTheNamesGlueStoresInLowerCase() {
+        String glue = "arn:aws:glue:us-east-1:111122223333:";
+        assertEquals(glue + "database/sales", GlueService.storedArn(glue + "database/Sales"));
+        assertEquals(glue + "table/sales/orders", GlueService.storedArn(glue + "table/Sales/ORDERS"));
+        assertEquals(glue + "userDefinedFunction/sales/mask",
+                GlueService.storedArn(glue + "userDefinedFunction/Sales/Mask"));
+        for (String other : List.of(glue + "job/Nightly", glue + "crawler/Daily", glue + "registry/Events",
+                glue + "schema/Events/Order", glue + "catalog", "arn:aws:athena:us-east-1:111122223333:database/Sales",
+                "Sales")) {
+            assertEquals(other, GlueService.storedArn(other));
+        }
     }
 
     private void createTaggedTableAndFunction(String tableArn, String functionArn) {
@@ -2316,7 +2414,7 @@ class GlueServiceTest {
 
     @Test
     void connectionCanBeCreatedFetchedUpdatedAndDeleted() {
-        assertEquals("READY", glueService.createConnection(jdbcConnection("orders"), null, REGION));
+        assertEquals("READY", glueService.createConnection(jdbcConnection("orders"), null, null, REGION));
 
         Connection fetched = glueService.getConnection("orders", false);
         assertEquals("orders", fetched.getName());
@@ -2335,7 +2433,7 @@ class GlueServiceTest {
         redefinition.setName("orders");
         redefinition.setConnectionType("JDBC");
         redefinition.setConnectionProperties(Map.of("JDBC_CONNECTION_URL", "jdbc:postgresql://db2.internal:5432/orders"));
-        glueService.updateConnection("orders", redefinition, REGION);
+        glueService.updateConnection("orders", redefinition, null, REGION);
 
         Connection updated = glueService.getConnection("orders", false);
         assertEquals("jdbc:postgresql://db2.internal:5432/orders", updated.getConnectionProperties().get("JDBC_CONNECTION_URL"));
@@ -2353,14 +2451,14 @@ class GlueServiceTest {
 
     @Test
     void connectionRejectsDuplicateCreationAndUpdateOfAMissingOne() {
-        glueService.createConnection(jdbcConnection("dup"), null, REGION);
+        glueService.createConnection(jdbcConnection("dup"), null, null, REGION);
 
         AwsException duplicate = assertThrows(AwsException.class,
-                () -> glueService.createConnection(jdbcConnection("dup"), null, REGION));
+                () -> glueService.createConnection(jdbcConnection("dup"), null, null, REGION));
         assertEquals("AlreadyExistsException", duplicate.getErrorCode());
 
         AwsException missing = assertThrows(AwsException.class,
-                () -> glueService.updateConnection("absent", jdbcConnection("absent"), REGION));
+                () -> glueService.updateConnection("absent", jdbcConnection("absent"), null, REGION));
         assertEquals("EntityNotFoundException", missing.getErrorCode());
 
         AwsException missingDelete = assertThrows(AwsException.class,
@@ -2373,37 +2471,37 @@ class GlueServiceTest {
         ConnectionInput noName = jdbcConnection("x");
         noName.setName(" ");
         assertEquals("InvalidInputException",
-                assertThrows(AwsException.class, () -> glueService.createConnection(noName, null, REGION)).getErrorCode());
+                assertThrows(AwsException.class, () -> glueService.createConnection(noName, null, null, REGION)).getErrorCode());
 
         ConnectionInput longName = jdbcConnection("n".repeat(256));
         assertEquals("InvalidInputException",
-                assertThrows(AwsException.class, () -> glueService.createConnection(longName, null, REGION)).getErrorCode());
+                assertThrows(AwsException.class, () -> glueService.createConnection(longName, null, null, REGION)).getErrorCode());
 
         ConnectionInput unknownType = jdbcConnection("t");
         unknownType.setConnectionType("FTP");
         assertEquals("InvalidInputException",
-                assertThrows(AwsException.class, () -> glueService.createConnection(unknownType, null, REGION)).getErrorCode());
+                assertThrows(AwsException.class, () -> glueService.createConnection(unknownType, null, null, REGION)).getErrorCode());
 
         ConnectionInput noProperties = jdbcConnection("p");
         noProperties.setConnectionProperties(null);
         assertEquals("InvalidInputException",
-                assertThrows(AwsException.class, () -> glueService.createConnection(noProperties, null, REGION)).getErrorCode());
+                assertThrows(AwsException.class, () -> glueService.createConnection(noProperties, null, null, REGION)).getErrorCode());
 
         ConnectionInput unknownKey = jdbcConnection("k");
         unknownKey.setConnectionProperties(Map.of("HOSTNAME", "db"));
         assertEquals("InvalidInputException",
-                assertThrows(AwsException.class, () -> glueService.createConnection(unknownKey, null, REGION)).getErrorCode());
+                assertThrows(AwsException.class, () -> glueService.createConnection(unknownKey, null, null, REGION)).getErrorCode());
 
         ConnectionInput tooManyCriteria = jdbcConnection("m");
         tooManyCriteria.setMatchCriteria(List.of("a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k"));
         assertEquals("InvalidInputException",
-                assertThrows(AwsException.class, () -> glueService.createConnection(tooManyCriteria, null, REGION)).getErrorCode());
+                assertThrows(AwsException.class, () -> glueService.createConnection(tooManyCriteria, null, null, REGION)).getErrorCode());
 
         // A NETWORK connection carries no properties at all, only VPC placement.
         ConnectionInput network = jdbcConnection("vpc-only");
         network.setConnectionType("NETWORK");
         network.setConnectionProperties(Map.of());
-        assertEquals("READY", glueService.createConnection(network, null, REGION));
+        assertEquals("READY", glueService.createConnection(network, null, null, REGION));
     }
 
     @Test
@@ -2413,7 +2511,7 @@ class GlueServiceTest {
         properties.put("ENCRYPTED_PASSWORD", "AQICAHg...");
         properties.put("SECRET_ID", "prod/orders");
         input.setConnectionProperties(properties);
-        glueService.createConnection(input, null, REGION);
+        glueService.createConnection(input, null, null, REGION);
 
         Connection hidden = glueService.getConnection("hidden", true);
         assertNull(hidden.getConnectionProperties().get("PASSWORD"));
@@ -2432,12 +2530,12 @@ class GlueServiceTest {
 
     @Test
     void getConnectionsFiltersByCriteriaTypeAndSchemaVersionAndPages() {
-        glueService.createConnection(jdbcConnection("b-orders"), null, REGION);
+        glueService.createConnection(jdbcConnection("b-orders"), null, null, REGION);
         ConnectionInput kafka = jdbcConnection("a-events");
         kafka.setConnectionType("KAFKA");
         kafka.setMatchCriteria(List.of("events"));
         kafka.setConnectionProperties(Map.of("KAFKA_BOOTSTRAP_SERVERS", "broker:9092"));
-        glueService.createConnection(kafka, null, REGION);
+        glueService.createConnection(kafka, null, null, REGION);
         ConnectionInput saas = jdbcConnection("c-crm");
         saas.setConnectionType("SALESFORCE");
         saas.setMatchCriteria(null);
@@ -2447,7 +2545,7 @@ class GlueServiceTest {
         auth.setSecretArn("arn:aws:secretsmanager:us-east-1:000000000000:secret:crm");
         auth.setBasicAuthenticationCredentials(Map.of("Username", "u", "Password", "p"));
         saas.setAuthenticationConfiguration(auth);
-        glueService.createConnection(saas, null, REGION);
+        glueService.createConnection(saas, null, null, REGION);
 
         List<Connection> all = glueService.getConnections(null, null, null, false, null, null).items();
         assertEquals(List.of("a-events", "b-orders", "c-crm"), all.stream().map(Connection::getName).toList());
@@ -2480,7 +2578,7 @@ class GlueServiceTest {
     /** Creates one connection per name, then runs BatchDeleteConnection with namesToDelete. */
     private GlueService.BatchDeleteConnectionResult batchDeleteAfterCreating(
             List<String> toCreate, List<String> namesToDelete) {
-        toCreate.forEach(name -> glueService.createConnection(jdbcConnection(name), null, REGION));
+        toCreate.forEach(name -> glueService.createConnection(jdbcConnection(name), null, null, REGION));
         return glueService.batchDeleteConnections(namesToDelete, REGION);
     }
 
@@ -2513,8 +2611,8 @@ class GlueServiceTest {
 
     @Test
     void batchDeleteConnectionRejectsANullMemberBeforeDeletingAnything() {
-        glueService.createConnection(jdbcConnection("keep-a"), null, REGION);
-        glueService.createConnection(jdbcConnection("null"), null, REGION);
+        glueService.createConnection(jdbcConnection("keep-a"), null, null, REGION);
+        glueService.createConnection(jdbcConnection("null"), null, null, REGION);
 
         AwsException rejected = assertThrows(AwsException.class, () -> glueService.batchDeleteConnections(
                 Arrays.asList("keep-a", null, "absent"), REGION));
@@ -2526,7 +2624,7 @@ class GlueServiceTest {
 
     @Test
     void testConnectionAcceptsAnExistingNameOrAWellFormedInlineDefinition() {
-        glueService.createConnection(jdbcConnection("probe"), null, REGION);
+        glueService.createConnection(jdbcConnection("probe"), null, null, REGION);
         glueService.testConnection("probe", null, null);
         glueService.testConnection(null, "JDBC", Map.of("JDBC_CONNECTION_URL", "jdbc:mysql://h:3306/d"));
 
@@ -2540,7 +2638,7 @@ class GlueServiceTest {
 
     @Test
     void connectionTagsAreKeptUnderTheConnectionArnAndRemovedOnDelete() {
-        glueService.createConnection(jdbcConnection("tagged"), Map.of("env", "dev"), REGION);
+        glueService.createConnection(jdbcConnection("tagged"), Map.of("env", "dev"), null, REGION);
 
         String arn = "arn:aws:glue:" + REGION + ":" + ACCOUNT_ID + ":connection/tagged";
         assertEquals("dev", glueService.getTags(arn, REGION).get("env"));
@@ -2559,22 +2657,6 @@ class GlueServiceTest {
 
     private static final String POLICY_V1 = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"arn:aws:iam::111122223333:root\"},\"Action\":\"glue:GetTable\",\"Resource\":\"*\"}]}";
     private static final String POLICY_V2 = POLICY_V1.replace("glue:GetTable", "glue:GetTables");
-
-    /** The catalog policy keeps each role or user it names by unique id ({@link KeptPrincipalFixture}). */
-    @Test
-    void theCatalogPolicyKeepsItsPrincipalsByUniqueId() {
-        KeptPrincipalFixture fixture = new KeptPrincipalFixture(tempDir.resolve("iam"));
-        glueService.useIamService(fixture.iam());
-        String policy = KeptPrincipalFixture.policy("glue:GetTable", "*");
-        glueService.putResourcePolicy(policy, null, null, null);
-        assertEquals(policy, glueService.getResourcePolicy().getPolicyInJson());
-
-        String kept = fixture.recreateRole(policy);
-        assertEquals(kept, glueService.getResourcePolicy().getPolicyInJson());
-        assertEquals(kept, glueService.getResourcePolicies(null, null).items().getFirst().getPolicyInJson());
-        assertEquals(Optional.of(kept), glueService.storedCatalogPolicy("arn:aws:glue:" + REGION + ":" + ACCOUNT_ID
-                + ":catalog"));
-    }
 
     @Test
     void resourcePolicyFollowsTheTerraformSequenceOfConditions() {
@@ -2682,7 +2764,7 @@ class GlueServiceTest {
         enableConnectionPasswordEncryption(keyId);
 
         ConnectionInput jdbc = jdbcConnection("enc-jdbc");
-        glueService.createConnection(jdbc, null, REGION);
+        glueService.createConnection(jdbc, null, null, REGION);
         Connection stored = glueService.getConnection("enc-jdbc", false);
         assertNull(stored.getConnectionProperties().get("PASSWORD"));
         String encrypted = stored.getConnectionProperties().get("ENCRYPTED_PASSWORD");
@@ -2702,7 +2784,7 @@ class GlueServiceTest {
         properties.put("KAFKA_SASL_SCRAM_PASSWORD", "scram-pw");
         properties.put("KAFKA_CLIENT_KEYSTORE_PASSWORD", "ks-pw");
         kafka.setConnectionProperties(properties);
-        glueService.createConnection(kafka, null, REGION);
+        glueService.createConnection(kafka, null, null, REGION);
         Map<String, String> kafkaStored = glueService.getConnection("enc-kafka", false).getConnectionProperties();
         assertNull(kafkaStored.get("KAFKA_SASL_SCRAM_PASSWORD"));
         assertNull(kafkaStored.get("KAFKA_CLIENT_KEYSTORE_PASSWORD"));
@@ -2713,7 +2795,7 @@ class GlueServiceTest {
         // An update goes through the same path.
         ConnectionInput redefinition = jdbcConnection("enc-jdbc");
         redefinition.setConnectionProperties(Map.of("JDBC_CONNECTION_URL", "jdbc:x://h/d", "PASSWORD", "changed"));
-        glueService.updateConnection("enc-jdbc", redefinition, REGION);
+        glueService.updateConnection("enc-jdbc", redefinition, null, REGION);
         Map<String, String> afterUpdate = glueService.getConnection("enc-jdbc", false).getConnectionProperties();
         assertNull(afterUpdate.get("PASSWORD"));
         assertEquals("changed", new String(kmsService.decrypt(
@@ -2724,7 +2806,7 @@ class GlueServiceTest {
     void connectionPasswordEncryptionFailuresAreGlueEncryptionExceptions() {
         enableConnectionPasswordEncryption("arn:aws:kms:us-east-1:000000000000:key/00000000-0000-0000-0000-000000000000");
         AwsException unknownKey = assertThrows(AwsException.class,
-                () -> glueService.createConnection(jdbcConnection("enc-bad-key"), null, REGION));
+                () -> glueService.createConnection(jdbcConnection("enc-bad-key"), null, null, REGION));
         assertEquals("GlueEncryptionException", unknownKey.getErrorCode());
         assertEquals("EntityNotFoundException",
                 assertThrows(AwsException.class, () -> glueService.getConnection("enc-bad-key", false)).getErrorCode());
@@ -2732,13 +2814,13 @@ class GlueServiceTest {
         enableConnectionPasswordEncryption(null);
         assertEquals("GlueEncryptionException",
                 assertThrows(AwsException.class,
-                        () -> glueService.createConnection(jdbcConnection("enc-no-key"), null, REGION)).getErrorCode());
+                        () -> glueService.createConnection(jdbcConnection("enc-no-key"), null, null, REGION)).getErrorCode());
 
         // A connection without any password property is unaffected by the setting.
         ConnectionInput network = jdbcConnection("enc-network");
         network.setConnectionType("NETWORK");
         network.setConnectionProperties(Map.of());
-        assertEquals("READY", glueService.createConnection(network, null, REGION));
+        assertEquals("READY", glueService.createConnection(network, null, null, REGION));
     }
 
     private static List<String> names(GlueService.Page<Table> page) {

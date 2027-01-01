@@ -4,11 +4,13 @@
       "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_grammar.html",
       "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_elements_principal.html",
       "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/private-content-restricting-access-to-s3.html",
-      "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_users_rename.html"
+      "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_users_rename.html",
+      "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_providers_oidc_secure-by-default.html",
+      "https://docs.amazonaws.cn/en_us/IAM/latest/UserGuide/id_roles_providers_oidc_secure-by-default.html"
     ],
     "fetcher": "tools/aws/fetch_iam_principal_types.py",
     "retrieved": "2027-01-01",
-    "note": "The principal types a policy's Principal or NotPrincipal may name, in the order the IAM User Guide's policy grammar gives them, with its rule for an entry of a principal map; each block of the grammar by its name, with the elements it names and the values it allows where it gives them, and its rule; and each principal whose ARN its page on the Principal element says IAM resolves when the policy is saved, with the form it gives the principal in; and each entity that page says a policy cannot name as a principal; and the principal the CloudFront Developer Guide gives an origin access identity in, naming it in a bucket policy; and the entity its page on renaming a user says a policy naming it follows to its new name or path."
+    "note": "The principal types a policy's Principal or NotPrincipal may name, in the order the IAM User Guide's policy grammar gives them, with its rule for an entry of a principal map; each block of the grammar by its name, with the elements it names and the values it allows where it gives them, and its rule; and each principal whose ARN its page on the Principal element says IAM resolves when the policy is saved, with the form it gives the principal in; and each entity that page says a policy cannot name as a principal; and the principal the CloudFront Developer Guide gives an origin access identity in, naming it in a bucket policy; and the entity its page on renaming a user says a policy naming it follows to its new name or path; and the condition keys its page on identity-provider controls says a role's trust policy has to evaluate of each OpenID Connect provider many organizations share."
   },
   "principalTypes": {
     "types": [
@@ -113,5 +115,243 @@
   "renamed": {
     "entity": "user",
     "sentence": "Any resource or role policies that refer to the user as a principal (the user is being granted access) are automatically updated to use the new name or path."
+  },
+  "identityProviderControls": {
+    "sentence": "For recognized shared OpenID Connect (OIDC) identity providers (IdPs), IAM requires explicit evaluation of specific claims in role trust policies.",
+    "refused": {
+      "code": "MalformedPolicyDocument",
+      "sentence": "If identity-provider controls are not configured in the role trust policy, the role creation or update will fail with a MalformedPolicyDocument error."
+    },
+    "existing": "Identity-provider controls will not be evaluated by IAM for existing OIDC role trust policies.",
+    "providers": [
+      {
+        "name": "Amazon Cognito",
+        "urls": [
+          "cognito-identity.amazonaws.com"
+        ],
+        "claims": [
+          "aud"
+        ],
+        "keys": [
+          "cognito-identity.amazonaws.com:aud"
+        ]
+      },
+      {
+        "name": "Azure Sentinel",
+        "urls": [
+          "https://sts.windows.net/33e01921-4d64-4f8c-a055-5bdaffd5e33d"
+        ],
+        "claims": [
+          "sts:RoleSessionName"
+        ],
+        "keys": [
+          "sts:RoleSessionName"
+        ]
+      },
+      {
+        "name": "Buildkite",
+        "urls": [
+          "https://agent.buildkite.com"
+        ],
+        "claims": [
+          "sub"
+        ],
+        "keys": [
+          "agent.buildkite.com:sub"
+        ]
+      },
+      {
+        "name": "Codefresh SaaS",
+        "urls": [
+          "https://oidc.codefresh.io"
+        ],
+        "claims": [
+          "sub"
+        ],
+        "keys": [
+          "oidc.codefresh.io:sub"
+        ]
+      },
+      {
+        "name": "DVC Studio",
+        "urls": [
+          "https://studio.datachain.ai/api"
+        ],
+        "claims": [
+          "sub"
+        ],
+        "keys": [
+          "studio.datachain.ai/api:sub"
+        ]
+      },
+      {
+        "name": "GitHub actions",
+        "urls": [
+          "https://token.actions.githubusercontent.com"
+        ],
+        "claims": [
+          "sub",
+          "job_workflow_ref"
+        ],
+        "keys": [
+          "token.actions.githubusercontent.com:sub",
+          "token.actions.githubusercontent.com:job_workflow_ref"
+        ]
+      },
+      {
+        "name": "GitHub audit log streaming",
+        "urls": [
+          "https://oidc-configuration.audit-log.githubusercontent.com"
+        ],
+        "claims": [
+          "sub"
+        ],
+        "keys": [
+          "oidc-configuration.audit-log.githubusercontent.com:sub"
+        ]
+      },
+      {
+        "name": "GitHub vstoken",
+        "urls": [
+          "https://vstoken.actions.githubusercontent.com"
+        ],
+        "claims": [
+          "sub"
+        ],
+        "keys": [
+          "vstoken.actions.githubusercontent.com:sub"
+        ]
+      },
+      {
+        "name": "GitLab",
+        "urls": [
+          "https://gitlab.com"
+        ],
+        "claims": [
+          "sub"
+        ],
+        "keys": [
+          "gitlab.com:sub"
+        ]
+      },
+      {
+        "name": "IBM Turbonomic SaaS*",
+        "urls": [
+          "https://rh-oidc.s3.us-east-1.amazonaws.com/22ejnvnnturfmt6km08idd0nt4hekbn7",
+          "https://rh-oidc.s3.us-east-1.amazonaws.com/23e3sd27sju1hoou6ohfs68vbno607tr",
+          "https://rh-oidc.s3.us-east-1.amazonaws.com/23ne21h005qjl3n33d8dui5dlrmv2tmg",
+          "https://rh-oidc.s3.us-east-1.amazonaws.com/24jrf12m5dj7ljlfb4ta2frhrcoadm26",
+          "https://oidc.op1.openshiftapps.com/2f785sojlpb85i7402pk3qogugim5nfb",
+          "https://oidc.op1.openshiftapps.com/2c51blsaqa9gkjt0o9rt11mle8mmropu"
+        ],
+        "claims": [
+          "sub"
+        ],
+        "keys": [
+          "rh-oidc.s3.us-east-1.amazonaws.com/22ejnvnnturfmt6km08idd0nt4hekbn7:sub",
+          "rh-oidc.s3.us-east-1.amazonaws.com/23e3sd27sju1hoou6ohfs68vbno607tr:sub",
+          "rh-oidc.s3.us-east-1.amazonaws.com/23ne21h005qjl3n33d8dui5dlrmv2tmg:sub",
+          "rh-oidc.s3.us-east-1.amazonaws.com/24jrf12m5dj7ljlfb4ta2frhrcoadm26:sub",
+          "oidc.op1.openshiftapps.com/2f785sojlpb85i7402pk3qogugim5nfb:sub",
+          "oidc.op1.openshiftapps.com/2c51blsaqa9gkjt0o9rt11mle8mmropu:sub"
+        ]
+      },
+      {
+        "name": "Pulumi Cloud",
+        "urls": [
+          "https://api.pulumi.com/oidc"
+        ],
+        "claims": [
+          "aud"
+        ],
+        "keys": [
+          "api.pulumi.com/oidc:aud"
+        ]
+      },
+      {
+        "name": "sandboxes.cloud",
+        "urls": [
+          "https://sandboxes.cloud"
+        ],
+        "claims": [
+          "aud"
+        ],
+        "keys": [
+          "sandboxes.cloud:aud"
+        ]
+      },
+      {
+        "name": "Scalr",
+        "urls": [
+          "https://scalr.io"
+        ],
+        "claims": [
+          "sub"
+        ],
+        "keys": [
+          "scalr.io:sub"
+        ]
+      },
+      {
+        "name": "Shisho Cloud",
+        "urls": [
+          "https://tokens.cloud.shisho.dev"
+        ],
+        "claims": [
+          "sub"
+        ],
+        "keys": [
+          "tokens.cloud.shisho.dev:sub"
+        ]
+      },
+      {
+        "name": "Terraform Cloud",
+        "urls": [
+          "https://app.terraform.io"
+        ],
+        "claims": [
+          "sub"
+        ],
+        "keys": [
+          "app.terraform.io:sub"
+        ]
+      },
+      {
+        "name": "Upbound",
+        "urls": [
+          "https://proidc.upbound.io"
+        ],
+        "claims": [
+          "sub"
+        ],
+        "keys": [
+          "proidc.upbound.io:sub"
+        ]
+      },
+      {
+        "name": "Vercel global endpoint",
+        "urls": [
+          "https://oidc.vercel.com"
+        ],
+        "claims": [
+          "aud"
+        ],
+        "keys": [
+          "oidc.vercel.com:aud"
+        ]
+      },
+      {
+        "name": "Amazon Cognito",
+        "urls": [
+          "cognito-identity.cn-north-1.amazonaws.com.cn"
+        ],
+        "claims": [
+          "aud"
+        ],
+        "keys": [
+          "cognito-identity.cn-north-1.amazonaws.com.cn:aud"
+        ]
+      }
+    ]
   }
 }

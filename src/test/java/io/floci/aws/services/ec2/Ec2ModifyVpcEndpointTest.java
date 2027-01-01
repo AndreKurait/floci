@@ -22,6 +22,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.xml.HasXPath.hasXPath;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -76,6 +77,45 @@ class Ec2ModifyVpcEndpointTest {
         String endpointId = xmlValue(ec2("CreateVpcEndpoint",
                 "VpcId", vpcId, "ServiceName", "com.amazonaws.us-east-1.s3"), "vpcEndpointId");
         return new Fixture(vpcId, routeTableId, endpointId);
+    }
+
+    /** An endpoint takes route tables and subnets of its own VPC only, and groups that may be used there. */
+    @Test
+    void anEndpointIsWiredWithinItsVpc() {
+        String home = xmlValue(ec2("CreateVpc", "CidrBlock", "10.83.0.0/16"), "vpcId");
+        String other = xmlValue(ec2("CreateVpc", "CidrBlock", "10.84.0.0/16"), "vpcId");
+        String table = xmlValue(ec2("CreateRouteTable", "VpcId", other), "routeTableId");
+        String subnet = xmlValue(ec2("CreateSubnet", "VpcId", other, "CidrBlock", "10.84.1.0/24"), "subnetId");
+        String group = xmlValue(ec2("CreateSecurityGroup", "VpcId", other, "GroupName", "elsewhere",
+                "GroupDescription", "elsewhere"), "groupId");
+        String[] gateway = {"VpcId", home, "ServiceName", "com.amazonaws.us-east-1.s3"};
+        String[] own = {"VpcId", home, "ServiceName", "com.amazonaws.us-east-1.sqs", "VpcEndpointType", "Interface"};
+        String gatewayId = xmlValue(ec2("CreateVpcEndpoint", gateway), "vpcEndpointId");
+        String ownId = xmlValue(ec2("CreateVpcEndpoint", own), "vpcEndpointId");
+
+        refusedOfAnotherVpc(table, "CreateVpcEndpoint", gateway, "RouteTableId.1");
+        refusedOfAnotherVpc(subnet, "CreateVpcEndpoint", own, "SubnetId.1");
+        refusedOfAnotherVpc(subnet, "CreateVpcEndpoint", own, "SubnetConfiguration.1.SubnetId");
+        refusedOfAnotherVpc(group, "CreateVpcEndpoint", own, "SecurityGroupId.1");
+        refusedOfAnotherVpc(table, "ModifyVpcEndpoint", new String[] {"VpcEndpointId", gatewayId}, "AddRouteTableId.1");
+        String[] change = {"VpcEndpointId", ownId};
+        refusedOfAnotherVpc(subnet, "ModifyVpcEndpoint", change, "AddSubnetId.1");
+        refusedOfAnotherVpc(subnet, "ModifyVpcEndpoint", change, "SubnetConfiguration.1.SubnetId");
+        refusedOfAnotherVpc(group, "ModifyVpcEndpoint", change, "AddSecurityGroupId.1");
+
+        ec2("AssociateSecurityGroupVpc", "GroupId", group, "VpcId", home);
+        ec2("ModifyVpcEndpoint", "VpcEndpointId", ownId, "AddSecurityGroupId.1", group);
+        assertEquals(group, xmlValue(describe(ownId), "groupId"));
+    }
+
+    private static void refusedOfAnotherVpc(String id, String action, String[] params, String member) {
+        RequestSpecification request = given().header("Authorization", AUTH_HEADER).formParam("Action", action)
+                .formParam(member, id);
+        for (int i = 0; i < params.length; i += 2) {
+            request.formParam(params[i], params[i + 1]);
+        }
+        request.post("/").then().statusCode(400).body(hasXPath("//Error/Code", equalTo("InvalidParameter")))
+                .body(containsString(id + " does not belong"));
     }
 
     private String describe(String endpointId) {
@@ -322,6 +362,26 @@ class Ec2ModifyVpcEndpointTest {
 
         String shown = service.endpointPolicyAsKept(endpoint);
         Assertions.assertTrue(shown.contains("\"" + roleId + "\""), shown);
+        Assertions.assertTrue(describe(endpointId).contains(roleId));
+    }
+
+    /** An endpoint given its former settings again names the role its policy was written for, not one made since. */
+    @Test
+    void anEndpointPutBackNamesTheRoleItsPolicyWasWrittenFor() {
+        String trust = "{\"Version\":\"2012-10-17\",\"Statement\":[]}";
+        String roleId = iamService.createRole("vpce-former", "/", trust, null, 3600, null).getRoleId();
+        String vpcId = xmlValue(ec2("CreateVpc", "CidrBlock", "10.97.0.0/16"), "vpcId");
+        String endpointId = xmlValue(ec2("CreateVpcEndpoint", "VpcId", vpcId,
+                "ServiceName", "com.amazonaws.us-east-1.s3", "PolicyDocument", POLICY.replace("\"*\",\"Action",
+                        "{\"AWS\":\"" + iamService.getRole("vpce-former").getArn() + "\"},\"Action")), "vpcEndpointId");
+        VpcEndpoint made = service.describeVpcEndpoints("us-east-1", List.of(endpointId), Map.of()).getFirst();
+        VpcEndpoint before = objectMapper.readValue(objectMapper.writeValueAsString(made), VpcEndpoint.class);
+        iamService.deleteRole("vpce-former");
+        iamService.createRole("vpce-former", "/", trust, null, 3600, null);
+        ec2("ModifyVpcEndpoint", "VpcEndpointId", endpointId, "ResetPolicy", "true");
+
+        service.restoreVpcEndpoint("us-east-1", before);
+
         Assertions.assertTrue(describe(endpointId).contains(roleId));
     }
 

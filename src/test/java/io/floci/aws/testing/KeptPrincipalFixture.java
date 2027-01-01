@@ -2,7 +2,9 @@ package io.floci.aws.testing;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.StoredPolicyPrincipals;
 
 import java.nio.file.Path;
 import java.time.Clock;
@@ -22,17 +24,24 @@ public final class KeptPrincipalFixture {
     private static final String EMPTY_TRUST = "{\"Version\":\"2012-10-17\",\"Statement\":[]}";
 
     private final RegionResolver regionResolver = new RegionResolver(REGION, ACCOUNT);
+    private final StorageFactory storage;
     private final IamService iam;
     private final String roleId;
 
     public KeptPrincipalFixture(Path dir) {
         EmulatorConfig config = StorageFactories.config(dir, ACCOUNT);
-        iam = new IamService(StorageFactories.open(config, "memory"), config, regionResolver, Clock.systemUTC());
+        storage = StorageFactories.open(config, "memory");
+        iam = new IamService(storage, config, regionResolver, Clock.systemUTC());
         roleId = iam.createRole(ROLE_NAME, "/", EMPTY_TRUST, null, 3600, null).getRoleId();
     }
 
     public IamService iam() {
         return iam;
+    }
+
+    /** The ids of the principals of the policies a service stores as their text alone. */
+    public StoredPolicyPrincipals principals() {
+        return new StoredPolicyPrincipals(storage, iam);
     }
 
     public RegionResolver regionResolver() {

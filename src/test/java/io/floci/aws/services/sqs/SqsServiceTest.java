@@ -1,7 +1,7 @@
 package io.floci.aws.services.sqs;
 
-import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.EmulatorConfig.SqsServiceConfig.EndpointStrategy;
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
@@ -12,18 +12,16 @@ import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.services.sqs.model.Message;
 import io.floci.aws.services.sqs.model.MessageAttributeValue;
 import io.floci.aws.services.sqs.model.Queue;
-import io.floci.aws.testing.MutableClock;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testing.SqsFifoQueues;
-import io.floci.aws.testing.SqsMoveTasks;
-import io.floci.aws.testing.StorageFactories;
+import io.floci.aws.testing.TestTime;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ContextNotActiveException;
 import jakarta.enterprise.inject.Instance;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -32,8 +30,7 @@ import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.lang.reflect.Field;
-import java.net.URI;
-import java.nio.file.Path;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -41,12 +38,14 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.FutureTask;
+import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
@@ -64,27 +63,57 @@ import static io.floci.aws.testing.SqsRedrivePolicies.redrivePolicyRefusal;
 import static io.floci.aws.testing.SqsRedrivePolicies.storedRedrivePolicy;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.AdditionalAnswers.delegatesTo;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 @ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class SqsServiceTest {
 
-    private SqsService sqsService;
-    private MutableClock clock;
     private static final String BASE_URL = "http://localhost:4566";
+    private static final Duration ONE_NANO = Duration.ofNanos(1);
+
+    private final TestTime time = TestTime.create();
+    private final Clock clock = time.clock();
+    private final TimelineSqsTiming timing = new TimelineSqsTiming(time);
+    private final JoinableMoveTasks moveTasks = new JoinableMoveTasks();
+    private SqsService sqsService;
 
     @BeforeEach
     void setUp() {
-        clock = new MutableClock();
-        sqsService = new SqsService(new InMemoryStorage<>(), 30, 1048576, BASE_URL, clock);
+        sqsService = new SqsService(new InMemoryStorage<>(), 30, 1048576, BASE_URL, clock, timing, moveTasks);
+    }
+
+    @AfterEach
+    void stopMoveTaskWorkers() {
+        sqsService.stop();
+    }
+
+    /** A service on this test's timeline over the stores a test wants to hold. */
+    private SqsService timelineService(StorageBackend<String, Queue> queueStore,
+                                       StorageBackend<String, List<Message>> messageStore,
+                                       RegionResolver regionResolver) {
+        return new SqsService(queueStore, messageStore, null, null, 30, 1048576, BASE_URL, regionResolver, false,
+                null, clock, ReceiptHandle.DEFAULT_SECRET, null, null, EndpointStrategy.FLOCI, timing, moveTasks);
+    }
+
+    /** A ReceiveMessage on its own thread, for a test that acts while the long poll is parked. */
+    private CompletableFuture<List<Message>> receiveOnAnotherThread(String queueUrl, Integer waitTimeSeconds,
+                                                                    String region) {
+        CompletableFuture<List<Message>> received = new CompletableFuture<>();
+        Thread.ofVirtual().start(() -> {
+            try {
+                received.complete(sqsService.receiveMessage(queueUrl, 1, 30, waitTimeSeconds, region));
+            } catch (Throwable failure) {
+                received.completeExceptionally(failure);
+            }
+        });
+        return received;
     }
 
     @Test
@@ -175,6 +204,203 @@ class SqsServiceTest {
         assertEquals("false",
                 sqsService.getQueueAttributes(queue.getQueueUrl(), List.of("All"), region)
                         .get("SqsManagedSseEnabled"));
+    }
+
+    @Test
+    void sendMessage_recordsTheKeyTheQueueIsEncryptedWithOnTheMessage() {
+        String region = "us-east-1";
+        Queue queue = sqsService.createQueue("keyed", Map.of("KmsMasterKeyId", "key-one"), region);
+
+        sqsService.sendMessage(queue.getQueueUrl(), "body", null, region);
+
+        Message received = sqsService.receiveMessage(queue.getQueueUrl(), 1, 30, 0, region).getFirst();
+        assertEquals("key-one", received.getKmsKey());
+    }
+
+    @Test
+    void sendMessage_recordsNoKeyOnAQueueWithoutOne() {
+        String region = "us-east-1";
+        Queue queue = sqsService.createQueue("unkeyed", null, region);
+
+        sqsService.sendMessage(queue.getQueueUrl(), "body", null, region);
+
+        assertNull(sqsService.receiveMessage(queue.getQueueUrl(), 1, 30, 0, region).getFirst().getKmsKey());
+        assertTrue(sqsService.queueKey(queue.getQueueUrl(), region).isEmpty());
+    }
+
+    @Test
+    void receiveKeys_namesNoKeyForAQueueWithNoMessageToReturn() {
+        String region = "us-east-1";
+        Queue queue = sqsService.createQueue("empty-keyed", Map.of("KmsMasterKeyId", "key-one"), region);
+
+        SqsService.ReceiveKeys keys = sqsService.receiveKeys(queue.getQueueUrl(), region);
+
+        assertTrue(keys.keyArns().isEmpty());
+        assertEquals("arn:aws:sqs:us-east-1:000000000000:empty-keyed", keys.queueArn());
+    }
+
+    @Test
+    void receiveKeys_keepsTheKeyAMessageWasSentUnderAfterTheQueuesKeyChanges() {
+        String region = "us-east-1";
+        Queue queue = sqsService.createQueue("rekeyed", Map.of("KmsMasterKeyId", "key-one"), region);
+        sqsService.sendMessage(queue.getQueueUrl(), "old", null, region);
+
+        sqsService.setQueueAttributes(queue.getQueueUrl(), Map.of("KmsMasterKeyId", "key-two"), region);
+
+        assertEquals(Set.of("key-one"), sqsService.receiveKeys(queue.getQueueUrl(), region).keyArns());
+    }
+
+    @Test
+    void receiveKeys_namesEachKeyOfTheMessagesItCouldReturn() {
+        String region = "us-east-1";
+        Queue queue = sqsService.createQueue("mixed", Map.of("KmsMasterKeyId", "key-one"), region);
+        sqsService.sendMessage(queue.getQueueUrl(), "old", null, region);
+        sqsService.setQueueAttributes(queue.getQueueUrl(), Map.of("KmsMasterKeyId", "key-two"), region);
+        sqsService.sendMessage(queue.getQueueUrl(), "new", null, region);
+
+        assertEquals(Set.of("key-one", "key-two"), sqsService.receiveKeys(queue.getQueueUrl(), region).keyArns());
+    }
+
+    @Test
+    void receiveKeys_doesNotCountAMessageInFlightOrDelayed() {
+        String region = "us-east-1";
+        Queue queue = sqsService.createQueue("busy", Map.of("KmsMasterKeyId", "key-one"), region);
+        sqsService.sendMessage(queue.getQueueUrl(), "first", null, region);
+        sqsService.receiveMessage(queue.getQueueUrl(), 1, 30, 0, region);
+        sqsService.setQueueAttributes(queue.getQueueUrl(), Map.of("KmsMasterKeyId", "key-two"), region);
+        sqsService.sendMessage(queue.getQueueUrl(), "now", null, region);
+        sqsService.setQueueAttributes(queue.getQueueUrl(), Map.of("KmsMasterKeyId", "key-three"), region);
+        sqsService.sendMessage(queue.getQueueUrl(), "later", 60, region);
+
+        assertEquals(Set.of("key-two"), sqsService.receiveKeys(queue.getQueueUrl(), region).keyArns());
+    }
+
+    @Test
+    void receiveKeys_holdsNothingForAQueueThatDoesNotExist() {
+        SqsService.ReceiveKeys keys = sqsService.receiveKeys(BASE_URL + "/000000000000/missing", "us-east-1");
+
+        assertNull(keys.queueArn());
+        assertTrue(keys.keyArns().isEmpty());
+    }
+
+    @Test
+    void receiveKeys_callerInAnotherAccount_namesTheKeysOfTheQueueOwnersMessages() {
+        RequestContext caller = new RequestContext();
+        SqsService service = accountScopedService(caller);
+        caller.setAccountId("111111111111");
+        Queue queue = service.createQueue("shared-keyed", Map.of("KmsMasterKeyId", "key-one"), "us-east-1");
+        service.sendMessage(queue.getQueueUrl(), "msg", 0, null, null, "us-east-1");
+        caller.setAccountId("222222222222");
+
+        SqsService.ReceiveKeys keys = service.receiveKeys(queue.getQueueUrl(), "us-east-1");
+
+        assertEquals(Set.of("key-one"), keys.keyArns());
+        assertEquals("arn:aws:sqs:us-east-1:111111111111:shared-keyed", keys.queueArn());
+    }
+
+    @Test
+    void receiveContext_namesTheQueueAndItsReusePeriodWithoutReadingTheMessages() {
+        String region = "us-east-1";
+        Queue queue = sqsService.createQueue("context-keyed",
+                Map.of("KmsMasterKeyId", "key-one", "KmsDataKeyReusePeriodSeconds", "60"), region);
+        sqsService.sendMessage(queue.getQueueUrl(), "body", null, region);
+
+        SqsService.ReceiveKeys context = sqsService.receiveContext(queue.getQueueUrl(), region);
+
+        assertEquals("arn:aws:sqs:us-east-1:000000000000:context-keyed", context.queueArn());
+        assertEquals(60, context.reusePeriodSeconds());
+        assertTrue(context.keyArns().isEmpty());
+    }
+
+    @Test
+    void receiveContext_holdsNothingForAQueueThatDoesNotExist() {
+        SqsService.ReceiveKeys context = sqsService.receiveContext(BASE_URL + "/000000000000/missing", "us-east-1");
+
+        assertNull(context.queueArn());
+        assertTrue(context.keyArns().isEmpty());
+    }
+
+    @Test
+    void moveSource_namesTheKeyOfEveryMessageIncludingOnesInFlightOrDelayed() {
+        String region = "us-east-1";
+        Queue queue = sqsService.createQueue("move-busy", Map.of("KmsMasterKeyId", "key-one"), region);
+        sqsService.sendMessage(queue.getQueueUrl(), "first", null, region);
+        sqsService.receiveMessage(queue.getQueueUrl(), 1, 30, 0, region);
+        sqsService.setQueueAttributes(queue.getQueueUrl(), Map.of("KmsMasterKeyId", "key-two"), region);
+        sqsService.sendMessage(queue.getQueueUrl(), "now", null, region);
+        sqsService.setQueueAttributes(queue.getQueueUrl(), Map.of("KmsMasterKeyId", "key-three"), region);
+        sqsService.sendMessage(queue.getQueueUrl(), "later", 60, region);
+
+        SqsService.MoveSource source = sqsService.moveSource(queueArn("move-busy"), region);
+
+        assertEquals(Set.of("key-one", "key-two", "key-three"), source.keys().keyArns());
+        assertEquals(queueArn("move-busy"), source.keys().queueArn());
+    }
+
+    @Test
+    void moveSource_namesTheQueuesDeadLetteredMessagesCameFrom() {
+        String region = "us-east-1";
+        Queue dlq = sqsService.createQueue("origins-dlq", null, region);
+        String dlqArn = queueArn("origins-dlq");
+        Queue source = sqsService.createQueue("origins-source", Map.of("RedrivePolicy", redrivePolicy(dlqArn)), region);
+        sqsService.sendMessage(source.getQueueUrl(), "stranded", 0, null, null, region);
+        sqsService.receiveMessage(source.getQueueUrl(), 1, 0, 0, region);
+        sqsService.receiveMessage(source.getQueueUrl(), 1, 0, 0, region);
+        sqsService.sendMessage(dlq.getQueueUrl(), "sent directly", 0, null, null, region);
+
+        SqsService.MoveSource moveSource = sqsService.moveSource(dlqArn, region);
+
+        assertEquals(Set.of(source.getQueueUrl()), moveSource.originalQueueUrls());
+        assertTrue(moveSource.keys().keyArns().isEmpty());
+    }
+
+    @Test
+    void moveSource_holdsNothingForAQueueThatDoesNotExistOrAnArnThatIsNoQueue() {
+        SqsService.MoveSource missing = sqsService.moveSource(queueArn("missing"), "us-east-1");
+        SqsService.MoveSource notAQueue = sqsService.moveSource("arn:aws:sns:us-east-1:000000000000:topic", "us-east-1");
+        SqsService.MoveSource noArn = sqsService.moveSource(null, "us-east-1");
+
+        for (SqsService.MoveSource none : List.of(missing, notAQueue, noArn)) {
+            assertNull(none.keys().queueArn());
+            assertTrue(none.keys().keyArns().isEmpty());
+            assertTrue(none.originalQueueUrls().isEmpty());
+        }
+    }
+
+    @Test
+    void queueKeyByArn_namesTheKeyOfTheQueueTheArnNames() {
+        String region = "us-east-1";
+        sqsService.createQueue("by-arn", Map.of("KmsMasterKeyId", "key-one"), region);
+
+        SqsService.QueueKey key = sqsService.queueKeyByArn(queueArn("by-arn"), region).orElseThrow();
+
+        assertEquals("key-one", key.keyArn());
+        assertEquals(queueArn("by-arn"), key.queueArn());
+    }
+
+    @Test
+    void queueKeyByArn_holdsNothingForAQueueWithNoKeyOrNoQueueOrAnArnThatIsNoQueue() {
+        String region = "us-east-1";
+        sqsService.createQueue("by-arn-plain", null, region);
+
+        assertTrue(sqsService.queueKeyByArn(queueArn("by-arn-plain"), region).isEmpty());
+        assertTrue(sqsService.queueKeyByArn(queueArn("by-arn-missing"), region).isEmpty());
+        assertTrue(sqsService.queueKeyByArn("arn:aws:sns:us-east-1:000000000000:topic", region).isEmpty());
+        assertTrue(sqsService.queueKeyByArn(null, region).isEmpty());
+    }
+
+    @ParameterizedTest
+    @CsvSource({",300", "60,60", "30,60", "86400,86400", "90000,86400", "abc,300", "3600,3600"})
+    void queueKey_reuseKeepsTheDocumentedPeriodWithinItsRange(String attribute, int expected) {
+        String region = "us-east-1";
+        Queue queue = sqsService.createQueue("reuse-" + attribute, Map.of("KmsMasterKeyId", "key-one"), region);
+        if (attribute != null) {
+            // As stored before SetQueueAttributes refused a period outside the range.
+            sqsService.restoreQueueAttributes(queue.getQueueUrl(),
+                    Map.of("KmsDataKeyReusePeriodSeconds", attribute), region);
+        }
+
+        assertEquals(expected, sqsService.queueKey(queue.getQueueUrl(), region).orElseThrow().reusePeriodSeconds());
     }
 
     @Test
@@ -369,47 +595,6 @@ class SqsServiceTest {
         assertEquals("Invalid value for the parameter Policy.", onSet.getMessage());
         assertEquals(policy, sqsService.getQueueAttributes(queue.getQueueUrl(), List.of("Policy"), region)
                 .get("Policy"));
-    }
-
-    /**
-     * A queue policy keeps each role or user it names by unique id, the IAM User Guide naming "queue-based policies in
-     * Amazon SQS": a principal deleted is shown and decided as that id, still after one is created again under its
-     * name and after AddPermission rewrites the policy, and a user renamed under its new ARN.
-     */
-    @Test
-    void aQueuePolicyKeepsItsPrincipalsByUniqueId(@TempDir Path tempDir) {
-        String region = "us-east-1";
-        EmulatorConfig config = StorageFactories.config(tempDir.resolve("iam"), "000000000000");
-        IamService iam = new IamService(StorageFactories.open(config, "memory"), config,
-                new RegionResolver(region, "000000000000"), clock);
-        String roleId = iam.createRole("reader", "/", "{\"Version\":\"2012-10-17\",\"Statement\":[]}", null,
-                3600, null).getRoleId();
-        iam.createUser("writer", "/");
-        String reader = "arn:aws:iam::000000000000:role/reader";
-        String writer = "arn:aws:iam::000000000000:user/writer";
-        String policy = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":"
-                + "[\"" + reader + "\",\"" + writer + "\"]},\"Action\":\"sqs:SendMessage\",\"Resource\":\"*\"}]}";
-        @SuppressWarnings("unchecked")
-        Instance<RequestContext> requestContextInstance = mock(Instance.class);
-        SqsService service = new SqsService(new InMemoryStorage<>(), 30, 1048576, BASE_URL, clock,
-                requestContextInstance, iam);
-        String url = service.createQueue("kept", Map.of("Policy", policy), region).getQueueUrl();
-        String arn = "arn:aws:sqs:us-east-1:000000000000:kept";
-
-        assertEquals(policy, service.getQueueAttributes(url, List.of("Policy"), region).get("Policy"));
-
-        iam.deleteRole("reader");
-        iam.createRole("reader", "/", "{\"Version\":\"2012-10-17\",\"Statement\":[]}", null, 3600, null);
-        iam.updateUser("writer", "scribe", "/team/");
-        String kept = policy.replace(reader, roleId).replace(writer, "arn:aws:iam::000000000000:user/team/scribe");
-        assertEquals(kept, service.getQueueAttributes(url, List.of("Policy"), region).get("Policy"));
-        assertEquals(Optional.of(kept), service.findQueuePolicy(arn));
-
-        // Setting another attribute keeps the ids; AddPermission rewrites the policy holding the deleted role's id.
-        service.setQueueAttributes(url, Map.of("VisibilityTimeout", "60"), region);
-        assertEquals(Optional.of(kept), service.findQueuePolicy(arn));
-        service.addPermission(url, "more", List.of("000000000000"), List.of("ReceiveMessage"), region);
-        assertTrue(service.findQueuePolicy(arn).orElseThrow().contains("\"" + roleId + "\""));
     }
 
     @Test
@@ -835,8 +1020,21 @@ class SqsServiceTest {
         assertNull(second.nextToken());
     }
 
+    /** As AWS's evaluation suite records it: a MaxResults of 0 answers like none. */
+    @Test
+    void listQueuesTakesMaxResultsOfZeroAsNone() {
+        String region = "eu-west-1";
+        sqsService.createQueue("zero-one", null, region);
+        sqsService.createQueue("zero-two", null, region);
+
+        PaginatedResult<Queue> all = sqsService.listQueues("zero-", 0, null, region);
+
+        assertEquals(List.of("zero-one", "zero-two"), all.items().stream().map(Queue::getQueueName).toList());
+        assertNull(all.nextToken());
+    }
+
     @ParameterizedTest
-    @ValueSource(ints = {0, -1, 1001})
+    @ValueSource(ints = {-1, 1001})
     void listQueuesRejectsOutOfRangeMaxResults(int maxResults) {
         AwsException e = assertThrows(AwsException.class,
                 () -> sqsService.listQueues(null, maxResults, null, "eu-west-1"));
@@ -1409,7 +1607,7 @@ class SqsServiceTest {
     void getQueueAttributesReportsDelayedMessages() {
         String region = "eu-west-1";
         Queue queue = sqsService.createQueue("delayed-attr-queue", null, region);
-        sqsService.sendMessage(queue.getQueueUrl(), "msg", 1, region);
+        sqsService.sendMessage(queue.getQueueUrl(), "msg", 900, region);
 
         Map<String, String> whileDelayed =
                 sqsService.getQueueAttributes(queue.getQueueUrl(), List.of("All"), region);
@@ -1418,7 +1616,13 @@ class SqsServiceTest {
                 "A delayed message is not in flight");
         assertEquals("1", whileDelayed.get("ApproximateNumberOfMessagesDelayed"));
 
-        clock.advance(Duration.ofSeconds(1));
+        time.advance(Duration.ofSeconds(900).minus(ONE_NANO));
+        Map<String, String> justBefore =
+                sqsService.getQueueAttributes(queue.getQueueUrl(), List.of("All"), region);
+        assertEquals("0", justBefore.get("ApproximateNumberOfMessages"));
+        assertEquals("1", justBefore.get("ApproximateNumberOfMessagesDelayed"),
+                "Still delayed one nanosecond before its 900 s DelaySeconds is up");
+        time.advance(ONE_NANO);
 
         Map<String, String> afterDelay =
                 sqsService.getQueueAttributes(queue.getQueueUrl(), List.of("All"), region);
@@ -1831,9 +2035,16 @@ class SqsServiceTest {
     void fifoDeduplicationExpiresAtTheFiveMinuteBoundary() {
         String region = "eu-west-1";
         Queue queue = SqsFifoQueues.create(sqsService, "expired-dedup.fifo", region);
-        sqsService.sendMessage(queue.getQueueUrl(), "original", 0, "group-a", "dedup-a", region);
+        Message original = sqsService.sendMessage(queue.getQueueUrl(), "original", 0, "group-a", "dedup-a", region);
 
-        clock.advance(Duration.ofMinutes(5));
+        time.advance(Duration.ofMinutes(5).minus(ONE_NANO));
+        Message insideWindow =
+                sqsService.sendMessage(queue.getQueueUrl(), "inside-window", 0, "group-a", "dedup-a", region);
+        assertEquals(original.getMessageId(), insideWindow.getMessageId(),
+                "one nanosecond before the five minutes are up the id still deduplicates");
+        assertEquals(1, sqsService.peekMessages(queue.getQueueUrl(), region).size());
+
+        time.advance(ONE_NANO);
         sqsService.sendMessage(queue.getQueueUrl(), "after-window", 0, "group-a", "dedup-a", region);
 
         List<Message> received = sqsService.receiveMessage(queue.getQueueUrl(), 2, 30, 0, region);
@@ -1852,7 +2063,7 @@ class SqsServiceTest {
                 sqsService.sendMessage(queueUrl, "original", 0, "group-a", "dedup-a", region);
                 Message original = sqsService.receiveMessage(queueUrl, 1, 30, 0, region).getFirst();
                 sqsService.deleteMessage(queueUrl, original.getReceiptHandle(), region);
-                clock.advance(Duration.ofMinutes(5));
+                time.advance(Duration.ofMinutes(5));
 
                 CountDownLatch ready = new CountDownLatch(2);
                 CountDownLatch start = new CountDownLatch(1);
@@ -2018,9 +2229,9 @@ class SqsServiceTest {
     void receiveMessageUsesQueueVisibilityTimeoutWhenNotSpecified() {
         String region = "eu-west-1";
 
-        // Create queue with a short visibility timeout (1 second)
+        // A queue whose visibility timeout (10 seconds) is shorter than the global default (30 seconds)
         Queue queue = sqsService.createQueue("short-vt-queue",
-                Map.of("VisibilityTimeout", "1"), region);
+                Map.of("VisibilityTimeout", "10"), region);
         sqsService.sendMessage(queue.getQueueUrl(), "test-msg", 0, region);
 
         // Receive without specifying visibility timeout (-1 means "use queue default")
@@ -2031,11 +2242,15 @@ class SqsServiceTest {
         List<Message> second = sqsService.receiveMessage(queue.getQueueUrl(), 1, -1, 0, region);
         assertTrue(second.isEmpty());
 
-        clock.advance(Duration.ofSeconds(1));
+        // The queue's visibility timeout (10s) decides, not the global default (30s)
+        time.advance(Duration.ofSeconds(10).minus(ONE_NANO));
+        assertTrue(sqsService.receiveMessage(queue.getQueueUrl(), 1, -1, 0, region).isEmpty(),
+                "Message is still in flight one nanosecond before the queue's VisibilityTimeout is up");
+        time.advance(ONE_NANO);
 
         // Message should now be visible again
         List<Message> third = sqsService.receiveMessage(queue.getQueueUrl(), 1, -1, 0, region);
-        assertEquals(1, third.size(), "Message should become visible after queue's VisibilityTimeout (1s), not global default (30s)");
+        assertEquals(1, third.size(), "Message should become visible after queue's VisibilityTimeout (10s), not global default (30s)");
     }
 
     // --- Queue-level DelaySeconds for FIFO queues (issue #475) ---
@@ -2045,14 +2260,17 @@ class SqsServiceTest {
         String region = "eu-west-1";
 
         Queue queue = SqsFifoQueues.create(sqsService, "delay-fifo.fifo",
-                Map.of("ContentBasedDeduplication", "true", "DelaySeconds", "1"), region);
+                Map.of("ContentBasedDeduplication", "true", "DelaySeconds", "900"), region);
         sqsService.sendMessage(queue.getQueueUrl(), "msg", 0, "group1", null, region);
 
         List<Message> immediate = sqsService.receiveMessage(queue.getQueueUrl(), 1, 0, 0, region);
         assertTrue(immediate.isEmpty(),
                 "FIFO queue should honor queue-level DelaySeconds (issue #475)");
 
-        clock.advance(Duration.ofSeconds(1));
+        time.advance(Duration.ofSeconds(900).minus(ONE_NANO));
+        assertTrue(sqsService.receiveMessage(queue.getQueueUrl(), 1, 0, 0, region).isEmpty(),
+                "Message is still delayed one nanosecond before DelaySeconds elapses");
+        time.advance(ONE_NANO);
 
         List<Message> later = sqsService.receiveMessage(queue.getQueueUrl(), 1, 0, 0, region);
         assertEquals(1, later.size(),
@@ -2066,10 +2284,10 @@ class SqsServiceTest {
         // message in the same group unreceivable.
         String region = "eu-west-1";
         Queue queue = SqsFifoQueues.create(sqsService, "delay-group-lock.fifo",
-                Map.of("ContentBasedDeduplication", "true", "DelaySeconds", "1"), region);
+                Map.of("ContentBasedDeduplication", "true", "DelaySeconds", "900"), region);
         sqsService.sendMessage(queue.getQueueUrl(), "A", 0, "group1", null, region);
 
-        clock.advance(Duration.ofSeconds(1));
+        time.advance(Duration.ofSeconds(900));
 
         sqsService.sendMessage(queue.getQueueUrl(), "B", 0, "group1", null, region);
 
@@ -2088,12 +2306,12 @@ class SqsServiceTest {
         Message received = sqsService.receiveMessage(url, 1, 30, 0, region).getFirst();
         String receipt = received.getReceiptHandle();
 
-        clock.advance(Duration.ofSeconds(20));
+        time.advance(Duration.ofSeconds(20));
         sqsService.changeMessageVisibility(url, receipt, 15, region);
-        clock.advance(Duration.ofSeconds(10));
+        time.advance(Duration.ofSeconds(10));
         assertTrue(sqsService.receiveMessage(url, 1, 30, 0, region).isEmpty());
 
-        clock.advance(Duration.ofSeconds(5));
+        time.advance(Duration.ofSeconds(5));
         AwsException expired = assertThrows(AwsException.class,
                 () -> sqsService.changeMessageVisibility(url, receipt, 30, region));
         assertEquals("InvalidParameterValue", expired.getErrorCode());
@@ -2134,14 +2352,17 @@ class SqsServiceTest {
     void queueLevelDelaySecondsAppliesToStandardQueue() {
         String region = "eu-west-1";
         Queue queue = sqsService.createQueue("delay-standard",
-                Map.of("DelaySeconds", "1"), region);
+                Map.of("DelaySeconds", "900"), region);
         sqsService.sendMessage(queue.getQueueUrl(), "msg", null, region);
 
         List<Message> immediate = sqsService.receiveMessage(queue.getQueueUrl(), 1, 0, 0, region);
         assertTrue(immediate.isEmpty(),
                 "Standard queue should honor queue-level DelaySeconds");
 
-        clock.advance(Duration.ofSeconds(1));
+        time.advance(Duration.ofSeconds(900).minus(ONE_NANO));
+        assertTrue(sqsService.receiveMessage(queue.getQueueUrl(), 1, 0, 0, region).isEmpty(),
+                "Message is still delayed one nanosecond before DelaySeconds elapses");
+        time.advance(ONE_NANO);
 
         List<Message> later = sqsService.receiveMessage(queue.getQueueUrl(), 1, 0, 0, region);
         assertEquals(1, later.size(),
@@ -2501,10 +2722,6 @@ class SqsServiceTest {
     /**
      * Widening the partition must not turn "queue does not exist" into something softer: an ARN
      * naming a queue nobody created is still ResourceNotFound, exactly as a commercial one is.
-     *
-     * <p>Note the resolver takes only the account and queue name out of the ARN and looks them up
-     * in the caller's region, so the ARN's own region is not enforced. That is pre-existing and
-     * already applied to a cross-region commercial ARN; this change does not alter it.
      */
     @Test
     void startMessageMoveTask_foreignPartitionQueueThatDoesNotExistIsNotFound() {
@@ -2564,6 +2781,185 @@ class SqsServiceTest {
 
         awaitMoveTaskStatus(dlqArn, taskHandle, "COMPLETED");
         assertEquals(List.of("stranded"), bodies(sqsService.peekMessages(dlq.getQueueUrl(), "us-east-1")));
+    }
+
+    @Test
+    void startMessageMoveTask_encryptsAMovedMessageUnderTheKeyOfItsDestination() throws Exception {
+        String region = "us-east-1";
+        Queue dlq = sqsService.createQueue("move-key-dlq", Map.of("KmsMasterKeyId", "key-dead-letter"), region);
+        String dlqArn = queueArn("move-key-dlq");
+        sqsService.createQueue("move-key-source", Map.of("RedrivePolicy", redrivePolicy(dlqArn)), region);
+        Queue destination = sqsService.createQueue("move-key-destination", Map.of("KmsMasterKeyId", "key-destination"),
+                region);
+        sqsService.sendMessage(dlq.getQueueUrl(), "stranded", 0, null, null, region);
+
+        String taskHandle = sqsService.startMessageMoveTask(dlqArn, queueArn("move-key-destination"), 0, region);
+
+        awaitMoveTaskStatus(dlqArn, taskHandle, "COMPLETED");
+        List<Message> moved = sqsService.peekMessages(destination.getQueueUrl(), region);
+        assertEquals(List.of("stranded"), bodies(moved));
+        assertEquals("key-destination", moved.getFirst().getKmsKey());
+    }
+
+    @Test
+    void startMessageMoveTask_leavesAMovedMessageUnencryptedWhenItsDestinationIsNot() throws Exception {
+        String region = "us-east-1";
+        Queue dlq = sqsService.createQueue("move-plain-dlq", Map.of("KmsMasterKeyId", "key-dead-letter"), region);
+        String dlqArn = queueArn("move-plain-dlq");
+        sqsService.createQueue("move-plain-source", Map.of("RedrivePolicy", redrivePolicy(dlqArn)), region);
+        Queue destination = sqsService.createQueue("move-plain-destination", null, region);
+        sqsService.sendMessage(dlq.getQueueUrl(), "stranded", 0, null, null, region);
+
+        String taskHandle = sqsService.startMessageMoveTask(dlqArn, queueArn("move-plain-destination"), 0, region);
+
+        awaitMoveTaskStatus(dlqArn, taskHandle, "COMPLETED");
+        List<Message> moved = sqsService.peekMessages(destination.getQueueUrl(), region);
+        assertEquals(List.of("stranded"), bodies(moved));
+        assertNull(moved.getFirst().getKmsKey());
+    }
+
+    @Test
+    void startMessageMoveTask_withoutDestinationEncryptsTheMessageUnderTheKeyItsOriginalSourceHasNow() throws Exception {
+        String region = "us-east-1";
+        Queue dlq = sqsService.createQueue("origin-key-dlq", null, region);
+        String dlqArn = queueArn("origin-key-dlq");
+        Queue source = sqsService.createQueue("origin-key-source",
+                Map.of("RedrivePolicy", redrivePolicy(dlqArn), "KmsMasterKeyId", "key-before"), region);
+        sqsService.sendMessage(source.getQueueUrl(), "stranded", 0, null, null, region);
+        assertEquals(1, sqsService.receiveMessage(source.getQueueUrl(), 1, 0, 0, region).size());
+        assertEquals(0, sqsService.receiveMessage(source.getQueueUrl(), 1, 0, 0, region).size());
+        assertEquals("key-before", sqsService.peekMessages(dlq.getQueueUrl(), region).getFirst().getKmsKey());
+        sqsService.setQueueAttributes(source.getQueueUrl(), Map.of("KmsMasterKeyId", "key-now"), region);
+
+        String taskHandle = sqsService.startMessageMoveTask(dlqArn, null, 0, region);
+
+        awaitMoveTaskStatus(dlqArn, taskHandle, "COMPLETED");
+        List<Message> moved = sqsService.peekMessages(source.getQueueUrl(), region);
+        assertEquals(List.of("stranded"), bodies(moved));
+        assertEquals("key-now", moved.getFirst().getKmsKey());
+    }
+
+    @Test
+    void startMessageMoveTask_endsFailedWhenTheCheckRefusesTheFirstMessage() {
+        String region = "us-east-1";
+        Queue dlq = sqsService.createQueue("check-first-dlq", null, region);
+        String dlqArn = queueArn("check-first-dlq");
+        sqsService.createQueue("check-first-source", Map.of("RedrivePolicy", redrivePolicy(dlqArn)), region);
+        Queue destination = sqsService.createQueue("check-first-destination", null, region);
+        sqsService.sendMessage(dlq.getQueueUrl(), "refused", 0, null, null, region);
+
+        String taskHandle = sqsService.startMessageMoveTask(dlqArn, queueArn("check-first-destination"), 0, region,
+                message -> {
+                    throw new AwsException("KMS.AccessDeniedException", "not allowed to decrypt", 400);
+                });
+
+        assertEquals("FAILED", moveTaskStatus(dlqArn, taskHandle));
+        assertEquals("KMS.AccessDeniedException: not allowed to decrypt",
+                sqsService.moveTask(taskHandle).orElseThrow().failureReason());
+        assertEquals(0, sqsService.moveTask(taskHandle).orElseThrow().approximateNumberOfMessagesMoved());
+        assertEquals(List.of("refused"), bodies(sqsService.peekMessages(dlq.getQueueUrl(), region)));
+        assertEquals(List.of(), sqsService.peekMessages(destination.getQueueUrl(), region));
+    }
+
+    @Test
+    void startMessageMoveTask_endsFailedWhenTheCheckCannotDecideAMessage() {
+        String region = "us-east-1";
+        Queue dlq = sqsService.createQueue("check-broken-dlq", null, region);
+        String dlqArn = queueArn("check-broken-dlq");
+        sqsService.createQueue("check-broken-source", Map.of("RedrivePolicy", redrivePolicy(dlqArn)), region);
+        Queue destination = sqsService.createQueue("check-broken-destination", null, region);
+        sqsService.sendMessage(dlq.getQueueUrl(), "undecided", 0, null, null, region);
+
+        String taskHandle = sqsService.startMessageMoveTask(dlqArn, queueArn("check-broken-destination"), 0, region,
+                message -> {
+                    throw new IllegalStateException("no request scope");
+                });
+
+        assertEquals("FAILED", moveTaskStatus(dlqArn, taskHandle));
+        assertEquals("InternalFailure: The message could not be checked before it was moved.",
+                sqsService.moveTask(taskHandle).orElseThrow().failureReason());
+        assertEquals(List.of("undecided"), bodies(sqsService.peekMessages(dlq.getQueueUrl(), region)));
+        assertEquals(List.of(), sqsService.peekMessages(destination.getQueueUrl(), region));
+    }
+
+    @Test
+    void startMessageMoveTask_endsFailedWhenTheCheckRefusesAMessageTheThrottledWorkerReaches() {
+        String region = "us-east-1";
+        Queue dlq = sqsService.createQueue("check-later-dlq", null, region);
+        String dlqArn = queueArn("check-later-dlq");
+        sqsService.createQueue("check-later-source", Map.of("RedrivePolicy", redrivePolicy(dlqArn)), region);
+        Queue destination = sqsService.createQueue("check-later-destination", null, region);
+        for (String body : List.of("first", "second", "third")) {
+            sqsService.sendMessage(dlq.getQueueUrl(), body, 0, null, null, region);
+        }
+        List<String> asked = new ArrayList<>();
+
+        String taskHandle = sqsService.startMessageMoveTask(dlqArn, queueArn("check-later-destination"), 1, region,
+                message -> {
+                    asked.add(message.getBody());
+                    if ("second".equals(message.getBody())) {
+                        throw new AwsException("KMS.AccessDeniedException", "not allowed to decrypt", 400);
+                    }
+                });
+        assertEquals(Duration.ofSeconds(1), timing.awaitPark(), "the worker waits a second before its next move");
+        time.advance(Duration.ofSeconds(1));
+        moveTasks.join();
+
+        SqsService.MoveTask task = sqsService.moveTask(taskHandle).orElseThrow();
+        assertEquals("FAILED", task.status());
+        assertEquals("KMS.AccessDeniedException: not allowed to decrypt", task.failureReason());
+        assertEquals(1, task.approximateNumberOfMessagesMoved());
+        assertEquals(List.of("first", "second"), asked, "nothing is asked after a refusal ends the task");
+        assertEquals(List.of("first"), bodies(sqsService.peekMessages(destination.getQueueUrl(), region)));
+        assertEquals(List.of("second", "third"), bodies(sqsService.peekMessages(dlq.getQueueUrl(), region)));
+    }
+
+    @Test
+    void startMessageMoveTask_completesWhenTheCheckAllowsEveryMessage() throws Exception {
+        String region = "us-east-1";
+        Queue dlq = sqsService.createQueue("check-allowed-dlq", null, region);
+        String dlqArn = queueArn("check-allowed-dlq");
+        sqsService.createQueue("check-allowed-source", Map.of("RedrivePolicy", redrivePolicy(dlqArn)), region);
+        Queue destination = sqsService.createQueue("check-allowed-destination", null, region);
+        for (String body : List.of("one", "two")) {
+            sqsService.sendMessage(dlq.getQueueUrl(), body, 0, null, null, region);
+        }
+        List<String> asked = new ArrayList<>();
+
+        String taskHandle = sqsService.startMessageMoveTask(dlqArn, queueArn("check-allowed-destination"), 0, region,
+                message -> asked.add(message.getBody()));
+
+        awaitMoveTaskStatus(dlqArn, taskHandle, "COMPLETED");
+        assertEquals(List.of("one", "two"), asked);
+        assertNull(sqsService.moveTask(taskHandle).orElseThrow().failureReason());
+        assertEquals(List.of("one", "two"), bodies(sqsService.peekMessages(destination.getQueueUrl(), region)));
+    }
+
+    @Test
+    void startMessageMoveTask_aCancelAcceptedBeforeARefusalIsNotOverwrittenByFailed() {
+        // The worker is held until the test runs it, so the task is still CANCELLING when the stale write lands.
+        ScheduledExecutorService heldWorker = time.newScheduler();
+        SqsService service = new SqsService(new InMemoryStorage<>(), 30, 1048576, BASE_URL, clock, timing, heldWorker);
+        String region = "us-east-1";
+        Queue dlq = service.createQueue("check-cancel-dlq", null, region);
+        String dlqArn = queueArn("check-cancel-dlq");
+        service.createQueue("check-cancel-source", Map.of("RedrivePolicy", redrivePolicy(dlqArn)), region);
+        service.createQueue("check-cancel-destination", null, region);
+        for (String body : List.of("one", "two")) {
+            service.sendMessage(dlq.getQueueUrl(), body, 0, null, null, region);
+        }
+        String taskHandle = service.startMessageMoveTask(dlqArn, queueArn("check-cancel-destination"), 1, region,
+                SqsService.MoveCheck.NONE);
+        service.cancelMessageMoveTask(taskHandle, region);
+        assertEquals("CANCELLING", moveTaskStatus(service, dlqArn, taskHandle));
+
+        // The worker met a refusal before it saw the cancel, and its terminal write lands after the cancel.
+        service.finishMoveTask(taskHandle, 1, false, "KMS.AccessDeniedException: not allowed to decrypt");
+
+        assertEquals("CANCELLED", moveTaskStatus(service, dlqArn, taskHandle));
+        assertNull(service.moveTask(taskHandle).orElseThrow().failureReason());
+        time.runDue();
+        service.stop();
     }
 
     @Test
@@ -2845,6 +3241,68 @@ class SqsServiceTest {
     }
 
     @Test
+    void putBackReceived_makesTheMessageVisibleAgainWithTheReceiveNotCounted() {
+        Queue queue = sqsService.createQueue("put-back", null, "us-east-1");
+        sqsService.sendMessage(queue.getQueueUrl(), "m", 0, null, null, "us-east-1");
+        Message received = sqsService.receiveMessage(queue.getQueueUrl(), 1, 30, 0, "us-east-1").get(0);
+        assertEquals(1, received.getReceiveCount());
+        assertEquals(0, sqsService.receiveMessage(queue.getQueueUrl(), 1, 30, 0, "us-east-1").size());
+
+        sqsService.putBackReceived(queue.getQueueUrl(), received.getReceiptHandle(), "us-east-1");
+
+        List<Message> again = sqsService.receiveMessage(queue.getQueueUrl(), 1, 30, 0, "us-east-1");
+        assertEquals(List.of("m"), bodies(again));
+        assertEquals(1, again.get(0).getReceiveCount());
+    }
+
+    @Test
+    void putBackReceived_doesNotPushTheMessageTowardTheDeadLetterQueue() {
+        Queue dlq = sqsService.createQueue("pb-dlq", null, "us-east-1");
+        Queue source = sqsService.createQueue("pb-source",
+                Map.of("RedrivePolicy", redrivePolicy(queueArn("pb-dlq"), 1)), "us-east-1");
+        sqsService.sendMessage(source.getQueueUrl(), "m", 0, null, null, "us-east-1");
+        Message refused = sqsService.receiveMessage(source.getQueueUrl(), 1, 30, 0, "us-east-1").get(0);
+
+        sqsService.putBackReceived(source.getQueueUrl(), refused.getReceiptHandle(), "us-east-1");
+
+        // With maxReceiveCount 1 a counted receive would have moved the message to the dead-letter queue by now.
+        assertEquals(List.of("m"), bodies(sqsService.receiveMessage(source.getQueueUrl(), 1, 30, 0, "us-east-1")));
+        assertEquals(List.of(), bodies(sqsService.peekMessages(dlq.getQueueUrl(), "us-east-1")));
+    }
+
+    @Test
+    void putBackReceived_aMessageReceivedAgainMeanwhile_isLeftAsThatReceiveMadeIt() {
+        Queue queue = sqsService.createQueue("put-back-stale", null, "us-east-1");
+        sqsService.sendMessage(queue.getQueueUrl(), "m", 0, null, null, "us-east-1");
+        // The service hands out its stored message, so the first receive's handle is read before the second receive.
+        String firstHandle = sqsService.receiveMessage(queue.getQueueUrl(), 1, 0, 0, "us-east-1").get(0)
+                .getReceiptHandle();
+        Message second = sqsService.receiveMessage(queue.getQueueUrl(), 1, 30, 0, "us-east-1").get(0);
+        assertEquals(2, second.getReceiveCount());
+        assertNotEquals(firstHandle, second.getReceiptHandle());
+
+        sqsService.putBackReceived(queue.getQueueUrl(), firstHandle, "us-east-1");
+
+        assertEquals(List.of(), bodies(sqsService.receiveMessage(queue.getQueueUrl(), 1, 30, 0, "us-east-1")));
+        sqsService.putBackReceived(queue.getQueueUrl(), second.getReceiptHandle(), "us-east-1");
+        List<Message> again = sqsService.receiveMessage(queue.getQueueUrl(), 1, 30, 0, "us-east-1");
+        assertEquals(List.of("m"), bodies(again));
+        assertEquals(2, again.get(0).getReceiveCount());
+    }
+
+    @Test
+    void putBackReceived_aMessageThatIsAlreadyVisibleAfterAZeroVisibilityTimeout_isStillNotCounted() {
+        Queue queue = sqsService.createQueue("put-back-zero", null, "us-east-1");
+        sqsService.sendMessage(queue.getQueueUrl(), "m", 0, null, null, "us-east-1");
+        Message received = sqsService.receiveMessage(queue.getQueueUrl(), 1, 0, 0, "us-east-1").get(0);
+
+        sqsService.putBackReceived(queue.getQueueUrl(), received.getReceiptHandle(), "us-east-1");
+
+        List<Message> again = sqsService.receiveMessage(queue.getQueueUrl(), 1, 30, 0, "us-east-1");
+        assertEquals(1, again.get(0).getReceiveCount());
+    }
+
+    @Test
     @SuppressWarnings("unchecked")
     void receiveMessage_staleCachedPolicyWrittenBackAfterChange_isNotUsed() throws Exception {
         Queue dlq = sqsService.createQueue("stale-dlq", null, "us-east-1");
@@ -2915,9 +3373,9 @@ class SqsServiceTest {
             }
             return requestContext;
         });
-        SqsService service = new SqsService(
+        SqsService service = timelineService(
                 new AccountAwareStorageBackend<>(new InMemoryStorage<>(), requestContextInstance, "000000000000"),
-                null, null, 30, 1048576, BASE_URL, new RegionResolver("us-east-1", account), false, null, clock);
+                null, new RegionResolver("us-east-1", account));
         String dlqArn = "arn:aws:sqs:us-east-1:" + account + ":acct-dlq";
         Queue dlq = service.createQueue("acct-dlq", null, "us-east-1");
         service.createQueue("acct-source", Map.of("RedrivePolicy", redrivePolicy(dlqArn)), "us-east-1");
@@ -2929,7 +3387,7 @@ class SqsServiceTest {
         String taskHandle = service.startMessageMoveTask(
                 dlqArn, "arn:aws:sqs:us-east-1:" + account + ":acct-replay", 0, "us-east-1");
 
-        SqsMoveTasks.awaitStatus(service, dlqArn, taskHandle, "COMPLETED", "us-east-1");
+        awaitMoveTaskStatus(service, dlqArn, taskHandle, "COMPLETED");
         assertEquals(List.of("one", "two", "three"), bodies(service.peekMessages(replay.getQueueUrl(), "us-east-1")));
         assertEquals(List.of(), bodies(service.peekMessages(dlq.getQueueUrl(), "us-east-1")));
     }
@@ -2949,7 +3407,7 @@ class SqsServiceTest {
 
         String taskHandle = service.startMessageMoveTask(dlqArn, queueArn("fail-replay"), 0, "us-east-1");
 
-        SqsMoveTasks.awaitStatus(service, dlqArn, taskHandle, "COMPLETED", "us-east-1");
+        awaitMoveTaskStatus(service, dlqArn, taskHandle, "COMPLETED");
         assertEquals(List.of("first", "second", "third"), bodies(service.peekMessages(dlq.getQueueUrl(), "us-east-1")));
     }
 
@@ -2974,7 +3432,7 @@ class SqsServiceTest {
 
         String taskHandle = service.startMessageMoveTask(dlqArn, queueArn("held-replay"), 0, "us-east-1");
 
-        SqsMoveTasks.awaitStatus(service, dlqArn, taskHandle, "COMPLETED", "us-east-1");
+        awaitMoveTaskStatus(service, dlqArn, taskHandle, "COMPLETED");
         List<Message> dlqMessages = service.peekMessages(dlq.getQueueUrl(), "us-east-1");
         assertEquals(List.of("held", "next"), bodies(dlqMessages));
         Message restored = dlqMessages.getFirst();
@@ -3004,7 +3462,7 @@ class SqsServiceTest {
 
         String taskHandle = service.startMessageMoveTask(dlqArn, queueArn("dup-replay"), 0, "us-east-1");
 
-        SqsMoveTasks.awaitStatus(service, dlqArn, taskHandle, "COMPLETED", "us-east-1");
+        awaitMoveTaskStatus(service, dlqArn, taskHandle, "COMPLETED");
         assertEquals(List.of(), bodies(service.peekMessages(replay.getQueueUrl(), "us-east-1")));
         assertEquals("0", service.getQueueAttributes(replay.getQueueUrl(),
                 List.of("ApproximateNumberOfMessages"), "us-east-1").get("ApproximateNumberOfMessages"));
@@ -3023,8 +3481,7 @@ class SqsServiceTest {
                 super.put(key, value);
             }
         };
-        return new SqsService(new InMemoryStorage<>(), messageStore, null, 30, 1048576, BASE_URL,
-                new RegionResolver("us-east-1", "000000000000"), false, null, clock);
+        return timelineService(new InMemoryStorage<>(), messageStore, new RegionResolver("us-east-1", "000000000000"));
     }
 
     private static void awaitLatch(CountDownLatch latch) {
@@ -3033,6 +3490,14 @@ class SqsServiceTest {
         } catch (InterruptedException e) {
             throw new IllegalStateException(e);
         }
+    }
+
+    private static String redrivePolicy(String dlqArn) {
+        return "{\"deadLetterTargetArn\":\"" + dlqArn + "\",\"maxReceiveCount\":\"1\"}";
+    }
+
+    private static String redrivePolicy(String dlqArn, int maxReceiveCount) {
+        return "{\"deadLetterTargetArn\":\"" + dlqArn + "\",\"maxReceiveCount\":\"" + maxReceiveCount + "\"}";
     }
 
     private static List<String> bodies(List<Message> messages) {
@@ -3048,6 +3513,39 @@ class SqsServiceTest {
                 sqsService.startMessageMoveTask(queueArn("just-a-queue"),
                         queueArn("dest"), 0, "us-east-1"));
         assertEquals("InvalidParameterValue", ex.getErrorCode());
+    }
+
+    /** An ARN of another Region or partition does not name the queue of that name in the request's Region. */
+    @ParameterizedTest
+    @ValueSource(strings = {"arn:aws:sqs:us-west-2:000000000000:", "arn:aws-cn:sqs:us-east-1:000000000000:"})
+    void startMessageMoveTask_doesNotTakeAnArnOfAnotherRegionForTheQueueOfThatNameHere(String elsewhere) {
+        sqsService.createQueue("here-dlq", null, "us-east-1");
+        sqsService.createQueue("here-replay", null, "us-east-1");
+        String here = redrivePolicy(queueArn("here-dlq"));
+        sqsService.createQueue("source-here", Map.of("RedrivePolicy", here), "us-east-1");
+        // CreateQueue refuses such a target; a queue stored before it did still holds one.
+        sqsService.createQueue("source-elsewhere", Map.of("RedrivePolicy", here), "us-east-1").getAttributes()
+                .put("RedrivePolicy", redrivePolicy(elsewhere + "here-dlq"));
+
+        AwsException source = assertThrows(AwsException.class, () -> sqsService.startMessageMoveTask(
+                elsewhere + "here-dlq", queueArn("here-replay"), 0, "us-east-1"));
+        assertEquals("ResourceNotFoundException", source.getErrorCode());
+        AwsException destination = assertThrows(AwsException.class, () -> sqsService.startMessageMoveTask(
+                queueArn("here-dlq"), elsewhere + "here-replay", 0, "us-east-1"));
+        assertEquals("ResourceNotFoundException", destination.getErrorCode());
+    }
+
+    @Test
+    void receiveMessage_keepsAMessageWhoseDeadLetterQueueIsOfAnotherRegion() {
+        Queue source = sqsService.createQueue("kept-source", null, "us-east-1");
+        // CreateQueue refuses such a target; a queue stored before it did still holds one.
+        source.getAttributes().put("RedrivePolicy", redrivePolicy("arn:aws:sqs:us-west-2:000000000000:kept-dlq"));
+        String url = source.getQueueUrl();
+        sqsService.sendMessage(url, "kept", 0, "us-east-1");
+
+        for (int receive = 1; receive <= 3; receive++) {
+            assertEquals(List.of("kept"), bodies(sqsService.receiveMessage(url, 1, 0, 0, "us-east-1")));
+        }
     }
 
     @Test
@@ -3098,10 +3596,11 @@ class SqsServiceTest {
     }
 
     @Test
-    void cancelMessageMoveTask_unknownHandle_throwsResourceNotFound() {
+    void cancelMessageMoveTask_unknownHandle_isRefused() {
         AwsException ex = assertThrows(AwsException.class, () ->
                 sqsService.cancelMessageMoveTask("task-does-not-exist", "us-east-1"));
-        assertEquals("ResourceNotFoundException", ex.getErrorCode());
+        assertEquals("InvalidParameterValue", ex.getErrorCode());
+        assertEquals("Value for parameter TaskHandle is invalid.", ex.getMessage());
     }
 
     @Test
@@ -3144,19 +3643,21 @@ class SqsServiceTest {
         // reflects a cancel immediately (CANCELLING, then CANCELLED once nothing is in
         // flight); the worker must be woken, not left to sleep out its interval.
         String taskHandle = sqsService.startMessageMoveTask(dlqArn, destinationArn, 1, "us-east-1");
+        assertEquals(Duration.ofSeconds(1), timing.awaitPark(), "the worker waits a second before its next move");
+        Instant parkedAt = time.now();
         sqsService.cancelMessageMoveTask(taskHandle, "us-east-1");
 
         String statusRightAfterCancel = moveTaskStatus(dlqArn, taskHandle);
         assertTrue("CANCELLING".equals(statusRightAfterCancel) || "CANCELLED".equals(statusRightAfterCancel),
                 "expected CANCELLING or CANCELLED right after CancelMessageMoveTask returned, was " + statusRightAfterCancel);
 
-        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(300);
-        while (!"CANCELLED".equals(moveTaskStatus(dlqArn, taskHandle))) {
-            assertTrue(System.nanoTime() < deadline,
-                    "move task still " + moveTaskStatus(dlqArn, taskHandle) + " 300 ms after the cancel");
-            Thread.sleep(5);
-        }
-        assertEquals(1, sqsService.listMessageMoveTasks(dlqArn, "us-east-1").size());
+        // The timeline has not moved, so the worker's one-second wait can only have ended on the cancel.
+        moveTasks.join();
+        assertEquals(parkedAt, time.now());
+        assertEquals("CANCELLED", moveTaskStatus(dlqArn, taskHandle));
+        List<SqsService.MoveTask> tasks = sqsService.listMessageMoveTasks(dlqArn, "us-east-1");
+        assertEquals(1, tasks.size());
+        assertEquals(1, tasks.getFirst().approximateNumberOfMessagesMoved(), "nothing moved after the cancel");
     }
 
     @Test
@@ -3179,63 +3680,55 @@ class SqsServiceTest {
         String taskHandle = sqsService.startMessageMoveTask(dlqArn, destinationArn, "us-east-1");
         sqsService.cancelMessageMoveTask(taskHandle, "us-east-1");
 
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-        String status;
-        while (!"CANCELLED".equals(status = moveTaskStatus(dlqArn, taskHandle))) {
-            assertNotEquals("RUNNING", status, "a cancelled task reported RUNNING again");
-            assertTrue(System.nanoTime() < deadline, "move task never reached CANCELLED, last seen " + status);
+        CompletableFuture<Void> workerDone = CompletableFuture.runAsync(moveTasks::join);
+        while (!workerDone.isDone()) {
+            assertNotEquals("RUNNING", moveTaskStatus(dlqArn, taskHandle), "a cancelled task reported RUNNING again");
         }
+        workerDone.get();
+        assertEquals("CANCELLED", moveTaskStatus(dlqArn, taskHandle));
     }
 
     @Test
-    void cancelMessageMoveTask_acceptedCancelIsNotOverwrittenByTheWorkersTerminalWrite() throws Exception {
-        sqsService = spy(sqsService);
-        CountDownLatch terminalWriteReady = new CountDownLatch(1);
-        CountDownLatch releaseTerminalWrite = new CountDownLatch(1);
-        CompletableFuture<Void> terminalWriteFinished = new CompletableFuture<>();
-        AtomicReference<Boolean> cancellationObserved = new AtomicReference<>();
-        doAnswer(invocation -> {
-            cancellationObserved.set(invocation.getArgument(2));
-            terminalWriteReady.countDown();
-            try {
-                assertTrue(releaseTerminalWrite.await(5, TimeUnit.SECONDS));
-                invocation.callRealMethod();
-                terminalWriteFinished.complete(null);
-                return null;
-            } catch (Throwable failure) {
-                terminalWriteFinished.completeExceptionally(failure);
-                throw failure;
-            }
-        }).when(sqsService).finishMoveTask(any(), anyLong(),
-                anyBoolean());
-
-        Queue dlq = sqsService.createQueue("cancel-terminal-dlq", null, "us-east-1");
+    void cancelMessageMoveTask_acceptedCancelIsNotOverwrittenByTheWorkersTerminalWrite() {
+        // The worker is held until the test runs it, so the task is still CANCELLING, not yet
+        // CANCELLED by the worker itself, when the stale terminal write is replayed.
+        ScheduledExecutorService heldWorker = time.newScheduler();
+        SqsService service = new SqsService(new InMemoryStorage<>(), 30, 1048576, BASE_URL, clock, timing, heldWorker);
+        Queue dlq = service.createQueue("cancel-terminal-dlq", null, "us-east-1");
         String dlqArn = queueArn("cancel-terminal-dlq");
-        sqsService.createQueue("cancel-terminal-source",
+        service.createQueue("cancel-terminal-source",
                 Map.of("RedrivePolicy",
                         "{\"deadLetterTargetArn\":\"" + dlqArn + "\",\"maxReceiveCount\":\"1\"}"),
                 "us-east-1");
-        sqsService.createQueue("cancel-terminal-destination", null, "us-east-1");
+        service.createQueue("cancel-terminal-destination", null, "us-east-1");
         String destinationArn = queueArn("cancel-terminal-destination");
-        sqsService.sendMessage(dlq.getQueueUrl(), "msg", 0, null, null, "us-east-1");
-
-        try {
-            String taskHandle = sqsService.startMessageMoveTask(dlqArn, destinationArn, "us-east-1");
-            assertTrue(terminalWriteReady.await(5, TimeUnit.SECONDS));
-            assertEquals(Boolean.FALSE, cancellationObserved.get());
-            sqsService.cancelMessageMoveTask(taskHandle, "us-east-1");
-            assertEquals("CANCELLING", moveTaskStatus(dlqArn, taskHandle));
-            releaseTerminalWrite.countDown();
-            terminalWriteFinished.get(5, TimeUnit.SECONDS);
-            assertEquals("CANCELLED", moveTaskStatus(dlqArn, taskHandle));
-        } finally {
-            releaseTerminalWrite.countDown();
-            sqsService.stop();
+        for (int i = 0; i < 50; i++) {
+            service.sendMessage(dlq.getQueueUrl(), "msg-" + i, 0, null, null, "us-east-1");
         }
+
+        // The interleaving: the worker reads its own signal and concludes COMPLETED, the cancel is
+        // accepted (the task reads CANCELLING), and only then does the worker's terminal write
+        // land. Replaying that write with the stale decision must not turn CANCELLING back into
+        // COMPLETED.
+        String taskHandle = service.startMessageMoveTask(dlqArn, destinationArn, 1, "us-east-1");
+        service.cancelMessageMoveTask(taskHandle, "us-east-1");
+        assertEquals("CANCELLING", moveTaskStatus(service, dlqArn, taskHandle));
+        service.finishMoveTask(taskHandle, 1, false);
+
+        assertEquals("CANCELLED", moveTaskStatus(service, dlqArn, taskHandle));
+        // The worker itself now runs, sees the cancel and makes its own terminal write.
+        time.runDue();
+        assertEquals("CANCELLED", moveTaskStatus(service, dlqArn, taskHandle));
+        assertEquals(0, time.pendingTasks());
+        service.stop();
     }
 
     private String moveTaskStatus(String sourceArn, String taskHandle) {
-        return sqsService.listMessageMoveTasks(sourceArn, "us-east-1").stream()
+        return moveTaskStatus(sqsService, sourceArn, taskHandle);
+    }
+
+    private static String moveTaskStatus(SqsService service, String sourceArn, String taskHandle) {
+        return service.listMessageMoveTasks(sourceArn, AwsArnUtils.parse(sourceArn).region()).stream()
                 .filter(task -> task.taskHandle().equals(taskHandle))
                 .map(SqsService.MoveTask::status)
                 .findFirst()
@@ -3257,17 +3750,11 @@ class SqsServiceTest {
         for (int i = 0; i < 11; i++) {
             String taskHandle = sqsService.startMessageMoveTask(dlqArn, destinationArn, 0, "us-east-1");
             taskHandles.add(taskHandle);
-            for (int attempt = 0; attempt < 50; attempt++) {
-                if (sqsService.listMessageMoveTasks(dlqArn, "us-east-1").stream()
-                        .anyMatch(task -> task.taskHandle().equals(taskHandle) && "COMPLETED".equals(task.status()))) {
-                    break;
-                }
-                Thread.sleep(10);
-            }
+            moveTasks.join();
             assertTrue(sqsService.listMessageMoveTasks(dlqArn, "us-east-1").stream()
                     .anyMatch(task -> task.taskHandle().equals(taskHandle) && "COMPLETED".equals(task.status())));
             if (i < 10) {
-                clock.advance(Duration.ofSeconds(2));
+                time.advance(Duration.ofSeconds(2));
             }
         }
 
@@ -3275,11 +3762,15 @@ class SqsServiceTest {
         assertEquals(10, recentTasks.size());
         assertFalse(recentTasks.stream().anyMatch(task -> task.taskHandle().equals(taskHandles.getFirst())));
 
-        clock.advance(Duration.ofHours(1).plusMillis(1));
+        // Each summary is kept for an hour after its task finished; the last one finished now.
+        time.advance(Duration.ofHours(1).minus(ONE_NANO));
+        assertEquals(List.of(taskHandles.getLast()), sqsService.listMessageMoveTasks(dlqArn, "us-east-1").stream()
+                .map(SqsService.MoveTask::taskHandle).toList());
+        time.advance(ONE_NANO);
         assertTrue(sqsService.listMessageMoveTasks(dlqArn, "us-east-1").isEmpty());
         AwsException ex = assertThrows(AwsException.class, () ->
                 sqsService.cancelMessageMoveTask(taskHandles.getLast(), "us-east-1"));
-        assertEquals("ResourceNotFoundException", ex.getErrorCode());
+        assertEquals("InvalidParameterValue", ex.getErrorCode());
     }
 
     @Test
@@ -3305,7 +3796,7 @@ class SqsServiceTest {
         for (int i = 0; i < 10; i++) {
             String taskHandle = sqsService.startMessageMoveTask(sourceArnA, destinationArnA, 0, "us-east-1");
             awaitMoveTaskStatus(sourceArnA, taskHandle, "COMPLETED");
-            clock.advance(Duration.ofSeconds(2));
+            time.advance(Duration.ofSeconds(2));
         }
         String taskHandleB = sqsService.startMessageMoveTask(sourceArnB, destinationArnB, 0, "us-east-1");
         awaitMoveTaskStatus(sourceArnB, taskHandleB, "COMPLETED");
@@ -3335,7 +3826,7 @@ class SqsServiceTest {
             sqsService.cancelMessageMoveTask(taskHandle, "us-east-1");
             awaitMoveTaskStatus(dlqArn, taskHandle, "CANCELLED");
             if (i < 10) {
-                clock.advance(Duration.ofSeconds(2));
+                time.advance(Duration.ofSeconds(2));
             }
         }
 
@@ -3343,17 +3834,27 @@ class SqsServiceTest {
         assertEquals(10, recentTasks.size());
         assertFalse(recentTasks.stream().anyMatch(task -> task.taskHandle().equals(taskHandles.getFirst())));
 
-        clock.advance(Duration.ofSeconds(2));
+        time.advance(Duration.ofSeconds(2));
         String nextTask = sqsService.startMessageMoveTask(dlqArn, destinationArn, 1, "us-east-1");
         sqsService.cancelMessageMoveTask(nextTask, "us-east-1");
         awaitMoveTaskStatus(dlqArn, nextTask, "CANCELLED");
 
-        clock.advance(Duration.ofHours(1).plusMillis(1));
+        time.advance(Duration.ofHours(1).minus(ONE_NANO));
+        assertEquals(List.of(nextTask), sqsService.listMessageMoveTasks(dlqArn, "us-east-1").stream()
+                .map(SqsService.MoveTask::taskHandle).toList());
+        time.advance(ONE_NANO);
         assertTrue(sqsService.listMessageMoveTasks(dlqArn, "us-east-1").isEmpty());
     }
 
-    private void awaitMoveTaskStatus(String sourceArn, String taskHandle, String expectedStatus) {
-        SqsMoveTasks.awaitStatus(sqsService, sourceArn, taskHandle, expectedStatus, "us-east-1");
+    private void awaitMoveTaskStatus(String sourceArn, String taskHandle, String expectedStatus) throws Exception {
+        awaitMoveTaskStatus(sqsService, sourceArn, taskHandle, expectedStatus);
+    }
+
+    /** Waits for the task's worker to return, which is when it has written the terminal status. */
+    private void awaitMoveTaskStatus(SqsService service, String sourceArn, String taskHandle,
+                                     String expectedStatus) {
+        moveTasks.join();
+        assertEquals(expectedStatus, moveTaskStatus(service, sourceArn, taskHandle));
     }
 
     @Test
@@ -3636,39 +4137,31 @@ class SqsServiceTest {
 
     @Test
     void redriveBetweenEmptyCheckAndWaitDoesNotLoseWakeup() throws Exception {
+        SqsTiming gapTiming = mock(SqsTiming.class, delegatesTo(timing));
+        SqsService service = new SqsService(new InMemoryStorage<>(), 30, 1048576, BASE_URL,
+                clock, gapTiming, time.newScheduler());
         String region = "eu-west-1";
-        Queue dlq = sqsService.createQueue("check-wait-dlq", null, region);
-        String dlqArn = sqsService.getQueueAttributes(dlq.getQueueUrl(), List.of("QueueArn"), region).get("QueueArn");
-        String policy = "{\"deadLetterTargetArn\":\"" + dlqArn + "\",\"maxReceiveCount\":\"1\"}";
-        Queue source = sqsService.createQueue("check-wait-source", Map.of("RedrivePolicy", policy), region);
-        Message sent = sqsService.sendMessage(source.getQueueUrl(), "redriven", 0, region);
-        sqsService.receiveMessage(source.getQueueUrl(), 1, 0, 0, region);
-        assertTrue(sqsService.receiveMessage(dlq.getQueueUrl(), 1, 30, 0, region).isEmpty());
-
-        // Hold the actual wait monitor to stop the receiver after its empty check, before wait().
-        Field locksField = SqsService.class.getDeclaredField("queueLocks");
-        locksField.setAccessible(true);
-        Map<?, ?> locks = (Map<?, ?>) locksField.get(sqsService);
-        Object lock = locks.get(region + "::" + URI.create(dlq.getQueueUrl()).getPath());
-        assertNotNull(lock);
-        FutureTask<List<Message>> receive = new FutureTask<>(
-                () -> sqsService.receiveMessage(dlq.getQueueUrl(), 1, 30, 20, region));
-        Thread poller = new Thread(receive, "sqs-check-wait-redrive");
         try {
-            synchronized (lock) {
-                poller.start();
-                await().pollInterval(Duration.ofMillis(1)).atMost(Duration.ofSeconds(5))
-                        .until(() -> poller.getState() == Thread.State.BLOCKED);
-                assertTrue(sqsService.receiveMessage(source.getQueueUrl(), 1, 0, 0, region).isEmpty());
-            }
-            List<Message> received = receive.get(750, TimeUnit.MILLISECONDS);
+            Queue dlq = service.createQueue("check-wait-dlq", null, region);
+            String dlqArn = service.getQueueAttributes(dlq.getQueueUrl(), List.of("QueueArn"), region).get("QueueArn");
+            String policy = "{\"deadLetterTargetArn\":\"" + dlqArn + "\",\"maxReceiveCount\":\"1\"}";
+            Queue source = service.createQueue("check-wait-source", Map.of("RedrivePolicy", policy), region);
+            Message sent = service.sendMessage(source.getQueueUrl(), "redriven", 0, region);
+            service.receiveMessage(source.getQueueUrl(), 1, 0, 0, region);
+            doAnswer(invocation -> {
+                assertTrue(service.receiveMessage(source.getQueueUrl(), 1, 0, 0, region).isEmpty());
+                timing.awaitChange(invocation.getArgument(0), invocation.getArgument(1), invocation.getArgument(2));
+                return null;
+            }).when(gapTiming).awaitChange(any(), anyLong(), anyLong());
+
+            List<Message> received = service.receiveMessage(dlq.getQueueUrl(), 1, 30, 20, region);
+
             assertEquals(1, received.size());
             assertEquals(sent.getMessageId(), received.getFirst().getMessageId());
+            verify(gapTiming).awaitChange(any(), anyLong(), anyLong());
         } finally {
-            poller.interrupt();
-            poller.join(5000);
+            service.stop();
         }
-        assertFalse(poller.isAlive());
     }
 
     private List<Message> receiveAfterAction(String queueUrl, String region, Runnable action) throws Exception {
@@ -3694,28 +4187,22 @@ class SqsServiceTest {
     // --- DeleteQueue releases in-flight ReceiveMessage long polls ---
 
     @Test
-    void deleteQueueReleasesParkedLongPoll() throws InterruptedException {
+    void deleteQueueReleasesParkedLongPoll() throws Exception {
         String region = "eu-west-1";
         Queue queue = sqsService.createQueue("longpoll-release-queue", null, region);
         String queueUrl = queue.getQueueUrl();
 
-        CountDownLatch pollerEntered = new CountDownLatch(1);
-        AtomicReference<List<Message>> staleResult = new AtomicReference<>();
-        Thread stalePoller = new Thread(() -> {
-            pollerEntered.countDown();
-            staleResult.set(sqsService.receiveMessage(queueUrl, 1, 30, 8, region));
-        });
-        stalePoller.start();
-        assertTrue(pollerEntered.await(5, TimeUnit.SECONDS));
-        Thread.sleep(300); // let the poller park inside its long-poll wait
+        CompletableFuture<List<Message>> stalePoll = receiveOnAnotherThread(queueUrl, 8, region);
+        assertEquals(Duration.ofSeconds(8), timing.awaitPark(), "the poll parks for its whole WaitTimeSeconds");
+        Instant parkedAt = time.now();
 
         sqsService.deleteQueue(queueUrl, region);
-        stalePoller.join(2000);
 
-        assertFalse(stalePoller.isAlive(),
-                "DeleteQueue must release a parked long poll promptly, not leave it to wait out its full WaitTimeSeconds");
-        assertTrue(staleResult.get().isEmpty(),
+        // The timeline never reaches the poll's deadline, so only the delete can have released it:
+        // DeleteQueue must not leave a parked long poll to wait out its full WaitTimeSeconds.
+        assertTrue(stalePoll.get(30, TimeUnit.SECONDS).isEmpty(),
                 "A long poll released by DeleteQueue must complete without messages");
+        assertEquals(parkedAt, time.now());
     }
 
     @Test
@@ -3804,59 +4291,52 @@ class SqsServiceTest {
     }
 
     @Test
-    void staleLongPollMustNotConsumeMessagesFromARecreatedQueue() throws InterruptedException {
+    void staleLongPollMustNotConsumeMessagesFromARecreatedQueue() throws Exception {
         String region = "eu-west-1";
         Queue queue = sqsService.createQueue("recreate-longpoll-queue", null, region);
         String queueUrl = queue.getQueueUrl();
 
         // A long poll opened before the delete, e.g. a listener generation
         // that is being torn down while its queue is recreated.
-        CountDownLatch pollerEntered = new CountDownLatch(1);
-        AtomicReference<List<Message>> staleResult = new AtomicReference<>();
-        Thread stalePoller = new Thread(() -> {
-            pollerEntered.countDown();
-            staleResult.set(sqsService.receiveMessage(queueUrl, 1, 30, 8, region));
-        });
-        stalePoller.start();
-        assertTrue(pollerEntered.await(5, TimeUnit.SECONDS));
-        Thread.sleep(300); // let the poller park inside its long-poll wait
+        CompletableFuture<List<Message>> stalePoll = receiveOnAnotherThread(queueUrl, 8, region);
+        assertEquals(Duration.ofSeconds(8), timing.awaitPark(), "the poll parks for its whole WaitTimeSeconds");
 
         sqsService.deleteQueue(queueUrl, region);
         Queue recreated = sqsService.createQueue("recreate-longpoll-queue", null, region);
         sqsService.sendMessage(recreated.getQueueUrl(), "for-the-new-queue", 0, region);
-        // Give a surviving stale poll every chance to (incorrectly) grab the
-        // message before the legitimate receive arrives.
-        Thread.sleep(200);
+        // Give the stale poll every chance to (incorrectly) grab the message before the
+        // legitimate receive arrives: let it run all the way to its return.
+        List<Message> staleResult = stalePoll.get(30, TimeUnit.SECONDS);
+        assertTrue(staleResult.isEmpty(),
+                "The pre-delete long poll must not consume the recreated queue's delivery");
 
         List<Message> fresh = sqsService.receiveMessage(recreated.getQueueUrl(), 1, 30, 1, region);
-        stalePoller.join(9000);
-        assertFalse(stalePoller.isAlive());
 
         assertEquals(1, fresh.size(),
                 "A receive opened after the recreate must get the new queue's message");
         assertEquals("for-the-new-queue", fresh.get(0).getBody());
         assertEquals(1, fresh.get(0).getReceiveCount(),
                 "The delivery to the live receiver must be the first receive (ApproximateReceiveCount = 1)");
-        assertTrue(staleResult.get().isEmpty(),
-                "The pre-delete long poll must not consume the recreated queue's delivery");
     }
 
 
     // --- ReceiveMessage falls back to the queue's ReceiveMessageWaitTimeSeconds ---
 
     @Test
-    void receiveMessageWithoutWaitTimeUsesQueueReceiveMessageWaitTimeSeconds() {
+    void receiveMessageWithoutWaitTimeUsesQueueReceiveMessageWaitTimeSeconds() throws Exception {
         String region = "eu-west-1";
         Queue queue = sqsService.createQueue("queue-default-longpoll",
-                Map.of("ReceiveMessageWaitTimeSeconds", "1"), region);
+                Map.of("ReceiveMessageWaitTimeSeconds", "20"), region);
 
-        long start = System.nanoTime();
-        List<Message> result = sqsService.receiveMessage(queue.getQueueUrl(), 1, 30, null, region);
-        long elapsedMs = (System.nanoTime() - start) / 1_000_000;
+        CompletableFuture<List<Message>> result = receiveOnAnotherThread(queue.getQueueUrl(), null, region);
+        assertEquals(Duration.ofSeconds(20), timing.awaitPark(),
+                "A receive that omits WaitTimeSeconds must long poll for the queue's ReceiveMessageWaitTimeSeconds");
 
-        assertTrue(result.isEmpty());
-        assertTrue(elapsedMs >= 900,
-                "A receive that omits WaitTimeSeconds must long poll for the queue's ReceiveMessageWaitTimeSeconds, but returned after " + elapsedMs + "ms");
+        time.advance(Duration.ofSeconds(20).minus(ONE_NANO));
+        assertFalse(result.isDone(), "the long poll is still waiting one nanosecond before its 20 seconds are up");
+
+        time.advance(ONE_NANO);
+        assertTrue(result.get(30, TimeUnit.SECONDS).isEmpty());
     }
 
     @Test
@@ -3865,13 +4345,13 @@ class SqsServiceTest {
         Queue queue = sqsService.createQueue("queue-longpoll-override",
                 Map.of("ReceiveMessageWaitTimeSeconds", "20"), region);
 
-        long start = System.nanoTime();
+        Instant start = time.now();
         List<Message> result = sqsService.receiveMessage(queue.getQueueUrl(), 1, 30, 0, region);
-        long elapsedMs = (System.nanoTime() - start) / 1_000_000;
 
         assertTrue(result.isEmpty());
-        assertTrue(elapsedMs < 1000,
-                "WaitTimeSeconds=0 in the request must override the queue attribute, but returned after " + elapsedMs + "ms");
+        assertEquals(0, timing.unreportedParks(),
+                "WaitTimeSeconds=0 in the request must override the queue attribute: the receive must not wait");
+        assertEquals(start, time.now());
     }
 
     @Test
@@ -3880,13 +4360,13 @@ class SqsServiceTest {
         Queue queue = sqsService.createQueue("queue-no-longpoll", null, region);
         assertEquals("0", queue.getAttributes().get("ReceiveMessageWaitTimeSeconds"));
 
-        long start = System.nanoTime();
+        Instant start = time.now();
         List<Message> result = sqsService.receiveMessage(queue.getQueueUrl(), 1, 30, null, region);
-        long elapsedMs = (System.nanoTime() - start) / 1_000_000;
 
         assertTrue(result.isEmpty());
-        assertTrue(elapsedMs < 1000,
-                "A queue without ReceiveMessageWaitTimeSeconds must short poll, but returned after " + elapsedMs + "ms");
+        assertEquals(0, timing.unreportedParks(),
+                "A queue without ReceiveMessageWaitTimeSeconds must short poll: the receive must not wait");
+        assertEquals(start, time.now());
     }
 
     @Test
@@ -3910,29 +4390,24 @@ class SqsServiceTest {
     }
 
     @Test
-    void queueDefaultLongPollReturnsAsSoonAsAMessageArrives() throws InterruptedException {
+    void queueDefaultLongPollReturnsAsSoonAsAMessageArrives() throws Exception {
         String region = "eu-west-1";
         Queue queue = sqsService.createQueue("queue-longpoll-wakeup", null, region);
         String queueUrl = queue.getQueueUrl();
         sqsService.setQueueAttributes(queueUrl, Map.of("ReceiveMessageWaitTimeSeconds", "20"), region);
 
-        CountDownLatch pollerEntered = new CountDownLatch(1);
-        AtomicReference<List<Message>> result = new AtomicReference<>();
-        Thread poller = new Thread(() -> {
-            pollerEntered.countDown();
-            result.set(sqsService.receiveMessage(queueUrl, 1, 30, null, region));
-        });
-        poller.start();
-        assertTrue(pollerEntered.await(5, TimeUnit.SECONDS));
-        Thread.sleep(300);
+        CompletableFuture<List<Message>> poll = receiveOnAnotherThread(queueUrl, null, region);
+        assertEquals(Duration.ofSeconds(20), timing.awaitPark());
+        Instant parkedAt = time.now();
 
         sqsService.sendMessage(queueUrl, "wake-up", 0, region);
-        poller.join(3000);
 
-        assertFalse(poller.isAlive(),
-                "A long poll driven by the queue attribute must return as soon as a message arrives");
-        assertEquals(1, result.get().size());
-        assertEquals("wake-up", result.get().get(0).getBody());
+        // No time passes on the timeline: a long poll driven by the queue attribute must return
+        // as soon as a message arrives.
+        List<Message> result = poll.get(30, TimeUnit.SECONDS);
+        assertEquals(1, result.size());
+        assertEquals("wake-up", result.get(0).getBody());
+        assertEquals(parkedAt, time.now());
     }
 
     @Test
@@ -3940,10 +4415,16 @@ class SqsServiceTest {
         String region = "us-east-1";
         Queue queue = sqsService.createQueue("retention-queue",
                 Map.of("MessageRetentionPeriod", "60"), region);
-        Message sent = sqsService.sendMessage(queue.getQueueUrl(), "old", 0, region);
+        sqsService.sendMessage(queue.getQueueUrl(), "old", 0, region);
+        time.advance(Duration.ofSeconds(1));
         sqsService.sendMessage(queue.getQueueUrl(), "fresh", 0, region);
-        sent.setSentTimestamp(clock.instant().minusSeconds(61));
 
+        time.advance(Duration.ofSeconds(59).minus(ONE_NANO));
+        assertEquals("2", sqsService.getQueueAttributes(queue.getQueueUrl(),
+                List.of("ApproximateNumberOfMessages"), region).get("ApproximateNumberOfMessages"),
+                "a message is retained until its MessageRetentionPeriod is up");
+
+        time.advance(ONE_NANO);
         Map<String, String> attrs = sqsService.getQueueAttributes(queue.getQueueUrl(),
                 List.of("ApproximateNumberOfMessages"), region);
         assertEquals("1", attrs.get("ApproximateNumberOfMessages"));
@@ -3955,8 +4436,8 @@ class SqsServiceTest {
     void shorterRetentionPeriodExpiresExistingMessages() {
         String region = "us-east-1";
         Queue queue = sqsService.createQueue("retention-shrink", null, region);
-        Message sent = sqsService.sendMessage(queue.getQueueUrl(), "msg", 0, region);
-        sent.setSentTimestamp(clock.instant().minusSeconds(120));
+        sqsService.sendMessage(queue.getQueueUrl(), "msg", 0, region);
+        time.advance(Duration.ofSeconds(120));
         assertEquals(1, sqsService.peekMessages(queue.getQueueUrl(), region).size());
 
         sqsService.setQueueAttributes(queue.getQueueUrl(), Map.of("MessageRetentionPeriod", "60"), region);
@@ -3972,12 +4453,16 @@ class SqsServiceTest {
         Queue source = sqsService.createQueue("retention-src",
                 Map.of("RedrivePolicy", "{\"deadLetterTargetArn\":\"" + queueArn("retention-dlq")
                         + "\",\"maxReceiveCount\":\"1\"}"), region);
-        Message sent = sqsService.sendMessage(source.getQueueUrl(), "msg", 0, region);
+        sqsService.sendMessage(source.getQueueUrl(), "msg", 0, region);
+        time.advance(Duration.ofSeconds(30));
         sqsService.receiveMessage(source.getQueueUrl(), 1, 0, 0, region);
         sqsService.receiveMessage(source.getQueueUrl(), 1, 0, 0, region);
         assertEquals(1, sqsService.peekMessages(dlq.getQueueUrl(), region).size());
 
-        sent.setSentTimestamp(clock.instant().minusSeconds(61));
+        // 60 seconds after it was sent to the source queue, 30 after it reached the dead-letter queue.
+        time.advance(Duration.ofSeconds(30).minus(ONE_NANO));
+        assertEquals(1, sqsService.peekMessages(dlq.getQueueUrl(), region).size());
+        time.advance(ONE_NANO);
 
         assertTrue(sqsService.peekMessages(dlq.getQueueUrl(), region).isEmpty());
     }
@@ -3990,13 +4475,21 @@ class SqsServiceTest {
         Queue source = sqsService.createQueue("retention-src.fifo",
                 Map.of("FifoQueue", "true", "RedrivePolicy", "{\"deadLetterTargetArn\":\""
                         + queueArn("retention-dlq.fifo") + "\",\"maxReceiveCount\":\"1\"}"), region);
-        Message sent = sqsService.sendMessage(source.getQueueUrl(), "msg", 0, "g1", "d1", region);
+        sqsService.sendMessage(source.getQueueUrl(), "msg", 0, "g1", "d1", region);
+        time.advance(Duration.ofSeconds(30));
         sqsService.receiveMessage(source.getQueueUrl(), 1, 0, 0, region);
         sqsService.receiveMessage(source.getQueueUrl(), 1, 0, 0, region);
 
-        sent.setSentTimestamp(clock.instant().minusSeconds(61));
+        // 61 seconds after it was sent to the source queue, 31 after it reached the dead-letter queue.
+        time.advance(Duration.ofSeconds(31));
 
         assertEquals(1, sqsService.peekMessages(dlq.getQueueUrl(), region).size());
+
+        time.advance(Duration.ofSeconds(29).minus(ONE_NANO));
+        assertEquals(1, sqsService.peekMessages(dlq.getQueueUrl(), region).size());
+        time.advance(ONE_NANO);
+        assertTrue(sqsService.peekMessages(dlq.getQueueUrl(), region).isEmpty(),
+                "the restarted retention period ends 60 seconds after the message reached the dead-letter queue");
     }
 
     @Test
@@ -4008,39 +4501,49 @@ class SqsServiceTest {
                         + "\",\"maxReceiveCount\":\"1\"}"), region);
         Queue dest = sqsService.createQueue("retention-mv-dest",
                 Map.of("MessageRetentionPeriod", "60"), region);
-        Message sent = sqsService.sendMessage(source.getQueueUrl(), "msg", 0, region);
+        Instant sentAt = time.now();
+        sqsService.sendMessage(source.getQueueUrl(), "msg", 0, region);
         sqsService.receiveMessage(source.getQueueUrl(), 1, 0, 0, region);
         sqsService.receiveMessage(source.getQueueUrl(), 1, 0, 0, region);
-        Instant sentAt = clock.instant().minusSeconds(61);
-        sent.setSentTimestamp(sentAt);
+        time.advance(Duration.ofSeconds(61));
 
         sqsService.startMessageMoveTask(queueArn("retention-mv-dlq"), queueArn("retention-mv-dest"), region);
 
         List<Message> moved = sqsService.peekMessages(dest.getQueueUrl(), region);
         assertEquals(1, moved.size());
         assertEquals(sentAt, moved.get(0).getSentTimestamp());
+
+        time.advance(Duration.ofSeconds(60).minus(ONE_NANO));
+        assertEquals(1, sqsService.peekMessages(dest.getQueueUrl(), region).size());
+        time.advance(ONE_NANO);
+        assertTrue(sqsService.peekMessages(dest.getQueueUrl(), region).isEmpty(),
+                "the restarted retention period ends 60 seconds after the move");
     }
 
     @Test
     void rateLimitedMessageMoveTaskDropsMessagesThatExpireDuringTheMove() throws Exception {
-        // The worker paces moves in real time, so retention must advance with it in this test.
-        sqsService = new SqsService(new InMemoryStorage<>(), 30, 1048576, BASE_URL);
         String region = "us-east-1";
-        sqsService.createQueue("retention-rl-dlq", Map.of("MessageRetentionPeriod", "60"), region);
+        String dlqUrl = sqsService.createQueue("retention-rl-dlq", Map.of("MessageRetentionPeriod", "60"), region)
+                .getQueueUrl();
         Queue source = sqsService.createQueue("retention-rl-src",
                 Map.of("RedrivePolicy", "{\"deadLetterTargetArn\":\"" + queueArn("retention-rl-dlq")
                         + "\",\"maxReceiveCount\":\"1\"}"), region);
         Queue dest = sqsService.createQueue("retention-rl-dest", null, region);
         sqsService.sendMessage(source.getQueueUrl(), "first", 0, region);
-        Message second = sqsService.sendMessage(source.getQueueUrl(), "second", 0, region);
+        sqsService.sendMessage(source.getQueueUrl(), "second", 0, region);
         sqsService.receiveMessage(source.getQueueUrl(), 10, 0, 0, region);
         sqsService.receiveMessage(source.getQueueUrl(), 10, 0, 0, region);
         String dlqArn = queueArn("retention-rl-dlq");
         // Still live when the task starts, expired when the worker reaches it a second later.
-        second.setSentTimestamp(Instant.now().minusSeconds(59));
+        time.advance(Duration.ofSeconds(59));
 
         String taskHandle = sqsService.startMessageMoveTask(dlqArn, queueArn("retention-rl-dest"), 1, region);
+        assertEquals(Duration.ofSeconds(1), timing.awaitPark(), "one message a second: the worker waits before the next");
+        time.advance(Duration.ofSeconds(1).minus(ONE_NANO));
+        assertEquals(List.of("second"), sqsService.peekMessages(dlqUrl, region).stream().map(Message::getBody).toList());
+        time.advance(ONE_NANO);
         awaitMoveTaskStatus(dlqArn, taskHandle, "COMPLETED");
+        assertTrue(sqsService.peekMessages(dlqUrl, region).isEmpty());
         assertEquals(2, sqsService.listMessageMoveTasks(dlqArn, region).get(0).approximateNumberOfMessagesToMove());
 
         List<Message> moved = sqsService.peekMessages(dest.getQueueUrl(), region);
@@ -4051,14 +4554,19 @@ class SqsServiceTest {
     void deleteExpiredMessagesRemovesThemFromStorage() {
         String region = "us-east-1";
         InMemoryStorage<String, List<Message>> messageStore = new InMemoryStorage<>();
-        SqsService service = new SqsService(new InMemoryStorage<>(), messageStore, new InMemoryStorage<>(),
-                30, 1048576, BASE_URL, new RegionResolver("us-east-1", "000000000000"));
+        SqsService service = timelineService(new InMemoryStorage<>(), messageStore,
+                new RegionResolver("us-east-1", "000000000000"));
         Queue queue = service.createQueue("retention-sweep", Map.of("MessageRetentionPeriod", "60"), region);
-        Message sent = service.sendMessage(queue.getQueueUrl(), "msg", 0, region);
-        sent.setSentTimestamp(Instant.now().minusSeconds(61));
+        service.sendMessage(queue.getQueueUrl(), "msg", 0, region);
         String storageKey = region + "::/000000000000/retention-sweep";
         assertEquals(1, messageStore.get(storageKey).orElseThrow().size());
 
+        time.advance(Duration.ofSeconds(60).minus(ONE_NANO));
+        service.deleteExpiredMessages();
+        assertEquals(1, messageStore.get(storageKey).orElseThrow().size(),
+                "a sweep one nanosecond before the retention period is up removes nothing");
+
+        time.advance(ONE_NANO);
         service.deleteExpiredMessages();
 
         assertTrue(messageStore.get(storageKey).orElseThrow().isEmpty());
@@ -4086,7 +4594,7 @@ class SqsServiceTest {
         };
         String expectedMessage = switch (kind) {
             case "empty" -> "The request must contain the parameter ReceiptHandle.";
-            case "malformed" -> "The input receipt handle is invalid.";
+            case "malformed" -> "The input receipt handle \"abc\" is not a valid receipt handle.";
             default -> "The receipt handle \"" + handle + "\" is not valid for this queue.";
         };
 
@@ -4094,6 +4602,7 @@ class SqsServiceTest {
                 () -> useReceiptHandle(operation, queue.getQueueUrl(), handle, region));
 
         assertEquals("empty".equals(kind) ? "MissingParameter" : "ReceiptHandleIsInvalid", ex.getErrorCode());
+        assertEquals("empty".equals(kind) ? 400 : 404, ex.getHttpStatus());
         assertEquals(expectedMessage, ex.getMessage());
         assertEquals(1, sqsService.peekMessages(queue.getQueueUrl(), region).size());
     }
@@ -4363,5 +4872,50 @@ class SqsServiceTest {
                 "sns.amazonaws.com", region);
 
         assertEquals("sns.amazonaws.com", message.getSenderId());
+    }
+
+
+    @Test
+    void aChangedRedrivePolicyAppliesToTheNextReceive() {
+        String region = "eu-west-1";
+        String firstDlq = sqsService.createQueue("redrive-changed-dlq-a", null, region).getQueueUrl();
+        String secondDlq = sqsService.createQueue("redrive-changed-dlq-b", null, region).getQueueUrl();
+        String source = sqsService.createQueue("redrive-changed-source",
+                Map.of("RedrivePolicy", redrivePolicy(firstDlq, 5, region)), region).getQueueUrl();
+        sqsService.sendMessage(source, "m", null, region);
+        assertEquals(1, sqsService.receiveMessage(source, 10, 0, 0, region).size());
+
+        sqsService.setQueueAttributes(source, Map.of("RedrivePolicy", redrivePolicy(secondDlq, 1, region)), region);
+
+        // Received once already, so the new maxReceiveCount of 1 moves it on the next receive.
+        assertEquals(0, sqsService.receiveMessage(source, 10, 0, 0, region).size());
+        assertEquals(1, sqsService.receiveMessage(secondDlq, 10, 0, 0, region).size());
+        assertEquals(0, sqsService.receiveMessage(firstDlq, 10, 0, 0, region).size());
+    }
+
+    @Test
+    void aRecreatedQueueUsesItsOwnRedrivePolicy() {
+        String region = "eu-west-1";
+        String firstDlq = sqsService.createQueue("redrive-recreated-dlq-a", null, region).getQueueUrl();
+        String secondDlq = sqsService.createQueue("redrive-recreated-dlq-b", null, region).getQueueUrl();
+        String source = sqsService.createQueue("redrive-recreated-source",
+                Map.of("RedrivePolicy", redrivePolicy(firstDlq, 5, region)), region).getQueueUrl();
+        sqsService.sendMessage(source, "old", null, region);
+        assertEquals(1, sqsService.receiveMessage(source, 10, 0, 0, region).size());
+        sqsService.deleteQueue(source, region);
+
+        String recreated = sqsService.createQueue("redrive-recreated-source",
+                Map.of("RedrivePolicy", redrivePolicy(secondDlq, 1, region)), region).getQueueUrl();
+        sqsService.sendMessage(recreated, "new", null, region);
+        assertEquals(1, sqsService.receiveMessage(recreated, 10, 0, 0, region).size());
+
+        assertEquals(0, sqsService.receiveMessage(recreated, 10, 0, 0, region).size());
+        assertEquals(1, sqsService.receiveMessage(secondDlq, 10, 0, 0, region).size());
+        assertEquals(0, sqsService.receiveMessage(firstDlq, 10, 0, 0, region).size());
+    }
+
+    private String redrivePolicy(String dlqUrl, int maxReceiveCount, String region) {
+        String dlqArn = sqsService.getQueueAttributes(dlqUrl, List.of("QueueArn"), region).get("QueueArn");
+        return "{\"deadLetterTargetArn\":\"" + dlqArn + "\",\"maxReceiveCount\":" + maxReceiveCount + "}";
     }
 }

@@ -8,6 +8,7 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 
 import java.util.Locale;
 
+import static io.floci.aws.testing.UniqueNames.DecimalNanos.unique;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
 
@@ -46,10 +47,6 @@ class IamMalformedPolicyArnIntegrationTest {
 
     private static RequestSpecification iam(String action) {
         return given().header("Authorization", IAM_AUTH).formParam("Action", action);
-    }
-
-    private static String unique(String prefix) {
-        return prefix + "-" + System.nanoTime();
     }
 
     /** The trust policy a role needs to exist at all, which is the only extra any of these take. */
@@ -173,6 +170,60 @@ class IamMalformedPolicyArnIntegrationTest {
                 .when().post("/").then().statusCode(200);
     }
 
+    /** An ARN of something that is no policy is named by every operation, under another code where one is attached. */
+    @Test
+    void anArnOfSomethingElseIsNoPolicysArn() {
+        String role = createRole();
+        for (String arn : new String[] {"arn:aws:iam::000000000000:role/" + role,
+                "arn:aws:s3:::some-bucket/policy/name"}) {
+            String message = "ARN " + arn + " is not valid.";
+            expectValidationError(iam("AttachRolePolicy").formParam("RoleName", role)
+                    .formParam("PolicyArn", arn), message);
+            for (RequestSpecification request : new RequestSpecification[] {
+                    iam("DetachRolePolicy").formParam("RoleName", role), iam("GetPolicy"),
+                    iam("GetPolicyVersion").formParam("VersionId", "v1"), iam("ListEntitiesForPolicy"),
+                    iam("UntagPolicy").formParam("TagKeys.member.1", "team")}) {
+                request.formParam("PolicyArn", arn).when().post("/").then().statusCode(400)
+                        .body(CODE, equalTo("InvalidInput"))
+                        .body(TYPE, equalTo("Sender"))
+                        .body(MESSAGE, equalTo(message));
+            }
+        }
+    }
+
+    /**
+     * A name of 128 characters and a path of 512 are the longest a policy has, and an ARN past either is told as one
+     * that couldn't be parsed, attaching included.
+     */
+    @Test
+    void anArnWithALongerNameOrPathThanAPolicysCouldNotBeParsed() {
+        String user = createPrincipal("User");
+        String prefix = "arn:aws:iam::000000000000:policy/";
+        for (String arn : new String[] {prefix + "n".repeat(129), prefix + "p".repeat(511) + "/name"}) {
+            expectValidationError(iam("AttachUserPolicy").formParam("UserName", user)
+                    .formParam("PolicyArn", arn), UNPARSEABLE);
+            expectValidationError(iam("DetachUserPolicy").formParam("UserName", user)
+                    .formParam("PolicyArn", arn), UNPARSEABLE);
+            expectValidationError(iam("GetPolicy").formParam("PolicyArn", arn), UNPARSEABLE);
+        }
+        for (String arn : new String[] {prefix + "n".repeat(128), prefix + "p".repeat(510) + "/name"}) {
+            iam("GetPolicy").formParam("PolicyArn", arn).when().post("/").then().statusCode(404)
+                    .body(CODE, equalTo("NoSuchEntity"));
+        }
+    }
+
+    /** The other ARN members read the same way. */
+    @Test
+    void theArnsOfTemplatesReportsAndOwnersAreParsedTheSameWay() {
+        String longName = "arn:aws:iam::000000000000:user/" + "n".repeat(129);
+        for (String arn : new String[] {NOT_AN_ARN, longName}) {
+            expectValidationError(iam("AcquireRole").formParam("TemplateArn", arn), UNPARSEABLE);
+            expectValidationError(iam("GetRoleTemplateVersion").formParam("TemplateArn", arn), UNPARSEABLE);
+            expectValidationError(iam("GenerateServiceLastAccessedDetails").formParam("Arn", arn), UNPARSEABLE);
+            expectValidationError(iam("ListDelegationRequests").formParam("OwnerId", arn), UNPARSEABLE);
+        }
+    }
+
     /**
      * A principal simulation handed a wildcard where an entity ARN belongs is refused on the
      * entity rather than on the member's length, which is what the recording shows for a value of
@@ -195,7 +246,8 @@ class IamMalformedPolicyArnIntegrationTest {
 
     /**
      * The other two answers for that member are unchanged: a value that clears 20 characters and
-     * parses as no ARN keeps the sentence its own capture settled, and a shorter one the length.
+     * parses as no ARN keeps the sentence its own capture settled, and a shorter one the length, quoted as the
+     * simulators have it.
      */
     @Test
     void theOtherPolicySourceArnAnswersAreUnchanged() {

@@ -2,10 +2,14 @@ package io.floci.aws.services.stepfunctions;
 
 import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.PassedRoleLookups;
+import io.floci.aws.core.common.ServiceRoleCallAuthorizer;
+import io.floci.aws.core.common.ServiceRoleCallAuthorizer.RoleSessionContext;
 import io.floci.aws.services.iam.AssumeRolePolicyEvaluator;
 import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.IamService.CallerArns;
 import io.floci.aws.services.iam.ResourceArnBuilder;
 import io.floci.aws.services.iam.ResourcePolicyProvider;
 import io.floci.aws.services.iam.ResourcePolicyProvider.ResourcePolicy;
@@ -13,7 +17,6 @@ import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.iam.ScpProvider;
 import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.services.iam.model.IamRole;
-import io.floci.aws.services.lambda.LambdaResourcePolicyProvider;
 import io.floci.aws.services.stepfunctions.LambdaTaskAuthorizer.Permission;
 import io.floci.aws.services.stepfunctions.model.StateMachine;
 import io.floci.aws.testing.TableKeyFixtures;
@@ -23,9 +26,11 @@ import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.Function;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -33,6 +38,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -77,7 +83,7 @@ class LambdaTaskAuthorizerTest {
               "Principal":{"Service":"states.amazonaws.com"}}]}""";
 
     private IamService iamService;
-    private LambdaResourcePolicyProvider functionPolicies;
+    private ResourcePolicyProvider functionPolicies;
     private ResourcePolicyProvider bucketPolicies;
     private Instance<ScpProvider> scpProvider;
     private Instance<ResourcePolicyProvider> providers;
@@ -87,11 +93,10 @@ class LambdaTaskAuthorizerTest {
     @SuppressWarnings("unchecked")
     void setUp() {
         iamService = mock(IamService.class);
-        // IAM decides a role's trust by the document the role holds, as it does keeping no principal's id.
-        when(iamService.decidedTrustPolicy(any()))
-                .thenAnswer(call -> call.<IamRole>getArgument(0).getAssumeRolePolicyDocument());
-        functionPolicies = mock(LambdaResourcePolicyProvider.class);
+        functionPolicies = mock(ResourcePolicyProvider.class);
         scpProvider = mock(Instance.class);
+        when(iamService.effectiveScpLevels(anyString())).thenAnswer(call -> scpProvider.isResolvable()
+                ? scpProvider.get().effectiveScpLevels(call.getArgument(0)) : null);
         when(functionPolicies.getResourcePolicies(eq("lambda"), anyString()))
                 .thenReturn(List.of(new ResourcePolicy(null, FUNCTION_ACCOUNT)));
         when(functionPolicies.getResourcePolicies("lambda", OWN_FUNCTION))
@@ -106,10 +111,18 @@ class LambdaTaskAuthorizerTest {
         ObjectMapper mapper = JacksonConfig.jsonMapper();
         IamPolicyEvaluator evaluator = new IamPolicyEvaluator(mapper);
         RoleResourceAccessAuthorizer access = new RoleResourceAccessAuthorizer(
-                iamService, evaluator, providers, scpProvider, new ResourceArnBuilder(),
-                mock(IamConditionContextResolver.class));
+                iamService, evaluator, providers, new ResourceArnBuilder(), noResourceKeys(),
+                new PassedRoleLookups(iamService, List.of()));
         authorizer = new LambdaTaskAuthorizer(iamService, evaluator, new AssumeRolePolicyEvaluator(mapper, evaluator),
                 providers, access);
+    }
+
+    /** A resolver whose resources give no keys of their own: the keys a call carries are the ones it is decided on. */
+    private static IamConditionContextResolver noResourceKeys() {
+        IamConditionContextResolver conditions = mock(IamConditionContextResolver.class);
+        when(conditions.withResourceContext(any(), anyString(), anyString()))
+                .thenAnswer(call -> call.getArgument(0));
+        return conditions;
     }
 
     @Test
@@ -244,13 +257,15 @@ class LambdaTaskAuthorizerTest {
                 authorizer.refusal(otherPath, FUNCTION));
     }
 
+    // Catches: a role ARN of another partition decided as the stored role of that path and name.
     @Test
-    void aRoleArnInAnotherPartitionNamesTheSameRole() {
+    void aRoleArnInAnotherPartitionNamesNoRole() {
         roleWithPolicies(INVOKE_ANYTHING);
         functionPolicy(FUNCTION, FUNCTION_ACCOUNT, grant("{\"AWS\":\"" + ROLE + "\"}", FUNCTION));
 
-        assertEquals(Optional.empty(),
-                authorizer.refusal("arn:aws-cn:iam::" + SFN_ACCOUNT + ":role/service-role/sfn-exec", FUNCTION));
+        assertTrue(authorizer.refusal("arn:aws-cn:iam::" + SFN_ACCOUNT + ":role/service-role/sfn-exec", FUNCTION)
+                .isPresent());
+        assertEquals(Optional.empty(), authorizer.refusal(ROLE, FUNCTION));
     }
 
     @Test
@@ -305,6 +320,39 @@ class LambdaTaskAuthorizerTest {
         taskRole(TASK_ROLE, trust("{\"AWS\":\"" + ROLE + "\"}"));
 
         assertEquals(Optional.empty(), authorizer.assumeRefusal(ROLE, TASK_ROLE, STATE_MACHINE));
+    }
+
+    @Test
+    void aGrantOnSecureTransportLetsTheExecutionRoleAssumeATaskRole() {
+        roleWithPolicies("""
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"sts:AssumeRole","Resource":"*",
+                   "Condition":{"Bool":{"aws:SecureTransport":"true"}}}]}""");
+        taskRole(TASK_ROLE, trust("{\"AWS\":\"" + ROLE + "\"}"));
+
+        assertEquals(Optional.empty(), authorizer.assumeRefusal(ROLE, TASK_ROLE, STATE_MACHINE));
+    }
+
+    @Test
+    void aDenyOfRequestsNotSentOverTlsDoesNotRefuseTheExecutionRoleAssumingATaskRole() {
+        roleWithPolicies(ASSUME_ANY_ROLE, """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Deny","Action":"sts:AssumeRole","Resource":"*",
+                   "Condition":{"BoolIfExists":{"aws:SecureTransport":"false"}}}]}""");
+        taskRole(TASK_ROLE, trust("{\"AWS\":\"" + ROLE + "\"}"));
+
+        assertEquals(Optional.empty(), authorizer.assumeRefusal(ROLE, TASK_ROLE, STATE_MACHINE));
+    }
+
+    @Test
+    void aGrantOnSecureTransportLetsTheExecutionRoleInvokeAFunction() {
+        roleWithPolicies("""
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"lambda:InvokeFunction","Resource":"*",
+                   "Condition":{"Bool":{"aws:SecureTransport":"true"}}}]}""");
+        functionPolicy(FUNCTION, FUNCTION_ACCOUNT, grant("{\"AWS\":\"" + ROLE + "\"}", FUNCTION));
+
+        assertEquals(Optional.empty(), authorizer.refusal(ROLE, FUNCTION));
     }
 
     @Test
@@ -392,6 +440,7 @@ class LambdaTaskAuthorizerTest {
 
     @Test
     void theTrustPolicyMatchesTheSessionByItsRolesId() {
+        withExplicitIssuedSessionFixture();
         roleWithPolicies(ASSUME_ANY_ROLE);
         taskRole(TASK_ROLE, """
                 {"Version":"2012-10-17","Statement":[{
@@ -405,6 +454,7 @@ class LambdaTaskAuthorizerTest {
 
     @Test
     void aDenyInTheRolesPolicyMatchesTheSessionsKeysToo() {
+        withExplicitIssuedSessionFixture();
         roleWithPolicies(ASSUME_ANY_ROLE, """
                 {"Version":"2012-10-17","Statement":[{
                   "Effect":"Deny","Action":"sts:AssumeRole","Resource":"*",
@@ -420,6 +470,7 @@ class LambdaTaskAuthorizerTest {
 
     @Test
     void theTrustPolicyCannotMatchAnotherRolesSessions() {
+        withExplicitIssuedSessionFixture();
         roleWithPolicies(ASSUME_ANY_ROLE);
         taskRole(TASK_ROLE, """
                 {"Version":"2012-10-17","Statement":[{
@@ -466,7 +517,30 @@ class LambdaTaskAuthorizerTest {
         roleWithPolicies(STATES_DESCRIBE_ANYTHING);
         executionRole(STATES_TRUST);
 
-        authorizer.authorize(machine(), null, "Ec2.AccessDeniedException", List.of(new Permission("states:DescribeRegions", "*")));
+        authorizer.authorize(machine(), null, "Ec2.Ec2Exception",
+                List.of(new Permission("states:DescribeRegions", "*")));
+    }
+
+    /** A state machine stored before CreateStateMachine refused another account's role cannot run a task as it. */
+    @Test
+    void anExecutionRoleOfAnotherAccountIsRefusedWhenATaskRuns() {
+        String foreignRole = "arn:aws:iam::" + FUNCTION_ACCOUNT + ":role/sfn-exec";
+        roleWithPolicies(STATES_DESCRIBE_ANYTHING);
+        IamRole foreign = new IamRole();
+        foreign.setArn(foreignRole);
+        foreign.setRoleId(ROLE_ID);
+        foreign.setAssumeRolePolicyDocument(STATES_TRUST);
+        when(iamService.findRole(FUNCTION_ACCOUNT, "sfn-exec")).thenReturn(Optional.of(foreign));
+        StateMachine machine = machine();
+        machine.setRoleArn(foreignRole);
+
+        AslExecutor.FailStateException refused = assertThrows(AslExecutor.FailStateException.class,
+                () -> authorizer.authorize(machine, null, "Ec2.Ec2Exception",
+                        List.of(new Permission("states:DescribeRegions", "*"))));
+
+        assertEquals("States.Permissions", refused.error);
+        assertEquals("The execution role " + foreignRole + " belongs to another account than the state machine's.",
+                refused.cause);
     }
 
     @Test
@@ -477,10 +551,10 @@ class LambdaTaskAuthorizerTest {
         executionRole(STATES_TRUST);
 
         AslExecutor.FailStateException refused = assertThrows(AslExecutor.FailStateException.class,
-                () -> authorizer.authorize(machine(), null, "Ec2.AccessDeniedException",
+                () -> authorizer.authorize(machine(), null, "Ec2.Ec2Exception",
                         List.of(new Permission("states:DescribeRegions", "*"))));
 
-        assertEquals("Ec2.AccessDeniedException", refused.error);
+        assertEquals("Ec2.Ec2Exception", refused.error);
         assertEquals("User: " + SESSION + " is not authorized to perform: states:DescribeRegions on resource: * "
                 + "because no identity-based policy allows the states:DescribeRegions action", refused.cause);
     }
@@ -496,9 +570,10 @@ class LambdaTaskAuthorizerTest {
         executionRole(STATES_TRUST);
 
         AslExecutor.FailStateException refused = assertThrows(AslExecutor.FailStateException.class,
-                () -> authorizer.authorize(machine(), null, "S3.AccessDeniedException", List.of(new Permission("s3:PutObject", BUCKET))));
+                () -> authorizer.authorize(machine(), null, "S3.S3Exception",
+                        List.of(new Permission("s3:PutObject", BUCKET))));
 
-        assertEquals("S3.AccessDeniedException", refused.error);
+        assertEquals("S3.S3Exception", refused.error);
         assertTrue(refused.cause.contains(moved), refused.cause);
     }
 
@@ -560,6 +635,64 @@ class LambdaTaskAuthorizerTest {
         assertEquals("States.AccessDeniedException", refused.error);
     }
 
+    /** EventBridge authorizes each PutEvents entry on its own, so one allowed source carries no other with it. */
+    @Test
+    void aRoleAllowedOneSourceSendsItAloneAndNoOtherBesideIt() {
+        roleWithPolicies("""
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"events:PutEvents",
+                  "Resource":"*","Condition":{"StringEquals":{"events:source":"a"}}}]}""");
+        executionRole(STATES_TRUST);
+
+        putEvents(entry("a", "created"));
+        putEvents(entry("a", "created"), entry("a", "deleted"));
+        assertEquals("EventBridge.AmazonEventBridgeException", assertThrows(AslExecutor.FailStateException.class,
+                () -> putEvents(entry("a", "created"), entry("b", "created"))).error);
+        assertThrows(AslExecutor.FailStateException.class, () -> putEvents(entry("b", "created")));
+    }
+
+    @Test
+    void aDenyOnOneSourceRefusesTheEntryOfItWhateverEntriesComeWithIt() {
+        roleWithPolicies("""
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"events:PutEvents","Resource":"*"},
+                  {"Effect":"Deny","Action":"events:PutEvents","Resource":"*",
+                   "Condition":{"StringEquals":{"events:source":"b"}}}]}""");
+        executionRole(STATES_TRUST);
+
+        putEvents(entry("a", "created"), entry("c", "created"));
+        AslExecutor.FailStateException refused = assertThrows(AslExecutor.FailStateException.class,
+                () -> putEvents(entry("a", "created"), entry("b", "created")));
+        assertEquals("EventBridge.AmazonEventBridgeException", refused.error);
+        assertTrue(refused.cause.contains("explicit deny"), refused.cause);
+    }
+
+    @Test
+    void aDenyOnOneDetailTypeRefusesTheEntryOfIt() {
+        roleWithPolicies("""
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"events:PutEvents","Resource":"*"},
+                  {"Effect":"Deny","Action":"events:PutEvents","Resource":"*",
+                   "Condition":{"StringEquals":{"events:detail-type":"deleted"}}}]}""");
+        executionRole(STATES_TRUST);
+
+        putEvents(entry("a", "created"));
+        assertThrows(AslExecutor.FailStateException.class,
+                () -> putEvents(entry("a", "created"), entry("a", "deleted")));
+    }
+
+    /** Authorizes a PutEvents task sending {@code entries} to the default bus, as the task's call is checked. */
+    @SafeVarargs
+    private void putEvents(Map<String, String>... entries) {
+        TaskPermissions required = TaskPermissions.of(
+                StatesIntegration.parse("arn:aws:states:::events:putEvents").orElseThrow(),
+                JacksonConfig.jsonMapper().valueToTree(Map.of("Entries", List.of(entries))), machine()).orElseThrow();
+        authorizer.authorize(machine(), null, required.deniedError(), required.permissions());
+    }
+
+    private static Map<String, String> entry(String source, String detailType) {
+        return Map.of("Source", source, "DetailType", detailType, "Detail", "{}");
+    }
+
     /** An S3 ARN and {@code *} name no Region, and the task's call still goes to the state machine's. */
     @Test
     void theRequestedRegionIsTheStateMachinesWhateverTheResourceNames() {
@@ -568,16 +701,17 @@ class LambdaTaskAuthorizerTest {
                   "Condition":{"StringEquals":{"aws:RequestedRegion":"us-east-1"}}}]}""");
         executionRole(STATES_TRUST);
 
-        authorizer.authorize(machine(), null, "S3.AccessDeniedException", List.of(new Permission("s3:PutObject", BUCKET)));
+        authorizer.authorize(machine(), null, "S3.S3Exception", List.of(new Permission("s3:PutObject", BUCKET)));
     }
 
     @Test
     void anExecutionRoleThatDoesNotExistRefusesTheTask() {
         AslExecutor.FailStateException refused = assertThrows(AslExecutor.FailStateException.class,
-                () -> authorizer.authorize(machine(), null, "SQS.AccessDeniedException", List.of()));
+                () -> authorizer.authorize(machine(), null, "SQS.AmazonSQSException", List.of()));
 
-        assertEquals("States.Permissions", refused.error);
-        assertTrue(refused.cause.contains(ROLE), refused.cause);
+        assertEquals("States.TaskFailed", refused.error);
+        assertEquals("The principal states.amazonaws.com is not authorized to assume the provided role. (role: "
+                + ROLE + ")", refused.cause);
     }
 
     @Test
@@ -586,10 +720,12 @@ class LambdaTaskAuthorizerTest {
         executionRole(trust("{\"Service\":\"lambda.amazonaws.com\"}"));
 
         AslExecutor.FailStateException refused = assertThrows(AslExecutor.FailStateException.class,
-                () -> authorizer.authorize(machine(), null, "S3.AccessDeniedException", List.of(new Permission("s3:PutObject", BUCKET))));
+                () -> authorizer.authorize(machine(), null, "S3.S3Exception",
+                        List.of(new Permission("s3:PutObject", BUCKET))));
 
-        assertEquals("States.Permissions", refused.error);
-        assertTrue(refused.cause.contains(ROLE), refused.cause);
+        assertEquals("States.TaskFailed", refused.error);
+        assertEquals("The principal states.amazonaws.com is not authorized to assume the provided role. (role: "
+                + ROLE + ")", refused.cause);
     }
 
     @Test
@@ -600,12 +736,13 @@ class LambdaTaskAuthorizerTest {
         when(iamService.resolvePrincipalContext(ROLE)).thenReturn(CallerContext.of(List.of(ASSUME_ANY_ROLE)));
         when(iamService.resolvePrincipalContext(OWN_TASK_ROLE)).thenReturn(CallerContext.of(List.of(PUT_OBJECTS)));
 
-        authorizer.authorize(machine(), OWN_TASK_ROLE, "S3.AccessDeniedException", List.of(new Permission("s3:PutObject", BUCKET)));
+        authorizer.authorize(machine(), OWN_TASK_ROLE, "S3.S3Exception",
+                List.of(new Permission("s3:PutObject", BUCKET)));
         AslExecutor.FailStateException refused = assertThrows(AslExecutor.FailStateException.class,
-                () -> authorizer.authorize(machine(), OWN_TASK_ROLE, "S3.AccessDeniedException", List.of(
+                () -> authorizer.authorize(machine(), OWN_TASK_ROLE, "S3.S3Exception", List.of(
                         new Permission("s3:PutObject", BUCKET), new Permission("s3:GetObject", BUCKET))));
 
-        assertEquals("S3.AccessDeniedException", refused.error);
+        assertEquals("S3.S3Exception", refused.error);
         assertTrue(refused.cause.contains("assumed-role/LambdaRole"), refused.cause);
         assertTrue(refused.cause.contains("s3:GetObject"), refused.cause);
     }
@@ -617,7 +754,7 @@ class LambdaTaskAuthorizerTest {
         taskRole(OWN_TASK_ROLE, trust("{\"Service\":\"lambda.amazonaws.com\"}"));
 
         AslExecutor.FailStateException refused = assertThrows(AslExecutor.FailStateException.class,
-                () -> authorizer.authorize(machine(), OWN_TASK_ROLE, "S3.AccessDeniedException", List.of()));
+                () -> authorizer.authorize(machine(), OWN_TASK_ROLE, "S3.S3Exception", List.of()));
 
         assertEquals("States.TaskFailed", refused.error);
         assertEquals("The role " + ROLE + " is not authorized to assume the task state's role, " + OWN_TASK_ROLE + ".",
@@ -646,7 +783,7 @@ class LambdaTaskAuthorizerTest {
         AslExecutor.FailStateException refused = assertThrows(AslExecutor.FailStateException.class,
                 () -> held.authorize(machine(), null, read.madeAs("dynamodb:GetItem")));
 
-        assertEquals("DynamoDB.AccessDeniedException", refused.error);
+        assertEquals("DynamoDB.AmazonDynamoDBException", refused.error);
         assertEquals("User: " + SESSION + " is not authorized to perform: kms:Decrypt on resource: " + key
                 + " because no identity-based policy allows the kms:Decrypt action", refused.cause);
         roleWithPolicies(readTable, """
@@ -683,7 +820,7 @@ class LambdaTaskAuthorizerTest {
         AslExecutor.FailStateException refused = assertThrows(AslExecutor.FailStateException.class,
                 () -> authorizer.authorize(machine(), null, update));
 
-        assertEquals("DynamoDB.AccessDeniedException", refused.error);
+        assertEquals("DynamoDB.AmazonDynamoDBException", refused.error);
         assertEquals("User: " + SESSION + " is not authorized to perform: iam:CreateServiceLinkedRole on resource: "
                 + linkedRole + " because no identity-based policy allows the iam:CreateServiceLinkedRole action",
                 refused.cause);
@@ -700,7 +837,7 @@ class LambdaTaskAuthorizerTest {
         IamPolicyEvaluator evaluator = new IamPolicyEvaluator(mapper);
         RoleResourceAccessAuthorizer access = new RoleResourceAccessAuthorizer(iamService, evaluator, providers,
                 scpProvider, TableKeyFixtures.builder(TableKeyFixtures.tables(true), TableKeyFixtures.keys(true)),
-                mock(IamConditionContextResolver.class));
+                noResourceKeys(), new PassedRoleLookups(iamService, List.of()));
         return new LambdaTaskAuthorizer(iamService, evaluator, new AssumeRolePolicyEvaluator(mapper, evaluator),
                 providers, access);
     }
@@ -793,6 +930,85 @@ class LambdaTaskAuthorizerTest {
                         + "to perform: states:StopExecution on resource: " + CHILD
                         + " because no resource-based policy allows the states:StopExecution action"),
                 authorizer.cancelRefusal(machine(), TASK_ROLE, List.of(new Permission("states:StopExecution", CHILD))));
+    }
+
+    @Test
+    void taskRoleTrustUsesTheExecutionRoleIdWithoutInventingAUserid() {
+        roleWithPolicies(ASSUME_ANY_ROLE);
+        IamRole execution = new IamRole("AROAEXECUTION", "sfn-exec", "/service-role/", ROLE, STATES_TRUST);
+        when(iamService.findRole(SFN_ACCOUNT, "sfn-exec")).thenReturn(Optional.of(execution));
+        taskRole(TASK_ROLE, trust("{\"AWS\":\"AROAEXECUTION\"}"));
+        assertEquals(Optional.empty(), authorizer.assumeRefusal(ROLE, TASK_ROLE, STATE_MACHINE));
+        taskRole(TASK_ROLE, """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"sts:AssumeRole",
+                 "Principal":{"AWS":"AROAEXECUTION"},"Condition":{"StringLike":{"aws:userid":"*"}}}]}
+                """);
+        assertTrue(authorizer.assumeRefusal(ROLE, TASK_ROLE, STATE_MACHINE).isPresent());
+        taskRole(TASK_ROLE, trust("{\"AWS\":\"AROAEXECUTION\"}"));
+        execution.setRoleId("AROAREPLACEMENT");
+        assertTrue(authorizer.assumeRefusal(ROLE, TASK_ROLE, STATE_MACHINE).isPresent());
+    }
+
+    @Test
+    void compatibilityPreflightDoesNotBypassAUseridConditionalDeny() {
+        roleWithPolicies(ASSUME_ANY_ROLE);
+        taskRole(TASK_ROLE, """
+                {"Version":"2012-10-17","Statement":[
+                {"Effect":"Allow","Action":"sts:AssumeRole","Principal":"*"},
+                {"Effect":"Deny","Action":"sts:AssumeRole","Principal":"*",
+                 "Condition":{"StringLike":{"aws:userid":"*"}}}]}
+                """);
+        assertTrue(authorizer.assumeRefusal(ROLE, TASK_ROLE, STATE_MACHINE).isPresent());
+    }
+
+    @Test
+    void compatibilityPreflightRefusesAMissingTrustDocument() {
+        roleWithPolicies(ASSUME_ANY_ROLE);
+        taskRole(TASK_ROLE, null);
+        assertTrue(authorizer.assumeRefusal(ROLE, TASK_ROLE, STATE_MACHINE).isPresent());
+    }
+
+    @Test
+    void compatibilityPreflightDoesNotBypassUseridDenialsInAnyCallerPolicyLayer() {
+        String conditionalDeny = """
+                {"Version":"2012-10-17","Statement":[
+                {"Effect":"Allow","Action":"sts:AssumeRole","Resource":"*"},
+                {"Effect":"Deny","Action":"sts:AssumeRole","Resource":"*",
+                 "Condition":{"StringLike":{"aws:userid":"*"}}}]}
+                """;
+        taskRole(TASK_ROLE, trust("{\"AWS\":\"" + ROLE + "\"}"));
+        List<CallerContext> callers = List.of(
+                CallerContext.of(List.of(conditionalDeny)),
+                new CallerContext(List.of(ASSUME_ANY_ROLE), conditionalDeny, null),
+                new CallerContext(List.of(ASSUME_ANY_ROLE), null, conditionalDeny),
+                CallerContext.of(List.of(ASSUME_ANY_ROLE)).withManagedSessionPolicies(List.of(conditionalDeny)));
+        for (CallerContext caller : callers) {
+            role(caller);
+            assertTrue(authorizer.assumeRefusal(ROLE, TASK_ROLE, STATE_MACHINE).isPresent());
+        }
+        roleWithPolicies(ASSUME_ANY_ROLE);
+        when(iamService.effectiveScpLevels(SFN_ACCOUNT)).thenReturn(List.of(List.of(conditionalDeny)));
+        assertTrue(authorizer.assumeRefusal(ROLE, TASK_ROLE, STATE_MACHINE).isPresent());
+    }
+
+    /** These unit cases have an explicit issued principal; the compatibility preflight cases deliberately do not. */
+    private void withExplicitIssuedSessionFixture() {
+        ServiceRoleCallAuthorizer issuer = mock();
+        doAnswer(invocation -> {
+            Function<RoleSessionContext, Optional<String>> operation = invocation.getArgument(3);
+            IamRole role = iamService.findRole(SFN_ACCOUNT, "sfn-exec").orElseThrow();
+            CallerArns principal = new CallerArns(SESSION + "/issued-fixture", ROLE,
+                    CallerArns.TYPE_ASSUMED_ROLE, ROLE_ID + ":issued-fixture", null, false, Map.of());
+            return operation.apply(new RoleSessionContext(role, principal, iamService.resolvePrincipalContext(ROLE),
+                    Instant.parse("2026-11-20T00:00:00Z")));
+        }).when(issuer).withRoleSessionForPolicyEvaluation(eq(ROLE), eq(STATE_MACHINE), eq(SFN_ACCOUNT), any(), any());
+        Instance<ResourcePolicyProvider> providers = mock();
+        when(providers.iterator()).thenAnswer(ignored -> List.of(functionPolicies, bucketPolicies).iterator());
+        IamPolicyEvaluator evaluator = new IamPolicyEvaluator(JacksonConfig.jsonMapper());
+        RoleResourceAccessAuthorizer access = new RoleResourceAccessAuthorizer(iamService, evaluator, providers,
+                new ResourceArnBuilder(), noResourceKeys(), new PassedRoleLookups(iamService, List.of()));
+        authorizer = new LambdaTaskAuthorizer(iamService, evaluator,
+                new AssumeRolePolicyEvaluator(JacksonConfig.jsonMapper(), evaluator), providers, access, issuer);
     }
 
     private static StateMachine machine() {

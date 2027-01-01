@@ -7,7 +7,6 @@ import io.floci.aws.services.acm.CertificateGenerator;
 import io.floci.aws.services.paymentcryptography.model.PaymentCryptographyAlias;
 import io.floci.aws.services.paymentcryptography.model.PaymentCryptographyKey;
 import io.floci.aws.services.paymentcryptography.model.PaymentCryptographyMpaTeamAssociation;
-import io.floci.aws.testing.KeptPrincipalFixture;
 import io.floci.aws.testing.ManualClock;
 import io.floci.core.storage.InMemoryStorage;
 import org.bouncycastle.asn1.ASN1ObjectIdentifier;
@@ -16,7 +15,6 @@ import org.bouncycastle.asn1.x500.style.BCStyle;
 import org.bouncycastle.pkcs.PKCS10CertificationRequest;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -26,7 +24,6 @@ import javax.crypto.Cipher;
 import javax.crypto.spec.SecretKeySpec;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Path;
 import java.security.GeneralSecurityException;
 import java.security.SecureRandom;
 import java.security.Signature;
@@ -640,20 +637,6 @@ class PaymentCryptographyServiceTest {
         assertEquals(policy, service.resourcePolicy(key).policy());
         assertEquals(TWO_ACCOUNTS_POLICY,
                 service.putResourcePolicy(key, TWO_ACCOUNTS_POLICY).policy());
-    }
-
-    /** A key policy keeps each role or user it names by unique id ({@link KeptPrincipalFixture}). */
-    @Test
-    void aKeyPolicyKeepsItsPrincipalsByUniqueId(@TempDir Path dir) {
-        KeptPrincipalFixture fixture = new KeptPrincipalFixture(dir);
-        service.useIamService(fixture.iam());
-        PaymentCryptographyKey key = createKey("us-east-1");
-        String policy = KeptPrincipalFixture.policy("payment-cryptography:GenerateCardValidationData", key.getArn());
-        assertEquals(policy, service.putResourcePolicy(key, policy).policy());
-
-        String kept = fixture.recreateRole(policy);
-        assertEquals(kept, service.resourcePolicy(key).policy());
-        assertEquals(Optional.of(kept), service.storedResourcePolicy(key.getArn()));
     }
 
     @Test
@@ -1692,6 +1675,26 @@ class PaymentCryptographyServiceTest {
                 replica.isUsingDefaultReplicationRegions());
     }
 
+    // Catches: a record without a Region in its key taken for one of every Region, and changed from another one.
+    @Test
+    void aKeyAndAnAliasSavedUnderTheOldNamesAreTheirRegionsAlone() {
+        InMemoryStorage<String, PaymentCryptographyKey> keys = new InMemoryStorage<>();
+        InMemoryStorage<String, PaymentCryptographyAlias> aliases = new InMemoryStorage<>();
+        PaymentCryptographyService old = new PaymentCryptographyService(keys, aliases,
+                new RegionResolver("us-east-1", "000000000000"), new PaymentCryptographyRequestContext());
+        PaymentCryptographyKey key = createKey("us-east-1");
+        keys.put(key.getKeyId(), key);
+        aliases.put("alias/team/old-key",
+                new PaymentCryptographyAlias("alias/team/old-key", "us-east-1", key.getArn(), key.getKeyId()));
+
+        assertNull(old.findAlias("eu-west-1", "alias/team/old-key"));
+        assertNull(old.findKey("eu-west-1", "alias/team/old-key"));
+        assertThrows(AwsException.class, () -> old.detachAlias("eu-west-1", "alias/team/old-key"));
+
+        assertEquals(key.getArn(), old.findAlias("us-east-1", "alias/team/old-key").getKeyArn());
+        assertEquals(key.getKeyId(), old.findKey("us-east-1", "alias/team/old-key").getKeyId());
+    }
+
     @Test
     void replicatingAKeySavedUnderTheOldNameKeepsOneRecordOfIt() {
         // A store written before the region became part of the name holds its keys under
@@ -1838,6 +1841,20 @@ class PaymentCryptographyServiceTest {
         AwsException refused = assertThrows(AwsException.class,
                 () -> service.mpaTeamAssociation("us-east-1", MPA_OPERATION));
         assertEquals("ResourceNotFoundException", refused.getErrorCode());
+    }
+
+    /** A request gives the protected operation, by which IAM finds the team it is checked on. */
+    @Test
+    void theAssociatedTeamIsReachedThroughTheProtectedOperation() {
+        service.associateMpaTeam("us-east-1", MPA_OPERATION, MPA_TEAM);
+
+        assertEquals(List.of(MPA_TEAM), service.through("Action", MPA_OPERATION, "us-east-1"));
+        assertEquals(List.of(), service.through("Action", MPA_OPERATION, "us-west-2"));
+        assertEquals(List.of(), service.through("Action", "EXPORT_KEY", "us-east-1"));
+        assertEquals(List.of(), service.through("MpaTeamArn", MPA_OPERATION, "us-east-1"));
+
+        service.disassociateMpaTeam("us-east-1", MPA_OPERATION);
+        assertEquals(List.of(), service.through("Action", MPA_OPERATION, "us-east-1"));
     }
 
     @Test

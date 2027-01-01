@@ -2,7 +2,6 @@ package io.floci.aws.services.sqs.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
-import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
@@ -16,16 +15,12 @@ public class Queue {
     private String queueName;
     private String queueUrl;
     private String accountId;
-    private Map<String, String> attributes;
+    private volatile Map<String, String> attributes;
     private volatile Map<String, String> tags;
+    /** The unique id of each role, user and role session the queue's policy names, by the ARN it names it by. */
+    private volatile Map<String, String> policyPrincipalIds;
     private Instant createdTimestamp;
     private Instant lastModifiedTimestamp;
-    /**
-     * The unique id the {@code Policy} attribute keeps each role or user it names by, by the ARN it names it with, as
-     * IAM reads them when the policy is saved. Left out of a stored record when empty.
-     */
-    @JsonInclude(JsonInclude.Include.NON_EMPTY)
-    private Map<String, String> policyPrincipalIds;
 
     public Queue() {
         this.attributes = new HashMap<>();

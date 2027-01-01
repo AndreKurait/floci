@@ -34,6 +34,7 @@ import regen_appconfig_shapes
 import regen_appintegrations_shapes
 import regen_athena_shapes
 import regen_autoscaling_shapes
+import regen_cloudformation_shapes
 import regen_bcm_data_exports_shapes
 import regen_bcm_pricing_calculator_shapes
 import regen_bedrock_runtime_shapes
@@ -55,6 +56,7 @@ import regen_eks_shapes
 import regen_backup_shapes
 import regen_codebuild_shapes
 import regen_elasticbeanstalk_shapes
+import regen_elbv2_shapes
 import regen_globalaccelerator_shapes
 import regen_kinesisanalytics_shapes
 import regen_marketplace_discovery_shapes
@@ -64,11 +66,13 @@ import regen_rum_shapes
 import regen_sagemaker_endpoint_config_shapes
 import regen_sagemaker_training_job_shapes
 import regen_sagemaker_runtime_shapes
+import regen_sagemaker_shapes
 import regen_secretsmanager_shapes
 import regen_servicequotas_shapes
 import regen_ssm_shapes
 import regen_sqs_shapes
 import regen_emr_containers_shapes
+import regen_eventbridge_shapes
 import regen_eventbridgev2_shapes
 import regen_emr_serverless_shapes
 import regen_iam_shapes
@@ -78,6 +82,7 @@ import regen_cloudmap_shapes
 import regen_cloudwatch_shapes
 import regen_config_shapes
 import regen_elasticsearch_shapes
+import regen_glue_shapes
 import regen_kinesis_shapes
 import regen_kinesisvideo_shapes
 import regen_kms_shapes
@@ -105,7 +110,6 @@ import regen_transcribe_shapes
 import regen_wafv2_api_key_shapes
 import regen_wafv2_shapes
 import regen_marketplace_reporting_shapes
-import regen_opensearch_shapes
 import regen_translate_shapes
 import regen_xray_shapes
 import request_shapes as r
@@ -364,6 +368,8 @@ def test_load_model_without_a_service_model_exits(tmp_path):
     (regen_dynamodb_shapes, "dynamodb/2012-08-10", "dynamodb-request-shapes.json", {"required": True}),
     (regen_dynamodbstreams_shapes, "dynamodbstreams/2012-08-10", "dynamodbstreams-request-shapes.json",
      {"constraints": True, "prepare": regen_dynamodbstreams_shapes.prepare}),
+    (regen_elbv2_shapes, "elbv2/2015-12-01", "elbv2-request-shapes.json",
+     {"constraints": True, "prepare": regen_elbv2_shapes.prepare}),
     (regen_sesv2_shapes, "sesv2/2019-09-27", "sesv2-request-shapes.json", {}),
     (regen_apigateway_shapes, "apigateway/2015-07-09", "apigateway-request-shapes.json", {}),
     (regen_ecs_shapes, "ecs/2014-11-13", "ecs-request-shapes.json", {}),
@@ -372,7 +378,8 @@ def test_load_model_without_a_service_model_exits(tmp_path):
     (regen_codebuild_shapes, "codebuild/2016-10-06", "codebuild-request-shapes.json", {}),
     (regen_ssm_shapes, "ssm/2014-11-06", "ssm-request-shapes.json",
      {"extend": regen_ssm_shapes.readings}),
-    (regen_secretsmanager_shapes, "secretsmanager/2017-10-17", "secretsmanager-request-shapes.json", {}),
+    (regen_secretsmanager_shapes, "secretsmanager/2017-10-17", "secretsmanager-request-shapes.json",
+     {"constraints": True, "sensitive": True, "prepare": regen_secretsmanager_shapes.prepare}),
     (regen_memorydb_shapes, "memorydb/2021-01-01", "memorydb-request-shapes.json", {}),
     (regen_sqs_shapes, "sqs/2012-11-05", "sqs-request-shapes.json", {}),
     (regen_organizations_shapes, "organizations/2016-11-28", "organizations-request-shapes.json",
@@ -380,7 +387,8 @@ def test_load_model_without_a_service_model_exits(tmp_path):
     (regen_iam_shapes, "iam/2010-05-08", "iam-request-shapes.json",
      {"constraints": True, "prepare": regen_iam_shapes.prepare, "extend": regen_iam_shapes.readings}),
     (regen_sts_shapes, "sts/2011-06-15", "sts-request-shapes.json",
-     {"constraints": True, "prepare": regen_sts_shapes.prepare, "extend": regen_sts_shapes.readings}),
+     {"constraints": True, "sensitive": True, "prepare": regen_sts_shapes.prepare,
+      "extend": regen_sts_shapes.readings}),
     (regen_kms_shapes, "kms/2014-11-01", "kms-request-shapes.json",
      {"required": True, "extend": regen_kms_shapes.readings, "examples": True}),
 ])
@@ -617,14 +625,14 @@ def test_build_constraints_output_is_stable():
     # list: the required members an operation answers for itself and the members it answers in a
     # wording of its own.
     (regen_account_shapes, "account/2021-02-01", "account-request-shapes.json", {}),
+    (regen_cognito_shapes, "cognito-idp/2016-04-18", "cognito-request-shapes.json",
+     {"prepare": regen_cognito_shapes.prepare, "sensitive": True}),
     (regen_acm_shapes, "acm/2015-12-08", "acm-request-shapes.json", {"prepare": regen_acm_shapes.prepare}),
     (regen_bcm_data_exports_shapes, "bcm-data-exports/2023-11-26", "bcm-data-exports-request-shapes.json", {}),
     (regen_translate_shapes, "translate/2017-07-01", "translate-request-shapes.json",
      {"prepare": r.drop_blob_and_timestamp_members}),
     (regen_transcribe_shapes, "transcribe/2017-10-26", "transcribe-request-shapes.json", {}),
     (regen_identitystore_shapes, "identitystore/2020-06-15", "identitystore-request-shapes.json", {}),
-    (regen_cognito_shapes, "cognito-idp/2016-04-18", "cognito-request-shapes.json",
-     {"prepare": regen_cognito_shapes.prepare, "sensitive": True}),
     (regen_cognito_identity_shapes, "cognito-identity/2014-06-30", "cognito-identity-request-shapes.json", {}),
     (regen_appconfig_shapes, "appconfig/2019-10-09", "appconfig-request-shapes.json",
      {"prepare": regen_appconfig_shapes.prepare, "sensitive": True}),
@@ -658,6 +666,8 @@ def test_build_constraints_output_is_stable():
     (regen_servicequotas_shapes, "service-quotas/2019-06-24", "servicequotas-request-shapes.json", {}),
     (regen_autoscaling_shapes, "autoscaling/2011-01-01", "autoscaling-request-shapes.json",
      {"prepare": r.drop_blob_and_timestamp_members}),
+    (regen_cloudformation_shapes, "cloudformation/2010-05-15", "cloudformation-request-shapes.json",
+     {"prepare": regen_cloudformation_shapes.prepare, "rows": True}),
     (regen_mwaa_shapes, "mwaa/2020-07-01", "mwaa-request-shapes.json",
      {"prepare": r.widen_partition_and_region}),
     (regen_textract_shapes, "textract/2018-06-27", "textract-request-shapes.json",
@@ -668,6 +678,8 @@ def test_build_constraints_output_is_stable():
      {"prepare": regen_kinesisanalytics_shapes.prepare}),
     (regen_kinesisvideo_shapes, "kinesisvideo/2017-09-30", "kinesisvideo-request-shapes.json", {}),
     (regen_s3vectors_shapes, "s3vectors/2025-07-15", "s3vectors-request-shapes.json", {}),
+    (regen_glue_shapes, "glue/2017-03-31", "glue-request-shapes.json",
+     {"prepare": regen_glue_shapes.prepare, "rows": True}),
     (regen_cloudwatch_shapes, "cloudwatch/2010-08-01", "cloudwatch-request-shapes.json",
      {"prepare": regen_cloudwatch_shapes.prepare, "extend": regen_cloudwatch_shapes.readings}),
     (regen_sagemaker_endpoint_config_shapes, "sagemaker/2017-07-24", "sagemaker-endpoint-config-request-shapes.json",
@@ -805,16 +817,19 @@ def test_amplify_gen3_lists_enum_values_in_the_order_aws_quotes():
 
 
 @pytest.mark.parametrize("script", [
-    regen_apigateway_documentation_shapes, regen_ecr_shapes, regen_iam_shapes, regen_logs_delivery_shapes,
+    regen_apigateway_documentation_shapes, regen_cloudfront_keyvaluestore_shapes,
+    regen_ecr_shapes, regen_iam_shapes, regen_logs_delivery_shapes, regen_payment_cryptography_shapes,
     regen_resource_groups_shapes, regen_sts_shapes,
     regen_apigateway_stage_shapes,
     regen_securityhub_shapes,
     regen_kinesis_shapes,
     regen_config_shapes,
     regen_rekognition_shapes,
+    regen_sagemaker_shapes,
     regen_athena_shapes,
     regen_amp_shapes,
-    regen_cognito_shapes,
+    regen_ce_shapes,
+    regen_glue_shapes,
     regen_cur_shapes,
     regen_stepfunctions_shapes,
     regen_scheduler_shapes,
@@ -825,6 +840,7 @@ def test_amplify_gen3_lists_enum_values_in_the_order_aws_quotes():
     regen_lambda_microvm_shapes,
     regen_lambda_event_source_mapping_shapes,
     regen_account_shapes,
+    regen_cognito_shapes,
     regen_acm_shapes,
     regen_bcm_data_exports_shapes,
     regen_translate_shapes,
@@ -841,10 +857,10 @@ def test_amplify_gen3_lists_enum_values_in_the_order_aws_quotes():
     regen_sesv2_multi_region_endpoint_shapes,
     regen_detective_shapes,
     regen_appintegrations_shapes,
-    regen_ce_shapes,
     regen_rum_shapes,
     regen_servicequotas_shapes,
     regen_autoscaling_shapes,
+    regen_cloudformation_shapes,
     regen_tagging_shapes,
     regen_opensearch_shapes,
     regen_elasticsearch_shapes,
@@ -856,6 +872,7 @@ def test_amplify_gen3_lists_enum_values_in_the_order_aws_quotes():
     regen_kinesisanalytics_shapes,
     regen_textract_shapes,
     regen_kinesisvideo_shapes,
+    regen_eventbridge_shapes,
     regen_eventbridgev2_shapes,
     regen_s3vectors_shapes,
     regen_cloudwatch_shapes,
@@ -867,6 +884,7 @@ def test_amplify_gen3_lists_enum_values_in_the_order_aws_quotes():
     regen_elasticbeanstalk_shapes,
     regen_wafv2_api_key_shapes,
     regen_wafv2_shapes,
+    regen_secretsmanager_shapes,
 ])
 def test_each_vendored_constraints_file_carries_its_operations_and_resolves_its_shapes(script):
     doc = json.loads(script.OUTPUT.read_text(encoding="utf-8"))
@@ -944,9 +962,9 @@ def test_securityhub_shapes_keep_modelled_findings_and_filter_constraints():
     assert shapes["AwsSecurityFinding"]["members"]["ProductFields"] == "FieldMap"
     assert shapes["FindingProviderFields"]["members"]["RelatedFindings"] == "RelatedFindingList"
     assert shapes["RelatedFinding"]["required"] == ["ProductArn", "Id"]
-    assert list(shapes["Severity"]["members"]) == ["Label"]
-    assert shapes["AutomationRulesFindingFilters"]["members"]["ResourceTags"] == "MapFilterList"
-    assert "InsightArn" not in shapes["UpdateInsightRequest"]["members"]
+    kinds = shapes["AwsSecurityFindingFilters"]["members"]
+    assert {kinds[name] for name in ("Title", "ResourceTags", "Confidence", "UpdatedAt", "NetworkSourceIpV4")} == {
+        "StringFilterList", "MapFilterList", "NumberFilterList", "DateFilterList", "IpFilterList"}
 
 
 def test_rekognition_shapes_keep_constraints_and_leave_image_bytes_to_the_image_validator():
@@ -984,6 +1002,26 @@ def test_kinesis_shapes_keep_tag_bounds_and_leave_wire_types_to_handlers():
     assert "Timestamp" not in shapes["GetShardIteratorInput"]["members"]
 
 
+def test_cloudformation_shapes_hold_what_cloudformation_applies_where_the_model_differs():
+    document = json.loads(regen_cloudformation_shapes.OUTPUT.read_text(encoding="utf-8"))
+    shapes = document["shapes"]
+
+    assert shapes["NextToken"] == {"type": "string", "min": 1}
+    assert shapes["TemplateBody"] == {"type": "string", "min": 1, "max": 51200}
+    summary = shapes[document["operations"]["GetTemplateSummary"]]["members"]["TemplateBody"]
+    assert shapes[summary] == {"type": "string", "min": 1}
+    assert shapes["StackNameOrId"]["pattern"] == "[a-zA-Z][-a-zA-Z0-9]*|arn:[-a-zA-Z0-9:/._+]*"
+    for operation in ("DescribeStackResources", "ListStackResources"):
+        assert shapes[document["operations"][operation]]["members"]["StackName"] == "StackNameOrId"
+    assert shapes["StackInstanceAccount"]["min"] == 12
+    assert "min" not in shapes["Account"]
+    assert "pattern" not in shapes["TypeNamePrefix"]
+    assert shapes["TemplateStage"]["enum"] == ["Processed", "Original"]
+    for operation, limit in (("CreateStack", None), ("UpdateStack", None), ("CreateChangeSet", None),
+                             ("CreateStackSet", 50), ("UpdateStackSet", 50)):
+        assert shapes[shapes[document["operations"][operation]]["members"]["Tags"]].get("max") == limit
+
+
 def test_dynamodbstreams_shapes_keep_the_measured_enum_order_and_the_timestamp():
     shapes = json.loads(regen_dynamodbstreams_shapes.OUTPUT.read_text(encoding="utf-8"))["shapes"]
 
@@ -1003,11 +1041,41 @@ def test_bedrock_runtime_shapes_carry_invoke_model_with_the_measured_trace_order
     assert doc["shapes"]["Trace"]["enum"] == ["ENABLED", "ENABLED_FULL", "DISABLED"]
 
 
+def test_secretsmanager_shapes_leave_to_the_operation_what_aws_answers_there():
+    shapes = json.loads(regen_secretsmanager_shapes.OUTPUT.read_text(encoding="utf-8"))["shapes"]
+
+    for name, values in regen_secretsmanager_shapes.ENUM_ORDER.items():
+        assert shapes[name]["enum"] == values
+    named = [shape["members"]["SecretId"] for shape in shapes.values() if "SecretId" in shape.get("members", {})]
+    assert named and {name: shapes[name] for name in named} == {"SecretIdOfTheRequest": {"type": "string"}}
+    assert shapes[shapes["SecretIdListType"]["member"]]["max"] == 2048
+    assert "max" not in shapes[shapes["CreateSecretRequest"]["members"]["KmsKeyId"]]
+    batch = shapes[shapes["BatchGetSecretValueRequest"]["members"]["Filters"]]
+    assert batch == {"type": "list", "max": 10, "member": "BatchFilter"}
+    assert "max" not in shapes["SecretIdListType"] and "max" not in shapes["MaxResultsBatchType"]
+    assert shapes[shapes["ListSecretsRequest"]["members"]["Filters"]]["max"] == 10
+    assert shapes["SecretStringType"]["sensitive"] and shapes["SecretBinaryType"]["sensitive"]
+
+
 def test_bedrock_runtime_prepare_refuses_a_trace_enum_the_model_changed():
     model = {"shapes": {"Trace": {"type": "string", "enum": ["ENABLED", "DISABLED"]}}}
 
     with pytest.raises(SystemExit):
         regen_bedrock_runtime_shapes.prepare(model)
+
+
+def test_eventbridge_shapes_order_enums_and_requests_and_keep_the_order_of_a_quoted_structure():
+    shapes = json.loads(regen_eventbridge_shapes.OUTPUT.read_text(encoding="utf-8"))["shapes"]
+
+    for name, values in regen_eventbridge_shapes.ENUM_ORDER.items():
+        assert shapes[name]["enum"] == values
+    assert list(shapes["UpdateApiDestinationRequest"]["members"])[:3] == ["ConnectionArn", "Name", "Description"]
+    assert list(shapes["ConnectionBodyParameter"]["members"]) == ["Key", "Value", "IsValueSecret"]
+    assert "Time" not in shapes["PutEventsRequestEntry"]["members"]
+    assert shapes["Sqls"]["sensitive"] and "sensitive" not in shapes[shapes["Sqls"]["member"]]
+    assert shapes["HeaderKey"]["min"] == 0 and shapes["HeaderValue"] == {"type": "string"}
+    assert "min" not in shapes[shapes["EventBusDeadLetterConfig"]["members"]["Arn"]]
+    assert shapes[shapes["DeadLetterConfig"]["members"]["Arn"]]["min"] == 1
 
 
 def test_eventbridgev2_shapes_keep_the_measured_orders_and_the_sensitive_mark():

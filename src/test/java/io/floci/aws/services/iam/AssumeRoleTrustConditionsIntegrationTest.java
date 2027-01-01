@@ -1,5 +1,6 @@
 package io.floci.aws.services.iam;
 
+import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.EnforcementFixtures.Session;
 import io.floci.aws.testing.IamEnforcementProfile;
@@ -9,6 +10,7 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.response.Response;
 import io.restassured.specification.RequestSpecification;
+import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
@@ -21,7 +23,6 @@ import java.util.UUID;
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
-import static org.hamcrest.Matchers.equalTo;
 
 /**
  * With {@code iam.enforcement-enabled=true}, STS AssumeRole evaluates the {@code Condition} block of
@@ -31,6 +32,9 @@ import static org.hamcrest.Matchers.equalTo;
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
 class AssumeRoleTrustConditionsIntegrationTest {
+
+    @Inject
+    IamService iamService;
 
     @TestHTTPResource("/")
     static URI baseUri;
@@ -173,29 +177,22 @@ class AssumeRoleTrustConditionsIntegrationTest {
                   "Principal":{"AWS":"arn:aws:iam::%s:root"},"Action":"sts:AssumeRole",
                   "Condition":{"ArnEquals":{"aws:PrincipalArn":"%s"}}}]}""";
         String namesRole = createRole(trustPrincipal(roleArn));
-        // The role's ARN carries its path (the IAM User Guide's "role/role-name-with-path"), so IAM holds nothing
-        // under the pathless one and refuses a trust policy naming it.
-        given()
-            .contentType("application/x-www-form-urlencoded")
-            .formParam("Action", "CreateRole")
-            .formParam("RoleName", "trust-pathless-" + UUID.randomUUID().toString().substring(0, 8))
-            .formParam("AssumeRolePolicyDocument", trustPrincipal(pathlessArn))
-            .header("Authorization", auth(ROLE_ACCOUNT, "iam"))
-        .when().post("/")
-        .then().statusCode(400)
-            .body("ErrorResponse.Error.Code", equalTo("MalformedPolicyDocument"))
-            .body("ErrorResponse.Error.Message",
-                    equalTo("Invalid principal in policy: \"AWS\":\"" + pathlessArn + "\""));
+        String namesPathlessRole = createRole(trustAccountRoot(TRUSTED_ACCOUNT));
+        // Preserve this historical ARN-row matcher control; new public saves reject the nonexistent path.
+        RequestScopes.runAs(ROLE_ACCOUNT, () -> iamService.restoreAssumeRolePolicy(
+                namesPathlessRole, trustPrincipal(pathlessArn)));
         String conditionOnRole = createRole(condition.formatted(TRUSTED_ACCOUNT, roleArn));
         String conditionOnPathlessRole = createRole(condition.formatted(TRUSTED_ACCOUNT, pathlessArn));
 
         assumeRoleWithSession(session, namesRole).then().statusCode(200);
+        assertTrustDeniedToAnIamCaller(assumeRoleWithSession(session, namesPathlessRole));
         assumeRoleWithSession(session, conditionOnRole).then().statusCode(200);
         assertTrustDeniedToAnIamCaller(assumeRoleWithSession(session, conditionOnPathlessRole));
     }
 
+    /** The replacement is another role, and the session of the one it replaces ended with that role. */
     @Test
-    void sessionStillNamesItsRoleAfterASameNamedRoleReplacesIt() {
+    void aReplacedRolesSessionDoesNotCountAsTheRoleOfItsName() {
         String callerRole = "trust-swap-" + UUID.randomUUID().toString().substring(0, 8);
         createCallerRole(callerRole, "/team/");
         Session oldSession = assumeCallerRole(callerRole, "/team/");
@@ -207,7 +204,8 @@ class AssumeRoleTrustConditionsIntegrationTest {
         String namesReplacement = createRole(
                 trustPrincipal("arn:aws:iam::" + TRUSTED_ACCOUNT + ":role/other/" + callerRole));
 
-        assertTrustDeniedToAnIamCaller(assumeRoleWithSession(oldSession, namesReplacement));
+        assumeRoleWithSession(oldSession, namesReplacement).then().statusCode(403)
+                .body(containsString("<Code>InvalidClientTokenId</Code>"));
         assumeRoleWithSession(assumeCallerRole(callerRole, "/other/"), namesReplacement).then().statusCode(200);
     }
 
@@ -216,9 +214,10 @@ class AssumeRoleTrustConditionsIntegrationTest {
      * session tags page has it: with {@code aws:RequestTag} "you can allow the principal to pass the specified
      * session tags, but only with the specified values", and with {@code aws:TagKeys} "pass only session tags with
      * the specified tag keys". A request passing none carries neither, so a statement requiring a tag does not allow
-     * it. The tags are read as an SDK sends them, under {@code Tags.member.N} from 1, so one under the bare
-     * {@code Tags.N} form, or past a gap in the numbering, leaves the request checked with no tags as well, and the
-     * statement requiring the tag does not allow it.
+     * it. The tags are read as STS reads the list, so one it takes from the bare {@code Tags.N} form, or past a gap in
+     * the numbering, satisfies the statement as it does the session: the policy reads exactly the tags the session is
+     * given. So a tag the statement's keys do not allow refuses the request in those spellings too, where a policy
+     * reading fewer tags than the session receives would let it through.
      */
     @Test
     void aTrustConditionReadsTheTagsTheRequestPasses() {
@@ -229,12 +228,18 @@ class AssumeRoleTrustConditionsIntegrationTest {
                     "ForAllValues:StringEquals":{"aws:TagKeys":["Project"]}}}]}""".formatted(TRUSTED_ACCOUNT));
 
         assumeRoleWithTags(TRUSTED_ACCOUNT, role, tag(1, "Project", "blue")).then().statusCode(200);
-        assertTrustDenied(assumeRoleWithTags(TRUSTED_ACCOUNT, role, "&Tags.1.Key=Project&Tags.1.Value=blue"), role);
-        assertTrustDenied(assumeRoleWithTags(TRUSTED_ACCOUNT, role, tag(2, "Project", "blue")), role);
+        assumeRoleWithTags(TRUSTED_ACCOUNT, role, "&Tags.1.Key=Project&Tags.1.Value=blue").then().statusCode(200);
+        assumeRoleWithTags(TRUSTED_ACCOUNT, role, tag(2, "Project", "blue")).then().statusCode(200);
         assertTrustDenied(assumeRoleWithTags(TRUSTED_ACCOUNT, role, ""), role);
         assertTrustDenied(assumeRoleWithTags(TRUSTED_ACCOUNT, role, tag(1, "Project", "red")), role);
         assertTrustDenied(assumeRoleWithTags(TRUSTED_ACCOUNT, role, tag(1, "Project", "blue") + tag(2, "Team", "a")),
                 role);
+        assertTrustDenied(assumeRoleWithTags(TRUSTED_ACCOUNT, role,
+                "&Tags.1.Key=Project&Tags.1.Value=blue&Tags.2.Key=Team&Tags.2.Value=a"), role);
+        assertTrustDenied(assumeRoleWithTags(TRUSTED_ACCOUNT, role, tag(1, "Project", "blue") + tag(3, "Team", "a")),
+                role);
+        assertTrustDenied(assumeRoleWithTags(TRUSTED_ACCOUNT, role,
+                tag(1, "Project", "blue") + "&Tags.3.Key=Team&Tags.3.Value=a"), role);
     }
 
     /**
@@ -253,9 +258,13 @@ class AssumeRoleTrustConditionsIntegrationTest {
                   "Action":["sts:AssumeRole","sts:TagSession"]},%3$s]}""".formatted(TRUSTED_ACCOUNT, OTHER_ACCOUNT,
                 deniesRed.formatted(TRUSTED_ACCOUNT)));
         String gap = tag(1, "Team", "a") + tag(3, "Project", "red");
+        String outOfOrder = tag(2, "Project", "red") + tag(1, "Team", "blue");
+        String duplicate = tag(2, "Project", "red") + tag(1, "project", "blue");
 
         assumeRoleWithTags(TRUSTED_ACCOUNT, role, tag(1, "Project", "blue")).then().statusCode(200);
         assertTaggingDenied(assumeRoleWithTags(TRUSTED_ACCOUNT, role, gap), role);
+        assertTaggingDenied(assumeRoleWithTags(TRUSTED_ACCOUNT, role, outOfOrder), role);
+        assertDuplicateTagRejected(assumeRoleWithTags(TRUSTED_ACCOUNT, role, duplicate));
 
         // The caller's own Deny, which the enforcement filter reads before the trust policy.
         String user = "trust-tags-" + UUID.randomUUID().toString().substring(0, 8);
@@ -268,9 +277,12 @@ class AssumeRoleTrustConditionsIntegrationTest {
                            "Condition":{"StringEquals":{"aws:RequestTag/Project":"red"}}}]}""")
                 .header("Authorization", auth(OTHER_ACCOUNT, "iam")).when().post("/").then().statusCode(200);
         assumeRoleWithTags(accessKeyId, role, tag(1, "Project", "blue")).then().statusCode(200);
-        assumeRoleWithTags(accessKeyId, role, gap).then().statusCode(403)
-                .body(containsString("<Code>AccessDenied</Code>"))
-                .body(containsString("is not authorized to perform: sts:TagSession"));
+        for (String tags : new String[] {gap, outOfOrder}) {
+            assumeRoleWithTags(accessKeyId, role, tags).then().statusCode(403)
+                    .body(containsString("<Code>AccessDenied</Code>"))
+                    .body(containsString("is not authorized to perform: sts:TagSession"));
+        }
+        assertDuplicateTagRejected(assumeRoleWithTags(accessKeyId, role, duplicate));
     }
 
     /**
@@ -371,6 +383,11 @@ class AssumeRoleTrustConditionsIntegrationTest {
                     .body(containsString("<Message>Duplicate tag keys found. Please note that Tag keys are case "
                             + "insensitive.</Message>"));
         }
+    }
+
+    private static void assertDuplicateTagRejected(Response response) {
+        response.then().statusCode(400).body(containsString("<Code>InvalidParameterValue</Code>"))
+                .body(containsString("Duplicate tag keys found. Please note that Tag keys are case insensitive."));
     }
 
     /**

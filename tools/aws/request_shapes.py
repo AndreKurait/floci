@@ -2,8 +2,8 @@
 
 `regen_dynamodb_shapes.py`, `regen_sesv2_shapes.py`, `regen_apigateway_shapes.py`,
 `regen_ecs_shapes.py`, `regen_eks_shapes.py`, `regen_codebuild_shapes.py`, `regen_ssm_shapes.py`,
-`regen_secretsmanager_shapes.py`, `regen_memorydb_shapes.py` and `regen_organizations_shapes.py` each name a botocore
-model and an output file and hand the rest to `main()`. The output keeps only what
+`regen_memorydb_shapes.py` and `regen_organizations_shapes.py` each name a botocore model and
+an output file and hand the rest to `main()`. The output keeps only what
 `RequestShapeModel` reads: the input shape of every operation, reduced to the members carried in the JSON body, and
 for every shape reachable from one, its type and the shapes of its members, list elements or map values.
 `regen_emr_serverless_shapes.py` keeps every operation's output shape too, with `outputs=True`.
@@ -31,6 +31,7 @@ import sys
 from collections.abc import Callable, Iterable
 from pathlib import Path
 
+import json_rows
 from regen_partitions import load_model as load_json_model
 from regen_partitions import resolve_botocore_data, service_model, strip_source
 
@@ -439,7 +440,8 @@ def main(argv: list[str] | None, *, script: str, model: Path, output: Path,
          prepare: Callable[[dict], dict] | None = None,
          results: bool = False, sensitive: bool = False, errors: bool = False,
          check: Callable[[str, dict], None] | None = None, query: bool = False,
-         extend: Callable[[dict, dict], None] | None = None, union: bool = False, examples: bool = False) -> int:
+         extend: Callable[[dict, dict], None] | None = None, union: bool = False, examples: bool = False,
+         rows: bool = False) -> int:
     """Drives one generator: parse the flags, read the model, write or check the vendored file.
 
     `operations` picks the constraints flavour, keeping those operations' declared constraints
@@ -459,7 +461,8 @@ def main(argv: list[str] | None, *, script: str, model: Path, output: Path,
     operation's member types. `sensitive` is `build`'s and `build_constraints`'s, `query` and `union` are
     `build_constraints`'s. `extend` sees the model and the document built from it, and adds the
     generator's own reading of the model to the document before it is written or checked. `examples` gives that
-    model the requests and responses of botocore's `examples-1.json` beside it, by operation, as `examples`."""
+    model the requests and responses of botocore's `examples-1.json` beside it, by operation, as `examples`. `rows`
+    writes the file with one operation or shape to a line."""
     parser = argparse.ArgumentParser(description=description, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--check", action="store_true", help="exit 1 when the vendored file differs from a fresh generation")
     parser.add_argument("--botocore-data", type=Path, help="botocore data directory")
@@ -485,7 +488,7 @@ def main(argv: list[str] | None, *, script: str, model: Path, output: Path,
                            results=results, sensitive=sensitive, errors=errors, check=check))
     if extend is not None:
         extend(loaded, document)
-    fresh = render(document)
+    fresh = json_rows.render(document) if rows else render(document)
 
     if args.check:
         current = args.output.read_text(encoding="utf-8") if args.output.exists() else ""

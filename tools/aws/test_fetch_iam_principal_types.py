@@ -53,9 +53,29 @@ RENAME = ('<p>When you change a user\'s name or path, the following happens:</p>
 RENAMED = ("Any resource or role policies that refer to the user as a principal (the user is being granted access) are "
            "automatically updated to use the new name or path.")
 
+CONTROLS_HEAD = "<th>OIDC IdP</th><th>OIDC URL</th><th>Tenancy Claim</th><th>Required Claims</th>"
+GITHUB = ('<tr><td tabindex="-1"><a href="https://docs.github.com"><span>GitHub\n     actions</span></a></td>'
+          '<td tabindex="-1"><code class="code">https://token.actions.githubusercontent.com</code></td>'
+          '<td tabindex="-1">sub or job_workflow_ref</td><td tabindex="-1"><p><code class="code">\n'
+          '   token.actions.githubusercontent.com:sub</code> or <code class="code">'
+          'token.actions.githubusercontent.com:job_workflow_ref</code></p></td></tr>')
+TURBONOMIC = ('<tr><td>IBM Turbonomic SaaS*</td><td><ul><li><code>https://one.example/a</code></li><li><code>'
+              'https://two.example</code></li></ul></td><td>sub</td><td><ul><li><code>one.example/a:sub</code></li>'
+              '<li><code>two.example:sub</code></li></ul></td></tr>')
+CONTROLS = ('<p>For recognized shared OpenID Connect (OIDC) identity providers (IdPs), IAM requires explicit '
+            'evaluation of specific claims in role trust policies. These required claims are evaluated during role '
+            'creation.</p>'
+            '<p>Identity-provider controls will not be evaluated by IAM for existing OIDC role trust policies.</p>'
+            '<table><thead><tr><th>Characteristic</th></tr></thead><tr><td>Issuer</td></tr></table>'
+            '<p>If identity-provider controls are not configured in the role trust policy, the role creation or update '
+            'will fail with a <code class="code">MalformedPolicyDocument</code> error.</p>'
+            f'<table id="d0e2"><thead><tr>{CONTROLS_HEAD}</tr></thead>{GITHUB}{TURBONOMIC}</table>')
 
-def page(served: str = PAGE, principal: str = PRINCIPAL, origin: str = ORIGIN, rename: str = RENAME):
-    return {f.PAGE: served, f.PRINCIPAL_PAGE: principal, f.ORIGIN_PAGE: origin, f.RENAME_PAGE: rename}.__getitem__
+
+def page(served: str = PAGE, principal: str = PRINCIPAL, origin: str = ORIGIN, rename: str = RENAME,
+         controls: str = CONTROLS, china: str = CONTROLS):
+    return {f.PAGE: served, f.PRINCIPAL_PAGE: principal, f.ORIGIN_PAGE: origin, f.RENAME_PAGE: rename,
+            f.CONTROLS_PAGE: controls, f.CHINA_CONTROLS_PAGE: china}.__getitem__
 
 
 def test_the_types_are_read_in_the_grammar_order_with_their_rule():
@@ -150,7 +170,8 @@ def test_a_principal_page_saying_of_no_entity_or_twice_that_it_is_never_a_princi
 
 def test_the_file_is_stale_when_a_page_says_something_else():
     vendored = f.build(page())
-    pages = {f.PAGE: PAGE, f.PRINCIPAL_PAGE: PRINCIPAL, f.ORIGIN_PAGE: ORIGIN, f.RENAME_PAGE: RENAME}
+    pages = {f.PAGE: PAGE, f.PRINCIPAL_PAGE: PRINCIPAL, f.ORIGIN_PAGE: ORIGIN, f.RENAME_PAGE: RENAME,
+             f.CONTROLS_PAGE: CONTROLS, f.CHINA_CONTROLS_PAGE: CONTROLS}
     role_renamed = RENAME.replace("the user as a principal (the user is", "the role as a principal (the role is")
     assert not f.stale(vendored, pages)
     assert f.stale(vendored, {**pages, f.PAGE: PAGE.replace('"CanonicalUser"', '"CanonicalUser" | "Other"')})
@@ -158,6 +179,7 @@ def test_the_file_is_stale_when_a_page_says_something_else():
     assert f.stale(vendored, {**pages, f.PRINCIPAL_PAGE: GROUP.replace("user group", "user role") + ROLE + USER})
     assert f.stale(vendored, {**pages, f.ORIGIN_PAGE: ORIGIN.replace("CloudFront Origin", "CloudFront Edge Origin")})
     assert f.stale(vendored, {**pages, f.RENAME_PAGE: role_renamed})
+    assert f.stale(vendored, {**pages, f.CONTROLS_PAGE: CONTROLS.replace(GITHUB, "")})
 
 
 def test_the_principal_of_an_origin_access_identity_is_read_with_its_sentence():
@@ -186,3 +208,44 @@ def test_the_entity_a_policy_follows_to_its_new_name_is_read_with_its_sentence()
 def test_a_rename_page_saying_it_otherwise_twice_or_of_an_entity_not_kept_by_its_id_is_refused(rename, message):
     with pytest.raises(ValueError, match=message):
         f.build(page(rename=rename))
+
+
+def test_each_shared_provider_is_read_with_the_condition_keys_a_trust_policy_has_to_evaluate():
+    controls = f.build(page())["identityProviderControls"]
+    assert controls["sentence"].startswith("For recognized shared OpenID Connect (OIDC) identity providers (IdPs), ")
+    assert controls["refused"]["code"] == "MalformedPolicyDocument"
+    assert controls["existing"] == ("Identity-provider controls will not be evaluated by IAM for existing OIDC role "
+                                    "trust policies.")
+    assert controls["providers"] == [
+        {"name": "GitHub actions", "urls": ["https://token.actions.githubusercontent.com"],
+         "claims": ["sub", "job_workflow_ref"],
+         "keys": ["token.actions.githubusercontent.com:sub", "token.actions.githubusercontent.com:job_workflow_ref"]},
+        {"name": "IBM Turbonomic SaaS*", "urls": ["https://one.example/a", "https://two.example"], "claims": ["sub"],
+         "keys": ["one.example/a:sub", "two.example:sub"]},
+    ]
+
+
+def test_a_provider_of_the_china_regions_alone_comes_after_those_of_the_others():
+    own = CONTROLS.replace("two.example", "two.example.cn")
+    providers = f.build(page(china=own))["identityProviderControls"]["providers"]
+    assert [row["urls"] for row in providers] == [["https://token.actions.githubusercontent.com"],
+                                                  ["https://one.example/a", "https://two.example"],
+                                                  ["https://one.example/a", "https://two.example.cn"]]
+    with pytest.raises(ValueError, match=r"docs\.amazonaws\.cn/.* lists no shared provider"):
+        f.build(page(china=CONTROLS.replace(GITHUB, "").replace(TURBONOMIC, "")))
+
+
+@pytest.mark.parametrize("controls, message", [
+    (CONTROLS.replace("IAM requires explicit", "IAM recommends explicit"), "says 0 times, not once, that IAM requires"),
+    (CONTROLS + CONTROLS, "says 2 times, not once"),
+    (CONTROLS.replace("will fail with", "can fail with"), "what a role whose trust policy lacks them"),
+    (CONTROLS.replace("will not be evaluated", "will be evaluated"), "that an existing trust policy is not held"),
+    (CONTROLS.replace("Tenancy Claim", "Claim"), "has 0 tables headed"),
+    (CONTROLS.replace(GITHUB, "").replace(TURBONOMIC, ""), "lists no shared provider"),
+    (CONTROLS.replace("<td>sub</td>", ""), "has a row of 3 cells, not 4"),
+    (CONTROLS.replace("</code> or <code", "</code> and <code"), "a row that is not a provider"),
+    (CONTROLS.replace("<code>https://two.example</code>", "https://two.example"), "a row that is not a provider"),
+])
+def test_a_controls_page_saying_it_otherwise_or_listing_no_provider_is_refused(controls, message):
+    with pytest.raises(ValueError, match=message):
+        f.build(page(controls=controls))

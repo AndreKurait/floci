@@ -2,11 +2,13 @@ package io.floci.aws.services.ssm;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestResources;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.core.storage.PersistentStorage;
 import io.floci.aws.services.ec2.Ec2ImageCatalog;
 import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
@@ -19,7 +21,6 @@ import io.floci.aws.services.ssm.model.ServiceSetting;
 import io.floci.aws.services.ssm.model.SsmAssociation;
 import io.floci.aws.services.ssm.model.SsmDocument;
 import io.floci.aws.services.ssm.session.SsmSessionService;
-import io.floci.aws.testing.KeptPrincipalFixture;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.BeforeEach;
@@ -28,9 +29,12 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -48,6 +52,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.function.Predicate;
 
+import static io.floci.aws.testing.AwsRefusals.assertRefused;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -62,6 +67,31 @@ class SsmServiceTest {
 
     private final List<Map<String, Object>> events = new ArrayList<>();
     private SsmService ssmService;
+
+    @Test
+    void builtinCommandOwnershipDoesNotChangeDocumentManagement() throws Exception {
+        for (String region : List.of("us-east-1", "us-gov-west-1", "cn-north-1")) {
+            for (String name : List.of("AWS-RunShellScript", "AWS-RunPowerShellScript")) {
+                String partition = AwsRegions.partitionFor(region);
+                String expected = "arn:" + partition + ":ssm:" + region + "::document/" + name;
+                assertEquals(Optional.of(expected),
+                        ssmService.resolveNamedForOperation("ssm:SendCommand", "document", name, region));
+                JsonNode body = MAPPER.readTree("{\"DocumentName\":\"" + name + "\"}");
+                assertEquals(List.of(expected), RequestResources.ofBody("ssm:SendCommand", body,
+                        partition, region, "000000000000", lookup(ssmService)));
+                for (String operation : List.of("ssm:CreateDocument", "ssm:GetDocument", "ssm:CreateAssociation",
+                        "ssm:AddTagsToResource")) {
+                    assertEquals(Optional.empty(),
+                            ssmService.resolveNamedForOperation(operation, "document", name, region));
+                }
+                assertEquals(Optional.empty(), ssmService.find("document", List.of(name), region));
+            }
+        }
+        assertEquals(Optional.empty(),
+                ssmService.resolveNamedForOperation("ssm:SendCommand", "document", "custom", "us-east-1"));
+        assertEquals(Optional.empty(), ssmService.resolveNamedForOperation("ssm:SendCommand", "parameter",
+                "AWS-RunShellScript", "us-east-1"));
+    }
 
     @Test
     void labeledCurrentVersionUsesKeyIdFromLegacyHistory() {
@@ -94,7 +124,8 @@ class SsmServiceTest {
 
     /** The lookup IAM reads the documents and parameters {@code service} holds through, with no session held. */
     private static StoredResourceArns lookup(SsmService service) {
-        return new SsmStoredResourceArns(service, mock(SsmSessionService.class));
+        return new SsmStoredResourceArns(service, mock(SsmPatchBaselineService.class), mock(SsmSessionService.class),
+                mock(io.floci.aws.services.ssm.SsmSessionService.class));
     }
 
     @Test
@@ -266,24 +297,6 @@ class SsmServiceTest {
         AwsException ex = assertThrows(AwsException.class, () ->
                 ssmService.putParameter("/limit/over", "\u00e9" + "a".repeat(4096), "String", null, false, region));
         assertEquals("ValidationException", ex.getErrorCode());
-    }
-
-    /** A parameter policy keeps each role or user it names by unique id ({@link KeptPrincipalFixture}). */
-    @Test
-    void aParameterPolicyKeepsItsPrincipalsByUniqueId(@TempDir Path dir) {
-        KeptPrincipalFixture fixture = new KeptPrincipalFixture(dir);
-        ssmService.useIamService(fixture.iam());
-        String region = KeptPrincipalFixture.REGION;
-        ssmService.putParameter("/kept/shared", "value", "String", null, false, null, null, null, "Advanced", null,
-                region);
-        String arn = ssmService.getParameter("/kept/shared", region).getArn();
-        String policy = KeptPrincipalFixture.policy("ssm:GetParameter", arn);
-        ssmService.putResourcePolicy(arn, policy, null, null, region);
-        assertEquals(policy, ssmService.getResourcePolicies(arn, region).getFirst().policy());
-
-        String kept = fixture.recreateRole(policy);
-        assertEquals(kept, ssmService.getResourcePolicies(arn, region).getFirst().policy());
-        assertEquals(Optional.of(kept), ssmService.storedParameterPolicy(arn));
     }
 
     @Test
@@ -509,8 +522,7 @@ class SsmServiceTest {
     @Test
     void restoreParameter_reinstatesAValueOverTheTierLimitStoredBeforeItWasEnforced() {
         String oversized = "a".repeat(4097);
-        ssmService.restoreParameter("/legacy/big", "short", "String", null, null, null, null, null,
-                "us-east-1");
+        ssmService.restoreParameter("/legacy/big", "short", "String", null, null, null, null, null, "us-east-1");
         long version = ssmService.restoreParameter("/legacy/big", oversized, "String", null, null, null, null, null,
                 "us-east-1");
 
@@ -1102,6 +1114,210 @@ class SsmServiceTest {
     }
 
     @Test
+    void documentDefaultAndRetainedContentSurviveStorageReload(@TempDir Path directory) {
+        Path path = directory.resolve("documents.json");
+        SsmService service = serviceWithPersistentDocuments(path);
+        service.createDocument("Doc", "first", "Command", "us-east-1");
+        service.updateDocument("Doc", "second", "us-east-1");
+        service.updateDocumentDefaultVersion("Doc", "2", "us-east-1");
+        service.updateDocument("Doc", "third", "us-east-1");
+
+        SsmService reloaded = serviceWithPersistentDocuments(path);
+        SsmDocument document = reloaded.getDocument("Doc", "us-east-1");
+        assertEquals(2, document.getDefaultVersion());
+        assertEquals(3, document.getDocumentVersion());
+        assertEquals(Map.of("1", "first", "2", "second", "3", "third"), document.getVersions());
+        reloaded.updateDocument("Doc", "fourth", "us-east-1");
+        assertEquals(2, serviceWithPersistentDocuments(path).getDocument("Doc", "us-east-1").getDefaultVersion());
+
+        reloaded.deleteDocument("Doc", "us-east-1");
+        SsmService afterDelete = serviceWithPersistentDocuments(path);
+        AwsException deleted = assertThrows(AwsException.class,
+                () -> afterDelete.updateDocumentDefaultVersion("Doc", "1", "us-east-1"));
+        assertEquals("InvalidDocument", deleted.getErrorCode());
+    }
+
+    // Catches: a request for one version that takes the whole document, with its other versions and tags, away.
+    @Test
+    void deletingOneVersionKeepsTheOthersAndNeverGivesItsNumberAgain(@TempDir Path directory) {
+        Path path = directory.resolve("documents.json");
+        SsmService service = serviceWithPersistentDocuments(path);
+        service.createDocument("Doc", "first", "Command", Map.of("owner", "kept"), "us-east-1");
+        service.updateDocument("Doc", "second", "us-east-1");
+        service.updateDocument("Doc", "third", "us-east-1");
+
+        service.deleteDocumentVersion("Doc", "2", "us-east-1");
+
+        SsmService reloaded = serviceWithPersistentDocuments(path);
+        SsmDocument document = reloaded.getDocument("Doc", "us-east-1");
+        assertEquals(Map.of("1", "first", "3", "third"), document.getVersions());
+        assertEquals(List.of(1L, 3L), List.of(document.getDefaultVersion(), document.getDocumentVersion()));
+        assertEquals(Map.of("owner", "kept"), document.getTags());
+        String gone = "Document with name Doc with version 2 does not exist.";
+        assertRefused("InvalidDocument", gone, () -> SsmService.resolveDocumentVersion(document, "2"));
+        assertRefused("InvalidDocument", gone, () -> reloaded.updateDocumentDefaultVersion("Doc", "2", "us-east-1"));
+        assertRefused("InvalidDocument", gone, () -> reloaded.deleteDocumentVersion("Doc", "2", "us-east-1"));
+
+        // The latest goes: the newest one left is the latest then, and the next update takes a number of its own.
+        reloaded.deleteDocumentVersion("Doc", "$LATEST", "us-east-1");
+        SsmDocument first = serviceWithPersistentDocuments(path).getDocument("Doc", "us-east-1");
+        assertEquals(List.of(1L, 1L), List.of(first.getDefaultVersion(), first.getDocumentVersion()));
+        assertEquals("first", first.getContent());
+        reloaded.updateDocument("Doc", "fourth", "us-east-1");
+        assertEquals(Map.of("1", "first", "4", "fourth"), serviceWithPersistentDocuments(path)
+                .getDocument("Doc", "us-east-1").getVersions());
+    }
+
+    @Test
+    void theDefaultVersionStaysUntilTheDefaultMoves() {
+        ssmService.createDocument("Doc", "first", "Command", "us-east-1");
+        ssmService.updateDocument("Doc", "second", "us-east-1");
+        for (String version : List.of("1", "$DEFAULT")) {
+            assertRefused("InvalidDocumentOperation", "Default version of the document can't be deleted.",
+                    () -> ssmService.deleteDocumentVersion("Doc", version, "us-east-1"));
+        }
+        for (String version : List.of("9", "99999999999999999999", "$APPROVED")) {
+            assertRefused("InvalidDocument", "Document with name Doc with version " + version + " does not exist.",
+                    () -> ssmService.deleteDocumentVersion("Doc", version, "us-east-1"));
+        }
+        assertEquals(Map.of("1", "first", "2", "second"),
+                ssmService.getDocument("Doc", "us-east-1").getVersions());
+
+        ssmService.updateDocumentDefaultVersion("Doc", "2", "us-east-1");
+        ssmService.deleteDocumentVersion("Doc", "1", "us-east-1");
+
+        assertEquals(Map.of("2", "second"), ssmService.getDocument("Doc", "us-east-1").getVersions());
+    }
+
+    // A record stored without a default has its latest version as the default, and without the texts of older ones.
+    @Test
+    void aVersionOfAnOlderRecordIsDeletedAlone(@TempDir Path directory) throws IOException {
+        Path path = directory.resolve("legacy-documents.json");
+        Files.writeString(path, """
+                {"us-east-1::LegacyDoc":{"Name":"LegacyDoc","DocumentType":"Command",
+                  "Content":"third","DocumentVersion":3}}
+                """);
+        SsmService service = serviceWithPersistentDocuments(path);
+        assertRefused("InvalidDocumentOperation", "Default version of the document can't be deleted.",
+                () -> service.deleteDocumentVersion("LegacyDoc", "3", "us-east-1"));
+
+        service.deleteDocumentVersion("LegacyDoc", "1", "us-east-1");
+
+        SsmDocument document = serviceWithPersistentDocuments(path).getDocument("LegacyDoc", "us-east-1");
+        assertEquals(List.of(3L, 3L), List.of(document.getDefaultVersion(), document.getDocumentVersion()));
+        assertEquals(Map.of("3", "third"), document.getVersions());
+        assertFalse(document.hasVersion("1"));
+        assertTrue(document.hasVersion("2"));
+    }
+
+    @Test
+    void aSharedDocumentIsNotDeletedUntilItIsSharedNoLonger() {
+        ssmService.createDocument("Doc", "first", "Command", "us-east-1");
+        ssmService.modifyDocumentPermission("Doc", List.of("111111111111"), List.of(), "us-east-1");
+        assertRefused("InvalidDocumentOperation", "You attempted to delete a document while it is still shared. "
+                        + "You must stop sharing the document before you can delete it.",
+                () -> ssmService.deleteDocument("Doc", "us-east-1"));
+        assertEquals("first", ssmService.getDocument("Doc", "us-east-1").getContent());
+        assertEquals(List.of("111111111111"), ssmService.describeDocumentPermission("Doc", "us-east-1"));
+
+        ssmService.modifyDocumentPermission("Doc", List.of(), List.of("111111111111"), "us-east-1");
+        ssmService.deleteDocument("Doc", "us-east-1");
+
+        assertRefused("InvalidDocument", "Document Doc does not exist.",
+                () -> ssmService.getDocument("Doc", "us-east-1"));
+    }
+
+    @Test
+    void legacyDocumentKeepsItsDefaultAndAvailableContentOnUpdate(@TempDir Path directory) throws IOException {
+        Path path = directory.resolve("legacy-documents.json");
+        Files.writeString(path, """
+                {"us-east-1::LegacyDoc":{"Name":"LegacyDoc","DocumentType":"Command",
+                  "Content":"third","DocumentVersion":3}}
+                """);
+        SsmService service = serviceWithPersistentDocuments(path);
+        assertEquals(Map.of(), service.listTagsForResource("Document", "LegacyDoc", "us-east-1"));
+        assertEquals(Map.of(), service.listDocumentTags("LegacyDoc", "us-east-1"));
+        assertEquals(3, service.getDocument("LegacyDoc", "us-east-1").getDefaultVersion());
+        service.updateDocument("LegacyDoc", "fourth", "us-east-1");
+
+        SsmService reloaded = serviceWithPersistentDocuments(path);
+        SsmDocument document = reloaded.getDocument("LegacyDoc", "us-east-1");
+        assertEquals(3, document.getDefaultVersion());
+        assertEquals(4, document.getDocumentVersion());
+        assertEquals(Map.of("3", "third", "4", "fourth"), document.getVersions());
+        reloaded.updateDocumentDefaultVersion("LegacyDoc", "1", "us-east-1");
+        SsmDocument legacySelection = serviceWithPersistentDocuments(path).getDocument("LegacyDoc", "us-east-1");
+        assertEquals(1, legacySelection.getDefaultVersion());
+        assertFalse(legacySelection.hasRetainedContent("1"));
+        assertNull(legacySelection.getContentForVersion("1"));
+        assertEquals(Map.of("3", "third", "4", "fourth"), legacySelection.getVersions());
+    }
+
+    @Test
+    void documentTagsPersistWithoutSharingMutableMaps(@TempDir Path directory) {
+        Path path = directory.resolve("tagged-documents.json");
+        SsmService service = serviceWithPersistentDocuments(path);
+        Map<String, String> supplied = new LinkedHashMap<>(Map.of("workflow", "first"));
+        SsmDocument created = service.createDocument("Doc", "first", "Command", supplied, "us-east-1");
+        supplied.put("workflow", "mutated");
+        created.getTags().clear();
+        service.listTagsForResource("Document", "Doc", "us-east-1").clear();
+        assertEquals(Map.of("workflow", "first"), service.listTagsForResource("Document", "Doc", "us-east-1"));
+        service.updateDocument("Doc", "second", "us-east-1");
+        service.addTagsToResource("Document", "Doc", Map.of("workflow", "updated", "owner", "retained"), "us-east-1");
+
+        SsmService reloaded = serviceWithPersistentDocuments(path);
+        assertEquals(Map.of("workflow", "updated", "owner", "retained"),
+                reloaded.listTagsForResource("Document", "Doc", "us-east-1"));
+        reloaded.removeTagsFromResource("Document", "Doc", List.of("workflow"), "us-east-1");
+        assertEquals(Map.of("owner", "retained"),
+                serviceWithPersistentDocuments(path).listTagsForResource("Document", "Doc", "us-east-1"));
+        reloaded.createDocument("Doc", "west", "Command", Map.of("owner", "west"), "us-west-2");
+        assertEquals(Map.of("owner", "retained"), reloaded.listTagsForResource("Document", "Doc", "us-east-1"));
+        assertEquals(Map.of("owner", "west"), reloaded.listTagsForResource("Document", "Doc", "us-west-2"));
+        reloaded.deleteDocument("Doc", "us-east-1");
+        AwsException missing = assertThrows(AwsException.class,
+                () -> serviceWithPersistentDocuments(path).listTagsForResource("Document", "Doc", "us-east-1"));
+        assertEquals("InvalidResourceId", missing.getErrorCode());
+    }
+
+    @Test
+    void documentTagHelpersPersistWithoutSharingMutableMaps(@TempDir Path directory) {
+        Path path = directory.resolve("tagged-documents.json");
+        SsmService service = serviceWithPersistentDocuments(path);
+        Map<String, String> supplied = new LinkedHashMap<>(Map.of("workflow", "first"));
+        SsmDocument created = service.createDocument("Doc", "first", "Command", "us-east-1", supplied);
+        supplied.put("workflow", "mutated");
+        created.getTags().clear();
+        service.listDocumentTags("Doc", "us-east-1").clear();
+        assertEquals(Map.of("workflow", "first"), service.listDocumentTags("Doc", "us-east-1"));
+        service.updateDocument("Doc", "second", "us-east-1");
+        service.addDocumentTags("Doc", Map.of("workflow", "updated", "owner", "retained"), "us-east-1");
+
+        SsmService reloaded = serviceWithPersistentDocuments(path);
+        assertEquals(Map.of("workflow", "updated", "owner", "retained"),
+                reloaded.listDocumentTags("Doc", "us-east-1"));
+        reloaded.removeDocumentTags("Doc", List.of("workflow"), "us-east-1");
+        assertEquals(Map.of("owner", "retained"),
+                serviceWithPersistentDocuments(path).listDocumentTags("Doc", "us-east-1"));
+        reloaded.createDocument("Doc", "west", "Command", "us-west-2", Map.of("owner", "west"));
+        assertEquals(Map.of("owner", "retained"), reloaded.listDocumentTags("Doc", "us-east-1"));
+        assertEquals(Map.of("owner", "west"), reloaded.listDocumentTags("Doc", "us-west-2"));
+        reloaded.deleteDocument("Doc", "us-east-1");
+        AwsException missing = assertThrows(AwsException.class,
+                () -> serviceWithPersistentDocuments(path).listDocumentTags("Doc", "us-east-1"));
+        assertEquals("InvalidResourceId", missing.getErrorCode());
+    }
+
+    private static SsmService serviceWithPersistentDocuments(Path path) {
+        PersistentStorage<String, SsmDocument> documents =
+                new PersistentStorage<>(path, new TypeReference<Map<String, SsmDocument>>() {});
+        documents.load();
+        return new SsmService(new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
+                documents, new InMemoryStorage<>(), 5, new RegionResolver("us-east-1", "000000000000"));
+    }
+
+    @Test
     void updateDocumentSameContentThrowsDuplicateDocumentContent() {
         String region = "us-east-1";
         ssmService.createDocument("Doc", "{\"a\":1}", "Session", region);
@@ -1428,6 +1644,7 @@ class SsmServiceTest {
                 new InMemoryStorage<>(), 5, new RegionResolver(region, "000000000000"));
         service.createDocument(name, "{}", "Command", region);
         service.modifyDocumentPermission(name, List.of("111111111111"), List.of(), region);
+        service.modifyDocumentPermission(name, List.of(), List.of("111111111111"), region);
 
         ExecutorService pool = Executors.newFixedThreadPool(2);
         try {
@@ -1527,24 +1744,50 @@ class SsmServiceTest {
     }
 
     @Test
+    void associationParametersAreCheckedWithoutHoldingTheWriteLock() throws Exception {
+        SsmService service = new SsmService(new InMemoryStorage<>(), new InMemoryStorage<>(), 50);
+        service.createDocument("Rules", """
+                {"schemaVersion": "2.2", "parameters": {"Name": {"type": "String", "allowedPattern": "[a-z]+"}}}
+                """, "Command", "us-east-1");
+        String association = service.createAssociation("Rules", null, null, "i-0123456789abcdef0", null,
+                Map.of("Name", List.of("abc")), null, "us-east-1").getAssociationId();
+        ExecutorService pool = Executors.newSingleThreadExecutor();
+        try {
+            synchronized (service) {
+                Future<?> created = pool.submit(() -> service.createAssociation("Rules", null, null,
+                        "i-0123456789abcdef1", null, Map.of("Name", List.of("123")), null, "us-east-1"));
+                Future<?> updated = pool.submit(() -> service.updateAssociation(association, null, null, null,
+                        Map.of("Name", List.of("123")), null, null, null, null, "us-east-1"));
+                for (Future<?> refused : List.of(created, updated)) {
+                    ExecutionException e = assertThrows(ExecutionException.class,
+                            () -> refused.get(10, TimeUnit.SECONDS));
+                    assertEquals("InvalidParameters", ((AwsException) e.getCause()).getErrorCode());
+                }
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
     void testListDocuments() {
         ssmService.createDocument("Doc1", "{}", "Command", "us-east-1");
         ssmService.createDocument("Doc2", "{}", "Automation", "us-east-1");
         ssmService.createDocument("Doc3", "{}", "Command", "us-west-2");
 
         List<SsmDocument> eastDocs = ssmService.listDocuments("us-east-1", null);
-        assertEquals(6, eastDocs.size());
+        assertEquals(7, eastDocs.size());
         assertTrue(eastDocs.stream().anyMatch(d -> "Doc1".equals(d.getName())));
         assertTrue(eastDocs.stream().anyMatch(d -> "Doc2".equals(d.getName())));
 
         List<SsmDocument> westDocs = ssmService.listDocuments("us-west-2", Map.of());
-        assertEquals(5, westDocs.size());
+        assertEquals(6, westDocs.size());
         assertTrue(westDocs.stream().anyMatch(d -> "Doc3".equals(d.getName())));
         assertFalse(westDocs.stream().anyMatch(d -> "Doc1".equals(d.getName()) || "Doc2".equals(d.getName())));
 
-        // Filter by DocumentType, which the AWS-managed agent document now also answers to.
+        // Filter by DocumentType, which the AWS-managed command documents also answer to.
         List<SsmDocument> commandDocs = ssmService.listDocuments("us-east-1", Map.of("DocumentType", List.of("Command")));
-        assertEquals(2, commandDocs.size());
+        assertEquals(3, commandDocs.size());
         assertEquals("Doc1", commandDocs.get(0).getName());
 
         // Filter by Name
@@ -1560,16 +1803,16 @@ class SsmServiceTest {
         List<SsmDocument> selfDocs = ssmService.listDocuments("us-east-1", Map.of("Owner", List.of("Self")));
         assertEquals(2, selfDocs.size());
         List<SsmDocument> allDocs = ssmService.listDocuments("us-east-1", Map.of("Owner", List.of("All")));
-        assertEquals(6, allDocs.size());
+        assertEquals(7, allDocs.size());
 
         // Amazon selects the built-in documents.
         List<SsmDocument> amazonDocs = ssmService.listDocuments("us-east-1", Map.of("Owner", List.of("Amazon")));
-        assertEquals(4, amazonDocs.size());
+        assertEquals(5, amazonDocs.size());
         assertTrue(amazonDocs.stream().allMatch(d -> "Amazon".equals(d.getOwner())));
 
         // Filter by PlatformTypes (all documents default to Windows/Linux/MacOS)
         List<SsmDocument> windowsDocs = ssmService.listDocuments("us-east-1", Map.of("PlatformTypes", List.of("Windows")));
-        assertEquals(6, windowsDocs.size());
+        assertEquals(7, windowsDocs.size());
         List<SsmDocument> aixDocs = ssmService.listDocuments("us-east-1", Map.of("PlatformTypes", List.of("AIX")));
         assertTrue(aixDocs.isEmpty());
     }
@@ -1582,7 +1825,7 @@ class SsmServiceTest {
         List<SsmDocument> documents = ssmService.listDocuments("us-west-2", null);
 
         assertEquals(List.of("AWS-StartPortForwardingSession", "AWS-StartPortForwardingSessionToRemoteHost",
-                        "AWS-StartSSHSession", "AWS-UpdateSSMAgent", "WestDoc"),
+                        "AWS-StartSSHSession", "AWS-UpdateSSMAgent", "AmazonInspector-ManageAWSAgent", "WestDoc"),
                 documents.stream().map(SsmDocument::getName).sorted().toList());
     }
 
@@ -1606,7 +1849,7 @@ class SsmServiceTest {
         assertEquals("123456789012", accountDocs.get(0).getOwner());
 
         List<SsmDocument> unfilteredDocs = service.listDocuments("us-east-1", null);
-        assertEquals(5, unfilteredDocs.size());
+        assertEquals(6, unfilteredDocs.size());
         assertEquals("123456789012", unfilteredDocs.stream()
                 .filter(d -> "LegacyDoc".equals(d.getName())).findFirst().orElseThrow().getOwner());
 
@@ -1614,7 +1857,7 @@ class SsmServiceTest {
     }
 
     @Test
-    void testCreateAssociation_Success() {
+    void createAssociationStartsPending() {
         String region = "us-east-1";
         ssmService.createDocument("AWS-RunShellScript", "{}", "Command", region);
 
@@ -1641,11 +1884,12 @@ class SsmServiceTest {
         assertEquals(parameters, assoc.getParameters());
         assertEquals("rate(30 minutes)", assoc.getScheduleExpression());
         assertNotNull(assoc.getStatus());
-        assertEquals("Success", assoc.getStatus().getName());
+        assertEquals("Pending", assoc.getStatus().getName());
         assertNotNull(assoc.getOverview());
-        assertEquals("Success", assoc.getOverview().getStatus());
-        assertEquals("Success", assoc.getOverview().getDetailedStatus());
+        assertEquals("Pending", assoc.getOverview().getStatus());
+        assertEquals("Creating", assoc.getOverview().getDetailedStatus());
         assertNotNull(assoc.getCreatedDate());
+        assertNull(assoc.getLastExecutionDate());
     }
 
     @Test
@@ -1723,6 +1967,20 @@ class SsmServiceTest {
         AwsException exNotFound = assertThrows(AwsException.class, () ->
                 ssmService.describeAssociation(null, "MyDoc", "i-99999", region));
         assertEquals("AssociationDoesNotExist", exNotFound.getErrorCode());
+    }
+
+    @Test
+    void theArnOfTheAssociationANameAndInstanceFindIsThatOfTheOneADescribeFinds() {
+        String region = "us-east-1";
+        ssmService.createDocument("MyDoc", "{}", "Command", region);
+        ssmService.createDocument("OtherDoc", "{}", "Command", region);
+        SsmAssociation created = ssmService.createAssociation("MyDoc", "my-assoc", null, "i-12345", null, null, null, region);
+        ssmService.createAssociation("OtherDoc", "other", null, "i-12345", null, null, null, region);
+
+        assertEquals(Optional.of("arn:aws:ssm:us-east-1:000000000000:association/" + created.getAssociationId()),
+                ssmService.associationArnOf("MyDoc", "i-12345", region));
+        assertEquals(Optional.empty(), ssmService.associationArnOf("MyDoc", "i-99999", region));
+        assertEquals(Optional.empty(), ssmService.associationArnOf("MyDoc", "i-12345", "us-west-2"));
     }
 
     @Test
@@ -1867,7 +2125,8 @@ class SsmServiceTest {
         SsmAssociation created = ssmService.createAssociation("MyDoc", "my-assoc", null, "i-12345", null, null, null, region);
 
         AwsException ex = assertThrows(AwsException.class, () ->
-                ssmService.updateAssociation(created.getAssociationId(), null, "99", null, null, null, null, null, null, region));
+                ssmService.updateAssociation(created.getAssociationId(), null, null, "99",
+                        null, null, null, null, null, null, null, null, region));
         assertEquals("InvalidDocumentVersion", ex.getErrorCode());
 
         // The association's DocumentVersion is unchanged after the rejected update
@@ -1908,8 +2167,8 @@ class SsmServiceTest {
         assertEquals("1", created.getAssociationVersion());
 
         SsmAssociation updated = ssmService.updateAssociation(
-                created.getAssociationId(), null, null, null, null,
-                "rate(1 hour)", "5", null, null, region);
+                created.getAssociationId(), null, null, null, null, null,
+                "rate(1 hour)", "5", null, null, null, null, region);
 
         assertEquals("rate(1 hour)", updated.getScheduleExpression());
         assertEquals("5", updated.getMaxErrors());
@@ -1920,10 +2179,37 @@ class SsmServiceTest {
     }
 
     @Test
+    void associationUpdateWaitsForExecutionAndPreservesHistory() {
+        String region = "us-east-1";
+        ssmService.createDocument("Configuration", "{}", "Command", region);
+        SsmAssociation created = ssmService.createAssociation(
+                "Configuration", "configuration", null, "i-12345", null, null, null, region);
+        Instant previousExecution = Instant.parse("2025-01-01T00:00:00Z");
+        created.setStatus(new SsmAssociation.AssociationStatus("Success", "Completed", previousExecution, null));
+        created.setOverview(new SsmAssociation.AssociationOverview("Success", "Success"));
+        created.setLastExecutionDate(previousExecution);
+
+        SsmAssociation updated = ssmService.updateAssociation(created.getAssociationId(), null, null, null,
+                null, null, "rate(6 hours)", null, null, null, null, null, region);
+
+        assertEquals("2", updated.getAssociationVersion());
+        assertEquals("Pending", updated.getStatus().getName());
+        assertEquals("Pending", updated.getOverview().getStatus());
+        assertEquals("Creating", updated.getOverview().getDetailedStatus());
+        assertTrue(updated.getStatus().getDate().isAfter(previousExecution));
+        assertEquals(previousExecution, updated.getLastExecutionDate());
+        assertEquals(created.getCreatedDate(), updated.getCreatedDate());
+        SsmAssociation stored = ssmService.describeAssociation(created.getAssociationId(), null, null, region);
+        assertEquals("Pending", stored.getOverview().getStatus());
+        assertEquals(previousExecution, stored.getLastExecutionDate());
+    }
+
+    @Test
     void testUpdateAssociation_NotFound() {
         String region = "us-east-1";
         AwsException ex = assertThrows(AwsException.class, () ->
-                ssmService.updateAssociation("non-existent-id", null, null, null, null, null, null, null, null, region));
+                ssmService.updateAssociation("non-existent-id", null, null, null,
+                        null, null, null, null, null, null, null, null, region));
         assertEquals("AssociationDoesNotExist", ex.getErrorCode());
         assertEquals(400, ex.getHttpStatus());
     }

@@ -8,6 +8,9 @@ src/main/resources/aws/iam-validation-answers.json (tools/aws/validation_answers
 values in and the pattern text it quotes, in the shapes, and, under `answers`, that it answers a list of scalars as a
 whole and the lists whose members it holds not null.
 
+A shape the model marks `sensitive` keeps that mark: STS quotes the value a request gave beside the constraint it
+breaks, and leaves a sensitive one out.
+
 Beside them, `sessionLimits` gives, by the operation creating a session, whether MFA information lets the session call
 IAM's operations and the STS operations it can call, from the API reference sentences
 `tools/aws/fetch_sts_session_limits.py` vendors:
@@ -55,6 +58,7 @@ import sys
 from pathlib import Path
 
 import fetch_sts_session_limits
+import http_fetch
 import request_shapes
 import validation_answers
 from regen_iam_passed_roles import signing_name
@@ -219,8 +223,9 @@ def readings(model: dict, document: dict) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     return request_shapes.main(argv, script=__file__, model=MODEL, output=OUTPUT,
-                               description=__doc__, constraints=True, prepare=prepare, extend=readings)
+                               description=__doc__, constraints=True, sensitive=True, prepare=prepare,
+                               extend=readings)
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(http_fetch.run_main(main))

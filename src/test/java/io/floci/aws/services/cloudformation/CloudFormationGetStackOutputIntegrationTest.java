@@ -194,11 +194,10 @@ class CloudFormationGetStackOutputIntegrationTest {
         String cdkShape = name("cdk-shape");
         String lambdaOnly = name("lambda-only");
         String producer = name("trust-producer");
-        // IAM refuses a trust policy naming a role it does not hold, so the CDK's execution role exists.
-        String cdkExecRole = "cdk-hnb659fds-cfn-exec-role-" + DEFAULT_ACCOUNT + "-us-east-1";
-        createRole(DEFAULT_ACCOUNT, cdkExecRole, "{\"Service\":\"cloudformation.amazonaws.com\"}");
-        createRole(OTHER_ACCOUNT, cdkShape, "{\"AWS\":\"arn:aws:iam::" + DEFAULT_ACCOUNT + ":role/" + cdkExecRole
-                + "\"}");
+        createRole(DEFAULT_ACCOUNT, "cdk-hnb659fds-cfn-exec-role-" + DEFAULT_ACCOUNT + "-us-east-1",
+                "{\"Service\":\"cloudformation.amazonaws.com\"}");
+        createRole(OTHER_ACCOUNT, cdkShape, "{\"AWS\":\"arn:aws:iam::" + DEFAULT_ACCOUNT
+                + ":role/cdk-hnb659fds-cfn-exec-role-" + DEFAULT_ACCOUNT + "-us-east-1\"}");
         createRole(OTHER_ACCOUNT, lambdaOnly, "{\"Service\":\"lambda.amazonaws.com\"}");
         createProducer(OTHER_ACCOUNT, US_EAST_1, producer, "vpc-trust");
 
@@ -299,7 +298,8 @@ class CloudFormationGetStackOutputIntegrationTest {
         String consumer = name("outputs-consumer");
         createProducer(DEFAULT_ACCOUNT, US_EAST_1, producer, "vpc-out");
         String template = """
-                {"Outputs": {"Copied": {"Value":
+                {"Resources": {"Handle": {"Type": "AWS::CloudFormation::WaitConditionHandle"}},
+                 "Outputs": {"Copied": {"Value":
                   {"Fn::GetStackOutput": {"StackName": "%s", "OutputName": "VpcId"}}}}}
                 """.formatted(producer);
 
@@ -525,7 +525,10 @@ class CloudFormationGetStackOutputIntegrationTest {
 
     private void createProducer(String account, String region, String stackName, String vpcId) {
         createStack(account, region, stackName,
-                "{\"Outputs\": {\"VpcId\": {\"Value\": \"" + vpcId + "\"}}}");
+                """
+                {"Resources": {"Handle": {"Type": "AWS::CloudFormation::WaitConditionHandle"}},
+                 "Outputs": {"VpcId": {"Value": "%s"}}}
+                """.formatted(vpcId));
         assertEquals("CREATE_COMPLETE",
                 CfnStackWaits.awaitTerminal(stackName, auth(account, region, "cloudformation")).status());
     }
