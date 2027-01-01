@@ -11,7 +11,7 @@ import java.util.NavigableSet;
 import java.util.TreeSet;
 
 /**
- * One account's stored event keys, oldest first, so the stored-event ceiling and the retention
+ * One account's stored event keys by log group, oldest first, so the stored-event ceiling and the retention
  * policy find the events to drop without listing the whole store on every PutLogEvents.
  * Ordered like the store's events are read: timestamp, then ingestion sequence, then event id.
  * Not thread-safe; callers synchronize on the instance. An account keeps one instance, so its
@@ -28,9 +28,21 @@ final class LogEventIndex {
             .thenComparing(Entry::eventId, Comparator.nullsFirst(Comparator.<String>naturalOrder()))
             .thenComparing(Entry::key);
 
-    private final NavigableSet<Entry> oldestFirst = new TreeSet<>(ORDER);
+    private final int ceiling;
     private final Map<String, NavigableSet<Entry>> byGroup = new HashMap<>();
+    /**
+     * The groups of {@link #byGroup} with more than {@link #minimum} events, the one with the oldest event
+     * first. That event is a group's place, so a group leaves the set before its oldest event changes.
+     */
+    private final NavigableSet<NavigableSet<Entry>> aboveMinimum =
+            new TreeSet<>(Comparator.comparing(NavigableSet::first, ORDER));
     private final Map<String, Entry> byKey = new HashMap<>();
+    /** How many of its newest events each group keeps: an equal share of half the ceiling. */
+    private int minimum;
+
+    LogEventIndex(int ceiling) {
+        this.ceiling = ceiling;
+    }
 
     /** Indexes the event under {@code group}, its {@code region::group::}. */
     void add(String key, String group, LogEvent event) {
@@ -39,8 +51,42 @@ final class LogEventIndex {
         }
         Entry entry = new Entry(event.getTimestamp(), event.getSequence(), event.getEventId(), key, group);
         byKey.put(key, entry);
-        oldestFirst.add(entry);
-        byGroup.computeIfAbsent(group, g -> new TreeSet<>(ORDER)).add(entry);
+        NavigableSet<Entry> events = byGroup.get(group);
+        if (events == null) {
+            events = new TreeSet<>(ORDER);
+            events.add(entry);
+            byGroup.put(group, events);
+            shareMinimum();
+        } else if (events.size() > minimum && ORDER.compare(entry, events.first()) > 0) {
+            events.add(entry);  // the group keeps its place
+            return;
+        } else {
+            unplace(events);
+            events.add(entry);
+        }
+        place(events);
+    }
+
+    private void place(NavigableSet<Entry> events) {
+        if (events.size() > minimum) {
+            aboveMinimum.add(events);
+        }
+    }
+
+    private void unplace(NavigableSet<Entry> events) {
+        if (events.size() > minimum) {
+            aboveMinimum.remove(events);
+        }
+    }
+
+    /** Sets the minimum for the number of groups. Goes through the groups only when that changes it. */
+    private void shareMinimum() {
+        int share = byGroup.isEmpty() ? 0 : ceiling / 2 / byGroup.size();
+        if (share != minimum) {
+            minimum = share;
+            aboveMinimum.clear();
+            byGroup.values().forEach(this::place);
+        }
     }
 
     /** True until filled, and again after a write that may not have reached the store. */
@@ -60,8 +106,9 @@ final class LogEventIndex {
 
     /** Empties the index for a refill from the store; {@link #markFilled()} ends the refill. */
     void startRefill() {
-        oldestFirst.clear();
         byGroup.clear();
+        aboveMinimum.clear();
+        minimum = 0;
         byKey.clear();
     }
 
@@ -70,19 +117,15 @@ final class LogEventIndex {
     }
 
     int size() {
-        return oldestFirst.size();
+        return byKey.size();
     }
 
-    /** The keys of the {@code count} oldest events, oldest first. Removes nothing. */
-    List<String> oldest(int count) {
-        List<String> keys = new ArrayList<>(Math.max(0, count));
-        for (Entry entry : oldestFirst) {
-            if (keys.size() >= count) {
-                break;
-            }
-            keys.add(entry.key());
-        }
-        return keys;
+    /**
+     * The key of the event to drop next: the oldest one of all groups that hold more than their minimum.
+     * Null only when the index holds no more than the ceiling. Removes nothing.
+     */
+    String nextToDrop() {
+        return aboveMinimum.isEmpty() ? null : aboveMinimum.first().first().key();
     }
 
     /** The keys of the group's events older than {@code cutoff}, oldest first. Removes nothing. */
@@ -104,18 +147,19 @@ final class LogEventIndex {
     void remove(String key) {
         Entry entry = byKey.remove(key);
         if (entry != null) {
-            oldestFirst.remove(entry);
             removeFromGroup(entry);
         }
     }
 
     private void removeFromGroup(Entry entry) {
         NavigableSet<Entry> events = byGroup.get(entry.group());
-        if (events != null) {
-            events.remove(entry);
-            if (events.isEmpty()) {
-                byGroup.remove(entry.group());
-            }
+        unplace(events);
+        events.remove(entry);
+        if (events.isEmpty()) {
+            byGroup.remove(entry.group());
+            shareMinimum();
+        } else {
+            place(events);
         }
     }
 }
