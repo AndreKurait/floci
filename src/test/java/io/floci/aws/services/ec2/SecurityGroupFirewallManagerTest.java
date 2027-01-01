@@ -28,6 +28,8 @@ import io.floci.aws.services.ec2.model.NetworkInterfaceListResult;
 import io.floci.aws.services.ec2.model.SecurityGroup;
 import io.floci.aws.services.ec2.net.VpcNetworkManager;
 import io.floci.aws.services.ec2.net.VpcRoutingManager;
+import io.floci.aws.services.ec2.net.VpcRoutingManager.StoppedHelper;
+import io.floci.aws.testutil.LogCapture;
 import io.floci.core.docker.DockerHostResolver;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.Test;
@@ -116,6 +118,32 @@ class SecurityGroupFirewallManagerTest {
         assertFalse(manager.hasVpcRoutes("172.18.0.9"));
         manager.unregister("eni-a");
         assertFalse(manager.hasVpcRoutes("172.18.0.2"), "its address may be another container's now");
+    }
+
+    /** Catches: a helper that the routes' writer stopped, and that neither the log nor its owner knows. */
+    @Test
+    void theOwnerOrTheLogHearsOfAHelperThatTheRoutesStopped() {
+        VpcRoutingManager routing = mock(VpcRoutingManager.class);
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.network().securityGroupEnforcement().enabled()).thenReturn(true);
+        when(config.storage().persistentPath()).thenReturn(writerDirectory.toString());
+        SecurityGroupFirewallManager manager = SecurityGroupDnsFixture.manager(
+                mock(DockerClient.class, RETURNS_DEEP_STUBS), config, mock(ContainerLifecycleManager.class), routing);
+        manager.quarantineSurvivingNamespaces();
+        ArgumentCaptor<Consumer<StoppedHelper>> stops = ArgumentCaptor.captor();
+        verify(routing).onHelperStop(stops.capture());
+        List<StoppedHelper> told = new ArrayList<>();
+        manager.onHelperStop(stop -> stop.interfaceId().equals("eni-node") && told.add(stop));
+        StoppedHelper node = new StoppedHelper("helper-1", "eni-node", "it is paused");
+        StoppedHelper guest = new StoppedHelper("helper-2", "eni-guest", "it is paused");
+
+        List<String> warnings = LogCapture.warnings(LogCapture.captureFromThisThread(
+                SecurityGroupFirewallManager.class, () -> List.of(node, guest).forEach(stops.getValue())));
+
+        assertEquals(List.of(node), told);
+        assertEquals(List.of("Stopped network helper helper-2 of network interface eni-guest, which did not take its"
+                + " rules: it is paused. What shares its network has none until it is stopped and started again, or"
+                + " another one takes its place"), warnings);
     }
 
     // Catches: a workload known by the groups of the one that had its address before, or by those of another VPC.

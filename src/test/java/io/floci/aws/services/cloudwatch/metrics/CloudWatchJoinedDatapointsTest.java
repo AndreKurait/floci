@@ -197,10 +197,11 @@ class CloudWatchJoinedDatapointsTest {
         assertEquals(20 * 18, memory.keys().size());
         verify(memory, never()).apply(any());
 
+        clock.advance(Duration.ofHours(1));
         shared.putMetricDataForAccount(ACCOUNT, "Shop",
                 List.of(MetricDatum.of("Orders", "Count", 1, DIMENSIONS, clock.instant().getEpochSecond())), REGION);
         clearInvocations(memory);
-        shared.deleteMetricDataBefore("Shop", clock.instant().minusSeconds(60));
+        shared.deleteMetricDataBefore("Shop", clock.instant());
         verify(memory, never()).keys();
         assertEquals(1, memory.keys().size());
     }

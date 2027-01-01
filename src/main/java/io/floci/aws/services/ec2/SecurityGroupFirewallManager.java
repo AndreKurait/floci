@@ -43,6 +43,7 @@ import io.floci.aws.services.ec2.net.StartTimes;
 import io.floci.aws.services.ec2.net.VpcNetworkManager;
 import io.floci.aws.services.ec2.net.VpcRoutes;
 import io.floci.aws.services.ec2.net.VpcRoutingManager;
+import io.floci.aws.services.ec2.net.VpcRoutingManager.StoppedHelper;
 import io.floci.core.docker.ContainerDetector;
 import io.floci.core.docker.ContainerExec;
 import io.floci.core.docker.ContainerTeardown;
@@ -147,6 +148,7 @@ public class SecurityGroupFirewallManager
     private final Set<Retirement> retirements = ConcurrentHashMap.newKeySet();
     private final Map<String, CompletableFuture<Void>> helperRemovalsInProgress = new HashMap<>();
     private final List<Consumer<String>> beforeHelperRemoval = new CopyOnWriteArrayList<>();
+    private final List<Predicate<StoppedHelper>> onHelperStop = new CopyOnWriteArrayList<>();
     private final ConcurrentMap<String, DnsOrigin> dnsOrigins = new ConcurrentHashMap<>();
     /** Every address of each admitted endpoint, for {@link #emulatorRoute}; read without the monitor. */
     private final ConcurrentMap<String, Set<DnsOrigin>> routeOrigins = new ConcurrentHashMap<>();
@@ -583,6 +585,24 @@ public class SecurityGroupFirewallManager
         beforeHelperRemoval.add(action);
     }
 
+    /**
+     * Tells {@code owner} of each helper that Floci stops because it takes no rules, of its security groups or its
+     * routes. An owner that answers true makes another one. It is asked with a monitor held, so it may not wait.
+     */
+    public void onHelperStop(Predicate<StoppedHelper> owner) {
+        onHelperStop.add(owner);
+    }
+
+    private void stopped(StoppedHelper stopped) {
+        if (onHelperStop.stream().anyMatch(owner -> owner.test(stopped))) {
+            return;
+        }
+        // What shares its network keeps a namespace without interfaces, also when the helper is started again.
+        LOG.warnv("Stopped network helper {0} of network interface {1}, which did not take its rules: {2}. What shares"
+                + " its network has none until it is stopped and started again, or another one takes its place",
+                stopped.helper(), stopped.interfaceId(), stopped.reason());
+    }
+
     private void removeRequestedHelper(String helper) {
         removeRequestedHelper(helper, false);
     }
@@ -833,6 +853,9 @@ public class SecurityGroupFirewallManager
     void quarantineSurvivingNamespaces() {
         if (!enabled()) {
             return;
+        }
+        if (vpcRouting != null && !vpcRouting.isUnsatisfied()) {
+            vpcRouting.get().onHelperStop(this::stopped);
         }
         try {
             LabelAliases aliases = ContainerStorageHelper.CONTAINER_LABEL_ALIASES;
@@ -3398,7 +3421,7 @@ public class SecurityGroupFirewallManager
                 throw new IllegalStateException("Could not close security-group helper " + helperId, e);
             }
             if (ended) {
-                LOG.warnv("Security-group helper {0} takes no policy; stopping it", helperId);
+                LOG.debugv("Security-group helper {0} takes no policy; stopping it", helperId);
             } else {
                 LOG.errorv(e, "Failed to quarantine security-group helper {0}", helperId);
             }
@@ -3409,7 +3432,12 @@ public class SecurityGroupFirewallManager
                 failure = stopFailure;
             }
             try {
-                stopExactContainer(helperId);
+                if (stopExactContainer(helperId) && undisturbed()) {
+                    // One that is leaving has no interface here any more.
+                    endpoints.entrySet().stream().filter(entry -> helperId.equals(entry.getValue().helperId()))
+                            .map(Map.Entry::getKey).findFirst()
+                            .ifPresent(eniId -> stopped(new StoppedHelper(helperId, eniId, e.getMessage())));
+                }
             } catch (RuntimeException stopFailure) {
                 if (failure == null) {
                     failure = stopFailure;
@@ -3447,27 +3475,32 @@ public class SecurityGroupFirewallManager
         }
     }
 
-    private void stopExactContainer(String containerId) {
+    /** @return false if it had stopped already */
+    private boolean stopExactContainer(String containerId) {
         try {
             InspectContainerResponse before = dockerClient.inspectContainerCmd(containerId).exec();
             if (!containerId.equals(before.getId())) {
                 throw new IllegalStateException("Container identity changed before namespace retirement");
             }
             if (before.getState() != null && Boolean.FALSE.equals(before.getState().getRunning())) {
-                return;
+                return false;
             }
+            boolean stopped = true;
             try {
                 dockerClient.stopContainerCmd(containerId).withTimeout(0).exec();
             } catch (NotModifiedException ended) {
                 // It ended by itself meanwhile, which the inspection confirms.
+                stopped = false;
             }
             InspectContainerResponse after = dockerClient.inspectContainerCmd(containerId).exec();
             if (!containerId.equals(after.getId()) || after.getState() == null
                     || !Boolean.FALSE.equals(after.getState().getRunning())) {
                 throw new IllegalStateException("Container retirement is not confirmed: " + containerId);
             }
+            return stopped;
         } catch (NotFoundException expected) {
             // An absent exact container cannot retain or write this namespace.
+            return false;
         }
     }
 

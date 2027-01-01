@@ -13,20 +13,26 @@ import io.floci.aws.config.LoadBalancerProxySources.Backend;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.SecurityGroupFirewallManager;
+import io.floci.aws.services.ec2.SecurityGroupNftCompiler;
+import io.floci.aws.services.ec2.model.GroupIdentifier;
 import io.floci.aws.services.ec2.model.NetworkInterface;
 import io.floci.aws.services.ec2.model.NetworkInterfaceListResult;
 import io.floci.aws.services.ec2.model.SecurityGroup;
+import io.floci.aws.services.ec2.net.HelperReplacements;
 import io.floci.aws.services.ec2.net.InterfaceLaunches;
 import io.floci.aws.services.ec2.net.StartTimes;
 import io.floci.aws.services.ec2.net.VpcNetworkManager;
 import io.floci.aws.services.ec2.net.VpcRoutingManager;
+import io.floci.aws.services.ec2.net.VpcRoutingManager.StoppedHelper;
 import io.floci.aws.services.elbv2.model.AvailabilityZone;
 import io.floci.aws.services.elbv2.model.LoadBalancer;
 import io.floci.aws.testutil.LogCapture;
+import org.awaitility.Awaitility;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.mockito.stubbing.Answer;
 
@@ -47,8 +53,11 @@ import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiConsumer;
+import java.util.function.Predicate;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -77,6 +86,7 @@ class ElbV2ZoneBatchTest {
             "arn:aws:elasticloadbalancing:us-east-1:111111111111:loadbalancer/net/api/123";
     private static final String SECOND = BALANCER + "4";
     private static final List<String> ZONES = List.of("a", "b", "c");
+    private static final Duration REPLACEMENT_PAUSE = Duration.ofMillis(300);
 
     private final EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
     private final Ec2Service ec2 = mock(Ec2Service.class);
@@ -86,8 +96,10 @@ class ElbV2ZoneBatchTest {
     private final VpcRoutingManager routing = mock(VpcRoutingManager.class);
     private final LoadBalancerProxySources sources = new LoadBalancerProxySources();
     private final ElbV2FrontendManager frontends = new ElbV2FrontendManager(config, lifecycle, routing, sources);
+    private final HelperReplacements replacements =
+            new HelperReplacements(Collections.nCopies(3, REPLACEMENT_PAUSE), Duration.ofHours(1));
     private final ElbV2VpcNetworkManager manager =
-            new ElbV2VpcNetworkManager(config, ec2, firewall, lifecycle, networks, frontends);
+            new ElbV2VpcNetworkManager(config, ec2, firewall, lifecycle, networks, frontends, replacements);
 
     /** Called with the step a zone takes and the zone, before the step has its effect. */
     private volatile BiConsumer<String, String> onStep = (step, zone) -> { };
@@ -95,9 +107,13 @@ class ElbV2ZoneBatchTest {
     private final List<String> steps = Collections.synchronizedList(new ArrayList<>());
     private final Map<String, List<String>> commands = new ConcurrentHashMap<>();
     private final AtomicInteger execs = new AtomicInteger();
+    private Predicate<StoppedHelper> onHelperStop;
 
     @BeforeEach
     void nativeNetworks() {
+        ArgumentCaptor<Predicate<StoppedHelper>> owner = ArgumentCaptor.captor();
+        verify(firewall).onHelperStop(owner.capture());
+        onHelperStop = owner.getValue();
         when(firewall.enabled()).thenReturn(true);
         when(networks.enabled()).thenReturn(true);
         when(routing.enabled()).thenReturn(true);
@@ -553,6 +569,150 @@ class ElbV2ZoneBatchTest {
         verify(lifecycle).removeIfExistsStrict("helper-b");
         assertNull(sources.ticket(transport("a")));
         assertNull(sources.ticket(transport("b")));
+    }
+
+    /**
+     * Catches: a node whose network process Floci had stopped stayed without one until something changed its load
+     * balancer. The new one has the interface's rules before anything runs in it, and the other zones go on.
+     */
+    @Test
+    void aNodeWhoseNetworkProcessFlociStoppedGetsAnotherAlone() {
+        LoadBalancer balancer = balancer();
+        manager.reconcile(balancer, () -> { });
+        manager.selectFrontend("listener", BALANCER, 8443);
+        manager.publishFrontend("listener", BALANCER, 8443, this, new Backend(18443, false, () -> true));
+        interfacesAreKept();
+        steps.clear();
+        clearInvocations(firewall);
+
+        assertTrue(stopped("b"));
+
+        assertEquals(Set.of(transport("a"), transport("c")), proxies(), "the other zones serve meanwhile");
+        awaitProxies(ZONES);
+        assertEquals(List.of("create b", "attach b", "public b", "protect b", "protected", "sockd b", "listen b"),
+                starts());
+        assertNotNull(sources.ticket(transport("b")), "its listener serves again");
+        ArgumentCaptor<List<SecurityGroupFirewallManager.Protection>> policies = ArgumentCaptor.captor();
+        InOrder order = inOrder(firewall);
+        order.verify(firewall).unregister("eni-b");
+        order.verify(firewall).createIpv4Namespace(anyString(), anyString(), anyString(), anyString(), any(), anyMap());
+        order.verify(firewall).registerAll(policies.capture());
+        // Rules of other resources name the node by its interface, its private address or its groups.
+        SecurityGroupNftCompiler.Endpoint node = policies.getValue().getFirst().endpoint();
+        assertEquals("eni-b", node.eniId());
+        assertEquals("10.0.1.10", node.logicalAddress());
+        assertEquals(Set.of("sg-node"), node.groupIds());
+        assertEquals(List.of("eni-a", "eni-b", "eni-c"), balancer.getBackendNetworkInterfaceIds());
+    }
+
+    /** Catches: a new network process that is stopped in turn, whose own report ended the attempts. */
+    @Test
+    void aNodeIsTriedAgainAlsoWhenItsNewNetworkProcessIsStoppedToo() {
+        manager.reconcile(balancer(), () -> { });
+        interfacesAreKept();
+        AtomicBoolean failed = new AtomicBoolean();
+        onStep = (step, zone) -> {
+            if (step.equals("protect") && failed.compareAndSet(false, true)) {
+                assertTrue(stopped("b"));
+                throw new IllegalStateException("it takes no policy");
+            }
+        };
+
+        stopped("b");
+
+        awaitProxies(ZONES);
+        assertTrue(failed.get());
+    }
+
+    @Test
+    void aChangeOfTheLoadBalancerMakesTheStoppedNodeAndNothingMakesItTwice() {
+        LoadBalancer balancer = balancer();
+        manager.reconcile(balancer, () -> { });
+        interfacesAreKept();
+        steps.clear();
+        stopped("b");
+
+        manager.reconcile(balancer, () -> { });
+
+        assertEquals(transports(ZONES), proxies());
+        afterAnAttempt();
+        assertEquals(1, Collections.frequency(steps, "create b"), steps::toString);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"release", "purge", "reset"})
+    void aStoppedNodeThatIsNotNeededAnyMoreStaysAway(String end) {
+        LoadBalancer balancer = balancer();
+        manager.reconcile(balancer, () -> { });
+        interfacesAreKept();
+        steps.clear();
+        stopped("b");
+
+        switch (end) {
+            case "release" -> manager.release(balancer, () -> { });
+            case "purge" -> manager.purgeAccount(ACCOUNT);
+            default -> {
+                manager.beforeReset();
+                manager.stopManagedContainers();
+                manager.clear();
+            }
+        }
+
+        afterAnAttempt();
+        assertEquals(List.of(), starts());
+        assertFalse(stopped("b"));
+    }
+
+    @Test
+    void anEndpointsInterfaceWhoseNetworkProcessFlociStoppedGetsAnotherAlone() {
+        manager.selectFrontend("listener", BALANCER, 8443);
+        manager.publishFrontend("listener", BALANCER, 8443, this, new Backend(18443, false, () -> true));
+        manager.attachPrivateLinks(ACCOUNT, REGION, List.of(launch("a"), launch("b")));
+        interfacesAreKept();
+        steps.clear();
+
+        assertTrue(stopped("b"));
+
+        Awaitility.await().atMost(Duration.ofSeconds(10)).untilAsserted(
+                () -> assertEquals(List.of("create b", "attach b", "protect b", "protected", "listen b"),
+                        starts()));
+        Awaitility.await().atMost(Duration.ofSeconds(10)).until(() -> sources.ticket(transport("b")) != null);
+        manager.detachPrivateLinks(List.of("eni-a", "eni-b"));
+        assertFalse(stopped("b"), "nobody has it any more");
+    }
+
+    /** What the firewall tells of a helper that took no rules and that it has stopped. */
+    private boolean stopped(String zone) {
+        return onHelperStop.test(new StoppedHelper("helper-" + zone, "eni-" + zone, "it did not answer"));
+    }
+
+    private void interfacesAreKept() {
+        when(ec2.describeNetworkInterfaces(anyString(), anyList(), anyMap())).thenAnswer(call -> {
+            NetworkInterface eni = eni(last(call.<List<String>>getArgument(1).getFirst()));
+            eni.setGroups(List.of(new GroupIdentifier("sg-node", "node")));
+            return new NetworkInterfaceListResult(List.of(eni), null);
+        });
+    }
+
+    private Set<String> proxies() {
+        return ZONES.stream().map(zone -> manager.backendProxy(BALANCER).host()).collect(Collectors.toSet());
+    }
+
+    private static Set<String> transports(List<String> zones) {
+        return zones.stream().map(ElbV2ZoneBatchTest::transport).collect(Collectors.toSet());
+    }
+
+    private void awaitProxies(List<String> zones) {
+        Awaitility.await().atMost(Duration.ofSeconds(10)).until(() -> proxies().equals(transports(zones)));
+    }
+
+    private static void afterAnAttempt() {
+        Awaitility.await().pollDelay(REPLACEMENT_PAUSE.multipliedBy(2)).until(() -> true);
+    }
+
+    /** The steps so far, without the withdrawal and the check of what an earlier network process had. */
+    private List<String> starts() {
+        return steps.stream().filter(step -> !step.startsWith("command") && !step.startsWith("publish")).toList();
     }
 
     /** Gives each of the two load balancers of an endpoint's service a listener. */

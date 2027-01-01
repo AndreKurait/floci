@@ -47,12 +47,14 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** SDK-managed ALBs send real HTTP and health checks through their advertised private ENIs. */
@@ -142,6 +144,44 @@ class ElbV2VpcBackendDockerIntegrationTest {
         deleteAndAssertNothingLeft(alb);
     }
 
+    /**
+     * Catches: the network process of a node that takes no rules, which a paused container stands for, is stopped and
+     * the zone stays without one until the load balancer changes.
+     */
+    @Test
+    void aNodeThatTakesNoRulesIsStoppedAndAnotherTakesItsPlace() throws Exception {
+        Balancer alb = healthyBalancer(84);
+        List<Container> before = nodes(alb);
+        assertEquals(2, before.size());
+        Container lost = before.getFirst();
+        String lostAddress = alb.original().stream().filter(eni -> eni.networkInterfaceId()
+                .equals(lost.getLabels().get(ElbV2VpcNetworkManager.ENI_LABEL))).findFirst().orElseThrow()
+                .privateIpAddress();
+        docker.pauseContainerCmd(lost.getId()).exec();
+
+        // The call that meets the paused node may answer with its error.
+        CompletableFuture.runAsync(() -> alb.ec2().authorizeSecurityGroupIngress(r -> r.groupId(alb.callerGroup())
+                        .ipPermissions(IpPermission.builder().ipProtocol("tcp").fromPort(9999).toPort(9999)
+                                .ipRanges(range -> range.cidrIp("10.84.0.0/16")).build())))
+                .handle((answer, refused) -> refused).get(90, TimeUnit.SECONDS);
+
+        for (int request = 0; request < 3; request++) {
+            response(alb, alb.original(), true);
+        }
+        await().atMost(Duration.ofSeconds(60)).untilAsserted(
+                () -> assertEquals(lostAddress, response(alb, alb.original(), true)));
+        List<String> after = nodes(alb).stream().map(Container::getId).toList();
+        assertEquals(2, after.size());
+        assertFalse(after.contains(lost.getId()), "the stopped one is gone");
+        assertTrue(after.contains(before.getLast().getId()), "the other zone keeps its own");
+        deleteAndAssertNothingLeft(alb);
+    }
+
+    private List<Container> nodes(Balancer alb) {
+        return docker.listContainersCmd().withShowAll(true).withLabelFilter(
+                Map.of(ElbV2VpcNetworkManager.BALANCER_LABEL, alb.loadBalancer().loadBalancerArn())).exec();
+    }
+
     private Balancer healthyBalancer(int network) throws Exception {
         try {
             Assumptions.assumeTrue("linux".equals(docker.infoCmd().exec().getOsType()), "Linux Docker is required");
@@ -206,7 +246,8 @@ class ElbV2VpcBackendDockerIntegrationTest {
         });
     }
 
-    private void response(Balancer alb, List<NetworkInterface> interfaces, boolean permitted) throws Exception {
+    /** @return the source that the target saw, or null if it was not reached */
+    private String response(Balancer alb, List<NetworkInterface> interfaces, boolean permitted) throws Exception {
         Reply reply = alb.http().request(HttpMethod.GET, alb.port(), "127.0.0.1", PATH)
                 .compose(request -> ClientAnswers.answer(request.putHeader("Host", alb.loadBalancer().dnsName()),
                         response -> response.body()
@@ -214,12 +255,14 @@ class ElbV2VpcBackendDockerIntegrationTest {
                 .toCompletionStage().toCompletableFuture().get(16, TimeUnit.SECONDS);
         if (!permitted) {
             assertTrue(reply.status() == 502 || reply.status() == 504, reply.toString());
-            return;
+            return null;
         }
         assertEquals(200, reply.status(), reply.body());
         JsonNode body = mapper.readTree(reply.body());
-        assertTrue(interfaces.stream().anyMatch(eni -> eni.privateIpAddress().equals(body.path("source").asString())),
+        String source = body.path("source").asString();
+        assertTrue(interfaces.stream().anyMatch(eni -> eni.privateIpAddress().equals(source)),
                 "The target must observe an ALB ENI address: " + reply.body());
+        return source;
     }
 
     private void health(ElasticLoadBalancingV2Client elb, String target, String expected) {

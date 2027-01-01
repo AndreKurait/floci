@@ -25,10 +25,12 @@ import io.floci.aws.services.ec2.model.Ipv6Range;
 import io.floci.aws.services.ec2.model.NetworkInterface;
 import io.floci.aws.services.ec2.model.SecurityGroup;
 import io.floci.aws.services.ec2.model.VpcEndpoint;
+import io.floci.aws.services.ec2.net.HelperReplacements;
 import io.floci.aws.services.ec2.net.InterfaceLaunches;
 import io.floci.aws.services.ec2.net.StartTimes;
 import io.floci.aws.services.ec2.net.VpcNetworkManager;
 import io.floci.aws.services.ec2.net.VpcRoutes;
+import io.floci.aws.services.ec2.net.VpcRoutingManager.StoppedHelper;
 import io.floci.aws.services.elbv2.model.AvailabilityZone;
 import io.floci.aws.services.elbv2.model.LoadBalancer;
 import io.floci.aws.services.elbv2.model.TargetGroup;
@@ -67,6 +69,7 @@ import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /** Owns the ALB's backend connections in its VPC, including its health-check traffic. */
 @ApplicationScoped
@@ -85,6 +88,9 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable, Ac
     private final ElbV2FrontendManager frontends;
     private final Map<String, String> probeVpcs = new ConcurrentHashMap<>();
     private final Map<String, List<Attachment>> attachments = new ConcurrentHashMap<>();
+    /** By interface, the network process that was made for it last. */
+    private final Map<String, Node> nodes = new ConcurrentHashMap<>();
+    private final HelperReplacements replacements;
     private final AtomicInteger selection = new AtomicInteger();
     /**
      * Changes of load balancers hold the read lock and run side by side; the permit of a load balancer, always taken
@@ -109,6 +115,12 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable, Ac
     public ElbV2VpcNetworkManager(EmulatorConfig config, Ec2Service ec2,
                                  SecurityGroupFirewallManager firewall, ContainerLifecycleManager lifecycle,
                                  VpcNetworkManager vpcNetworks, ElbV2FrontendManager frontends) {
+        this(config, ec2, firewall, lifecycle, vpcNetworks, frontends, new HelperReplacements());
+    }
+
+    ElbV2VpcNetworkManager(EmulatorConfig config, Ec2Service ec2, SecurityGroupFirewallManager firewall,
+                           ContainerLifecycleManager lifecycle, VpcNetworkManager vpcNetworks,
+                           ElbV2FrontendManager frontends, HelperReplacements replacements) {
         this.config = config;
         this.ec2 = ec2;
         this.firewall = firewall;
@@ -117,6 +129,8 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable, Ac
         this.frontends = frontends;
         // Unregistering a node's interface removes its helper, too.
         firewall.beforeHelperRemoval(this::withdrawIpv6);
+        this.replacements = replacements;
+        firewall.onHelperStop(this::stopped);
     }
 
     boolean enabled() {
@@ -237,6 +251,7 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable, Ac
     }
 
     private void retireFrontends(List<String> enis) {
+        enis.forEach(nodes::remove);
         if (frontends == null) {
             return;
         }
@@ -325,6 +340,85 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable, Ac
             });
         } catch (RuntimeException failure) {
             return failure;
+        }
+    }
+
+    /**
+     * A network process that Floci made, and what for: an interface of {@code balancer}, or of an endpoint when that is
+     * null. Without a {@code helper} Floci has stopped it.
+     */
+    private record Node(String helper, LoadBalancer balancer, Launch launch, String account, String region) {
+        Node stopped() {
+            return new Node(null, balancer, launch, account, region);
+        }
+    }
+
+    /** Has another network process take the place of one that Floci stopped as it did not take its rules. */
+    private boolean stopped(StoppedHelper stopped) {
+        String eniId = stopped.interfaceId();
+        Node node = nodes.get(eniId);
+        if (node == null || !stopped.helper().equals(node.helper())) {
+            return false;
+        }
+        if (!nodes.replace(eniId, node, node.stopped())) {
+            return true;
+        }
+        String arn = node.launch().balancer();
+        // The load balancer goes on with the nodes of its other zones, and its next change makes this one, too.
+        attachments.computeIfPresent(arn, (key, current) -> current.stream()
+                .filter(attachment -> !stopped.helper().equals(attachment.helperId())).toList());
+        if (!draining) {
+            replacements.stopped(eniId, "network interface " + eniId
+                    + (node.balancer() == null ? " of an endpoint for " : " of ") + arn, stopped.helper(),
+                    stopped.reason(), () -> replace(eniId));
+        }
+        return true;
+    }
+
+    private boolean replace(String eniId) {
+        Node node = nodes.get(eniId);
+        if (draining || node == null || node.helper() != null) {
+            return false;
+        }
+        if (node.balancer() == null) {
+            return privateLinks.apart(() -> RequestScopes.callAs(node.account(), node.region(),
+                    () -> replaceAlone(node)));
+        }
+        Semaphore permit = permit(node.balancer());
+        permit.acquireUninterruptibly();
+        try {
+            return change(node.balancer(), () -> replaceAlone(node));
+        } finally {
+            permit.release();
+        }
+    }
+
+    /** As a change that finds the interface without a network process, but touches no other one of its owner. */
+    private boolean replaceAlone(Node node) {
+        String eniId = node.launch().eniId();
+        if (!node.equals(nodes.get(eniId))) {
+            return false;
+        }
+        String arn = node.launch().balancer();
+        try {
+            NetworkInterface eni = ec2.describeNetworkInterfaces(node.region(), List.of(eniId), Map.of())
+                    .networkInterfaces().getFirst();
+            if (node.balancer() == null) {
+                detachPrivateLinks(List.of(eniId));
+                attachPrivateLinks(node.account(), node.region(), List.of(new Launch(arn, eni,
+                        eni.getGroups().stream().map(GroupIdentifier::getGroupId).toList())));
+                return true;
+            }
+            withdraw(arn, List.of(eniId), false, withdrawn -> { });
+            Launch launch = new Launch(arn, eni, nodeGroups(node.balancer(), node.region(), eni, () -> { }),
+                    ipv6InDns(node.balancer()));
+            List<Attachment> started = connect(node.balancer(), node.account(), node.region(), List.of(launch));
+            attachments.merge(arn, started, (current, added) ->
+                    Stream.concat(current.stream(), added.stream()).toList());
+            return true;
+        } catch (RuntimeException failure) {
+            nodes.putIfAbsent(eniId, node);
+            throw failure;
         }
     }
 
@@ -598,6 +692,7 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable, Ac
                         "ALB backend namespace could not attach to its VPC",
                         ipv4Only(balancer) ? NodeIpv6.NONE : guestsReachIpv6(balancer) ? NodeIpv6.GUESTS
                                 : NodeIpv6.AS_ITS_NETWORK);
+                nodes.put(launch.eniId(), new Node(attachment.helperId(), balancer, launch, account, region));
                 if (frontendsEnabled()) {
                     frontends.prepare(balancer, launch.eni(), attachment);
                 }
@@ -864,6 +959,7 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable, Ac
                 Attachment attachment = attach(account, region, "vpce-", launch, helpers,
                         "PrivateLink interface failed to attach to its consumer subnet",
                         NodeIpv6.AS_ITS_NETWORK);
+                nodes.put(launch.eniId(), new Node(attachment.helperId(), null, launch, account, region));
                 frontends.preparePrivateLink(account, region, launch.eni().getVpcId(), launch.balancer(), launch.eni(),
                         attachment);
                 return attachment;
@@ -932,6 +1028,7 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable, Ac
         try {
             retireHelpers(Map.of());
         } finally {
+            nodes.clear();
             changes.writeLock().unlock();
         }
     }
@@ -952,6 +1049,7 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable, Ac
         Predicate<String> owned = arn -> accountId.equals(AwsArnUtils.accountOrDefault(arn, null));
         probeVpcs.keySet().removeIf(owned);
         attachments.keySet().removeIf(owned);
+        nodes.values().removeIf(node -> accountId.equals(node.account()));
     }
 
     private static Map<String, String> helperLabels(Map<String, String> labels) {

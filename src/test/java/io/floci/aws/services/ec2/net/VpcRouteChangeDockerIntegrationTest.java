@@ -51,7 +51,7 @@ class VpcRouteChangeDockerIntegrationTest {
                 "/docker/network-helper.Dockerfile");
         for (String name : List.of(workload, peer)) {
             lifecycle.createAndStart(builder.newContainer(image).withName(name).withNetworkMode("bridge")
-                    .withCapAdd("NET_ADMIN").withCmd(List.of("sleep", "300")).build());
+                    .withCapAdd("NET_ADMIN").withIdleProcess().build());
         }
         for (String address : List.of(STAYS, COMES)) {
             execute(peer, "ip -4 address replace " + address + "/32 dev lo");
@@ -255,8 +255,9 @@ class VpcRouteChangeDockerIntegrationTest {
         for (String fault : List.of("neighbors refused", "routes refused", "routes killed")) {
             execute(workload, "echo " + fault + " > /tmp/fault");
             long came = packetsThatCame();
-            assertNotEquals(0L, ContainerExec.run(docker, workload, VpcRoutingCommands.shell(routesTo(STAYS, COMES)), 30)
-                    .throwIfTimedOut(workload).exitCode(), "the script did not fail: " + fault);
+            ContainerExec.Result routes = ContainerExec.run(docker, workload,
+                    VpcRoutingCommands.shell("", routesTo(STAYS, COMES)), 30).throwIfTimedOut(workload);
+            assertNotEquals(0L, routes.exitCode(), "the script did not fail: " + fault);
             assertTrue(packetsThatCame() > came + 10, "the peer did not knock");
             assertEquals(heard, heard(), "the closed namespace took a packet: " + fault);
             execute(workload, guard);
@@ -266,6 +267,65 @@ class VpcRouteChangeDockerIntegrationTest {
 
         execute(workload, "until [ $(wc -c < /tmp/heard) -gt " + heard + " ]; do sleep 0.05; done");
         assertEquals("", connects(COMES, 1));
+    }
+
+    /**
+     * Catches: a namespace that opens again behind its guard. Docker does not end a command whose time is up, and the
+     * last thing that a script for routes writes is the rules it was made with.
+     */
+    @Test
+    void aScriptWhoseTimeIsUpOpensNothingBehindTheGuard() {
+        HelperScripts scripts = new HelperScripts(docker);
+        assertEquals(0, scripts.close(workload, VpcRoutingCommands.endpointGuard(), 20).exitCode());
+        assertEquals(0, scripts.run(workload, routesTo(STAYS), 20).exitCode());
+        waitFor(STAYS);
+        everyIpCommandTakes(5);
+
+        assertTrue(scripts.run(workload, routesTo(STAYS, COMES), 2).timedOut());
+        assertEquals(0, scripts.close(workload, VpcRoutingCommands.endpointGuard(), 20).exitCode());
+
+        // Each of its three commands waits for five seconds at most.
+        execute(workload, "sleep 16");
+        assertEquals("", execute(workload, "nft list table inet floci_vpc_routes | grep accept || true"));
+        assertEquals("", execute(workload, "ls /dev/shm | grep floci-script || true"), "the script that was late");
+        assertTrue(connects(STAYS, 1).contains("lost"));
+        execute(workload, "rm /usr/local/sbin/ip");
+        assertEquals(0, scripts.run(workload, routesTo(STAYS, COMES), 20).exitCode());
+        assertEquals("", connects(COMES, 1));
+    }
+
+    /** Catches: a helper that another Floci left, with a script of it that goes on and writes its old routes. */
+    @Test
+    void aHelperThatComesKeepsNoScriptOfAFormerFloci() {
+        HelperScripts former = new HelperScripts(docker);
+        assertEquals(0, former.close(workload, VpcRoutingCommands.endpointGuard(), 20).exitCode());
+        everyIpCommandTakes(5);
+        assertTrue(former.run(workload, routesTo(STAYS), 2).timedOut());
+
+        ContainerExec.Result taken = new HelperScripts(docker).close(workload,
+                VpcRoutingCommands.guardedEndpoint("echo closed"), 20);
+
+        assertEquals(0, taken.exitCode(), taken.summary());
+        assertEquals("closed", taken.stdout().strip());
+        assertEquals(1, former.run(workload, routesTo(STAYS), 20).exitCode(), "one that Docker begins only now");
+        execute(workload, "sleep 16");
+        assertEquals("", execute(workload, "nft list table inet floci_vpc_routes | grep accept || true"));
+    }
+
+    /** Catches: a helper that starts anew, without a rule, and is opened by what was asked for before it stopped. */
+    @Test
+    void aHelperThatStartsAnewTakesNoRoutesBeforeItsGuard() {
+        HelperScripts scripts = new HelperScripts(docker);
+        assertEquals(0, scripts.close(workload, VpcRoutingCommands.endpointGuard(), 20).exitCode());
+        assertEquals(0, scripts.run(workload, routesTo(STAYS), 20).exitCode());
+
+        docker.restartContainerCmd(workload).withTimeout(0).exec();
+
+        ContainerExec.Result routes = scripts.run(workload, routesTo(STAYS), 20);
+        assertEquals(1, routes.exitCode(), routes.summary());
+        assertEquals("", execute(workload, "nft list tables | grep floci_vpc_routes || true"));
+        assertEquals(0, scripts.close(workload, VpcRoutingCommands.endpointGuard(), 20).exitCode());
+        assertEquals(0, scripts.run(workload, routesTo(STAYS), 20).exitCode());
     }
 
     private String heard() {
@@ -354,7 +414,7 @@ class VpcRouteChangeDockerIntegrationTest {
     }
 
     private String execute(String container, String script) {
-        ContainerExec.Result result = ContainerExec.run(docker, container, VpcRoutingCommands.shell(script), 30)
+        ContainerExec.Result result = ContainerExec.run(docker, container, VpcRoutingCommands.shell("", script), 30)
                 .throwIfTimedOut(container);
         assertEquals(0L, result.exitCode(), result.summary());
         return result.stdout();

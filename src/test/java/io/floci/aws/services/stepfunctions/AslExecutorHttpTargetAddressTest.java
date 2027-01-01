@@ -1,12 +1,14 @@
 package io.floci.aws.services.stepfunctions;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.ForwardedHeaderRelay;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.eventbridge.EventBridgeInvoker;
 import io.floci.aws.services.stepfunctions.model.Execution;
 import io.floci.aws.services.stepfunctions.model.StateMachine;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testutil.LogCapture;
+import io.vertx.core.MultiMap;
 import io.vertx.core.net.SelfSignedCertificate;
 import io.vertx.mutiny.core.Vertx;
 import io.vertx.mutiny.core.http.HttpServer;
@@ -29,6 +31,7 @@ import javax.net.ssl.SSLSocket;
 import javax.net.ssl.StandardConstants;
 import java.io.IOException;
 import java.net.InetAddress;
+import java.net.URI;
 import java.net.UnknownHostException;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -44,8 +47,10 @@ import java.util.function.LongSupplier;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -86,6 +91,8 @@ class AslExecutorHttpTargetAddressTest {
                     redirectTargetHits.incrementAndGet();
                     request.response().putHeader("Content-Type", "application/json").endAndForget("{\"from\":\"target\"}");
                 }
+                case "/headers" -> request.response().endAndForget(request.getHeader("X-Forwarded-For") + " "
+                        + request.getHeader(ForwardedHeaderRelay.HEADER) + " " + request.getHeader("X-Own"));
                 default -> request.response().putHeader("Content-Type", "application/json").endAndForget("{\"ok\":true}");
             }
         }).listenAndAwait(0, "127.0.0.1");
@@ -254,6 +261,22 @@ class AslExecutorHttpTargetAddressTest {
         }
     }
 
+    /** The relay is asked before the connection is made, which for a wildcard goes to the loopback address. */
+    @Test
+    void theConnectionsForwardingHeaderGoesThroughTheRelayToFlociItself() throws Exception {
+        String endpoint = "http://0.0.0.0:" + port + "/headers";
+        ForwardedHeaderRelay relay = mock(ForwardedHeaderRelay.class);
+        when(relay.reaches(InetAddress.getByName("127.0.0.1"), URI.create(endpoint))).thenReturn(true);
+        doAnswer(call -> call.<MultiMap>getArgument(0).add(ForwardedHeaderRelay.HEADER, "carried"))
+                .when(relay).carry(any());
+
+        Execution execution = run(executor(null, null, relay, Map.of("X-Forwarded-For", "192.0.2.7",
+                "X-Own", "kept")), endpoint);
+
+        assertEquals("SUCCEEDED", execution.getStatus(), execution.getCause());
+        assertTrue(execution.getOutput().contains("192.0.2.7 carried kept"), execution.getOutput());
+    }
+
     @Test
     void anEndpointWithoutAHostFailsTheTask() {
         Execution execution = run(executor(null), "http:///json");
@@ -307,12 +330,17 @@ class AslExecutorHttpTargetAddressTest {
     }
 
     private AslExecutor executor(AslExecutor.HostResolver hostResolver, LongSupplier nanoTime) {
+        return executor(hostResolver, nanoTime, null, Map.of());
+    }
+
+    private AslExecutor executor(AslExecutor.HostResolver hostResolver, LongSupplier nanoTime,
+                                 ForwardedHeaderRelay relay, Map<String, String> connectionHeaders) {
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.services().stepfunctions().maxWaitSeconds()).thenReturn(30);
         when(config.services().stepfunctions().allowPlaintextHttp()).thenReturn(true);
         EventBridgeInvoker eventBridgeInvoker = mock(EventBridgeInvoker.class);
         when(eventBridgeInvoker.connectionHttpParameters(anyString(), anyString()))
-                .thenReturn(new EventBridgeInvoker.ConnectionHttpParameters(Map.of(), Map.of(), Map.of()));
+                .thenReturn(new EventBridgeInvoker.ConnectionHttpParameters(connectionHeaders, Map.of(), Map.of()));
         return AslExecutorFixture.builder()
                 .objectMapper(JacksonConfig.jsonMapper())
                 .config(config)
@@ -320,6 +348,7 @@ class AslExecutorHttpTargetAddressTest {
                 .eventBridgeInvoker(eventBridgeInvoker)
                 .hostResolver(hostResolver)
                 .nanoTime(nanoTime)
+                .forwardedHeaders(relay)
                 .build();
     }
 

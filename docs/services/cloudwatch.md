@@ -1251,6 +1251,8 @@ The metric store is held in memory and written out as a whole, to `cwmetrics.jso
 an entry of its own for its first five minutes. That takes more than a kilobyte of memory, nearly all
 of it for its names. After that, the datapoints of a metric that lie in the same hour and have the same
 unit share one entry, with the second and the statistics of each, which takes about 20 bytes for a value.
+Three hours after such an hour is over, it goes into one packed entry for its UTC day, a few hours at a time, and a
+datapoint that comes later is added to it. That takes one to ten bytes for a value, the less the values change.
 Nothing is lost by it: every period, statistic and percentile gives the same answer as before.
 
 Services that publish their own metrics fill the store without a `PutMetricData` call: an active SQS
@@ -1262,19 +1264,31 @@ itself: `AWS/ApiGateway`, `AWS/ApplicationELB`, `AWS/DynamoDB`, `AWS/EBS`, `AWS/
 The same goes for each namespace that [log events declare metrics for](#embedded-metric-format).
 Once a minute, an account holding more than that in one of those namespaces loses its oldest
 entries there, by their first timestamp and whichever metrics they belong to, until nine tenths
-of the ceiling are left. A store loaded from disk above the ceiling is cut back the same way a
+of the ceiling are left. A packed day counts as an entry for each hour that it has datapoints of, and loses its
+oldest hours first. A store loaded from disk above the ceiling is cut back the same way a
 minute after startup. Raise the ceiling to keep more, up to the 15 days those datapoints are kept for,
 or set it to `0` to keep them all.
 
-Datapoints in any other namespace are never dropped for the ceiling, so what a client writes with
-`PutMetricData` under its own namespace stays.
+Datapoints in any other namespace are never dropped for the ceiling. What a client writes with
+`PutMetricData` under its own namespace stays until it is too old.
 
 Floci cuts back a namespace it publishes itself only while it publishes there. When the service or its
 metrics are switched off, as with `FLOCI_SERVICES_SQS_CLOUDWATCH_METRICS_ENABLED=false`, or when it runs
 in a mock mode that publishes no metrics, what the namespace holds is dropped neither for the ceiling nor
 after 15 days. `AWS/EC2` is cut back whenever EC2 is enabled, even with its metrics switched off.
 
-An older Floci that reads such a store takes all datapoints of an entry for ones of its first second.
+Every datapoint, whoever wrote it, is kept for `FLOCI_SERVICES_CLOUDWATCHMETRICS_RETENTION_DAYS`, by its own timestamp.
+The default is 455 days, the longest that
+[CloudWatch keeps any](https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/cloudwatch_concepts.html#metrics-retention).
+Older ones go within about five minutes while datapoints come in, those of an hour together, or of a day once it is
+packed, when the last of them is that old. That includes what a store from disk holds, and a datapoint that is that
+old when it is written: CloudWatch takes none from more than two weeks before, Floci takes it and drops it soon. To
+keep older data, set more days before the start. Floci keeps the datapoints of less than an hour as they are for all of
+that time, where CloudWatch keeps one-minute data for 15 days and five-minute data for 63.
+
+A packed day that cannot be opened, such as one that a later version of Floci wrote, stays in the store and is left out
+of answers, and the log warns of it once. An older Floci that knows no packed days keeps them too, and shows only what
+is not packed.
 
 ### PromQL {#promql}
 

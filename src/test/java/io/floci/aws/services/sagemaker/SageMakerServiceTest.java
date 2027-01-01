@@ -10,11 +10,14 @@ import io.floci.aws.services.sagemaker.model.SageMakerEntities.EndpointConfigRes
 import io.floci.aws.services.sagemaker.model.SageMakerEntities.EndpointResource;
 import io.floci.aws.services.sagemaker.model.SageMakerEntities.ModelResource;
 import io.floci.aws.services.sagemaker.model.SageMakerEntities.TrainingJobResource;
+import io.floci.aws.testing.MutableClock;
 import io.floci.aws.testing.StorageTestBackends;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
@@ -23,6 +26,7 @@ import tools.jackson.databind.node.MissingNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -779,6 +783,52 @@ class SageMakerServiceTest {
                 .orElseThrow().path("OutputConfig").path("S3OutputPath").stringValue());
         service.updateEndpoint(endpoint, "us-east-1", KeyUse.UNASKED);
         assertTrue(service.asyncInferenceConfig(service.endpoint("us-east-1", "e").orElseThrow()).isEmpty());
+    }
+
+    /** An endpoint created again under a deleted one's name takes the result of its own start alone. */
+    @ParameterizedTest
+    @ValueSource(strings = {"InService", "Failed"})
+    void aStartOfADeletedEndpointGivesNothingToTheOneCreatedAgainUnderItsName(String outcome) throws Exception {
+        InMemoryStorage<String, EndpointConfigResource> configs = new InMemoryStorage<>();
+        configs.put("us-east-1::demo-cfg", endpointConfig("demo-cfg", "demo"));
+        SageMakerEndpointManager manager = mock(SageMakerEndpointManager.class);
+        MutableClock clock = new MutableClock();
+        SageMakerService service = new SageMakerService(new InMemoryStorage<>(), configs, new InMemoryStorage<>(),
+                new InMemoryStorage<>(), new RegionResolver("us-east-1", DEFAULT_ACCOUNT), mapper, manager,
+                mock(SageMakerTrainingRunner.class), clock);
+        JsonNode request = mapper.readTree("""
+                {"EndpointName":"demo-ep","EndpointConfigName":"demo-cfg"}""");
+        service.createEndpoint(request, "us-east-1", KeyUse.UNASKED);
+        service.deleteEndpoint(request, "us-east-1");
+        clock.advance(Duration.ofSeconds(1));
+        service.createEndpoint(request, "us-east-1", KeyUse.UNASKED);
+        ArgumentCaptor<EndpointResource> starts = ArgumentCaptor.forClass(EndpointResource.class);
+        verify(manager, times(2)).startEndpointAsync(starts.capture(), eq(service));
+        EndpointResource former = ended(starts.getAllValues().get(0), outcome, "former");
+        EndpointResource own = ended(starts.getAllValues().get(1), "InService", "own");
+
+        assertFalse(service.finalizeEndpointStart(former));
+        assertTrue(service.endpointStartSuperseded(former));
+        EndpointResource current = service.endpoint("us-east-1", "demo-ep").orElseThrow();
+        assertEquals("Creating", current.endpointStatus);
+        assertNull(current.containerId);
+        assertNull(current.hostedRoleArn);
+
+        assertFalse(service.endpointStartSuperseded(own));
+        assertTrue(service.finalizeEndpointStart(own));
+        assertFalse(service.finalizeEndpointStart(former));
+        current = service.endpoint("us-east-1", "demo-ep").orElseThrow();
+        assertEquals("InService", current.endpointStatus);
+        assertEquals("own", current.containerId);
+        assertEquals("arn:aws:iam::000000000000:role/own", current.hostedRoleArn);
+    }
+
+    /** {@code run} as its start ends, in a container and with a role named {@code name}. */
+    private static EndpointResource ended(EndpointResource run, String status, String name) {
+        run.endpointStatus = status;
+        run.containerId = name;
+        run.hostedRoleArn = "arn:aws:iam::000000000000:role/" + name;
+        return run;
     }
 
     /** A start publishes its own fields onto the stored endpoint, keeping what was written to it meanwhile. */

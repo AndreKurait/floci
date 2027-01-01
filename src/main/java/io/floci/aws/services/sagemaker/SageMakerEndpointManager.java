@@ -157,7 +157,7 @@ public class SageMakerEndpointManager implements ContainerTeardown, Resettable, 
             endpoint.invokeHost = ep.host();
             endpoint.invokePort = ep.port();
             containers.put(identity(endpoint), containerId);
-            waitForPing(endpoint);
+            waitForPing(endpoint, service);
             endpoint.endpointStatus = "InService";
             endpoint.failureReason = null;
             finishStart(endpoint, service);
@@ -226,9 +226,11 @@ public class SageMakerEndpointManager implements ContainerTeardown, Resettable, 
         }
         LOG.infov("SageMaker endpoint {0} start superseded by a delete or newer update; discarding result",
                 endpoint.endpointName);
-        String containerId = endpoint.containerId != null ? endpoint.containerId : containers.remove(identity(endpoint));
+        // Only its own: what is tracked under the endpoint's name can be the newer start's container.
+        String containerId = endpoint.containerId;
         if (containerId != null) {
             lifecycleManager.stopAndRemove(containerId, null);
+            containers.remove(identity(endpoint), containerId);
         }
     }
 
@@ -400,12 +402,16 @@ public class SageMakerEndpointManager implements ContainerTeardown, Resettable, 
         tar.closeArchiveEntry();
     }
 
-    private void waitForPing(EndpointResource endpoint) throws Exception {
+    private void waitForPing(EndpointResource endpoint, SageMakerService service) throws Exception {
         long deadline = System.currentTimeMillis() + PING_TIMEOUT.toMillis();
         URI uri = URI.create("http://" + endpoint.invokeHost + ":" + endpoint.invokePort + "/ping");
         int failures = 0;
         while (System.currentTimeMillis() < deadline) {
             requireNotPurged(endpoint);
+            if (service.endpointStartSuperseded(endpoint)) {
+                // Its container goes with the delete or update, and Docker may give the address to another one.
+                throw new IllegalStateException("Endpoint start superseded by a delete or newer update");
+            }
             try {
                 HttpRequest req = HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(2)).GET().build();
                 if (httpClient.send(req, HttpResponse.BodyHandlers.discarding()).statusCode() == 200) {

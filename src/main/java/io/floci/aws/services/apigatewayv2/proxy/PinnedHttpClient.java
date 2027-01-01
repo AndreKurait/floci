@@ -3,6 +3,7 @@ package io.floci.aws.services.apigatewayv2.proxy;
 import io.floci.aws.config.NetworkExposureGuard;
 import io.floci.aws.core.common.ForwardedHeaderRelay;
 import io.floci.aws.core.common.HttpHeaderFields;
+import io.floci.aws.core.common.SsrfProtection;
 
 import javax.net.ssl.SNIHostName;
 import javax.net.ssl.SSLContext;
@@ -16,6 +17,8 @@ import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.net.URI;
+import java.net.http.HttpRequest;
+import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -24,6 +27,10 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 /**
  * Sends one HTTP/1.1 request to an already checked {@link InetAddress} and reads the response
@@ -66,6 +73,12 @@ public final class PinnedHttpClient {
      * lines kept separate.
      */
     public record Response(int statusCode, Map<String, List<String>> headers, byte[] body) {
+
+        /** The first value of the header {@code name} in any case, or null without one. */
+        public String header(String name) {
+            return headers.entrySet().stream().filter(header -> header.getKey().equalsIgnoreCase(name))
+                    .map(header -> header.getValue().getFirst()).findFirst().orElse(null);
+        }
     }
 
     /** Raised once more than the payload quota has arrived, on any of the framing paths. */
@@ -161,6 +174,34 @@ public final class PinnedHttpClient {
             out.flush();
 
             return readResponse(socket.getInputStream(), upperMethod);
+        }
+    }
+
+    /**
+     * Sends {@code request} with {@code body} in place of java.net.http, which can't say what address it connected to
+     * and so can't ask {@code relay}. The host is looked up once, and never leads to instance metadata. The whole
+     * exchange has the request's timeout.
+     */
+    public static Response send(HttpRequest request, byte[] body, SSLContext tls, ForwardedHeaderRelay relay)
+            throws IOException, InterruptedException {
+        URI target = request.uri();
+        Duration timeout = request.timeout().orElseThrow();
+        FutureTask<Response> exchange = new FutureTask<>(() -> {
+            InetAddress[] addresses = SsrfProtection.rejectMetadataAddresses(
+                    InetAddress.getAllByName(target.getHost()), target.getHost());
+            return send(addresses[0], target, request.method(), null, request.headers().map(), body, timeout, tls,
+                    relay);
+        });
+        // Interrupting a virtual thread closes the socket it waits on.
+        Thread.startVirtualThread(exchange);
+        try {
+            return exchange.get(timeout.toNanos(), TimeUnit.NANOSECONDS);
+        } catch (TimeoutException e) {
+            throw new HttpTimeoutException("no answer within " + timeout);
+        } catch (ExecutionException e) {
+            throw e.getCause() instanceof IOException failure ? failure : new IOException(e.getCause());
+        } finally {
+            exchange.cancel(true);
         }
     }
 
