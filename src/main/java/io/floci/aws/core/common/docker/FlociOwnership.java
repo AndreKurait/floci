@@ -33,12 +33,21 @@ public final class FlociOwnership {
     private FlociOwnership() {
     }
 
-    /** The labels that make what carries them this Floci's. */
+    /** {@link #labels(EmulatorConfig, Map)} for what names no service, or one without a storage mode of its own. */
     public static Map<String, String> labels(EmulatorConfig config) {
-        Map<String, String> labels = new LinkedHashMap<>();
-        labels.put(ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config));
-        state(config).ifPresent(state -> labels.put(ContainerStorageHelper.STATE_LABEL, state));
-        return labels;
+        return labels(config, Map.of());
+    }
+
+    /**
+     * The labels that make what carries them, beside {@code labels}, this Floci's. They name the state directory only
+     * when the service in {@code labels} keeps its records there: no later run has a record of what another one makes.
+     */
+    public static Map<String, String> labels(EmulatorConfig config, Map<String, String> labels) {
+        Map<String, String> own = new LinkedHashMap<>();
+        own.put(ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config));
+        state(config).filter(state -> StateDirectoryId.keepsRecords(config, labels))
+                .ifPresent(state -> own.put(ContainerStorageHelper.STATE_LABEL, state));
+        return own;
     }
 
     /** The state label's value: the resource namespace, if any, and the ID of the state directory. */
@@ -92,13 +101,14 @@ public final class FlociOwnership {
 
     /**
      * Whether what carries {@code labels}, which a record of this Floci names, has the data of a state directory
-     * although this Floci keeps its state in memory: the record came from that directory's files at the start
+     * although this Floci keeps the record in memory: the record came from that directory's files at the start
      * ({@code storage.memory.load-on-start}). It goes for this run alone, so what it names stays: a Floci started on
-     * the directory again has the record, and uses it. What this run creates names no state directory.
+     * the directory again has the record, and uses it. What this run creates for a record in memory names no state
+     * directory.
      */
     public static boolean seededByState(EmulatorConfig config, Map<String, String> labels) {
         return labels != null && labels.get(ContainerStorageHelper.STATE_LABEL) != null
-                && "memory".equals(config.storage().mode());
+                && !StateDirectoryId.keepsRecords(config, labels);
     }
 
     /**
@@ -109,14 +119,16 @@ public final class FlociOwnership {
     public static boolean seededVolume(EmulatorConfig config, String name, Map<String, String> labels) {
         return seededByState(config, labels) || StateDirectoryId.stoodAtStart(config, name)
                 && (ContainerStorageHelper.volumeCreatedByThisFloci(config, labels)
-                        || ContainerStorageHelper.legacy15Volume(config, name, labels));
+                        || ContainerStorageHelper.legacy15Volume(config, name, labels))
+                && !StateDirectoryId.keepsRecords(config, labels);
     }
 
     /**
      * Whether what carries {@code labels}, which no record of this Floci names, was created on another state directory:
      * a Floci started on that one again has the record. So what removes leftovers because no record names them leaves
      * it alone, though {@link #owns} goes by the port: a container can be an instance with its root disk, a volume the
-     * data of a cluster. The log says so once for each state directory.
+     * data of a cluster. The same goes for what names this Floci's own directory while the records of its service are
+     * in memory. The log says so once for each state directory.
      */
     public static boolean keptByAnotherState(EmulatorConfig config, Map<String, String> labels) {
         if (!ofAnotherState(config, labels)) {
@@ -124,22 +136,29 @@ public final class FlociOwnership {
         }
         String state = labels.get(ContainerStorageHelper.STATE_LABEL);
         if (StateDirectoryId.firstLeftAlone(config, state)) {
+            boolean own = sameState(config, labels);
             LOG.warnv("Floci leaves alone the containers, volumes, networks and images of the state directory whose {0}"
-                    + " file has the ID {1}: they are of this API port, but no record of this Floci names them, and a"
-                    + " Floci started on that directory uses them again. To see them, give docker ps -a, docker volume"
-                    + " ls, docker network ls and docker images the option --filter label={2}={3}. Remove them yourself"
-                    + " if that directory is gone.", StateDirectoryId.FILE,
-                    state.substring(state.lastIndexOf('/') + 1), ContainerStorageHelper.STATE_LABEL, state);
+                    + " file has the ID {1}: {4}. To see them, give docker ps -a, docker volume ls, docker network ls"
+                    + " and docker images the option --filter label={2}={3}. Remove them yourself if {5}.",
+                    StateDirectoryId.FILE, state.substring(state.lastIndexOf('/') + 1),
+                    ContainerStorageHelper.STATE_LABEL, state,
+                    own ? "it is this Floci's own, but this run has the records of their service in memory, and one"
+                            + " that has them in the directory uses them again"
+                            : "they are of this API port, but no record of this Floci names them, and a Floci started"
+                            + " on that directory uses them again",
+                    own ? "you need none of them" : "that directory is gone");
         }
         return true;
     }
 
     /**
      * Whether {@code labels} name another state directory than this Floci's, or this one before it was moved, copied or
-     * restored: this Floci's records can still name what carries them.
+     * restored: this Floci's records can still name what carries them. This one counts as another for a service that
+     * keeps its records in memory, which creates nothing that names it.
      */
     public static boolean ofAnotherState(EmulatorConfig config, Map<String, String> labels) {
-        return labels != null && labels.get(ContainerStorageHelper.STATE_LABEL) != null && !sameState(config, labels);
+        return labels != null && labels.get(ContainerStorageHelper.STATE_LABEL) != null
+                && !(sameState(config, labels) && StateDirectoryId.keepsRecords(config, labels));
     }
 
     /**
@@ -154,10 +173,14 @@ public final class FlociOwnership {
                 + " floci.docker.resource-namespace so this Floci uses its own names";
     }
 
-    /** {@code labels} and those of {@link #labels(EmulatorConfig)}, as {@link #list} and {@link #matches} take them. */
+    /**
+     * {@code labels} and those of this Floci, as {@link #list} and {@link #matches} take them: what names its state
+     * directory is its own, whichever service it is of.
+     */
     public static Map<String, String> filter(EmulatorConfig config, Map<String, String> labels) {
         Map<String, String> filter = new LinkedHashMap<>(labels);
         filter.putAll(labels(config));
+        state(config).ifPresent(state -> filter.put(ContainerStorageHelper.STATE_LABEL, state));
         return filter;
     }
 

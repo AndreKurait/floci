@@ -80,6 +80,30 @@ public final class StateDirectories {
         start(directory, config, docker);
     }
 
+    /**
+     * Starts a Floci on {@code directory} with the storage mode {@code mode} and, for the services in {@code own}, by
+     * storage key, one of their own.
+     */
+    public static EmulatorConfig startMixed(Path directory, int port, String mode, Map<String, String> own,
+                                            DockerClient docker) {
+        EmulatorConfig config = config(directory, null, port);
+        startMixed(directory, config, mode, own, docker);
+        return config;
+    }
+
+    /** {@link #startMixed(Path, int, String, Map, DockerClient)} with a configuration of the test's own. */
+    public static void startMixed(Path directory, EmulatorConfig config, String mode, Map<String, String> own,
+                                  DockerClient docker) {
+        when(config.storage().mode()).thenReturn(mode);
+        when(config.storage().persistentPath()).thenReturn(directory.toString());
+        EmulatorConfig.ServiceStorageOverrides services = config.storage().services();
+        when(services.aps().mode()).thenReturn(Optional.ofNullable(own.get("aps")));
+        when(services.ec2().mode()).thenReturn(Optional.ofNullable(own.get("ec2")));
+        when(services.emrserverless().mode()).thenReturn(Optional.ofNullable(own.get("emrserverless")));
+        when(services.redshift().mode()).thenReturn(Optional.ofNullable(own.get("redshift")));
+        start(directory, config, docker);
+    }
+
     private static EmulatorConfig start(Path directory, EmulatorConfig config, DockerClient docker) {
         StorageFactory storage = mock(StorageFactory.class);
         when(storage.file(anyString())).thenAnswer(call -> directory.resolve(call.<String>getArgument(0)));

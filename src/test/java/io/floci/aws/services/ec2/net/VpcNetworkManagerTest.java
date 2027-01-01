@@ -78,6 +78,7 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -464,6 +465,28 @@ class VpcNetworkManagerTest {
         assertEquals(List.of(isolated ? "moved-id" : name), removedNetworks);
     }
 
+    // Catches: a VPC network that a Floci with EC2's records alone in its state directory no longer takes after its API
+    // port changed.
+    @Test
+    void aVpcKeepsItsNetworkOnANewPortWhenEc2AloneHasItsRecordsInTheDirectory(@TempDir Path state) {
+        enableAddressSpaceIsolation();
+        DockerClient volumes = StateDirectories.docker(new TreeMap<>());
+        for (int port : List.of(4650, 4651)) {
+            when(config.port()).thenReturn(port);
+            StateDirectories.startMixed(state, config, "memory", Map.of("ec2", "persistent"), volumes);
+            manager = new VpcNetworkManager(config, docker);
+            manager.declareVpc("111111111111", REGION, "vpc-moved", "10.0.0.0/16");
+            if (port == 4650) {
+                createdNativeNetwork(manager.networkNameFor("111111111111", REGION, "vpc-moved").orElseThrow(),
+                        "moved-id", "172.26.0.0/16");
+            }
+            assertTrue(attachedHelper("helper-" + port, "vpc-moved"));
+        }
+
+        verify(docker.createNetworkCmd(), times(1)).exec();
+        verify(docker.connectToNetworkCmd()).withContainerId("helper-4651");
+    }
+
     // Catches: an update of Floci that refuses the networks its state directory has no label on yet.
     @Test
     void aNativeNetworkFromBeforeTheStateDirectoryHadAnIdIsStillItsVpcs(@TempDir Path state) {
@@ -666,6 +689,28 @@ class VpcNetworkManagerTest {
                 manager.attachContainerHoldingAddress(ACCOUNT, REGION, "vpc-default", "router"));
         verify(list, times(onRecord ? 1 : 2)).withShowAll(true);
         verify(list, times(onRecord ? 1 : 2)).withNetworkFilter(List.of(network));
+    }
+
+    // Catches: a new instance, with EC2 in memory, that takes the address of a stopped one which EC2's records in the
+    // same directory name, so that one never starts again.
+    @Test
+    void anAddressOfARecordInTheDirectoryIsNotGivenOutWhileEc2IsInMemory(@TempDir Path state) {
+        DockerClient volumes = StateDirectories.docker(new TreeMap<>());
+        Map<String, String> ec2 = Map.of(ContainerStorageHelper.SERVICE_LABEL, "ec2");
+        startedOn(state, 4650, volumes);
+        Map<String, String> onRecord = new HashMap<>(ec2);
+        onRecord.putAll(FlociOwnership.labels(config, ec2));
+        StateDirectories.startMixed(state, config, "memory", Map.of("redshift", "persistent"), volumes);
+        Map<String, String> ours = new HashMap<>(ec2);
+        ours.putAll(FlociOwnership.labels(config, ec2));
+        manager = new VpcNetworkManager(config, docker);
+        String network = manager.networkName(ACCOUNT, REGION, "vpc-default");
+        existingNetwork(network, "10.221.0.0/16", bothLabels("vpc-default", "4650"));
+        listed(onNetwork(network, "10.221.1.10", "", onRecord), onNetwork(network, "10.221.1.11", "", ours));
+        manager.declareVpc(ACCOUNT, REGION, "vpc-default", "10.221.0.0/16");
+        manager.declareSubnet(ACCOUNT, REGION, "vpc-default", "subnet-default", "10.221.1.0/24");
+
+        assertEquals(Optional.of("10.221.1.11"), manager.allocatePrivateIp(ACCOUNT, REGION, "subnet-default"));
     }
 
     // Catches: a state directory that was moved, whose own containers have its former ID, that loses the addresses of

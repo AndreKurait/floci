@@ -26,6 +26,7 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -49,13 +50,18 @@ import java.util.stream.Collectors;
  * and what they do not name stays until it is removed by hand, see {@link FlociOwnership#keptByAnotherState}. A Floci
  * that keeps its state in memory, or cannot write the file, has none.
  *
+ * <p>A service can keep its records in memory beside others that keep theirs in the directory, or the other way round
+ * ({@code floci.storage.services.<service>.mode}). Only what a service creates that keeps them in the directory gets
+ * the ID. So where a service in memory meets the ID, a record that it does not have can name what carries it: one of a
+ * run in which it kept them in the directory.
+ *
  * <p>What a Floci created before its port changed still names the old port, on which another Floci may run by now. For
  * each port the directory was used on before, an empty volume says so, and the other Floci leaves what carries this ID
  * alone. A Floci that cannot make these volumes does without its ID.
  *
  * <p>The file also keeps what stands for the port in the names of Docker networks ({@link FlociOwnership#namePort}).
  *
- * <p>A Floci in memory that reads seed files has no ID, and remembers which volumes stood before it made one.
+ * <p>A Floci in memory that reads seed files remembers which volumes stood before it made one.
  */
 @ApplicationScoped
 public class StateDirectoryId {
@@ -88,8 +94,14 @@ public class StateDirectoryId {
     }
 
     void load() {
-        RUNS.put(config.storage().persistentPath(), new Run(null, null, dockerClient, standing()));
-        if (!PERSISTENT_MODES.contains(config.storage().mode())) {
+        Predicate<String> stood = standing();
+        boolean others = PERSISTENT_MODES.contains(config.storage().mode());
+        Map<String, Boolean> own = new HashMap<>();
+        ownModes(config).forEach((service, mode) ->
+                mode.ifPresent(name -> own.put(service, PERSISTENT_MODES.contains(name))));
+        Predicate<String> recorded = service -> own.getOrDefault(service, others);
+        RUNS.put(config.storage().persistentPath(), new Run(null, null, dockerClient, stood, recorded));
+        if (!others && !own.containsValue(true)) {
             return;
         }
         Path file = storageFactory.file(FILE);
@@ -110,10 +122,45 @@ public class StateDirectoryId {
             LOG.warnv("Could not note in Docker that the state directory was used on another API port before: {0}."
                     + " Floci does not look for the containers and volumes it created then.", e.getMessage());
             // The names stay, so that the next start with the ID finds what this run creates under them.
-            RUNS.put(config.storage().persistentPath(), new Run(null, kept.namePort(), dockerClient));
+            RUNS.put(config.storage().persistentPath(),
+                    new Run(null, kept.namePort(), dockerClient, stood, recorded));
             return;
         }
-        RUNS.put(config.storage().persistentPath(), new Run(kept.id(), kept.namePort(), dockerClient));
+        RUNS.put(config.storage().persistentPath(),
+                new Run(kept.id(), kept.namePort(), dockerClient, stood, recorded));
+    }
+
+    /**
+     * The modes, by storage key, of the services that can have one of their own and whose containers or volumes, which
+     * have data, another run can take for leftovers.
+     */
+    static Map<String, Optional<String>> ownModes(EmulatorConfig config) {
+        EmulatorConfig.ServiceStorageOverrides services = config.storage().services();
+        return Map.of("aps", services.aps().mode(), "ec2", services.ec2().mode(),
+                "emrserverless", services.emrserverless().mode(), "redshift", services.redshift().mode());
+    }
+
+    /** Whether this run keeps the records of the service that {@code labels} name in the state directory. */
+    static boolean keepsRecords(EmulatorConfig config, Map<String, String> labels) {
+        Run run = run(config);
+        return run == null ? !StorageSettings.MEMORY.equals(config.storage().mode())
+                : run.recorded().test(storageKey(labels));
+    }
+
+    /** The storage key of the service that {@code labels} name; empty where they name none. */
+    private static String storageKey(Map<String, String> labels) {
+        String service = labels.getOrDefault(ContainerStorageHelper.SERVICE_LABEL, "");
+        // EC2's helpers and NAT gateways, such as ec2-init and vpc-nat.
+        if (service.startsWith("ec2-") || service.startsWith("vpc-")) {
+            return "ec2";
+        }
+        return switch (service) {
+            case "emr-serverless" -> "emrserverless";
+            // A workgroup's container names Redshift as its service, but its records are Redshift Serverless's.
+            case "redshift" -> labels.getOrDefault(ContainerStorageHelper.RESOURCE_ID_LABEL, "")
+                    .startsWith("serverless_") ? "redshiftserverless" : service;
+            default -> service;
+        };
     }
 
     /**
@@ -194,10 +241,11 @@ public class StateDirectoryId {
         return run != null && run.leftAlone().add(state);
     }
 
-    /** What {@link FlociOwnership#namePort} answers: the port itself without a file. */
+    /** What {@link FlociOwnership#namePort} answers: the port itself without a file or with EC2's records in memory. */
     static String namePort(EmulatorConfig config) {
         Run run = run(config);
-        return run == null || run.namePort() == null ? String.valueOf(config.port()) : run.namePort();
+        return run == null || run.namePort() == null || !run.recorded().test("ec2") ? String.valueOf(config.port())
+                : run.namePort();
     }
 
     private static String moved(String state, String owner) {
@@ -281,19 +329,15 @@ public class StateDirectoryId {
 
     /**
      * What this process found at its start: ID and port are null without a file, the ID alone when Docker failed.
-     * {@code stood} is what {@link #standing} answered; {@code leftAlone} are the other state directories whose
-     * containers and volumes it has left alone since.
+     * {@code stood} is what {@link #standing} answered; {@code recorded} takes the storage key of a service that keeps
+     * its records in the directory; {@code leftAlone} are the state directories whose containers and volumes it has
+     * left alone since.
      */
     private record Run(String id, String namePort, DockerClient docker, Predicate<String> stood,
-                       Set<String> leftAlone) {
+                       Predicate<String> recorded, Set<String> leftAlone) {
 
-        Run(String id, String namePort, DockerClient docker, Predicate<String> stood) {
-            this(id, namePort, docker, stood, ConcurrentHashMap.newKeySet());
-        }
-
-        /** Of a Floci with a state directory. */
-        Run(String id, String namePort, DockerClient docker) {
-            this(id, namePort, docker, name -> false);
+        Run(String id, String namePort, DockerClient docker, Predicate<String> stood, Predicate<String> recorded) {
+            this(id, namePort, docker, stood, recorded, ConcurrentHashMap.newKeySet());
         }
     }
 

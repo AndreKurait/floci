@@ -717,7 +717,7 @@ public final class VpcAddressRelays implements EndpointRelays {
     private Map<String, String> labels(Relay relay) {
         Map<String, String> labels = new LinkedHashMap<>(ContainerStorageHelper.resourceIdentityLabels(
                 service, relay.id(), relay.accountId(), relay.region()));
-        labels.putAll(FlociOwnership.labels(config));
+        labels.putAll(FlociOwnership.labels(config, labels));
         labels.putAll(extraLabels);
         return labels;
     }
