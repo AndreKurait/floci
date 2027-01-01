@@ -125,12 +125,14 @@ class OrganizationsCloseAccountIntegrationTest {
                 .body("Response.Errors.Error.Code", equalTo("AuthFailure"));
     }
 
-    /** A presigned POST carries its credential in the form body, not in a header or the query string. */
+    /**
+     * A presigned POST carries its credential in the form body, not in a header or the query string. A closed
+     * account's is refused before its bucket is looked for.
+     */
     @Test
     void theClosedAccountsPresignedPostIsRefused() {
         String bucket = "closed-account-post-" + UUID.randomUUID();
-        // Unsigned, like the POST below, so both reach the default account.
-        given().put("/" + bucket).then().statusCode(200);
+        given().header("Authorization", auth(open, "s3")).put("/" + bucket).then().statusCode(200);
         closeAccount(closed);
 
         presignedPost(bucket, open).statusCode(204);

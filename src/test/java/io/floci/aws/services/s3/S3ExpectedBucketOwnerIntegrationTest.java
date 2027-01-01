@@ -11,6 +11,8 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.nio.charset.StandardCharsets;
+
 import static io.floci.aws.services.s3.S3RestFixtures.createBucket;
 import static io.floci.aws.services.s3.S3RestFixtures.putObject;
 import static io.floci.aws.testing.EnforcementFixtures.presignedQuery;
@@ -48,6 +50,20 @@ class S3ExpectedBucketOwnerIntegrationTest {
 
         send(given(), "GET", "/" + bucket + "/k.txt", EXPECTED, OWNER, presigned)
                 .then().statusCode(200).body(equalTo("body"));
+    }
+
+    /** A DeleteObjects is held to the expected owner whatever content type it is sent with, a browser form's too. */
+    @Test
+    void aDeleteObjectsSentAsAFormIsHeldToTheExpectedOwner() {
+        String bucket = createBucket("owner-delete-form");
+        putObject(bucket, "k.txt", "body");
+        byte[] delete = "<Delete><Object><Key>k.txt</Key></Object></Delete>".getBytes(StandardCharsets.UTF_8);
+
+        given().header(EXPECTED, OTHER).contentType("multipart/form-data; boundary=form").body(delete)
+                .when().post("/" + bucket + "?delete").then().statusCode(403)
+                .body("Error.Code", equalTo("AccessDenied"));
+
+        given().when().get("/" + bucket + "/k.txt").then().statusCode(200).body(equalTo("body"));
     }
 
     @Test

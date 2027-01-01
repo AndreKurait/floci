@@ -17,7 +17,8 @@ import jakarta.ws.rs.ext.Provider;
  * Refuses a request whose {@code x-amz-expected-bucket-owner} names another account than the bucket's owner: the
  * header, or the query parameter of that name an SDK presigner moves the header into. The operations the condition
  * does not apply to are left out: ListBuckets, which names no bucket, CreateBucket, and S3 Control, which is another
- * route. {@link S3Controller} checks a copy's {@code x-amz-source-expected-bucket-owner}.
+ * route. {@link S3Controller} checks a copy's {@code x-amz-source-expected-bucket-owner}, and a browser upload's, whose
+ * caller is in its form.
  *
  * <p>Runs after {@code IamEnforcementFilter}, at the default priority, so a request IAM refuses is answered by IAM.
  * A bucket that does not exist is left to the request, which answers {@code NoSuchBucket}.
@@ -26,7 +27,7 @@ import jakarta.ws.rs.ext.Provider;
 @Priority(Priorities.USER + 50)
 public class S3ExpectedBucketOwnerFilter implements ContainerRequestFilter {
 
-    private static final String EXPECTED_OWNER = "x-amz-expected-bucket-owner";
+    static final String EXPECTED_OWNER = "x-amz-expected-bucket-owner";
 
     private final S3Service s3Service;
     private final ResourceInfo resourceInfo;
@@ -42,9 +43,12 @@ public class S3ExpectedBucketOwnerFilter implements ContainerRequestFilter {
         if (!S3SignatureFilterScope.routedToS3(resourceInfo)) {
             return;
         }
+        // S3Controller checks a browser upload's once it has read the form.
+        if (S3AccessPointOperationFilter.browserUpload(ctx)) {
+            return;
+        }
         MultivaluedMap<String, String> query = ResteasyRequests.queryParameters(ctx);
-        String expectedOwner = UrlEncodedTags.headerOrQuery(ctx.getHeaderString(EXPECTED_OWNER), query,
-                EXPECTED_OWNER);
+        String expectedOwner = expectedOwner(ctx.getHeaderString(EXPECTED_OWNER), query);
         if (expectedOwner == null) {
             return;
         }
@@ -62,5 +66,10 @@ public class S3ExpectedBucketOwnerFilter implements ContainerRequestFilter {
             ctx.setProperty(S3CloudTrailFilter.REFUSED_BEFORE_CONTROLLER_PROPERTY, Boolean.TRUE);
             throw refused;
         }
+    }
+
+    /** The bucket owner a request expects: the header's {@code headerValue}, else the query parameter of its name. */
+    static String expectedOwner(String headerValue, MultivaluedMap<String, String> query) {
+        return UrlEncodedTags.headerOrQuery(headerValue, query, EXPECTED_OWNER);
     }
 }

@@ -4,7 +4,7 @@ Floci supports full per-account resource isolation out of the box. Resources cre
 
 ## How It Works
 
-Floci reads the **Access Key ID** (AKID) from a signed request's `Authorization` header and resolves the account in this order:
+Floci reads the **Access Key ID** (AKID) from a signed request's `Authorization` header, a presigned URL's `X-Amz-Credential` or the `x-amz-credential` field of an S3 browser POST form, and resolves the account in this order:
 
 1. An exactly 12-digit AKID is used directly as the account ID.
 2. An active long-term IAM access key resolves to the account that owns it.

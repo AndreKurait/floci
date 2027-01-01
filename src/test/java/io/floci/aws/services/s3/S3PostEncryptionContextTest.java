@@ -61,16 +61,17 @@ class S3PostEncryptionContextTest {
         RequestContext request = new RequestContext();
         request.setAccessKeyId("outer-key");
         request.setSessionToken("outer-token");
-        request.setAccountId("111111111111");
+        request.setAccountId("222222222222");
         S3Service service = mock(S3Service.class);
         when(service.bucketPartition(bucket)).thenReturn("aws");
         AtomicBoolean wrote = new AtomicBoolean();
-        when(service.postObject(eq("111111111111"), eq(bucket), eq("object"), any(byte[].class), anyString(), any(),
+        when(service.postObject(eq(bucket), eq("object"), any(byte[].class), anyString(), any(),
                 any(PutObjectOptions.class))).thenAnswer(call -> {
                     wrote.set(true);
+                    assertEquals("111111111111", request.getAccountId());
                     assertEquals("form-key", request.getAccessKeyId());
                     assertEquals("form-token", request.getSessionToken());
-                    PutObjectOptions options = call.getArgument(6);
+                    PutObjectOptions options = call.getArgument(5);
                     assertEquals("aws:kms", options.getServerSideEncryption());
                     assertEquals(keyArn, options.getSseKmsKeyId());
                     if (writeFails) {

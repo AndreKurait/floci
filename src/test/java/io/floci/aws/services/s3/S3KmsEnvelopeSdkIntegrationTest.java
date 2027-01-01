@@ -256,14 +256,14 @@ class S3KmsEnvelopeSdkIntegrationTest {
                 """).bypassPolicyLockoutSafetyCheck(true)));
     }
 
-    /** A browser's form reaches the buckets of the default account, so this bucket and its key are there. */
+    /** A browser's form reaches the buckets of its caller's account, so this bucket is there, its key in another. */
     @Test
     void numericForeignCallerRetainsItsAccountForDelegatedKms() {
-        S3Client s3 = AwsTestClients.create(S3Client.builder().forcePathStyle(true), "test", Region.US_EAST_1);
+        String foreignAccount = "222222222222";
+        S3Client s3 = AwsTestClients.create(S3Client.builder().forcePathStyle(true), foreignAccount, Region.US_EAST_1);
         KmsClient kms = AwsTestClients.create(KmsClient.builder(), "test", Region.US_EAST_1);
         s3.createBucket(request -> request.bucket(bucket));
         String keyArn = kms.createKey().keyMetadata().arn();
-        String foreignAccount = "222222222222";
         String credential = foreignAccount + "/" + LocalDate.now(ZoneOffset.UTC)
                 .format(DateTimeFormatter.BASIC_ISO_DATE) + "/us-east-1/s3/aws4_request";
         s3.putBucketPolicy(request -> request.bucket(bucket).policy("""
