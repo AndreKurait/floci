@@ -407,7 +407,11 @@ class VpcIpv6FrontendPacketIntegrationTest {
 
         String ofThere = network(there);
         joins(here, network(here), there.ipv6Block());
-        closed(near, far, "the other VPC's block is on another network");
+        // For longer than a second, after which the client sends again: no redirect may send it past the router then.
+        ContainerExec.Result moved = request(near.helper(), far.ipv6Address(), PORT, "--connect-timeout", "1.6");
+        assertEquals(TIMED_OUT, moved.exitCode(), "the other VPC's block is on another network: " + moved.summary());
+        String way = output(execute(near.helper(), "ip", "-6", "route", "get", far.ipv6Address()));
+        assertTrue(way.contains(" via fe80:ec2::1 "), way);
         joins(there, ofThere, there.ipv6Block());
         open(near, far);
 
