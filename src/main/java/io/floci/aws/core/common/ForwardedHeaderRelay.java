@@ -40,7 +40,7 @@ public class ForwardedHeaderRelay {
     /** Carries one forwarding header: the secret, a space, the header's name, a colon and its value. */
     public static final String HEADER = "X-Floci-Forwarded";
 
-    /** Ahead of every other route of Floci, each of which finds the headers under their own names. */
+    /** Ahead of Floci's routes after {@link RequestTargets}, each of which finds the headers under their own names. */
     private static final int ROUTE_ORDER = -1000;
 
     private final byte[] token;

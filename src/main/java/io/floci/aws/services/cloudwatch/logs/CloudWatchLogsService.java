@@ -26,6 +26,7 @@ import io.floci.aws.services.cloudwatch.logs.model.LogTransformer;
 import io.floci.aws.services.cloudwatch.logs.model.MetricFilter;
 import io.floci.aws.services.cloudwatch.logs.model.ResourcePolicy;
 import io.floci.aws.services.cloudwatch.logs.model.SubscriptionFilter;
+import io.floci.aws.services.iam.IamService;
 import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageBackend;
@@ -92,6 +93,8 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable, Acco
     private final StorageBackend<String, MetricFilter> metricFilterStore;
     private final StorageBackend<String, ResourcePolicy> resourcePolicyStore;
     private final StorageBackend<String, LogTransformer> transformerStore;
+    // Keeps the principals a resource policy names by unique id; none outside a running emulator.
+    private IamService iamService;
     private final Set<String> issuedRevisionIds = ConcurrentHashMap.newKeySet();
     private final RegionResolver regionResolver;
     /**
@@ -139,6 +142,16 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable, Acco
     private record QueryScope(String accountId, String region) { }
 
     @Inject
+    public CloudWatchLogsService(StorageFactory storageFactory,
+                                  EmulatorConfig config,
+                                  RegionResolver regionResolver,
+                                  Event<LogEventsIngested> logEventsIngested,
+                                  Event<LogGroupDeleted> logGroupDeleted,
+                                  IamService iamService) {
+        this(storageFactory, config, regionResolver, logEventsIngested, logGroupDeleted);
+        this.iamService = iamService;
+    }
+
     public CloudWatchLogsService(StorageFactory storageFactory,
                                   EmulatorConfig config,
                                   RegionResolver regionResolver,
@@ -2065,6 +2078,7 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable, Acco
             policy.setPolicyName(scoped ? (existing != null ? existing.getPolicyName()
                     : "ResourcePolicy-" + UUID.randomUUID()) : policyName);
             policy.setPolicyDocument(policyDocument);
+            policy.setPolicyPrincipalIds(iamService == null ? null : iamService.keptPolicyPrincipals(policyDocument));
             policy.setLastUpdatedTime(clock.getAsLong());
             if (scoped) {
                 policy.setResourceArn(resourceArn);
@@ -2074,6 +2088,20 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable, Acco
             resourcePolicyStore.put(key, policy);
             return policy;
         }
+    }
+
+    /** Package-private for tests: the IAM that keeps the principals a resource policy names by unique id. */
+    void useIamService(IamService iamService) {
+        this.iamService = iamService;
+    }
+
+    /**
+     * The document of {@code policy} as it is shown, by the ids it keeps: a role or user deleted since by its
+     * unique id, as the IAM User Guide says "the principal ID appears in resource-based policies".
+     */
+    public String policyAsKept(ResourcePolicy policy) {
+        return iamService == null || policy.getPolicyDocument() == null ? policy.getPolicyDocument()
+                : iamService.resourcePolicyAsKept(policy.getPolicyDocument(), policy.getPolicyPrincipalIds());
     }
 
     public List<ResourcePolicy> describeResourcePolicies(String region) {

@@ -15384,7 +15384,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         endpoint.setSubnetIds(effectiveSubnetIds);
         endpoint.setSecurityGroupIds(new ArrayList<>(securityGroupIds));
         endpoint.setSubnetConfigurations(new ArrayList<>(subnetConfigurations));
-        endpoint.setPolicyDocument(policyDocument);
+        setEndpointPolicy(endpoint, policyDocument);
         endpoint.setServiceRegion(extras.serviceRegion());
         endpoint.setResourceConfigurationArn(extras.resourceConfigurationArn());
         endpoint.setServiceNetworkArn(extras.serviceNetworkArn());
@@ -15725,9 +15725,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             endpoint.setIpAddressType(ipAddressType);
         }
         if (Boolean.TRUE.equals(resetPolicy)) {
-            endpoint.setPolicyDocument(null);
+            setEndpointPolicy(endpoint, null);
         } else if (policyDocument != null) {
-            endpoint.setPolicyDocument(policyDocument);
+            setEndpointPolicy(endpoint, policyDocument);
         }
         if (privateDnsEnabled != null) {
             endpoint.setPrivateDnsEnabled(privateDns);
@@ -15736,6 +15736,22 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
         storeWithInterfaceAddresses(region, endpoint);
         return endpoint;
+    }
+
+    /**
+     * Sets the policy of {@code endpoint}, keeping each role or user it names by the unique id IAM holds it under as it
+     * is saved, as the IAM User Guide says "the principal ID appears in resource-based policies" once one is deleted.
+     */
+    private void setEndpointPolicy(VpcEndpoint endpoint, String policyDocument) {
+        endpoint.setPolicyDocument(policyDocument);
+        endpoint.setPolicyPrincipalIds(iamService == null || policyDocument == null ? null
+                : iamService.keptPolicyPrincipals(policyDocument));
+    }
+
+    /** The policy of {@code endpoint} as it is shown and decided, by the ids it keeps. */
+    public String endpointPolicyAsKept(VpcEndpoint endpoint) {
+        return iamService == null || endpoint.getPolicyDocument() == null ? endpoint.getPolicyDocument()
+                : iamService.resourcePolicyAsKept(endpoint.getPolicyDocument(), endpoint.getPolicyPrincipalIds());
     }
 
     /**
@@ -15753,6 +15769,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             restored.setSubnetConfigurations(new ArrayList<>(before.getSubnetConfigurations()));
             restored.setSecurityGroupIds(new ArrayList<>(before.getSecurityGroupIds()));
             restored.setPolicyDocument(before.getPolicyDocument());
+            restored.setPolicyPrincipalIds(before.getPolicyPrincipalIds());
             restored.setPrivateDnsEnabled(before.isPrivateDnsEnabled());
             restored.setIpAddressType(before.getIpAddressType());
             restored.setDnsOptions(before.getDnsOptions());

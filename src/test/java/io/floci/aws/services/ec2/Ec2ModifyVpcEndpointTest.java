@@ -1,6 +1,7 @@
 package io.floci.aws.services.ec2;
 
 import io.floci.aws.services.ec2.model.VpcEndpoint;
+import io.floci.aws.services.iam.IamService;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.specification.RequestSpecification;
 import jakarta.inject.Inject;
@@ -42,6 +43,9 @@ class Ec2ModifyVpcEndpointTest {
 
     @Inject
     ObjectMapper objectMapper;
+
+    @Inject
+    IamService iamService;
 
     private static final String AUTH_HEADER =
             "AWS4-HMAC-SHA256 Credential=test/20260205/us-east-1/ec2/aws4_request";
@@ -333,6 +337,52 @@ class Ec2ModifyVpcEndpointTest {
         String xml = describe(endpointId);
         Assertions.assertTrue(xml.contains("s3:GetObject"),
                 "expected the create-time policy to be reported back, got: " + xml);
+    }
+
+    /**
+     * An endpoint policy keeps each role or user it names by unique id: once the role is deleted the policy is
+     * described and decided as that id, still after a role is created again under its name, as the IAM User Guide says
+     * "the principal ID appears in resource-based policies because AWS can no longer map it back to a valid ARN".
+     */
+    @Test
+    void anEndpointPolicyKeepsItsPrincipalsByUniqueId() {
+        String trust = "{\"Version\":\"2012-10-17\",\"Statement\":[]}";
+        String roleId = iamService.createRole("vpce-reader", "/", trust, null, 3600, null).getRoleId();
+        String roleArn = iamService.getRole("vpce-reader").getArn();
+        String vpcId = xmlValue(ec2("CreateVpc", "CidrBlock", "10.96.0.0/16"), "vpcId");
+        String endpointId = xmlValue(ec2("CreateVpcEndpoint", "VpcId", vpcId,
+                "ServiceName", "com.amazonaws.us-east-1.s3", "PolicyDocument", POLICY.replace("\"*\",\"Action",
+                        "{\"AWS\":\"" + roleArn + "\"},\"Action")), "vpcEndpointId");
+        VpcEndpoint endpoint = service.describeVpcEndpoints("us-east-1", List.of(endpointId), Map.of())
+                .getFirst();
+        Assertions.assertTrue(service.endpointPolicyAsKept(endpoint).contains(roleArn));
+
+        iamService.deleteRole("vpce-reader");
+        iamService.createRole("vpce-reader", "/", trust, null, 3600, null);
+
+        String shown = service.endpointPolicyAsKept(endpoint);
+        Assertions.assertTrue(shown.contains("\"" + roleId + "\""), shown);
+        Assertions.assertTrue(describe(endpointId).contains(roleId));
+    }
+
+    /** An endpoint given its former settings again names the role its policy was written for, not one made since. */
+    @Test
+    void anEndpointPutBackNamesTheRoleItsPolicyWasWrittenFor() {
+        String trust = "{\"Version\":\"2012-10-17\",\"Statement\":[]}";
+        String roleId = iamService.createRole("vpce-former", "/", trust, null, 3600, null).getRoleId();
+        String vpcId = xmlValue(ec2("CreateVpc", "CidrBlock", "10.97.0.0/16"), "vpcId");
+        String endpointId = xmlValue(ec2("CreateVpcEndpoint", "VpcId", vpcId,
+                "ServiceName", "com.amazonaws.us-east-1.s3", "PolicyDocument", POLICY.replace("\"*\",\"Action",
+                        "{\"AWS\":\"" + iamService.getRole("vpce-former").getArn() + "\"},\"Action")), "vpcEndpointId");
+        VpcEndpoint made = service.describeVpcEndpoints("us-east-1", List.of(endpointId), Map.of()).getFirst();
+        VpcEndpoint before = objectMapper.readValue(objectMapper.writeValueAsString(made), VpcEndpoint.class);
+        iamService.deleteRole("vpce-former");
+        iamService.createRole("vpce-former", "/", trust, null, 3600, null);
+        ec2("ModifyVpcEndpoint", "VpcEndpointId", endpointId, "ResetPolicy", "true");
+
+        service.restoreVpcEndpoint("us-east-1", before);
+
+        Assertions.assertTrue(describe(endpointId).contains(roleId));
     }
 
     @Test

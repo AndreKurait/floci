@@ -575,7 +575,7 @@ no blank lines, and its comments start with `#` and hold no `-`.
   Floci answers the whole path, as a rule's conditions read it. A request is answered `400` when the page Floci would
   serve has another rule than the one it met, and when the dot segments of its path, or of what a URL rewrite makes of
   it, can be read in more than one way. Another target gets the path as sent, and no such answer.
-- A request whose target is neither a path nor a whole URI of its own scheme, or has a fragment, is answered `400`
+- A request whose target is not a path, `*` or a whole URI of its own scheme, or has a fragment, is answered `400`
   before a rule is read, whatever the target group holds. AWS answers `400` when ["the client sent a malformed request
   that does not meet the HTTP specification"](https://docs.aws.amazon.com/elasticloadbalancing/latest/application/load-balancer-troubleshooting.html).
 - `RegisterTargets` and `DeregisterTargets` run one at a time per target group and give it a new list of registrations, so overlapping calls keep every target each of them accepted, and a forwarded request or `DescribeTargetHealth` beside them reads one whole list. A list an earlier version persisted with a missing entry in it is read back without that entry, instead of failing every call that reads the group.

@@ -79,7 +79,15 @@ public class IamUserToGroupAdditionCfnProvisioner implements CfnResourceProvisio
         }
         Runnable undo = () -> restore(r, snapshot);
         CfnRollback.guarded(r, ctx, !ctx.isUpdate(), undo, undo, () -> {
-            added.forEach(membership -> iam.addUserToGroup(membership.groupName(), membership.userName()));
+            added.forEach(membership -> {
+                if (ctx.takesFormerValues()) {
+                    iam.restoreUserInGroup(membership.groupName(), membership.userName());
+                } else {
+                    iam.addUserToGroup(membership.groupName(), membership.userName(), removed.stream()
+                            .filter(left -> left.userName().equals(membership.userName()))
+                            .map(Membership::groupName).toList());
+                }
+            });
             removed.forEach(this::remove);
         });
         record(r, desired);
@@ -106,7 +114,7 @@ public class IamUserToGroupAdditionCfnProvisioner implements CfnResourceProvisio
 
     private void restore(StackResource r, JsonNode snapshot) {
         read(snapshot, "removed").forEach(
-                membership -> iam.addUserToGroup(membership.groupName(), membership.userName()));
+                membership -> iam.restoreUserInGroup(membership.groupName(), membership.userName()));
         read(snapshot, "added").forEach(this::remove);
         record(r, read(snapshot, "recorded"));
     }
