@@ -62,7 +62,7 @@ containers join no network of that VPC.
 | `ListEndpoints` | Lists endpoints for the calling region; supports `MaxResults` and `NextToken`. |
 | `UpdateEndpoint` | Swaps an endpoint to a new endpoint configuration, restarting its container; a superseded in-flight start discards its result. |
 | `CreateTrainingJob` | Runs `AlgorithmSpecification.TrainingImage` asynchronously against the `/opt/ml` contract and uploads the resulting model artifacts to S3. |
-| `DescribeTrainingJob` | Returns a training job's status, scoped to the calling region. |
+| `DescribeTrainingJob` | Returns a training job's status and its `Environment`, scoped to the calling region. |
 | `ListTrainingJobs` | Lists training jobs for the calling region; supports `NameContains`, `StatusEquals`, `MaxResults`, and `NextToken`. |
 | `StopTrainingJob` | Stops a training job that is `InProgress` or `Stopping`; a no-op against a job already in a terminal state. |
 | `CreateDomain` | Creates an in-service Studio domain with its settings, VPC fields and tags. |
@@ -143,6 +143,8 @@ account reaches the group by its ARN only where the policy allows it. Groups are
 ## Training contract
 
 `CreateTrainingJob` starts `AlgorithmSpecification.TrainingImage` with command `train` unless `ContainerEntrypoint`/`ContainerArguments` are supplied. Floci writes SageMaker config files under `/opt/ml/input/config`, downloads channel data from S3 into `/opt/ml/input/data/<channel>`, waits for container exit, and uploads `/opt/ml/model` as `model.tar.gz` under `OutputDataConfig.S3OutputPath/<TrainingJobName>/output/`.
+
+The variables in `Environment` are set in the training container, up to 100 of them. Floci also sets `TRAINING_JOB_NAME`, `TRAINING_JOB_ARN`, `SAGEMAKER_REGION`, `AWS_REGION`, `AWS_DEFAULT_REGION`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, `AWS_ENDPOINT_URL` and `FLOCI_ENDPOINT`; with [IAM enforcement](iam.md) on it sets no AWS credentials, and the ones in `Environment` reach the container. AWS does not document what happens when `Environment` has a name the service sets too; in Floci the container gets Floci's value, and `DescribeTrainingJob` returns the value from the request.
 
 `StopTrainingJob` changes the status of a job to `Stopping`, and to `Stopped` once its container is stopped, [as in AWS](https://docs.aws.amazon.com/sagemaker/latest/APIReference/API_StopTrainingJob.html).
 

@@ -22,6 +22,7 @@ import io.floci.aws.services.elasticache.model.ElastiCacheUser;
 import io.floci.aws.services.elasticache.model.ElastiCacheUserGroup;
 import io.floci.aws.services.elasticache.model.Endpoint;
 import io.floci.aws.services.elasticache.model.LogDeliveryConfiguration;
+import io.floci.aws.services.elasticache.model.ParameterGroupChange;
 import io.floci.aws.services.elasticache.model.ReplicationGroup;
 import io.floci.aws.services.elasticache.model.ReplicationGroupSettings;
 import io.floci.aws.services.elasticache.model.ReplicationGroupStatus;
@@ -399,7 +400,9 @@ public class ElastiCacheQueryHandler {
                     params.containsKey("TransitEncryptionEnabled")
                             ? Boolean.parseBoolean(params.getFirst("TransitEncryptionEnabled")) : null,
                     boolParam(params, "AutoMinorVersionUpgrade"), params.getFirst("PreferredMaintenanceWindow"),
-                    params.getFirst("NotificationTopicArn"), params.getFirst("IpDiscovery"), null);
+                    params.getFirst("NotificationTopicArn"), params.getFirst("IpDiscovery"), null,
+                    ParameterGroupChange.of(params.getFirst("CacheParameterGroupName"), params.getFirst("Engine"),
+                            params.getFirst("EngineVersion")));
             if (!userGroupIdsToAdd.isEmpty()) {
                 service.requireTakesUserGroups(groupId);
             }
