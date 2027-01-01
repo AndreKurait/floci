@@ -27,6 +27,7 @@ import jakarta.ws.rs.core.MultivaluedMap;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.ObjectMapper;
 
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -352,12 +353,22 @@ public class CfnIam {
         iam.untagUser(userName, held);
     }
 
-    void addUserToGroup(String groupName, String userName) {
+    /** Adds a user to a group; an update that next takes the user out of the groups {@code leaving} makes room so. */
+    void addUserToGroup(String groupName, String userName, Collection<String> leaving) {
+        join(groupName, userName, () -> iam.addUserToGroup(groupName, userName, leaving));
+    }
+
+    /** Puts the user back into a group it was in before. */
+    void restoreUserInGroup(String groupName, String userName) {
+        join(groupName, userName, () -> iam.restoreUserInGroup(groupName, userName));
+    }
+
+    private void join(String groupName, String userName, Runnable joined) {
         if (holds(() -> iam.getUser(userName), user -> user.getGroupNames().contains(groupName))) {
             return;
         }
         access.requireIam("iam:AddUserToGroup", form("GroupName", groupName, "UserName", userName));
-        iam.addUserToGroup(groupName, userName);
+        joined.run();
     }
 
     void removeUserFromGroup(String groupName, String userName) {

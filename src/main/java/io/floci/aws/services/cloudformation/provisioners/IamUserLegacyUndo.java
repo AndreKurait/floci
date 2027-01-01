@@ -152,7 +152,7 @@ final class IamUserLegacyUndo {
         Set<String> heldGroups = names(snapshot, "groupsHeld");
         for (String group : names(snapshot, "groupsTouched")) {
             if (heldGroups.contains(group) && !current.getGroupNames().contains(group)) {
-                iam.addUserToGroup(group, userName);
+                iam.restoreUserInGroup(group, userName);
             }
         }
     }

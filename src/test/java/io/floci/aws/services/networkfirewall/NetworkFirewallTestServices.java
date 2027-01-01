@@ -1,5 +1,6 @@
 package io.floci.aws.services.networkfirewall;
 
+import io.floci.aws.services.iam.StoredPolicyPrincipals;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageBackend;
 import tools.jackson.databind.ObjectMapper;
@@ -21,6 +22,7 @@ final class NetworkFirewallTestServices {
     static NetworkFirewallService over(ObjectMapper mapper, StorageBackend<String, ObjectNode> firewalls,
                                        Supplier<StorageBackend<String, ObjectNode>> stores) {
         return new NetworkFirewallService(mapper, stores.get(), stores.get(), firewalls, stores.get(),
-                new NetworkFirewallResourcePolicies(new InMemoryStorage<>(), mapper), Clock.systemUTC());
+                new NetworkFirewallResourcePolicies(new InMemoryStorage<>(), StoredPolicyPrincipals.NONE, mapper),
+                Clock.systemUTC());
     }
 }

@@ -135,6 +135,19 @@ class LambdaPolicyPrincipalIdsTest {
                 principals());
     }
 
+    /** A statement written again under its ID names the user the account holds then, not the one before. */
+    @Test
+    void aStatementReplacedByAWholePolicyNamesTheUserOfItsOwnTime() {
+        makeDevAgain();
+        assertEquals(List.of(dev.getUserId()), principals());
+
+        service.putResourcePolicy(REGION, ARN, """
+                {"Statement":{"Sid":"first","Effect":"Allow","Principal":{"AWS":"%s"},"Action":"lambda:GetFunction",
+                  "Resource":"%s"}}""".formatted(DEV, ARN));
+
+        assertEquals(List.of(DEV), principals());
+    }
+
     /** Nobody wrote the policy, so a RevisionId read before the user went still is the latest. */
     @Test
     void aDeletedUserLeavesThePolicysRevision() {
