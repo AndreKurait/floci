@@ -198,6 +198,22 @@ class CidrCanonicalizerTest {
         assertFalse(CidrCanonicalizer.sameBlock("not-a-cidr", "10.0.0.0/16"));
     }
 
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            2001:db8::/64                  | 2001:db8:0:0:0:0:0:0/64                          | true
+            2001:db8::/64,2001:db8:0:1::/64 | 2001:db8:0:0:0:0:0:0/64,2001:db8:0:1:0:0:0:0/64 | true
+            2001:db8::/64,2001:db8:0:1::/64 | 2001:db8:0:1:0:0:0:0/64,2001:db8:0:0:0:0:0:0/64 | false
+            2001:db8::/64                  | 2001:db8:0:0:0:0:0:0/64,2001:db8:0:1:0:0:0:0/64  | false
+            2001:db8::/64                  | 2001:db8:0:0:0:0:0:0/65                          | false
+            2001:db8::1/64                 | 2001:db8::2/64                                   | false
+            10.0.0.1/24                    | 10.0.0.2/24                                      | false
+            arn:aws:s3:::a/b               | arn:aws:s3:::c/b                                 | false
+            """)
+    void keepingIpv6Text_keepsTheTextOfTheSameBlocksAlone(String held, String written, boolean kept) {
+        assertEquals(kept ? held : written, CidrCanonicalizer.keepingIpv6Text(held, written));
+        assertEquals(written, CidrCanonicalizer.keepingIpv6Text(null, written));
+    }
+
     @Test
     void sameAddress_spellingsOfOneAddressMatch() {
         assertTrue(CidrCanonicalizer.sameAddress("2001:db8::42", "2001:0db8:0:0:0:0:0:0042"));

@@ -556,6 +556,39 @@ class Ec2NetworkCfnProvisionerTest {
         verify(ec2, never()).deleteRoute(any(), any(), any(), any(), any());
     }
 
+    /** Fn::Cidr writes no "::", and a route may be in the stack with another text of its block. */
+    @ParameterizedTest
+    @ValueSource(strings = {"2600:1f18:abcd:ef00::/64", "2600:1F18:ABCD:EF00::/64", "2600:1f18:abcd:ef00:0:0:0:0/64"})
+    void anIpv6RouteStaysWhenTheTemplateWritesItsBlockInAnotherForm(String held) {
+        Route route = new Route();
+        route.setDestinationIpv6CidrBlock(held);
+        route.setGatewayId(IGW_ID);
+        stubTableOf(route);
+        StackResource r = prior("AWS::EC2::Route", "Ipv6", RTB_ID + "|" + held, Map.of("CidrBlock", held));
+
+        provisioner.provision(r, mapper.createObjectNode().put("RouteTableId", RTB_ID)
+                .put("DestinationIpv6CidrBlock", "2600:1f18:abcd:ef00:0:0:0:0/64").put("TransitGatewayId", TGW_ID),
+                ctx(RTB_ID + "|" + held));
+
+        assertEquals(RTB_ID + "|" + held, r.getPhysicalId());
+        assertEquals(held, r.getAttributes().get("CidrBlock"));
+        verify(ec2).replaceRoute(REGION, RTB_ID, null, held, null, null, null, null, null, null, TGW_ID, false);
+        verify(ec2, never()).createRoute(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(),
+                any());
+    }
+
+    @Test
+    void anIpv6RouteIsMadeWithItsBlockInTheFormOfEc2() {
+        StackResource r = resource("AWS::EC2::Route", "Ipv6");
+
+        provisioner.provision(r, mapper.createObjectNode().put("RouteTableId", RTB_ID)
+                .put("DestinationIpv6CidrBlock", "2600:1f18:abcd:ef00:0:0:0:0/64").put("GatewayId", IGW_ID), ctx());
+
+        assertEquals(RTB_ID + "|2600:1f18:abcd:ef00::/64", r.getPhysicalId());
+        verify(ec2).createRoute(REGION, RTB_ID, null, "2600:1f18:abcd:ef00::/64", null, IGW_ID, null, null, null, null,
+                null, null);
+    }
+
     @Test
     void natGatewayIsCreatedPublicWithNoTags() {
         NatGateway nat = natGateway(NAT_ID, "eni-0123456789abcdef0", "10.0.1.10");

@@ -4,6 +4,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.core.common.CidrCanonicalizer;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
@@ -5049,8 +5050,9 @@ public class CloudFormationService implements ResourceProvider {
             if (condition != null && !conditions.getOrDefault(condition, false)) {
                 continue;
             }
-            String value = engine.resolveString(definition.path("Value"),
-                    "Template format error: Every Value member must be a string.");
+            String value = CidrCanonicalizer.keepingIpv6Text(stack.outputsSnapshot().get(output.getKey()),
+                    engine.resolveString(definition.path("Value"),
+                            "Template format error: Every Value member must be a string."));
             outputs.put(output.getKey(), value);
             JsonNode export = definition.path("Export").path("Name");
             if (!export.isMissingNode()) {
@@ -5776,10 +5778,14 @@ public class CloudFormationService implements ResourceProvider {
                 }
             }
             Map<String, String> outputValues = new LinkedHashMap<>();
+            Map<String, String> formerOutputs = stack.outputsSnapshot();
             for (Map.Entry<String, JsonNode> output : outputs.entrySet()) {
                 try {
-                    outputValues.put(output.getKey(), finalEngine.resolveString(output.getValue().path("Value"),
-                            "Template format error: Every Value member must be a string."));
+                    // The same blocks in another text are no change to a stack that imports or reads the output.
+                    outputValues.put(output.getKey(), CidrCanonicalizer.keepingIpv6Text(
+                            formerOutputs.get(output.getKey()), finalEngine.resolveString(
+                                    output.getValue().path("Value"),
+                                    "Template format error: Every Value member must be a string.")));
                 } catch (AwsException e) {
                     LOG.warnv("Stack {0} output {1} failed: {2}", stack.getStackName(), output.getKey(),
                             e.getMessage());

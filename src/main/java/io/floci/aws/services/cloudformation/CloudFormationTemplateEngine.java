@@ -18,7 +18,6 @@ import tools.jackson.databind.node.StringNode;
 
 import java.math.BigInteger;
 import java.net.InetAddress;
-import java.net.UnknownHostException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
@@ -46,6 +45,8 @@ public class CloudFormationTemplateEngine {
     private static final Logger LOG = Logger.getLogger(CloudFormationTemplateEngine.class);
 
     static final String GET_STACK_OUTPUT = "Fn::GetStackOutput";
+
+    private static final int IPV6_BITS = 128;
 
     /**
      * Reads an output of another stack for {@code Fn::GetStackOutput}, the way CloudFormation does
@@ -1199,8 +1200,8 @@ public class CloudFormationTemplateEngine {
     }
 
     /**
-     * {@code Fn::Cidr} — splits an IPv4 CIDR block into {@code count} subnets, each with
-     * {@code cidrBits} host bits (i.e. a /{@code (32 - cidrBits)} mask). IPv6 is not supported.
+     * {@code Fn::Cidr}: splits a CIDR block into {@code count} subnets, each with {@code cidrBits} host
+     * bits (i.e. a /{@code (32 - cidrBits)} mask for IPv4 and a /{@code (128 - cidrBits)} mask for IPv6).
      */
     private List<String> resolveCidr(JsonNode args) {
         if (!args.isArray() || args.size() < 2) {
@@ -1214,7 +1215,7 @@ public class CloudFormationTemplateEngine {
             return List.of();
         }
         if (ipBlock.indexOf(':') >= 0) {
-            return resolveIpv6Cidr(ipBlock, slash, count, cidrBits);
+            return splitIpv6(ipBlock.trim(), count, cidrBits);
         }
         if (cidrBits > 32) {
             return List.of();
@@ -1233,45 +1234,32 @@ public class CloudFormationTemplateEngine {
     }
 
     /**
-     * {@code Fn::Cidr} of an IPv6 block: {@code count} consecutive blocks whose host part is {@code cidrBits}
-     * bits wide (a value of 64 gives /64 blocks), in canonical text. Empty when the block is malformed, the
-     * width is out of range, or the blocks would not fit the source block.
+     * CloudFormation writes the blocks without the {@code ::} shorthand, unlike EC2: {@code 2001:db8:1234:1a00::/56}
+     * gives {@code 2001:db8:1234:1a00:0:0:0:0/64} (measured, us-east-1, 2026-10-22,
+     * <a href="https://github.com/aws-cloudformation/cfn-lint/issues/4855">cfn-lint #4855</a>).
      */
-    private static List<String> resolveIpv6Cidr(String ipBlock, int slash, int count, int cidrBits) {
-        int sourcePrefix = parseInt(ipBlock.substring(slash + 1), -1);
-        int newPrefix = 128 - cidrBits;
-        if (cidrBits > 128 || sourcePrefix < 0 || sourcePrefix > newPrefix) {
+    private static List<String> splitIpv6(String ipBlock, int count, int cidrBits) {
+        // An IPv4-mapped block comes back in the IPv4 form.
+        Optional<String> network = CidrCanonicalizer.canonicalize(ipBlock).filter(block -> block.indexOf(':') >= 0);
+        if (network.isEmpty() || cidrBits > IPV6_BITS) {
             return List.of();
         }
-        BigInteger available = BigInteger.ONE.shiftLeft(newPrefix - sourcePrefix);
-        if (BigInteger.valueOf(count).compareTo(available) > 0) {
-            return List.of();
-        }
-        byte[] raw;
-        try {
-            raw = InetAddress.getByName(ipBlock.substring(0, slash)).getAddress();
-        } catch (UnknownHostException | RuntimeException e) {
-            return List.of();
-        }
-        if (raw.length != 16) {
-            return List.of();
-        }
-        BigInteger base = new BigInteger(1, raw);
-        BigInteger step = BigInteger.ONE.shiftLeft(cidrBits);
+        String address = network.get().substring(0, network.get().indexOf('/'));
+        BigInteger base = new BigInteger(1, InetAddress.ofLiteral(address).getAddress());
+        int newPrefix = IPV6_BITS - cidrBits;
         List<String> out = new ArrayList<>();
         for (int i = 0; i < count; i++) {
-            byte[] bytes = new byte[16];
-            byte[] value = base.add(step.multiply(BigInteger.valueOf(i))).toByteArray();
-            System.arraycopy(value, Math.max(0, value.length - 16), bytes, 16 - Math.min(16, value.length),
-                    Math.min(16, value.length));
-            try {
-                String text = InetAddress.getByAddress(bytes).getHostAddress() + "/" + newPrefix;
-                out.add(CidrCanonicalizer.canonicalize(text).orElse(text));
-            } catch (UnknownHostException e) {
-                return List.of();
-            }
+            out.add(ipv6Text(base.add(BigInteger.valueOf(i).shiftLeft(cidrBits))) + "/" + newPrefix);
         }
         return out;
+    }
+
+    private static String ipv6Text(BigInteger address) {
+        List<String> groups = new ArrayList<>();
+        for (int shift = IPV6_BITS - 16; shift >= 0; shift -= 16) {
+            groups.add(Integer.toHexString(address.shiftRight(shift).intValue() & 0xFFFF));
+        }
+        return String.join(":", groups);
     }
 
     private static int parseInt(String value, int fallback) {
