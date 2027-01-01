@@ -22,6 +22,7 @@ import io.floci.aws.core.common.Pem;
 import io.floci.aws.core.common.RepeatedWarnings;
 import io.floci.aws.core.common.RequestHost;
 import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.core.common.RequestTargets;
 import io.floci.aws.core.common.RequestTransport;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.core.common.UriPaths;
@@ -2759,6 +2760,12 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
         String balancerArn = binding == null ? null : binding.loadBalancerArn();
         if (req.version() == HttpVersion.HTTP_2) {
             convertHttp2Headers(req.headers());
+        }
+        if (!RequestTargets.isWellFormed(req)) {
+            // "The client sent a malformed request that does not meet the HTTP specification."
+            // (load-balancer-troubleshooting.html)
+            req.response().setStatusCode(400).end("Bad request");
+            return;
         }
         if (authentication != null && ElbV2Authentication.isCallback(req)) {
             // The identity provider's answer to a sign-in, taken by a listener with a rule that signs users in.

@@ -3,11 +3,13 @@ package io.floci.aws.config;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.EnforcementFixtures.SignedSession;
 import io.floci.aws.testing.PartitionCleanup;
+import io.floci.aws.testing.RawHttpResponse;
 import io.floci.aws.testutil.ExecuteApiRequestSigner;
 import io.floci.aws.testutil.PlainHttp2;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -120,6 +122,18 @@ class SecureTransportThroughAFrontDoorIntegrationTest {
 
     @RegisterExtension
     final PartitionCleanup cleanup = new PartitionCleanup();
+
+    /** As for a WebSocket handshake. */
+    @Test
+    void theFrontDoorMayNameAnotherSchemeButOnlyAScheme() throws Exception {
+        String page = "/_floci/health";
+        String webSocket = "Forwarded: proto=wss";
+
+        assertEquals(200, RawHttpResponse.get(httpPort, page, webSocket).status());
+        assertEquals(200, RawHttpResponse.get(httpPort, "wss://localhost" + page, webSocket).status());
+        assertEquals(400, RawHttpResponse.get(httpPort, "http://localhost" + page, webSocket).status());
+        assertEquals(400, RawHttpResponse.get(httpPort, page, "Forwarded: proto=\"http://x/?\"").status());
+    }
 
     @ParameterizedTest
     @EnumSource(Caller.class)
