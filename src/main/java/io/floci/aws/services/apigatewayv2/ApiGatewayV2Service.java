@@ -1187,7 +1187,8 @@ public class ApiGatewayV2Service {
         }
         regex.append(Pattern.quote(pattern.substring(last)));
         regex.append("$");
-        return path.matches(regex.toString());
+        // The path is decoded, so a value can hold a line break.
+        return Pattern.compile(regex.toString(), Pattern.DOTALL).matcher(path).matches();
     }
 
     // ──────────────────────────── Integration CRUD ────────────────────────────

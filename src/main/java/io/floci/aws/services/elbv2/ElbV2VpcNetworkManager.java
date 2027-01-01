@@ -359,6 +359,10 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable, Ac
     /** Has another network process take the place of one that Floci stopped as it did not take its rules. */
     private boolean stopped(StoppedHelper stopped) {
         String eniId = stopped.interfaceId();
+        if (frontends != null) {
+            // Also of an interface that is leaving and has no node here any more, so that its next withdrawal succeeds.
+            frontends.stopped(eniId, stopped.helper());
+        }
         Node node = nodes.get(eniId);
         if (node == null || !stopped.helper().equals(node.helper())) {
             return false;
@@ -369,9 +373,6 @@ public class ElbV2VpcNetworkManager implements ContainerTeardown, Resettable, Ac
         String arn = node.launch().balancer();
         // The load balancer goes on with the nodes of its other zones, and its next change makes this one, too.
         attachments.computeIfPresent(arn, (key, current) -> withTheirHelper(current.stream()));
-        if (frontends != null) {
-            frontends.stopped(eniId, stopped.helper());
-        }
         if (!draining) {
             replacements.stopped(eniId, "network interface " + eniId
                     + (node.balancer() == null ? " of an endpoint for " : " of ") + arn, stopped.helper(),

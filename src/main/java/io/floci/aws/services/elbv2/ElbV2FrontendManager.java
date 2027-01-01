@@ -328,7 +328,7 @@ public class ElbV2FrontendManager {
             return false;
         }
         selections.forEach((node, selection) -> {
-            if (selection.complete()) {
+            if (selection.complete() && !node.leaving) {
                 sources.register(node, node.attachment.transportAddress(), admitted(node, selection.listeners()));
             }
         });
@@ -421,7 +421,7 @@ public class ElbV2FrontendManager {
 
     /**
      * Withdraws the identities of frontends that leave together, before firewall retirement removes their helpers and
-     * releases their route leases.
+     * releases their route leases. No command runs for one whose helper has stopped.
      */
     void retire(List<String> enis) {
         List<Node> leaving = nodes(enis);
@@ -434,10 +434,13 @@ public class ElbV2FrontendManager {
         synchronized (turn(balancer)) {
             // Again, for the turn that was under way.
             withdraw(batch);
-            RequestScopes.runAs(batch.getFirst().account, batch.getFirst().region, () -> {
-                publishPorts(batch, node -> Set.of());
-                eachAtOnce(batch, node -> listen(node, Set.of()));
-            });
+            List<Node> running = batch.stream().filter(node -> !node.stopped).toList();
+            if (!running.isEmpty()) {
+                RequestScopes.runAs(running.getFirst().account, running.getFirst().region, () -> {
+                    publishPorts(running, node -> Set.of());
+                    eachAtOnce(running, node -> listen(node, Set.of()));
+                });
+            }
             synchronized (this) {
                 batch.forEach(node -> nodes.remove(node.attachment.eniId(), node));
                 dnsNodes = List.copyOf(nodes.values());
@@ -452,6 +455,7 @@ public class ElbV2FrontendManager {
     synchronized void stopped(String eni, String helper) {
         Node node = nodes.get(eni);
         if (node != null && node.attachment.helperId().equals(helper)) {
+            node.stopped = true;
             node.leaving = true;
             withdraw(node);
         }
@@ -660,6 +664,8 @@ public class ElbV2FrontendManager {
         volatile boolean ready;
         /** Set once it is to retire, which it does for good. */
         volatile boolean leaving;
+        /** Set once its helper has stopped. */
+        volatile boolean stopped;
 
         Node(String account, String region, String vpc, String balancer, Attachment attachment,
              String privateAddress, String subnetId, boolean publicFacing, boolean requiresListener) {

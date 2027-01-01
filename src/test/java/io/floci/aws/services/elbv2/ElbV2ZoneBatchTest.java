@@ -641,6 +641,40 @@ class ElbV2ZoneBatchTest {
     }
 
     /**
+     * Catches: a node that is stopped while its listeners change and holds its address as a proxy source afterwards,
+     * so that another load balancer's node to which Docker gives that address cannot serve.
+     */
+    @Test
+    void aNodeThatIsStoppedWhileItsListenersChangeGivesItsAddressUp() {
+        LoadBalancer balancer = balancer();
+        balancer.setScheme("internal");
+        manager.reconcile(balancer, () -> { });
+        interfacesAreKept();
+        replacing = new CountDownLatch(1);
+        AtomicBoolean started = new AtomicBoolean();
+        onStep = (step, zone) -> {
+            if (!zone.equals("b")) {
+                return;
+            }
+            // The command behind the start of the listener is the last one of the turn.
+            if (started.getAndSet(step.equals("listen"))) {
+                assertTrue(stopped("b"));
+            }
+        };
+
+        manager.selectFrontend("listener", BALANCER, 8443);
+        manager.publishFrontend("listener", BALANCER, 8443, this, new Backend(18443, false, () -> true));
+
+        assertNotNull(sources.ticket(transport("a")));
+        assertNull(sources.ticket(transport("b")));
+        assertNotNull(sources.ticket(transport("c")));
+        onStep = (step, zone) -> { };
+        replacing.countDown();
+        awaitProxies(ZONES);
+        assertNotNull(sources.ticket(transport("b")));
+    }
+
+    /**
      * Catches: a node that is stopped while its load balancer gets another zone and is listed again at the end of that
      * change, for good beside the one that takes its place, and the next change failing on the two.
      */
@@ -760,6 +794,40 @@ class ElbV2ZoneBatchTest {
         afterAnAttempt();
         assertEquals(List.of(), starts());
         assertFalse(stopped("b"));
+    }
+
+    /**
+     * Catches: a load balancer that can neither be deleted nor give a zone up any more, as the network process that
+     * took no command there was stopped only after the first attempt.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"deletion", "zone"})
+    void aNodeThatIsStoppedOnceItsWithdrawalHasFailedIsWithdrawnByTheNext(String end) {
+        LoadBalancer balancer = balancer();
+        manager.reconcile(balancer, () -> { });
+        manager.selectFrontend("listener", BALANCER, 8443);
+        manager.publishFrontend("listener", BALANCER, 8443, this, new Backend(18443, false, () -> true));
+        interfacesAreKept();
+        List<AvailabilityZone> zones = balancer.getAvailabilityZones();
+        Runnable change = () -> manager.release(balancer, () -> { });
+        if (end.equals("zone")) {
+            balancer.setAvailabilityZones(List.of(zones.getFirst(), zones.getLast()));
+            change = () -> manager.reconcile(balancer, () -> { });
+        }
+        onStep = (step, zone) -> {
+            if (step.equals("command") && zone.equals("b")) {
+                throw new IllegalStateException("it takes no command");
+            }
+        };
+        assertThrows(IllegalStateException.class, change::run);
+        onStep = (step, zone) -> { };
+
+        assertFalse(stopped("b"), "no other one takes its place");
+        change.run();
+
+        assertEquals(end.equals("zone") ? List.of("eni-a", "eni-c") : List.of(),
+                balancer.getBackendNetworkInterfaceIds());
+        verify(ec2).deleteNetworkInterface(REGION, "eni-b");
     }
 
     @Test
