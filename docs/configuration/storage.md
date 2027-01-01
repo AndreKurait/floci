@@ -340,8 +340,15 @@ By default volumes survive resource deletion, matching real AWS behavior.
 
 | `FLOCI_STORAGE_MODE` | Volume on resource delete |
 |---|---|
-| `memory` | **Always removed** — memory mode implies no persistence across restarts |
+| `memory` | **Removed**, as memory mode implies no persistence across restarts, but for the volumes named below |
 | `persistent` / `hybrid` / `wal` | Retained (default) — remove with `FLOCI_STORAGE_PRUNE_VOLUMES_ON_DELETE=true` |
+
+Every Floci on one port in a resource namespace uses the same volume for its [ECR registry](../services/ecr.md#emulation-behavior),
+so that volume can hold another Floci's images. It stays, in `memory` mode and with
+`FLOCI_STORAGE_PRUNE_VOLUMES_ON_DELETE=true` too, when a Floci on another port or with
+[another state directory](docker.md#several-state-directories-on-one-port) created it. Without a state directory's
+label it goes only when this run of Floci made it and no other Floci has used the registry since. The volumes of
+[seeded resources](shared-core.md#memory-seed-files) stay too.
 
 ```bash
 # Remove named volumes immediately when a resource is deleted (useful in CI with persistent mode)

@@ -711,6 +711,61 @@ class VpcNetworkManagerTest {
         assertEquals(Optional.of("10.221.1.11"), manager.allocatePrivateIp(ACCOUNT, REGION, "subnet-default"));
     }
 
+    // Catches: an instance launched into a full subnet, whose address comes from the subnet's records alone, that takes
+    // the address of a stopped container of another state directory, so that one does not start again.
+    @Test
+    void anInstanceStaysOffTheNetworkRatherThanTakeAnAddressOfAnotherStateDirectory() {
+        String network = manager.networkName(ACCOUNT, REGION, "vpc-default");
+        existingNetwork(network, "10.223.0.0/16", bothLabels("vpc-default", "4650"));
+        listed(onNetwork(network, "10.223.1.10", "", Map.of(ContainerStorageHelper.STATE_LABEL, "0".repeat(32))));
+        InspectContainerCmd elsewhere = mock(InspectContainerCmd.class);
+        when(elsewhere.exec()).thenReturn(mock(InspectContainerResponse.class, RETURNS_DEEP_STUBS));
+        when(docker.inspectContainerCmd("container-1")).thenReturn(elsewhere);
+        manager.declareVpc(ACCOUNT, REGION, "vpc-default", "10.223.0.0/16");
+        manager.declareSubnet(ACCOUNT, REGION, "vpc-default", "subnet-default", "10.223.1.0/24");
+
+        assertEquals(Optional.empty(),
+                manager.prepare(ACCOUNT, REGION, "vpc-default", "subnet-default", "10.223.1.10"));
+        assertEquals(Optional.empty(),
+                manager.attach(ACCOUNT, REGION, "vpc-default", "subnet-default", "container-1", "10.223.1.10"));
+        verify(docker, never()).connectToNetworkCmd();
+        assertEquals(Optional.of(network),
+                manager.attach(ACCOUNT, REGION, "vpc-default", "subnet-default", "container-1", "10.223.1.11"));
+    }
+
+    // Catches: a Docker that fails to list the containers, which nothing but a debug line tells.
+    @Test
+    void theLogWarnsWhenDockerDoesNotTellTheAddressesOfOtherStateDirectories() {
+        ListContainersCmd failing = mock(ListContainersCmd.class, RETURNS_SELF);
+        when(failing.exec()).thenThrow(new InternalServerErrorException("timeout"));
+        when(docker.listContainersCmd()).thenReturn(failing);
+        manager.declareVpc(ACCOUNT, REGION, "vpc-default", "10.224.0.0/16");
+        manager.declareSubnet(ACCOUNT, REGION, "vpc-default", "subnet-default", "10.224.1.0/24");
+        List<Optional<String>> allocated = new ArrayList<>();
+
+        List<String> warnings = LogCapture.warnings(LogCapture.captureFromThisThread(VpcNetworkManager.class,
+                () -> allocated.add(manager.allocatePrivateIp(ACCOUNT, REGION, "subnet-default"))));
+
+        assertEquals(List.of(Optional.of("10.224.1.10")), allocated);
+        assertEquals(1, warnings.size(), warnings.toString());
+        assertTrue(warnings.getFirst().contains(manager.networkName(ACCOUNT, REGION, "vpc-default")),
+                warnings.getFirst());
+    }
+
+    // Catches: one network whose containers Docker does not list ending the sweep for those after it.
+    @Test
+    void aNetworkWhoseContainersCannotBeListedStaysAndTheOthersGo() {
+        existingNetwork("unlisted", "10.1.0.0/16", bothLabels("vpc-1", "4650"));
+        existingNetwork("orphan", "10.2.0.0/16", bothLabels("vpc-2", "4650"));
+        ListContainersCmd failing = mock(ListContainersCmd.class, RETURNS_SELF);
+        when(failing.exec()).thenThrow(new IllegalStateException("Docker is busy")).thenReturn(List.of());
+        when(docker.listContainersCmd()).thenReturn(failing);
+
+        manager.reconcileOrphans((region, vpcId) -> Set.of());
+
+        assertEquals(List.of("orphan"), removedNetworks);
+    }
+
     // Catches: a state directory that was moved, whose own containers have its former ID, that loses the addresses of
     // its instances and nodes, or is told to remove them.
     @Test
