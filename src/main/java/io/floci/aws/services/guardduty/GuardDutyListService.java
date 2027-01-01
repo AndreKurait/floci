@@ -1,7 +1,6 @@
 package io.floci.aws.services.guardduty;
 
 import io.floci.aws.core.common.AwsArnUtils;
-import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;

@@ -7,7 +7,6 @@ import org.junit.jupiter.api.Test;
 import tools.jackson.core.JsonToken;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.dataformat.cbor.CBORFactory;
 import tools.jackson.dataformat.cbor.CBORParser;
 
 import static io.restassured.RestAssured.given;

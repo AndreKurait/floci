@@ -3,7 +3,6 @@ package io.floci.aws.services.codedeploy;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.common.ServiceRoleCallAuthorizer;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ecs.EcsService;
 import io.floci.aws.services.elbv2.ElbV2Service;

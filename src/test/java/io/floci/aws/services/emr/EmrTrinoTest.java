@@ -1,7 +1,6 @@
 package io.floci.aws.services.emr;
 
 import io.floci.aws.testing.ParallelLocks;
-import io.floci.aws.testing.RunnableFile;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;

@@ -7,7 +7,6 @@ import io.floci.aws.services.elb.model.ClassicLoadBalancer;
 import io.floci.aws.services.elb.model.ClassicLoadBalancerPolicy;
 import tools.jackson.core.JacksonException;
 import tools.jackson.core.type.TypeReference;
-import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.io.InputStream;

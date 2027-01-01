@@ -8,6 +8,7 @@ import io.floci.aws.core.common.auth.SigV4RequestValidator;
 import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.iam.IssuedSessionVerifier.Identity;
 import io.floci.aws.services.iam.model.IamRole;
+import io.floci.aws.services.iam.model.IamUser;
 import io.floci.aws.services.iam.model.SessionCredential;
 import io.floci.aws.testutil.SigV4aSigning;
 import jakarta.enterprise.inject.Instance;
@@ -41,6 +42,8 @@ class IssuedSessionVerifierTest {
     private static final String TASK_ID = "0123456789abcdef0123456789abcdef";
     private static final String TASK = "arn:aws-us-gov:ecs:us-gov-west-1:" + ACCOUNT + ":task/cluster/" + TASK_ID;
     private static final String SERVICE = "arn:aws-us-gov:ecs:us-gov-west-1:" + ACCOUNT + ":service/cluster/api";
+    private static final String LIMIT = """
+            {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"es:ESHttpGet","Resource":"*"}]}""";
     private final ObjectMapper json = JacksonConfig.jsonMapper();
     /** The ARN of each task ECS runs as {@link #role}, with its service's ARN, null for a task of no service. */
     private final Map<String, String> runningTasks = new HashMap<>();
@@ -102,6 +105,70 @@ class IssuedSessionVerifierTest {
         assertEquals(Map.of("team", "blue", "client", "a1"), identity.sessionTags());
         assertEquals(Map.of(), verifier.lookup(Map.of("correlationId", "test-1",
                 "principalArn", identity.principalArn())).sessionTags(), "only the session's own proof gets them");
+    }
+
+    private SessionCredential federatedSession(IamUser issuer) {
+        SessionCredential session = new SessionCredential(KEY, "dummy-secret", "dummy-token",
+                "arn:aws-us-gov:sts::" + ACCOUNT + ":federated-user/visitor", Instant.now().plusSeconds(3600), LIMIT, ACCOUNT);
+        session.setIssuerArn(issuer.getArn());
+        session.setIssuerUserId(issuer.getUserId());
+        session.setManagedSessionPolicyIds(List.of());
+        sessions.put(KEY, session);
+        return session;
+    }
+
+    @Test
+    void verifiesAFederatedUserAndNamesItsLimitsAndWhoIssuedIt() throws Exception {
+        IamUser issuer = iam.createUser("issuer", "/");
+        federatedSession(issuer).setManagedSessionPolicyArns(List.of("arn:aws-us-gov:iam::aws:policy/ReadOnlyAccess"));
+
+        Identity identity = verifier.verify(proof());
+        assertEquals("FEDERATED_USER", identity.kind(), "it may do less than the user, so it is no USER");
+        assertEquals("arn:aws-us-gov:sts::" + ACCOUNT + ":federated-user/visitor", identity.principalArn());
+        assertEquals(ACCOUNT + ":visitor", identity.principalId());
+        assertEquals(issuer.getArn(), identity.issuerArn());
+        assertTrue(identity.sessionPolicyPresent());
+        assertEquals(LIMIT, identity.sessionPolicy());
+        assertEquals(List.of("arn:aws-us-gov:iam::aws:policy/ReadOnlyAccess"), identity.sessionPolicyArns());
+        Map<String, String> forged = proof();
+        forged.put("signature", "0".repeat(64));
+        assertThrows(IllegalArgumentException.class, () -> verifier.verify(forged));
+    }
+
+    @Test
+    void derivesNoKeyForAFederatedUserAndLooksUpNone() {
+        federatedSession(iam.createUser("issuer", "/"));
+
+        assertEquals(List.of(), verifier.derivable(KEY));
+        assertThrows(IllegalArgumentException.class,
+                () -> verifier.lookup(Map.of("correlationId", "test-1", "accessKeyId", KEY)));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"no policy", "a blank policy", "no issuer", "no issuer ID", "the root as issuer",
+            "another user of the issuer's name", "no end", "an end that has passed",
+            "stored before the IDs of managed policies were recorded"})
+    void refusesAFederatedUserWhoseLimitsOrIssuerAreNotKnown(String stored) throws Exception {
+        IamUser issuer = iam.createUser("issuer", "/");
+        SessionCredential session = federatedSession(issuer);
+        verifier.verify(proof());
+        switch (stored) {
+            case "no policy" -> session.setSessionPolicyDocument(null);
+            case "a blank policy" -> session.setSessionPolicyDocument(" ");
+            case "no issuer" -> session.setIssuerArn(null);
+            case "no issuer ID" -> session.setIssuerUserId(null);
+            case "the root as issuer" -> {
+                session.setIssuerArn("arn:aws-us-gov:iam::" + ACCOUNT + ":root");
+                session.setIssuerUserId(null);
+            }
+            case "another user of the issuer's name" -> session.setIssuerUserId("AIDAANOTHERUSERSIDXX");
+            case "stored before the IDs of managed policies were recorded" -> session.setManagedSessionPolicyIds(null);
+            case "no end" -> session.setExpiration(null);
+            default -> session.setExpiration(Instant.now().minusSeconds(1));
+        }
+        sessions.put(KEY, session);
+
+        assertThrows(IllegalArgumentException.class, () -> verifier.verify(proof()));
     }
 
     @Test

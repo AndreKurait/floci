@@ -106,7 +106,7 @@ jobs:
     # the default single pending job would cancel another PR's required tests.
     # The image publisher opts into separate slots so PR traffic cannot block it.
     concurrency:
-      group: ${{ inputs.release-validation && format('floci-release-ci-{0}-{1}', github.run_id, matrix.shard) || format('floci-ci-slot-{0}', matrix.shard) }}
+      group: ${{ inputs.release-validation && format('floci-release-ci-{0}-{1}', github.run_id, matrix.shard) || format('floci-ci-slot-next2-{0}', matrix.shard) }}
       cancel-in-progress: false
       queue: max
     strategy:

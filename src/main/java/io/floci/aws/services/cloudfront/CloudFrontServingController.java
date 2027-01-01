@@ -6,8 +6,10 @@ import io.floci.aws.config.TlsProxyServer;
 import io.floci.aws.core.common.AccessKeyUseFilter;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.RequestHost;
+import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.RequestSourceAddress;
 import io.floci.aws.core.common.RequestTransport;
 import io.floci.aws.core.common.auth.SigV4Canonicalization;
@@ -29,6 +31,7 @@ import io.floci.aws.services.s3.S3HeaderSignatureFilter;
 import io.floci.aws.services.s3.S3PresignRelay;
 import io.floci.aws.services.s3.S3ResourceArns;
 import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.services.s3.S3VirtualHostFilter;
 import io.floci.aws.services.s3.ServiceReaderKeyAccess;
 import io.floci.aws.services.s3.model.S3Object;
 import io.quarkus.vertx.http.HttpServer;
@@ -81,6 +84,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 /**
@@ -139,6 +143,8 @@ public class CloudFrontServingController {
      */
     private static final Set<String> ROUTING_HINT_HEADERS = Set.of(
             "x-forwarded-host", "forwarded", "x-forwarded-port", "x-forwarded-proto");
+    /** Headers an S3 website endpoint is not sent, besides the {@code X-Forwarded-*} ones. */
+    private static final Set<String> NON_WEBSITE_HEADERS = Set.of("authorization", "content-type", "forwarded");
     /** The 504 body CloudFront returns when the origin did not answer in time. */
     static final String ORIGIN_TIMEOUT_MESSAGE = "The origin didn't respond before the request expired.";
 
@@ -161,6 +167,7 @@ public class CloudFrontServingController {
     private final IamEnforcementFilter iamEnforcementFilter;
     private final ServiceReaderKeyAccess originKeys;
     private final CloudFrontVpcOriginRoutes vpcOriginRoutes;
+    private final String defaultAccountId;
     private final CloudFrontOriginHttpClient httpClient;
     private final CloudFrontOriginHttpClient flociClient = CloudFrontOriginHttpClient.toFloci();
 
@@ -190,6 +197,7 @@ public class CloudFrontServingController {
         this.flociHostname = emulatorConfig.hostname().orElse("localhost");
         this.flociPort = emulatorConfig.port();
         this.validateSignatures = emulatorConfig.auth().validateSignatures();
+        this.defaultAccountId = emulatorConfig.defaultAccountId();
         this.lambdaWebIamAuth = lambdaWebIamAuth;
         this.currentVertxRequest = currentVertxRequest;
         this.httpServer = httpServer;
@@ -1012,6 +1020,14 @@ public class CloudFrontServingController {
     private OriginResponse fetchFromCustomOrigin(Distribution distribution, Origin origin, String forwardUri,
                                                  CloudFrontOriginRequestBuilder.OriginRequest originRequest,
                                                  String viewerScheme, String method, ViewerBody viewerBody) {
+        String websiteHost = websiteHost(origin);
+        if (websiteHost != null) {
+            // An S3 website endpoint reads no query, which Floci's S3 would take for one of its API operations.
+            CloudFrontOriginRequestBuilder.OriginRequest toWebsite = new CloudFrontOriginRequestBuilder.OriginRequest(
+                    originRequest.headers().stream().filter(header -> reachesWebsite(header.name())).toList(), null);
+            return fetchFromOrigin(origin, toWebsite, method, null,
+                    local -> websiteTarget(origin, websiteHost, forwardUri, toWebsite, viewerScheme, method, local));
+        }
         return fetchFromOrigin(origin, originRequest, method, viewerBody,
                 local -> customOriginTarget(distribution, origin, forwardUri, originRequest, viewerScheme, local));
     }
@@ -1162,6 +1178,67 @@ public class CloudFrontServingController {
     }
 
     /**
+     * Where a request to the website endpoint of a bucket in this Floci goes: Floci's own listener, where S3 answers it
+     * as it does a direct one. Like that endpoint it has no HTTPS, lets nobody write, and answers only for a bucket of
+     * its Region that has a website.
+     */
+    private CustomOriginTarget websiteTarget(Origin origin, String websiteHost, String forwardUri,
+                                             CloudFrontOriginRequestBuilder.OriginRequest originRequest,
+                                             String viewerScheme, String method, SocketAddress localAddress) {
+        if ("https".equals(buildCustomOriginUri(origin, viewerScheme, "/", null).getScheme())) {
+            LOG.debugv("Website origin {0} is asked over HTTPS, which an S3 website endpoint does not have",
+                    origin.getId());
+            return CustomOriginTarget.refused(OriginResponse.error(504, ORIGIN_TIMEOUT_MESSAGE));
+        }
+        if (BODY_METHODS.contains(method)) {
+            return CustomOriginTarget.refused(OriginResponse.error(
+                    405, "The specified method is not allowed against this resource."));
+        }
+        String originPath = selfOriginPath(origin, rawPath(forwardUri));
+        if (S3VirtualHostFilter.neverReachesBucket(originPath)) {
+            return CustomOriginTarget.refused(OriginResponse.error(404, "The specified key does not exist."));
+        }
+        String originBucket = CloudFrontRequestRouter.bucketFromS3Domain(websiteHost);
+        String endpoint = websiteHost.substring(originBucket.length() + 1);
+        // S3 takes the bucket from the Host, so a forwarded viewer Host names the bucket in place of the origin.
+        String bucket = originRequest.headers().stream()
+                .filter(header -> "Host".equalsIgnoreCase(header.name()))
+                .findFirst()
+                .map(header -> normalizeOriginHost(header.value()))
+                .orElse(originBucket);
+        OriginResponse refusal = asAnonymous(() -> websiteRefusal(bucket, websiteRegion(endpoint)));
+        if (refusal != null) {
+            return CustomOriginTarget.refused(refusal);
+        }
+        Map<String, String> originHeaders = originCustomHeaders(origin);
+        originHeaders.keySet().removeIf(name -> !reachesWebsite(name));
+        originHeaders.put("Host", bucket + "." + endpoint);
+        return new CustomOriginTarget(
+                flociListenerUri(localAddress, originPath, null), flociClient, originHeaders, null);
+    }
+
+    /** How S3 refuses a request for {@code bucket} at the website endpoint of {@code region}, null if it does not. */
+    private OriginResponse websiteRefusal(String bucket, String region) {
+        try {
+            s3Service.getBucketWebsite(bucket);
+        } catch (AwsException e) {
+            return OriginResponse.error(e.getHttpStatus(), e.getMessage());
+        }
+        return s3Service.findBucketRegion(bucket).filter(region::equals).isPresent() ? null : OriginResponse.error(
+                400, "The specified bucket exists in another Region. Direct requests to the correct endpoint.");
+    }
+
+    /** Looks a bucket up as S3 does for a request without credentials, whatever credentials the viewer sent. */
+    private <T> T asAnonymous(Supplier<T> lookup) {
+        return RequestScopes.callAs(defaultAccountId, lookup);
+    }
+
+    static boolean reachesWebsite(String headerName) {
+        String name = headerName.toLowerCase(Locale.ROOT);
+        return !name.startsWith("x-forwarded-") && !NON_WEBSITE_HEADERS.contains(name);
+    }
+
+    /**
      * Origin custom headers: CloudFront adds these to every request it forwards to the origin
      * (overriding any same-named viewer header), which is how a distribution restricts an origin
      * to CloudFront-only traffic via a shared secret header.
@@ -1253,10 +1330,15 @@ public class CloudFrontServingController {
      */
     private static boolean isS3RestEndpoint(String host) {
         String bucket = CloudFrontRequestRouter.bucketFromS3Domain(host);
-        // Judge the endpoint after the bucket, not the whole host: a bucket's own name may contain
-        // ".s3-website" (assets.s3-website-images.s3.us-east-2.amazonaws.com is a REST endpoint).
-        return bucket != null && !bucket.isEmpty() && !bucket.equals(host)
-                && !host.substring(bucket.length() + 1).toLowerCase(Locale.ROOT).startsWith("s3-website");
+        return bucket != null && !bucket.isEmpty() && !bucket.equals(host) && !isWebsiteEndpoint(host, bucket);
+    }
+
+    /**
+     * Judges the endpoint after the bucket, not the whole host: a bucket's own name may contain ".s3-website"
+     * (assets.s3-website-images.s3.us-east-2.amazonaws.com is a REST endpoint).
+     */
+    private static boolean isWebsiteEndpoint(String host, String bucket) {
+        return host.substring(bucket.length() + 1).toLowerCase(Locale.ROOT).startsWith("s3-website");
     }
 
     /**
@@ -1294,8 +1376,8 @@ public class CloudFrontServingController {
      * the same distribution, allowed methods, signed-request check, cache behavior, origin request
      * policy and origin custom headers. It is null when the handshake is to be answered as an ordinary
      * GET instead, which gives the viewer the answer CloudFront gives: an unknown or disabled
-     * distribution, a refused method or signature, an S3 origin, or a custom origin that cannot be
-     * asked. Reads the request's headers only, so it can run off the event loop.
+     * distribution, a refused method or signature, an S3 origin, a bucket's website endpoint, or a custom
+     * origin that cannot be asked. Reads the request's headers only, so it can run off the event loop.
      */
     WebSocketOrigin webSocketOrigin(HttpServerRequest request) {
         try {
@@ -1321,7 +1403,7 @@ public class CloudFrontServingController {
             }
             Origin origin = CloudFrontRequestRouter.findOrigin(config,
                     CloudFrontRequestRouter.matchTargetOriginId(config, normalized));
-            if (origin == null || CloudFrontRequestRouter.isS3Origin(origin)) {
+            if (origin == null || CloudFrontRequestRouter.isS3Origin(origin) || websiteHost(origin) != null) {
                 return null;
             }
             String viewerScheme = RequestTransport.scheme(request);
@@ -1424,6 +1506,38 @@ public class CloudFrontServingController {
             LOG.debugv("CloudFront execute-api origin id is ambiguous: {0}", apiId);
             return null;
         }
+    }
+
+    /**
+     * The origin's host when it is the website endpoint of a bucket that exists in this Floci, and null otherwise. A
+     * bucket of another partition is another bucket, whatever its name.
+     */
+    private String websiteHost(Origin origin) {
+        if (origin.getVpcOriginConfig() != null) {
+            // The domain name of a VPC origin says nothing of where its requests go.
+            return null;
+        }
+        String host;
+        try {
+            host = normalizeOriginHost(origin.getDomainName());
+        } catch (IllegalArgumentException ignored) {
+            // An invalid domain cannot name a local bucket; the normal origin fetch rejects it.
+            return null;
+        }
+        String bucket = CloudFrontRequestRouter.bucketFromS3Domain(host);
+        if (bucket == null || bucket.equals(host) || !isWebsiteEndpoint(host, bucket)) {
+            return null;
+        }
+        String partition = AwsRegions.partitionFor(websiteRegion(host.substring(bucket.length() + 1)));
+        return asAnonymous(() -> s3Service.findBucketRegion(bucket))
+                .filter(region -> partition.equals(AwsRegions.partitionFor(region)))
+                .isPresent() ? host : null;
+    }
+
+    /** The Region in {@code s3-website-<region>.<suffix>} or {@code s3-website.<region>.<suffix>}. */
+    private static String websiteRegion(String endpoint) {
+        String region = endpoint.substring("s3-website".length() + 1);
+        return region.substring(0, region.indexOf('.')).toLowerCase(Locale.ROOT);
     }
 
     private static String rawPath(String forwardUri) {

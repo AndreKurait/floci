@@ -1,9 +1,6 @@
 package io.floci.aws.services.cloudfront;
 
-import io.floci.aws.services.cloudfront.model.DefaultCacheBehavior;
 import io.floci.aws.services.cloudfront.model.Distribution;
-import io.floci.aws.services.cloudfront.model.DistributionConfig;
-import io.floci.aws.services.cloudfront.model.Origin;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.lambdaweb.LambdaWebCodeBuckets;
 import io.floci.aws.services.lambdaweb.LambdaWebRoles;
@@ -15,8 +12,6 @@ import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
-import java.util.LinkedHashMap;
-import java.util.List;
 import java.util.Map;
 
 import static io.restassured.RestAssured.given;
@@ -33,7 +28,6 @@ class CloudFrontWebFunctionOriginServingTest {
     private static final String BASE = "/2025-03-07";
     private static final String BUCKET = "web-code-cloudfront";
     private static final String ROLE = "arn:aws:iam::000000000000:role/web";
-    private static final String CACHING_DISABLED = "4135ea2d-6df8-44a3-9df3-4b5a84be39ad";
 
     @Inject
     CloudFrontService cloudFrontService;
@@ -112,27 +106,8 @@ class CloudFrontWebFunctionOriginServingTest {
     /** The origin names the endpoint as on AWS: its host without a port, over HTTPS on 443. */
     static Distribution createDistribution(CloudFrontService cloudFrontService, PartitionCleanup cleanup,
                                            String endpointDomain, String originRequestPolicyId) {
-        Origin origin = new Origin();
-        origin.setId("web");
-        origin.setDomainName(endpointDomain.substring(0, endpointDomain.lastIndexOf(':')));
-        Map<String, Object> customOriginConfig = new LinkedHashMap<>();
-        customOriginConfig.put("HTTPPort", "80");
-        customOriginConfig.put("HTTPSPort", "443");
-        customOriginConfig.put("OriginProtocolPolicy", "https-only");
-        origin.setCustomOriginConfig(customOriginConfig);
-        DefaultCacheBehavior behavior = new DefaultCacheBehavior();
-        behavior.setTargetOriginId("web");
-        behavior.setViewerProtocolPolicy("allow-all");
-        behavior.setCachePolicyId(CACHING_DISABLED);
-        behavior.setOriginRequestPolicyId(originRequestPolicyId);
-        DistributionConfig config = new DistributionConfig();
-        config.setEnabled(true);
-        config.setOrigins(List.of(origin));
-        config.setDefaultCacheBehavior(behavior);
-        Distribution distribution = new Distribution();
-        distribution.setConfig(config);
-        Distribution created = cloudFrontService.createDistribution(distribution, Map.of());
-        cleanup.register(() -> cloudFrontService.removeDistribution(created.getId()));
-        return created;
+        String host = endpointDomain.substring(0, endpointDomain.lastIndexOf(':'));
+        return new CustomOriginDistributions(cloudFrontService, cleanup).create(
+                CustomOriginDistributions.origin(host, "", 80, 443, "https-only"), originRequestPolicyId);
     }
 }

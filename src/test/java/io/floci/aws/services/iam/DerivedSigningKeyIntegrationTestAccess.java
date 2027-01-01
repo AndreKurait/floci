@@ -1,6 +1,5 @@
 package io.floci.aws.services.iam;
 
-import io.quarkus.test.junit.QuarkusTestProfile;
 import io.restassured.response.Response;
 
 /** Lets tests in other packages share the enabled profile and the signed derive call. */
