@@ -227,9 +227,13 @@ class BridgeGatewayRelayTest {
         }
     }
 
+    /**
+     * Whether the relay takes a connection on {@code address}, held until the relay ends it: it refuses this caller
+     * from a blocking task, which has to be over before a case closes its Vert.x.
+     */
     private static boolean connects(String address, int port) {
-        try (Socket socket = new Socket()) {
-            socket.connect(new InetSocketAddress(address, port), 1000);
+        try {
+            read("127.0.0.1", address, port);
             return true;
         } catch (IOException e) {
             return false;
