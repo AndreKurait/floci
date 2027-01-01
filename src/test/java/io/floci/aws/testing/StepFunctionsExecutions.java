@@ -100,6 +100,11 @@ public final class StepFunctionsExecutions {
      * returns the terminal DescribeExecution response.
      */
     public static Response runInRegion(String region, String definition) {
+        return runInRegion(region, definition, TERMINAL_STATE_TIMEOUT);
+    }
+
+    /** As {@link #runInRegion(String, String)}, for an execution that may take up to {@code timeout}. */
+    public static Response runInRegion(String region, String definition, Duration timeout) {
         String stateMachineArn = callInRegion(region, "CreateStateMachine", MAPPER.createObjectNode()
                 .put("name", "sfn-" + UUID.randomUUID())
                 .put("definition", definition)
@@ -108,7 +113,7 @@ public final class StepFunctionsExecutions {
         String executionArn = callInRegion(region, "StartExecution", MAPPER.createObjectNode()
                 .put("stateMachineArn", stateMachineArn).put("input", "{}").toString())
                 .then().statusCode(200).extract().path("executionArn");
-        return waitForTerminalState(executionArn, TERMINAL_STATE_TIMEOUT,
+        return waitForTerminalState(executionArn, timeout,
                 () -> describeExecution(executionArn, requestInRegion(region)));
     }
 
