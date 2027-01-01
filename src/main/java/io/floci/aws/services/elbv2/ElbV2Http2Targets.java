@@ -70,40 +70,63 @@ final class ElbV2Http2Targets {
      * @param cookies          the {@code Set-Cookie} headers the load balancer adds to the response
      * @param forwardResets    whether the error code of a target's {@code RST_STREAM} reaches the client
      * @param connectionFailed takes the failure when no HTTP/2 connection to the target could be opened
+     * @param connection       what counts as open to the target until this exchange ends
      */
     void forward(HttpServerRequest req, RequestOptions target, String authority, ElbV2ForwardedHeaders forwarded,
                  List<String> cookies, ElbV2AccessLogEntry accessLog, boolean forwardResets,
-                 Consumer<Throwable> connectionFailed) {
+                 Consumer<Throwable> connectionFailed, ElbV2TargetDrains.Connection connection) {
         client.request(target)
-                .onSuccess(upstream -> exchange(req, upstream, authority, forwarded, cookies, accessLog, forwardResets))
-                .onFailure(connectionFailed::accept);
+                .onSuccess(upstream -> {
+                    if (connection.closeWith(() -> {
+                        upstream.reset(CANCEL);
+                        connection.done();
+                    })) {
+                        failed(req, new StreamResetException(CANCEL), forwardResets, accessLog,
+                                new AtomicBoolean(req.response().closed()), connection);
+                        return;
+                    }
+                    exchange(req, upstream, authority, forwarded, cookies, accessLog, forwardResets, connection);
+                })
+                .onFailure(error -> {
+                    connection.done();
+                    connectionFailed.accept(error);
+                });
     }
 
     /** A client that cancels its request, or goes away, takes the request to the target with it. */
     private static void exchange(HttpServerRequest req, HttpClientRequest upstream, String authority,
                                  ElbV2ForwardedHeaders forwarded, List<String> cookies,
-                                 ElbV2AccessLogEntry accessLog, boolean forwardResets) {
+                                 ElbV2AccessLogEntry accessLog, boolean forwardResets,
+                                 ElbV2TargetDrains.Connection connection) {
         HttpServerResponse response = req.response();
         AtomicBoolean clientGone = new AtomicBoolean(response.closed());
         if (clientGone.get()) {
             upstream.reset(CANCEL);
+            connection.done();
             return;
         }
         copyRequestHeaders(req, upstream, authority, forwarded);
-        upstream.exceptionHandler(error -> LOG.debugv("ELBv2 HTTP/2 target request ended early: {0}",
-                error.getMessage()));
+        upstream.exceptionHandler(error -> {
+            LOG.debugv("ELBv2 HTTP/2 target request ended early: {0}", error.getMessage());
+            connection.done();
+        });
         response.exceptionHandler(error -> {
             clientGone.set(true);
             upstream.reset(CANCEL);
+            connection.done();
         });
         upstream.response()
-                .onSuccess(answer -> relay(req, upstream, answer, cookies, accessLog, forwardResets, clientGone))
-                .onFailure(error -> failed(req, error, forwardResets, accessLog, clientGone));
+                .onSuccess(answer -> relay(req, upstream, answer, cookies, accessLog, forwardResets, clientGone,
+                        connection))
+                .onFailure(error -> failed(req, error, forwardResets, accessLog, clientGone, connection));
         accessLog.dispatched(false);
         if (streams(req)) {
             upstream.writeHead();
         }
-        req.pipe().endOnFailure(false).to(upstream).onFailure(error -> upstream.reset(CANCEL));
+        req.pipe().endOnFailure(false).to(upstream).onFailure(error -> {
+            upstream.reset(CANCEL);
+            connection.done();
+        });
     }
 
     /**
@@ -138,8 +161,9 @@ final class ElbV2Http2Targets {
      */
     private static void relay(HttpServerRequest req, HttpClientRequest upstream, HttpClientResponse answer,
                               List<String> cookies, ElbV2AccessLogEntry accessLog, boolean forwardResets,
-                              AtomicBoolean clientGone) {
+                              AtomicBoolean clientGone, ElbV2TargetDrains.Connection connection) {
         if (clientGone.get()) {
+            connection.done();
             return;
         }
         HttpServerResponse response = req.response();
@@ -155,11 +179,11 @@ final class ElbV2Http2Targets {
                     if (!answer.trailers().isEmpty()) {
                         response.trailers().addAll(answer.trailers());
                     }
-                    response.end();
+                    response.end().onComplete(ignoredEnd -> connection.done());
                 })
                 .onFailure(error -> {
                     upstream.reset(CANCEL);
-                    failed(req, error, forwardResets, accessLog, clientGone);
+                    failed(req, error, forwardResets, accessLog, clientGone, connection);
                 });
     }
 
@@ -169,11 +193,14 @@ final class ElbV2Http2Targets {
      * the target's own code instead.
      */
     private static void failed(HttpServerRequest req, Throwable error, boolean forwardResets,
-                               ElbV2AccessLogEntry accessLog, AtomicBoolean clientGone) {
+                               ElbV2AccessLogEntry accessLog, AtomicBoolean clientGone,
+                               ElbV2TargetDrains.Connection connection) {
+        connection.done();
         if (clientGone.get()) {
             return;
         }
-        if (forwardResets && error instanceof StreamResetException reset) {
+        // The load balancer's own reset of a target that has drained is no error code of the target's.
+        if (forwardResets && !connection.closed() && error instanceof StreamResetException reset) {
             if (!req.response().headWritten()) {
                 accessLog.targetFailed(null);
             }

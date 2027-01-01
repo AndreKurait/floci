@@ -261,7 +261,8 @@ class AutoScalingStandbyLifecycleIntegrationTest {
         XmlPath targets = elb("DescribeTargetHealth", "2015-12-01").formParam("TargetGroupArn", targetGroup)
                 .post("/").then().statusCode(200).extract().xmlPath();
         List<String> registered = targets.getList(
-                "DescribeTargetHealthResponse.DescribeTargetHealthResult.TargetHealthDescriptions.member.Target.Id");
+                "DescribeTargetHealthResponse.DescribeTargetHealthResult.TargetHealthDescriptions.member"
+                        + ".findAll { it.TargetHealth.State != 'draining' }.Target.Id");
         assertEquals(expected.size(), registered.size());
         assertTrue(registered.containsAll(expected));
         List<String> classicMembers = elb("DescribeLoadBalancers", "2012-06-01")

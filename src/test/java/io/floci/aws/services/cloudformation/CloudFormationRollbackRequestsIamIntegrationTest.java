@@ -828,7 +828,7 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
     @ParameterizedTest
     @CsvSource(delimiter = '|', textBlock = """
             AWS::Logs::LogGroup | "LogGroupName": "NAME" | "RetentionInDays": 7 | logs:DeleteRetentionPolicy | "DeletionProtectionEnabled": true | "RetentionInDays": 14 | logs:PutRetentionPolicy | "retentionInDays":7 | logs Logs_20140328.DescribeLogGroups {"logGroupNamePrefix": "NAME"}
-            AWS::ElasticLoadBalancingV2::TargetGroup | "Protocol": "HTTP", "Port": 80, "TargetType": "ip", "VpcId": "DEFAULT_VPC" | "Targets": [{"Id": "172.31.0.10"}] | elasticloadbalancing:DeregisterTargets | "HealthCheckPath": "/b" | "Targets": [{"Id": "172.31.0.11"}] | elasticloadbalancing:DeregisterTargets | 172.31.0.10 | elasticloadbalancing Action=DescribeTargetHealth&TargetGroupArn=PHYSICAL&Version=2015-12-01
+            AWS::ElasticLoadBalancingV2::TargetGroup | "Protocol": "HTTP", "Port": 80, "TargetType": "ip", "VpcId": "DEFAULT_VPC", "TargetGroupAttributes": [{"Key": "deregistration_delay.timeout_seconds", "Value": "0"}] | "Targets": [{"Id": "172.31.0.10"}] | elasticloadbalancing:DeregisterTargets | "HealthCheckPath": "/b" | "Targets": [{"Id": "172.31.0.11"}] | elasticloadbalancing:DeregisterTargets | 172.31.0.10 | elasticloadbalancing Action=DescribeTargetHealth&TargetGroupArn=PHYSICAL&Version=2015-12-01
             AWS::SNS::Topic | "TopicName": "NAME" | "Subscription": [{"Protocol": "email", "Endpoint": "red@example.com"}] | sns:Unsubscribe | "DisplayName": "b" | "Subscription": [{"Protocol": "email", "Endpoint": "blue@example.com"}] | sns:Unsubscribe | red@example.com | sns Action=ListSubscriptionsByTopic&TopicArn=PHYSICAL&Version=2010-03-31
             AWS::SNS::Topic | "TopicName": "NAME" | "Tags": [{"Key": "team", "Value": "red"}] | sns:UntagResource | "DisplayName": "b" | "Tags": [{"Key": "cost", "Value": "blue"}] | sns:UntagResource | red | sns Action=ListTagsForResource&ResourceArn=PHYSICAL&Version=2010-03-31
             AWS::EC2::VPC | "CidrBlock": "10.0.0.0/16" | "Tags": [{"Key": "team", "Value": "red"}] | ec2:DeleteTags | "EnableDnsHostnames": true | "Tags": [{"Key": "cost", "Value": "blue"}] | ec2:DeleteTags | red | ec2 Action=DescribeTags&Filter.1.Name=resource-id&Filter.1.Value.1=PHYSICAL&Version=2016-11-15
@@ -896,7 +896,8 @@ class CloudFormationRollbackRequestsIamIntegrationTest extends CloudFormationEnf
     void aTargetTheSkippedUndoLeftIsDeregisteredAfterARolledBackUpdateToo() {
         String type = "AWS::ElasticLoadBalancingV2::TargetGroup";
         String group = named("""
-                "Protocol": "HTTP", "Port": 80, "TargetType": "ip", "VpcId": "DEFAULT_VPC\"""");
+                "Protocol": "HTTP", "Port": 80, "TargetType": "ip", "VpcId": "DEFAULT_VPC",
+                "TargetGroupAttributes": [{"Key": "deregistration_delay.timeout_seconds", "Value": "0"}]""");
         skipTheUndo(type, group, "\"Targets\": [{\"Id\": \"172.31.0.10\"}]", "elasticloadbalancing:DeregisterTargets");
         group += ", \"HealthCheckPath\": \"/b\"";
 

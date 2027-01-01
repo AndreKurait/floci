@@ -121,7 +121,7 @@ class CloudFormationUpdateAuditTest {
     /** Fields that differ between any two resources, or tell only when and how often one was changed. */
     private static final Pattern OTHER_FIELDS = Pattern.compile("(?i)associationid|iam-policies\\.attachmentcount|"
             + "ssm-parameters\\.version|^(?!amazonmq-).*revision|lastmodified|lastupdate|updated|modified|created|"
-            + "createdat|creationdate|"
+            + "createdat|creationdate|drainingtargets|"
             + "starttime|timestamp|etag(?!s)|sequence|nonce|expiration|codesha|versionid|clienttoken|"
             + "settledat|launchtime|attachtime|histor(y|ies)|macaddress|privatednsname|resourcerecordsetcount|"
             + "servicescount|clientrequesttoken|"
