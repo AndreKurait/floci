@@ -2,6 +2,7 @@ package io.floci.aws.services.redshift;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AccountPurgeable;
+import io.floci.aws.core.common.AccountResolver;
 import io.floci.aws.core.common.ArnResourcePrefix;
 import io.floci.aws.core.common.AvailabilityZoneIds;
 import io.floci.aws.core.common.AwsArnUtils;
@@ -1467,10 +1468,14 @@ public class RedshiftService implements ManagedSecretRotator, AccountPurgeable, 
         clusterRemovalListeners.add(listener);
     }
 
-    /** The endpoints that lead to a cluster from other VPCs, as its listener asks for them on each connection. */
+    /**
+     * The endpoints that lead to a cluster from other VPCs, each with the account that holds it and its VPC, as the
+     * cluster's listener asks for them on each connection.
+     */
     @FunctionalInterface
     interface EndpointVpcs {
-        List<EndpointAccess> leadingTo(String accountId, String region, String clusterIdentifier);
+        List<AccountAwareStorageBackend.AccountEntry<EndpointAccess>> leadingTo(String accountId, String region,
+                                                                                String clusterIdentifier);
     }
 
     void endpointVpcs(EndpointVpcs endpointVpcs) {
@@ -1534,6 +1539,12 @@ public class RedshiftService implements ManagedSecretRotator, AccountPurgeable, 
     /** The caller's cluster {@code identifier}, when the request's Region has it. */
     public Optional<Cluster> findCluster(String identifier) {
         return regionalCluster(identifier);
+    }
+
+    /** The cluster {@code identifier} of {@code accountId}, when {@code region} has it. */
+    public Optional<Cluster> findCluster(String accountId, String region, String identifier) {
+        return clusters.getForAccount(accountId, identifier)
+                .filter(cluster -> clusterRegion(cluster).equals(region));
     }
 
     /** The caller's cluster an ARN names, when the ARN is exactly that cluster's in this Region. */
@@ -2979,7 +2990,7 @@ public class RedshiftService implements ManagedSecretRotator, AccountPurgeable, 
      */
     public Snapshot authorizeSnapshotAccess(String snapshotIdentifier, String snapshotClusterIdentifier,
                                             String accountId) {
-        requireAccountId(accountId);
+        requireAccountId(accountId, "AccountWithRestoreAccess");
         return withResourceLock(RedshiftResourceType.SNAPSHOT.stem(), snapshotIdentifier, () -> {
             Snapshot snapshot = shareableSnapshot(snapshotIdentifier, snapshotClusterIdentifier);
             if (!snapshot.getAccountsWithRestoreAccess().add(accountId)) {
@@ -2994,7 +3005,7 @@ public class RedshiftService implements ManagedSecretRotator, AccountPurgeable, 
     /** Takes the restore access of {@code accountId} away, as RevokeSnapshotAccess does. */
     public Snapshot revokeSnapshotAccess(String snapshotIdentifier, String snapshotClusterIdentifier,
                                          String accountId) {
-        requireAccountId(accountId);
+        requireAccountId(accountId, "AccountWithRestoreAccess");
         return withResourceLock(RedshiftResourceType.SNAPSHOT.stem(), snapshotIdentifier, () -> {
             Snapshot snapshot = shareableSnapshot(snapshotIdentifier, snapshotClusterIdentifier);
             if (!snapshot.getAccountsWithRestoreAccess().remove(accountId)) {
@@ -3006,10 +3017,10 @@ public class RedshiftService implements ManagedSecretRotator, AccountPurgeable, 
         });
     }
 
-    private static void requireAccountId(String accountId) {
-        if (accountId == null || !accountId.matches("[0-9]{12}")) {
+    static void requireAccountId(String accountId, String parameterName) {
+        if (!AccountResolver.isAccountId(accountId)) {
             throw new AwsException("InvalidParameterValue",
-                    "AccountWithRestoreAccess must be a 12 digit account id", 400);
+                    parameterName + " must be a 12-digit AWS account ID.", 400);
         }
     }
 
@@ -5243,9 +5254,11 @@ public class RedshiftService implements ManagedSecretRotator, AccountPurgeable, 
         }
         String region = clusterRegion(cluster);
         VpcResource vpc = subnetGroupVpc(accountId, region, cluster.getClusterSubnetGroupName());
-        for (EndpointAccess endpoint : endpointVpcs.leadingTo(accountId, region, clusterIdentifier)) {
-            vpc = vpc.and(vpcResources.in(accountId, region, endpoint.getVpcId(), endpoint.getNetworkInterfaces()
-                    .stream().map(EndpointAccess.NetworkInterface::subnetId).toList()));
+        for (AccountAwareStorageBackend.AccountEntry<EndpointAccess> entry
+                : endpointVpcs.leadingTo(accountId, region, clusterIdentifier)) {
+            EndpointAccess endpoint = entry.value();
+            vpc = vpc.and(vpcResources.in(entry.accountId(), region, endpoint.getVpcId(), endpoint
+                    .getNetworkInterfaces().stream().map(EndpointAccess.NetworkInterface::subnetId).toList()));
         }
         return vpc;
     }
