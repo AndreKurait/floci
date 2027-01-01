@@ -37,7 +37,7 @@ class StateDirectoryIdTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"ec2", "ecr", "emr", "emrserverless"})
+    @ValueSource(strings = {"ec2", "ecr", "emr", "emrserverless", "opensearch"})
     void oneServiceThatKeepsItsRecordsThereIsEnoughForAnId(String service) {
         EmulatorConfig config = StorageFactories.config(directory, "000000000000");
 
@@ -101,6 +101,20 @@ class StateDirectoryIdTest {
         assertFalse(StateDirectoryId.keptByAnotherState(first, created));
         assertFalse(StateDirectoryId.keptByAnotherState(first, ContainerStorageHelper.defaultLabels(inMemory)));
         assertFalse(StateDirectoryId.keptByAnotherState(first, null));
+    }
+
+    @Test
+    void whatTheDirectoryCreatedIsItsOwn() {
+        EmulatorConfig first = StateDirectories.start(directory.resolve("first"));
+        EmulatorConfig second = StateDirectories.start(directory.resolve("second"));
+        EmulatorConfig inMemory = StorageFactories.config(directory.resolve("memory"), "000000000000");
+        Map<String, String> created = ContainerStorageHelper.defaultLabels(first);
+
+        assertTrue(StateDirectoryId.ofThisState(first, created));
+        assertFalse(StateDirectoryId.ofThisState(second, created));
+        assertFalse(StateDirectoryId.ofThisState(inMemory, created));
+        assertFalse(StateDirectoryId.ofThisState(inMemory, ContainerStorageHelper.defaultLabels(inMemory)));
+        assertFalse(StateDirectoryId.ofThisState(first, null));
     }
 
     @Test

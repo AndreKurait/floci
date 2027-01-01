@@ -1,5 +1,6 @@
 package io.floci.aws.core.common.docker;
 
+import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.model.HostConfig;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.core.docker.ContainerDetector;
@@ -15,6 +16,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -357,6 +359,52 @@ public final class ContainerStorageHelper {
         if (!legacyName.equals(containerName)) {
             lifecycleManager.removeIfExists(legacyName);
         }
+    }
+
+    /**
+     * Removes what an earlier run of this Floci left under {@code name}, by its ID, before the name's owner starts a
+     * new container. Any other container there is kept and fails the start: another Floci's on the same Docker daemon,
+     * or one Floci did not make.
+     */
+    public static void removeOwnStaleContainer(
+            EmulatorConfig config,
+            ContainerLifecycleManager lifecycleManager,
+            String name,
+            String service) {
+        lifecycleManager.inspectByName(name).ifPresent(container -> {
+            if (!isOwnContainer(config, container, service)) {
+                throw new IllegalStateException("The container name " + name + " is taken by a container this Floci"
+                        + " did not create. Set floci.docker.resource-namespace so this Floci uses names of its own.");
+            }
+            lifecycleManager.removeIfExistsStrict(container.getId());
+        });
+    }
+
+    /** The ID of this Floci's container under {@code name}, for its removal. Another's is logged and left alone. */
+    public static Optional<String> ownContainerId(
+            EmulatorConfig config,
+            ContainerLifecycleManager lifecycleManager,
+            String name,
+            String service) {
+        Optional<InspectContainerResponse> container = lifecycleManager.inspectByName(name);
+        if (container.isPresent() && !isOwnContainer(config, container.get(), service)) {
+            LOG.infov("Left the container {0} alone: this Floci did not create it", name);
+            return Optional.empty();
+        }
+        return container.map(InspectContainerResponse::getId);
+    }
+
+    /**
+     * Whether a container's labels name {@code service}, this resource namespace and no other {@link #ownerIdentity}.
+     * One from before Floci wrote {@link #OWNER_LABEL} on the service's containers names none, and counts as its own,
+     * as does one of this data directory from before a change of the API port.
+     */
+    private static boolean isOwnContainer(EmulatorConfig config, InspectContainerResponse container, String service) {
+        Map<String, String> labels = container.getConfig() == null ? null : container.getConfig().getLabels();
+        return labels != null && service.equals(labels.get(SERVICE_LABEL))
+                && resourceNamespace(config).equals(labels.getOrDefault(FlociLabels.RESOURCE_NAMESPACE, ""))
+                && (labelValue(labels, OWNER_LABEL) == null || StateDirectoryId.ofThisState(config, labels)
+                || CONTAINER_LABEL_ALIASES.matches(labels, OWNER_LABEL, ownerIdentity(config)));
     }
 
     /** Mounts a persisted, exact Docker volume name without applying namespace rules again. */

@@ -43,7 +43,7 @@ public class StateDirectoryId {
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final Pattern ID = Pattern.compile("[0-9a-f]{32}");
     /** The services that remove leftovers which can hold data, by storage key. */
-    private static final List<String> SERVICES = List.of("ec2", "ecr", "emr", "emrserverless");
+    private static final List<String> SERVICES = List.of("ec2", "ecr", "emr", "emrserverless", "opensearch");
     /** By {@code floci.storage.persistent-path}; one entry, but for tests that run side by side. */
     private static final Map<String, String> IDS = new ConcurrentHashMap<>();
     /** The other data directories the log has named. */
@@ -135,5 +135,11 @@ public class StateDirectoryId {
     public static boolean ofAnotherState(EmulatorConfig config, Map<String, String> labels) {
         String state = labels == null ? null : labels.get(ContainerStorageHelper.STATE_LABEL);
         return state != null && !state.equals(of(config).orElse(null));
+    }
+
+    /** Whether {@code labels} name this Floci's data directory: what carries them is its own on any API port. */
+    public static boolean ofThisState(EmulatorConfig config, Map<String, String> labels) {
+        String state = labels == null ? null : labels.get(ContainerStorageHelper.STATE_LABEL);
+        return state != null && state.equals(of(config).orElse(null));
     }
 }

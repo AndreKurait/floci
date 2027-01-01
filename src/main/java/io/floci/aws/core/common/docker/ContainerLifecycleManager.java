@@ -1893,6 +1893,18 @@ public class ContainerLifecycleManager {
     }
 
     /**
+     * The container with exactly this name, empty when there is none. Throws when Docker doesn't answer, unlike
+     * {@link #findByName}, so a caller that removes what it finds never takes a failed look-up for a free name.
+     */
+    public Optional<InspectContainerResponse> inspectByName(String name) {
+        try {
+            return Optional.of(dockerClient.inspectContainerCmd(name).exec());
+        } catch (NotFoundException e) {
+            return Optional.empty();
+        }
+    }
+
+    /**
      * Removes a container by name if it exists. Useful for cleaning up stale containers
      * from previous runs before creating a new one.
      *
