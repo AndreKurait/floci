@@ -232,8 +232,7 @@ public class ReposiliteSidecarClient implements RepositorySidecarManager {
         String directory = packageDirectoryPath(repositoryContainerId, namespace, packageName);
         MavenDirectoryListing listing = fetchMavenDirectoryListing(baseUrl, DETAILS + directory);
         return listing != null
-                && (listing.fileNames().stream().anyMatch(CodeArtifactMavenController::isMavenMetadataFile)
-                || listing.subdirectories().stream()
+                && (!listing.packageFiles().isEmpty() || listing.subdirectories().stream()
                         .anyMatch(subdirectory -> isVersionDirectory(baseUrl, directory, subdirectory)));
     }
 
@@ -254,8 +253,7 @@ public class ReposiliteSidecarClient implements RepositorySidecarManager {
             return;
         }
         List<String> own = new ArrayList<>();
-        listing.fileNames().stream().filter(CodeArtifactMavenController::isMavenMetadataFile)
-                .forEach(file -> own.add(SidecarUriUtils.encodeSegment(file)));
+        listing.packageFiles().forEach(file -> own.add(SidecarUriUtils.encodeSegment(file)));
         boolean shared = own.size() < listing.fileNames().size();
         for (Map.Entry<String, MavenDirectoryListing> subdirectory : subdirectories(baseUrl, directory, listing)
                 .entrySet()) {
@@ -434,6 +432,11 @@ public class ReposiliteSidecarClient implements RepositorySidecarManager {
             List<String> assets = fileNames.stream()
                     .filter(Predicate.not(CodeArtifactMavenController::isMavenMetadataFile)).toList();
             return assets.isEmpty() || !subdirectories.isEmpty() ? assets : fileNames;
+        }
+
+        /** The metadata of the package the directory listed belongs to: its files but for a version's. */
+        private List<String> packageFiles() {
+            return fileNames.stream().filter(Predicate.not(versionFiles()::contains)).toList();
         }
 
         /**

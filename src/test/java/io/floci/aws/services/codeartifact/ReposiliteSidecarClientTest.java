@@ -766,11 +766,7 @@ class ReposiliteSidecarClientTest {
         serveDirectory("com/example/outer/inner", "maven-metadata.xml", "3.0/");
         serveDirectory("com/example/outer/inner/3.0", "inner-3.0.jar");
         serveDirectory("com/example/outer/listed", "maven-metadata.xml");
-        List<String> deleted = new CopyOnWriteArrayList<>();
-        server.createContext("/dom--repo/", exchange -> {
-            deleted.add(exchange.getRequestMethod() + " " + exchange.getRequestURI());
-            respond(exchange, 200, "");
-        });
+        List<String> deleted = answerRepositoryRequests();
 
         assertThat(versions("com.example", "outer"), equalTo(List.of("1.0", "2.0")));
         assertThat(versions("com.example.outer", "2.0"), equalTo(List.of("7")));
@@ -809,9 +805,34 @@ class ReposiliteSidecarClientTest {
         assertTrue(client.hasAnyContentToDelete("dom--repo", "dom", "repo", "com.example.outer", "inner"));
     }
 
+    /** A snapshot version's metadata is the version's own, and no package by the directory's name has it. */
+    @Test
+    void aSnapshotVersionsMetadataIsNoPackageOfTheLongerNamespace() {
+        serveDirectory("com/example/outer", "1.0-SNAPSHOT/");
+        serveDirectory("com/example/outer/1.0-SNAPSHOT", "maven-metadata.xml", "maven-metadata.xml.sha1",
+                "outer-1.0-20260101.000000-1.jar");
+        List<String> deleted = answerRepositoryRequests();
+
+        assertFalse(client.hasAnyContentToDelete("dom--repo", "dom", "repo", "com.example.outer", "1.0-SNAPSHOT"));
+        client.deletePackage("dom--repo", "dom", "repo", "com.example.outer", "1.0-SNAPSHOT");
+        assertThat(deleted, equalTo(List.of()));
+        client.deletePackage("dom--repo", "dom", "repo", "com.example", "outer");
+        assertThat(deleted, equalTo(List.of("DELETE /dom--repo/com/example/outer/")));
+    }
+
     private List<String> versions(String namespace, String packageName) {
         return client.listPackageVersions("dom--repo", "dom", "repo", namespace, packageName).stream()
                 .map(RepositorySidecarManager.PackageVersionTimestamp::version).toList();
+    }
+
+    /** Answers every request for a path in the repository with 200, the list returned gets each of them. */
+    private List<String> answerRepositoryRequests() {
+        List<String> requests = new CopyOnWriteArrayList<>();
+        server.createContext("/dom--repo/", exchange -> {
+            requests.add(exchange.getRequestMethod() + " " + exchange.getRequestURI());
+            respond(exchange, 200, "");
+        });
+        return requests;
     }
 
     /** Lists {@code entries} for the directory at {@code path} alone, a name that ends in a slash as a directory. */
