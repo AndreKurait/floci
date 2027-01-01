@@ -38,11 +38,14 @@ import java.util.Deque;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /** An internet-facing load balancer whose address type changes while it runs, on a Docker network that has IPv6. */
@@ -97,6 +100,55 @@ class ElbV2NodeAddressTypeDockerIntegrationTest {
 
     @Test
     void aRunningLoadBalancerGetsIpv6WithDualstackAloneAndAnswersOverIpv4Throughout() {
+        Balancer served = balancer("address-type");
+        ElasticLoadBalancingV2Client elb = served.elb();
+        String balancer = served.arn();
+        String client = served.client();
+
+        List<String> before = answering(balancer, client);
+        for (String node : before) {
+            assertEquals("", interfaces(node), "no IPv6 at all, link-local addresses included");
+        }
+
+        elb.setIpAddressType(r -> r.loadBalancerArn(balancer).ipAddressType("dualstack"));
+
+        for (String node : answering(balancer, client)) {
+            assertNotEquals("", interfaces(node));
+            assertEquals("answered", request(client, "[" + onDocker(node).getGlobalIPv6Address() + "]"));
+        }
+
+        elb.setIpAddressType(r -> r.loadBalancerArn(balancer).ipAddressType("ipv4"));
+
+        answering(balancer, client);
+    }
+
+    /**
+     * Catches: a node with a listener whose helper Floci stopped, as it took no rules, and that never gets another one.
+     * A paused container stands for a helper that takes none.
+     */
+    @Test
+    void aNodeWhoseHelperTakesNoRulesIsStoppedAndAnotherAnswersInItsPlace() throws Exception {
+        Balancer served = balancer("stopped-node");
+        List<String> before = answering(served.arn(), served.client());
+        String lost = before.getFirst();
+        docker.pauseContainerCmd(lost).exec();
+
+        // The call that meets the paused node may answer with its error.
+        CompletableFuture.runAsync(() -> served.ec2().authorizeSecurityGroupIngress(r -> r.groupId(served.group())
+                        .ipPermissions(permission -> permission.ipProtocol("tcp").fromPort(81).toPort(81)
+                                .ipRanges(range -> range.cidrIp("0.0.0.0/0")))))
+                .handle((answer, refused) -> refused).get(90, TimeUnit.SECONDS);
+
+        await().atMost(Duration.ofSeconds(60)).until(() -> nodes(served.arn()).size() == 2
+                && !nodes(served.arn()).contains(lost));
+        List<String> after = answering(served.arn(), served.client());
+        assertTrue(after.contains(before.getLast()), "the other zone keeps its own");
+    }
+
+    private record Balancer(Ec2Client ec2, ElasticLoadBalancingV2Client elb, String arn, String group, String client) {}
+
+    /** An internet-facing load balancer in two zones that answers everyone on port 80, and a client for its nodes. */
+    private Balancer balancer(String name) {
         assumeTrue(DockerAvailability.answers(docker), "Docker is required for a load balancer's nodes");
         StaticCredentialsProvider credentials =
                 StaticCredentialsProvider.create(AwsBasicCredentials.create("111111111111", "test"));
@@ -129,7 +181,7 @@ class ElbV2NodeAddressTypeDockerIntegrationTest {
         ec2.authorizeSecurityGroupIngress(r -> r.groupId(group).ipPermissions(permission -> permission.ipProtocol("tcp")
                 .fromPort(80).toPort(80).ipRanges(range -> range.cidrIp("0.0.0.0/0"))
                 .ipv6Ranges(range -> range.cidrIpv6("::/0"))));
-        String balancer = elb.createLoadBalancer(r -> r.name("address-type").type("application")
+        String balancer = elb.createLoadBalancer(r -> r.name(name).type("application")
                 .scheme("internet-facing").ipAddressType("ipv4").subnets(subnets).securityGroups(group))
                 .loadBalancers().getFirst().loadBalancerArn();
         // The answer doesn't wait for the network.
@@ -140,23 +192,7 @@ class ElbV2NodeAddressTypeDockerIntegrationTest {
                 .type("fixed-response").fixedResponseConfig(fixed -> fixed.statusCode("200").messageBody("answered"))));
         // The first node brings the image that the client has, too.
         await().atMost(Duration.ofSeconds(60)).until(() -> nodes(balancer).size() == 2);
-        String client = client();
-
-        List<String> before = answering(balancer, client);
-        for (String node : before) {
-            assertEquals("", interfaces(node), "no IPv6 at all, link-local addresses included");
-        }
-
-        elb.setIpAddressType(r -> r.loadBalancerArn(balancer).ipAddressType("dualstack"));
-
-        for (String node : answering(balancer, client)) {
-            assertNotEquals("", interfaces(node));
-            assertEquals("answered", request(client, "[" + onDocker(node).getGlobalIPv6Address() + "]"));
-        }
-
-        elb.setIpAddressType(r -> r.loadBalancerArn(balancer).ipAddressType("ipv4"));
-
-        answering(balancer, client);
+        return new Balancer(ec2, elb, balancer, group, client());
     }
 
     /** The load balancer's two nodes, once each answers over IPv4. */

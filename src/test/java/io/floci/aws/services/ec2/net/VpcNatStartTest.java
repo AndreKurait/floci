@@ -15,7 +15,10 @@ import com.github.dockerjava.api.command.InspectExecResponse;
 import com.github.dockerjava.api.command.InspectNetworkCmd;
 import com.github.dockerjava.api.command.ListContainersCmd;
 import com.github.dockerjava.api.command.RemoveNetworkCmd;
+import com.github.dockerjava.api.command.StopContainerCmd;
+import com.github.dockerjava.api.exception.ConflictException;
 import com.github.dockerjava.api.exception.NotFoundException;
+import com.github.dockerjava.api.exception.NotModifiedException;
 import com.github.dockerjava.api.model.Container;
 import com.github.dockerjava.api.model.ContainerNetwork;
 import com.github.dockerjava.api.model.Frame;
@@ -38,6 +41,7 @@ import io.floci.aws.services.ec2.model.NetworkInterfaceListResult;
 import io.floci.aws.services.ec2.model.Route;
 import io.floci.aws.services.ec2.model.RouteTable;
 import io.floci.aws.services.ec2.model.RouteTableAssociation;
+import io.floci.aws.testutil.LogCapture;
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -46,7 +50,9 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -80,6 +86,7 @@ import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.RETURNS_SELF;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -107,10 +114,13 @@ class VpcNatStartTest {
     /** The gateways' containers, in the order they were started, and those not removed again. */
     private final List<String> started = new CopyOnWriteArrayList<>();
     private final Set<String> running = ConcurrentHashMap.newKeySet();
+    private final Set<String> stopped = ConcurrentHashMap.newKeySet();
     private final AtomicInteger starting = new AtomicInteger();
     private final AtomicInteger mostStarting = new AtomicInteger();
     private final AtomicInteger publicNetworks = new AtomicInteger();
     private final Map<String, List<String>> scripts = new ConcurrentHashMap<>();
+    /** What the shell of each helper's first script is given ahead of the script. */
+    private final Map<String, String> beginnings = new ConcurrentHashMap<>();
     private final Map<String, String> execs = new ConcurrentHashMap<>();
     private final AtomicInteger execIds = new AtomicInteger();
     private volatile Consumer<String> onStart = gateway -> { };
@@ -171,12 +181,21 @@ class VpcNatStartTest {
         ListContainersCmd list = mock(ListContainersCmd.class, RETURNS_SELF);
         when(list.exec()).thenReturn(List.of());
         when(docker.listContainersCmd()).thenReturn(list);
+        manager.replacements = new HelperReplacements(Collections.nCopies(3, Duration.ofMillis(20)),
+                Duration.ofHours(1));
         frontend = manager.attachPublicFrontend(ACCOUNT, REGION, eni(FRONTEND), "helper-" + FRONTEND);
     }
 
     @AfterEach
     void stopThreads() {
         callers.values().forEach(Thread::interrupt);
+    }
+
+    /** Catches: a helper that takes no routes, as its first script is none that closes it. */
+    @AfterEach
+    void everyHelperIsClosedBeforeAnyOtherScriptRunsInIt() {
+        beginnings.forEach((helper, beginning) ->
+                assertTrue(beginning.contains("> \"$floci_scripts-owner\""), helper + " begins with " + beginning));
     }
 
     @Test
@@ -724,6 +743,93 @@ class VpcNatStartTest {
     }
 
     /** After the gateways are deleted and the given namespaces and the frontend are gone, routing holds nothing. */
+    /**
+     * Catches: the private subnets of a gateway whose container Floci had stopped stayed without a way out until Floci
+     * started again. The new container is closed first, as {@link #everyHelperIsClosedBeforeAnyOtherScriptRunsInIt}
+     * checks, and has the same addresses.
+     */
+    @Test
+    void aGatewayWhoseContainerFlociStoppedIsMadeAgain() throws Exception {
+        declare(1, "nat-1").setState("available");
+        register(1).get(15, TimeUnit.SECONDS);
+        assertTrue(routedThroughNat(1));
+        List<String> order = new CopyOnWriteArrayList<>();
+        onRemove = order::add;
+        onStart = gateway -> order.add("start " + gateway);
+        onAttach = helper -> {
+            order.add("attach " + helper);
+            scripts.remove("helper-nat-1");
+        };
+
+        List<String> warnings = LogCapture.warnings(LogCapture.capture(HelperReplacements.class, () -> {
+            stopsWhatRefuses("helper-nat-1");
+            waitUntil(() -> order.contains("attach nat-1") && scripts.containsKey("helper-nat-1")
+                    && scripts.get("helper-nat-1").getLast().contains(" snat ip to 203.0.113.1"));
+        }));
+
+        assertEquals(List.of("helper-nat-1", "start nat-1", "attach nat-1"), order);
+        assertEquals(List.of("Stopped network helper helper-nat-1 of NAT gateway nat-1 at 10.1.1.5, which did not take"
+                + " its rules: Status 409: it is paused. Floci makes a new one"), warnings);
+        manager.reconcile();
+        assertTrue(latest(1).contains("\n198.51.100.2 via 10.1.1.5 "), latest(1));
+        assertEquals(List.of("nat-1", "nat-1"), started);
+    }
+
+    @Test
+    void aStoppedGatewayThatIsDeletedStaysAway() throws Exception {
+        manager.replacements = new HelperReplacements(List.of(Duration.ofMillis(200)), Duration.ofHours(1));
+        declare(1, "nat-1").setState("available");
+        register(1).get(15, TimeUnit.SECONDS);
+        stopsWhatRefuses("helper-nat-1");
+
+        manager.prepareNatDeletion(ACCOUNT, REGION, "nat-1");
+        declared.remove("nat-1");
+        manager.natDeleted(ACCOUNT, REGION, "nat-1");
+
+        Awaitility.await().pollDelay(600, TimeUnit.MILLISECONDS).until(() -> true);
+        assertEquals(List.of("nat-1"), started);
+        assertEquals(Set.of(), running);
+    }
+
+    /** Catches: a stop that is told of again by each pass, or for a namespace that is leaving. */
+    @Test
+    void theOwnerOfAStoppedNamespaceIsToldOnce() throws Exception {
+        List<String> told = new CopyOnWriteArrayList<>();
+        manager.onHelperStop(stop -> told.add(stop.helper() + " " + stop.interfaceId() + " " + stop.reason()));
+        register(1).get(15, TimeUnit.SECONDS);
+        register(2).get(15, TimeUnit.SECONDS);
+
+        stopsWhatRefuses("helper-1");
+        manager.reconcile();
+
+        assertEquals(List.of("helper-1 eni-1 Status 409: it is paused"), told);
+        verify(docker).stopContainerCmd("helper-1");
+    }
+
+    /** A pass with other routes and frontends for VPC 1, in which Floci stops a helper that takes no command. */
+    private void stopsWhatRefuses(String refusing) {
+        when(docker.stopContainerCmd(refusing)).thenAnswer(call -> {
+            StopContainerCmd stop = mock(StopContainerCmd.class, RETURNS_SELF);
+            when(stop.exec()).thenAnswer(run -> {
+                if (!stopped.add(refusing)) {
+                    throw new NotModifiedException("stopped already");
+                }
+                return null;
+            });
+            return stop;
+        });
+        int starts = started.size();
+        onExec = (helper, script) -> {
+            if (helper.equals(refusing) && started.size() == starts) {
+                throw new ConflictException("it is paused");
+            }
+        };
+        privateRoutes(1, natRoute("0.0.0.0/0", "nat-1"), natRoute("192.0.2.0/24", "nat-1"));
+        manager.attachPublicFrontend(ACCOUNT, REGION, eni(FRONTEND + 1), "helper-" + (FRONTEND + 1));
+        manager.reconcile();
+        assertTrue(stopped.contains(refusing));
+    }
+
     private void assertNothingIsLeft(int... namespaces) {
         for (int namespace : namespaces) {
             manager.unregister(ACCOUNT, REGION, "eni-" + namespace);
@@ -873,6 +979,8 @@ class VpcNatStartTest {
             starting.decrementAndGet();
         }
         running.add("helper-" + gateway);
+        stopped.remove("helper-" + gateway);
+        beginnings.remove("helper-" + gateway);
         return new ContainerLifecycleManager.ContainerInfo("helper-" + gateway, Map.of());
     }
 
@@ -887,7 +995,7 @@ class VpcNatStartTest {
             when(transport.getNetworkID()).thenReturn("public");
             when(transport.getIpAddress()).thenReturn(transport(helper));
             InspectContainerResponse response = mock(InspectContainerResponse.class, RETURNS_DEEP_STUBS);
-            when(response.getState().getRunning()).thenReturn(true);
+            when(response.getState().getRunning()).thenReturn(!stopped.contains(helper));
             when(response.getName()).thenReturn("/" + helper);
             when(response.getNetworkSettings().getNetworks()).thenReturn(Map.of("public", transport));
             return response;
@@ -958,8 +1066,11 @@ class VpcNatStartTest {
             String id = helper + "/" + execIds.incrementAndGet();
             ExecCreateCmd create = mock(ExecCreateCmd.class, RETURNS_SELF);
             when(create.withCmd(any(String[].class))).thenAnswer(words -> {
-                Object last = words.getArguments()[words.getArguments().length - 1];
-                execs.put(id, last instanceof String[] command ? command[command.length - 1] : (String) last);
+                String[] command = (String[]) words.getRawArguments()[0];
+                execs.put(id, command[command.length - 1]);
+                if ("sh".equals(command[0]) && command.length > 3) {
+                    beginnings.putIfAbsent(helper, command[2]);
+                }
                 return create;
             });
             ExecCreateCmdResponse created = mock(ExecCreateCmdResponse.class);

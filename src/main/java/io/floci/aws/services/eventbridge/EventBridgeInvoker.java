@@ -4,8 +4,10 @@ import io.floci.aws.config.ContainerCaBundle;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.ForwardedHeaderRelay;
 import io.floci.aws.core.common.JacksonExceptions;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.OutboundHttpClient;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ServicePrincipals;
@@ -13,6 +15,7 @@ import io.floci.aws.core.common.ServiceRegistry;
 import io.floci.aws.core.common.SsrfProtection;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.common.XmlCharacters;
+import io.floci.aws.services.apigatewayv2.proxy.PinnedHttpClient;
 import io.floci.aws.services.batch.BatchResourceType;
 import io.floci.aws.services.batch.BatchService;
 import io.floci.aws.services.ecs.EcsJsonHandler;
@@ -137,6 +140,8 @@ public class EventBridgeInvoker {
     private final ObjectMapper objectMapper;
     private final String baseUrl;
     private final HttpClient httpClient;
+    /** Carries the forwarding headers of a request to Floci itself, or null. */
+    private final ForwardedHeaderRelay forwardedHeaders;
     private final Map<String, RateWindow> rateWindows = new ConcurrentHashMap<>();
 
     public EventBridgeInvoker(LambdaService lambdaService, SqsService sqsService, SnsService snsService,
@@ -150,7 +155,7 @@ public class EventBridgeInvoker {
         this(lambdaService, sqsService, snsService, batchService, firehoseService, kinesisService, eventBridgeService,
                 ecsService, ecsJsonHandler, stepFunctionsService, redshiftDataService, redshiftTargetAuthorizer,
                 serviceRegistry, regionResolver, objectMapper, config, appSyncTargetInvoker, eventBridgeV2Service,
-                EventBridgeTargetAccess.withoutIam(config));
+                EventBridgeTargetAccess.withoutIam(config), null);
     }
 
     /** {@code targetAccess} decides the deliveries EventBridge makes through a target's execution role. */
@@ -162,12 +167,13 @@ public class EventBridgeInvoker {
                               RedshiftDataService redshiftDataService, RedshiftTargetAuthorizer redshiftTargetAuthorizer,
                               ServiceRegistry serviceRegistry, RegionResolver regionResolver, ObjectMapper objectMapper,
                               EmulatorConfig config, AppSyncTargetInvoker appSyncTargetInvoker,
-                              EventBridgeV2Service eventBridgeV2Service, EventBridgeTargetAccess targetAccess) {
+                              EventBridgeV2Service eventBridgeV2Service, EventBridgeTargetAccess targetAccess,
+                              ForwardedHeaderRelay forwardedHeaders) {
         this(lambdaService, sqsService, snsService, batchService, firehoseService, kinesisService, eventBridgeService,
                 ecsService, ecsJsonHandler, stepFunctionsService, redshiftDataService, redshiftTargetAuthorizer,
                 serviceRegistry, regionResolver, objectMapper, config,
                 apiDestinationClient(ContainerCaBundle.sslContext(config).orElse(null)), appSyncTargetInvoker,
-                eventBridgeV2Service, Objects.requireNonNull(targetAccess));
+                eventBridgeV2Service, Objects.requireNonNull(targetAccess), forwardedHeaders);
     }
 
     public EventBridgeInvoker(LambdaService lambdaService, SqsService sqsService, SnsService snsService,
@@ -237,7 +243,7 @@ public class EventBridgeInvoker {
         this(lambdaService, sqsService, snsService, batchService, firehoseService, null, eventBridgeService,
                 ecsService, ecsJsonHandler, stepFunctionsService, redshiftDataService, redshiftTargetAuthorizer,
                 serviceRegistry, regionResolver, objectMapper, config, httpClient, appSyncTargetInvoker, null,
-                EventBridgeTargetAccess.withoutIam(config));
+                EventBridgeTargetAccess.withoutIam(config), null);
     }
 
     private EventBridgeInvoker(LambdaService lambdaService, SqsService sqsService, SnsService snsService,
@@ -247,7 +253,8 @@ public class EventBridgeInvoker {
                                RedshiftDataService redshiftDataService, RedshiftTargetAuthorizer redshiftTargetAuthorizer,
                                ServiceRegistry serviceRegistry, RegionResolver regionResolver, ObjectMapper objectMapper,
                                EmulatorConfig config, HttpClient httpClient, AppSyncTargetInvoker appSyncTargetInvoker,
-                               EventBridgeV2Service eventBridgeV2Service, EventBridgeTargetAccess targetAccess) {
+                               EventBridgeV2Service eventBridgeV2Service, EventBridgeTargetAccess targetAccess,
+                               ForwardedHeaderRelay forwardedHeaders) {
         this.lambdaService = lambdaService;
         this.sqsService = sqsService;
         this.snsService = snsService;
@@ -269,6 +276,7 @@ public class EventBridgeInvoker {
         this.objectMapper = objectMapper;
         this.baseUrl = config.baseUrl();
         this.httpClient = httpClient;
+        this.forwardedHeaders = forwardedHeaders;
     }
 
     EventBridgeInvoker(LambdaService lambdaService,
@@ -1094,21 +1102,21 @@ public class EventBridgeInvoker {
                     + " is not valid (" + e.getClass().getSimpleName() + ").", 400);
         }
 
-        HttpResponse<String> response = send(request, uri);
+        Answer response = send(request, body, uri);
         LOG.debugv("API Destination {0} response status: {1}", destination.getName(), response.statusCode());
         requireDelivered(response);
     }
 
     // AWS words the failure with the endpoint's answer and calls a 5xx UNKNOWN. TargetDispatcher retries that code
     // and a 429; any other non-2xx is permanent.
-    private static void requireDelivered(HttpResponse<String> response) {
+    private static void requireDelivered(Answer response) {
         int status = response.statusCode();
         if (status / 100 == 2) {
             return;
         }
         String failure = "ApiDestination returned HTTP status " + status;
         String answer = attributeText(response.body());
-        String retryAfter = response.headers().firstValue("Retry-After").orElse("");
+        String retryAfter = Objects.requireNonNullElse(response.retryAfter(), "");
         if (status == 429) {
             throw new EndpointAnswerException("ThrottlingException", failure, answer, 429, retryAfter);
         }
@@ -1158,9 +1166,21 @@ public class EventBridgeInvoker {
         return text.toString();
     }
 
-    private HttpResponse<String> send(HttpRequest request, URI uri) {
+    private record Answer(int statusCode, String body, String retryAfter) {
+    }
+
+    private Answer send(HttpRequest request, String body, URI uri) {
         try {
-            return httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+            if (forwardedHeaders != null && forwardedHeaders.carriesAny(request.headers().map().keySet())) {
+                PinnedHttpClient.Response response = PinnedHttpClient.send(request,
+                        body == null ? null : body.getBytes(StandardCharsets.UTF_8), httpClient.sslContext(),
+                        forwardedHeaders);
+                return new Answer(response.statusCode(), new String(response.body(),
+                        OutboundHttpClient.charset(response.header("Content-Type"))), response.header("Retry-After"));
+            }
+            HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+            return new Answer(response.statusCode(), response.body(),
+                    response.headers().firstValue("Retry-After").orElse(null));
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new AwsException("ServiceUnavailableException", "Interrupted while calling " + describe(uri), 503);
@@ -1492,7 +1512,7 @@ public class EventBridgeInvoker {
                     + " is not valid (" + e.getClass().getSimpleName() + ").", 400);
         }
 
-        HttpResponse<String> response = send(request, uri);
+        Answer response = send(request, hasBody ? formBody.toString() : null, uri);
         requireSuccess(response.statusCode(), "The OAuth token request", uri);
         String accessToken;
         String tokenType;

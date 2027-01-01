@@ -484,20 +484,20 @@ class CloudWatchMetricsServiceTest {
 
     @Test
     void deleteMetricDataBefore_dropsOnlyTheNamespacesOlderDatapoints() {
-        long minute = (Instant.now().getEpochSecond() / 60) * 60 - 600;
+        long hour = (Instant.now().getEpochSecond() / 3600) * 3600 - 7200;
         MetricDatum old = datum("Requests", 1);
-        old.setTimestamp(minute);
+        old.setTimestamp(hour + 3599);
         MetricDatum recent = datum("Requests", 2);
-        recent.setTimestamp(minute + 120);
+        recent.setTimestamp(hour + 3600);
         MetricDatum otherNamespace = datum("Requests", 4);
-        otherNamespace.setTimestamp(minute);
+        otherNamespace.setTimestamp(hour);
         service.putMetricData(NAMESPACE, List.of(old, recent), REGION);
         service.putMetricData("Other/Metrics", List.of(otherNamespace), REGION);
 
-        service.deleteMetricDataBefore(NAMESPACE, Instant.ofEpochSecond(minute + 60));
+        service.deleteMetricDataBefore(NAMESPACE, Instant.ofEpochSecond(hour + 3660));
 
-        Instant start = Instant.ofEpochSecond(minute);
-        Instant end = Instant.ofEpochSecond(minute + 180);
+        Instant start = Instant.ofEpochSecond(hour);
+        Instant end = Instant.ofEpochSecond(hour + 7200);
         assertEquals(List.of(2.0), service.getMetricStatistics(NAMESPACE, "Requests", null, start, end,
                 60, List.of("Sum"), null, REGION).stream().map(CloudWatchMetricsService.Datapoint::sum).toList());
         assertEquals(List.of(4.0), service.getMetricStatistics("Other/Metrics", "Requests", null, start, end,

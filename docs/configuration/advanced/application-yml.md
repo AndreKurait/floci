@@ -300,6 +300,7 @@ floci:
     cloudwatchmetrics:
       enabled: true
       max-stored-datapoints: 100000   # per account, in each namespace that "Metric storage" on the CloudWatch page lists, such as AWS/SQS, or that log events declare metrics for; oldest dropped first, 0 keeps all
+      retention-days: 455             # Days a datapoint is kept, whoever wrote it, by its own timestamp; at least 1
       max-insight-rules: 100          # Contributor Insights rules an account can have in a Region
       # stored-insight-rule-schemas:  # schema names other than CloudWatchLogRule that PutInsightRule stores without evaluating them
 

@@ -1092,6 +1092,21 @@ must be recreated through their owning resource lifecycle. Keep the existing
 persistent data volume across parent restarts, even when other service state
 uses memory mode. Confirmed helper removal also removes its journal files.
 
+A namespace that refuses its routes, or does not take them within 40 seconds, is closed
+alone: the others get theirs, and Floci offers the closed one its routes again until it
+takes them. The same holds for the namespace of a NAT gateway. Docker does not end a
+command whose time is up, so the next write in the same helper ends it first. A helper
+in which it may still run is stopped.
+
+In place of a helper that it has stopped, Floci makes another one for a NAT gateway, for a
+node of an Application or Network Load Balancer, and for an interface endpoint to an
+endpoint service. It has the same private address, and its rules before anything runs in
+it. Floci tries up to five times, after pauses from five seconds to ten minutes, and logs an
+error when it gives up. An instance, a task, a Lambda function or a node of a Classic Load
+Balancer stays in the network of the stopped helper. It has no network until it is stopped
+and started again or another one takes its place, and a warning in the log names its
+network interface.
+
 VPC-connected Docker Lambda environments use the same policy engine. Their Runtime API
 has an exact IP and TCP-port exception, while their application traffic remains filtered.
 See [Lambda VPC configuration](lambda.md#vpcconfig-snapstart-loggingconfig-and-durableconfig)
