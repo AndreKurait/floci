@@ -1,5 +1,8 @@
 name: Compatibility Tests
 'on':
+  push:
+    branches:
+    - candidate/compat-*
   pull_request:
     types:
     - opened
@@ -148,7 +151,7 @@ jobs:
   build-native:
     name: Build native floci image (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 30
+    timeout-minutes: 50
     if: |-
       github.event_name != 'pull_request' || (
         github.event.pull_request.draft == false &&
@@ -156,7 +159,7 @@ jobs:
         github.event.action != 'edited'
       )
     concurrency:
-      group: floci-compat-native-build
+      group: floci-compat-native-build-candidate-b
       cancel-in-progress: false
       queue: max
     strategy:
