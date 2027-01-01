@@ -27,11 +27,13 @@ import io.floci.aws.services.codeartifact.model.CodeArtifactPackageVersion;
 import io.floci.aws.services.codeartifact.model.CodeArtifactRepository;
 import io.floci.aws.services.codeartifact.model.PackageGroup;
 import io.floci.aws.services.codeartifact.model.PackageOriginConfig;
+import io.floci.aws.testing.AwsRefusals;
 import io.floci.aws.testing.ParallelLocks;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -100,6 +102,7 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 @ResourceLock(ParallelLocks.PORTS)
@@ -437,6 +440,47 @@ class CodeArtifactServiceTest {
                 .thenReturn(true);
 
         assertEquals(generic.length, service.describeDomain(REGION, "dom", null).assetSizeBytes());
+    }
+
+    /** A call for one Maven package reaches no file of another: Reposilite is not asked under a path that is not its own. */
+    @Test
+    void aMavenCoordinateThatIsNotItsOwnPathReachesNoPackage() {
+        service.createDomain(REGION, "dom", null, Map.of());
+        service.createRepository(REGION, "dom", null, "repo", null, null, Map.of());
+        clearInvocations(reposiliteClient);
+
+        for (String[] coordinate : new String[][] {{"com.example..outer", "inner"}, {".com.example", "inner"},
+                {"com.example.", "inner"}, {"com.example", "."}, {"com.example", ".."}}) {
+            List<Executable> calls = List.of(
+                    () -> service.deletePackage(REGION, "dom", null, "repo", "maven", coordinate[0], coordinate[1]),
+                    () -> service.getPackageVersionAsset(REGION, "dom", null, "repo", "maven", coordinate[0],
+                            coordinate[1], "1.0", "a.jar", null));
+            calls.forEach(call -> AwsRefusals.assertRefused("ValidationException",
+                    "a maven package is named by a namespace of parts joined by single dots and a name.", call));
+        }
+        for (String version : List.of(".", "..")) {
+            List<Executable> calls = List.of(
+                    () -> service.getPackageVersionAsset(REGION, "dom", null, "repo", "maven", "com.example", "outer",
+                            version, "a.jar", null),
+                    () -> service.getPackageVersionAssetStreamed(REGION, "dom", null, "repo", "maven", "com.example",
+                            "outer", version, "a.jar", null),
+                    () -> service.describePackageVersion(REGION, "dom", null, "repo", "maven", "com.example", "outer",
+                            version),
+                    () -> service.deletePackageVersions(REGION, "dom", null, "repo", "maven", "com.example", "outer",
+                            List.of(version), null),
+                    () -> service.disposePackageVersions(REGION, "dom", null, "repo", "maven", "com.example", "outer",
+                            List.of(version), Map.of(), null));
+            calls.forEach(call -> AwsRefusals.assertRefused("ValidationException",
+                    "packageVersion of a maven package must not be '.' or '..'.", call));
+        }
+        for (String asset : List.of("1.0/a.jar", ".", "..")) {
+            AwsRefusals.assertRefused("ResourceNotFoundException", 404,
+                    "Asset '" + asset + "' was not found on package version 'inner'.",
+                    () -> service.getPackageVersionAsset(REGION, "dom", null, "repo", "maven", "com.example", "outer",
+                            "inner", asset, null));
+        }
+
+        verifyNoInteractions(reposiliteClient);
     }
 
     /**

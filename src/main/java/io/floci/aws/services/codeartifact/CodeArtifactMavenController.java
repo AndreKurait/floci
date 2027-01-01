@@ -10,6 +10,7 @@ import io.floci.aws.services.codeartifact.CodeArtifactService.AuthorizationToken
 import io.floci.aws.services.codeartifact.ReposiliteSidecarClient.FetchedArtifact;
 import io.floci.aws.services.codeartifact.ReposiliteSidecarClient.StreamedArtifact;
 import jakarta.inject.Inject;
+import jakarta.ws.rs.BadRequestException;
 import jakarta.ws.rs.Consumes;
 import jakarta.ws.rs.GET;
 import jakarta.ws.rs.HEAD;
@@ -92,7 +93,7 @@ public class CodeArtifactMavenController {
         // snapshot's version metadata or the artifact metadata of an artifact whose name ends in -SNAPSHOT, so the
         // caller of either package may write it, where requiring both would refuse every snapshot deploy a
         // package-scoped grant allows.
-        MavenRequestScope scope = requireScope(headers, domain, repository,
+        MavenRequestScope scope = requireScope(headers, domain, repository, gav,
                 token -> packageAuthorizer.requirePublish(token, domain, repository, "maven",
                         publishCheckedPackages(gav).stream()
                                 .map(c -> new CodeArtifactPackageAuthorizer.PackageName(c[0], c[1])).toList()));
@@ -262,7 +263,7 @@ public class CodeArtifactMavenController {
     @Produces(MediaType.WILDCARD)
     public Response fetch(@Context HttpHeaders headers, @PathParam("domain") String domain,
                            @PathParam("repository") String repository, @PathParam("gav") String gav) {
-        MavenRequestScope scope = requireScope(headers, domain, repository,
+        MavenRequestScope scope = requireScope(headers, domain, repository, withoutSlashesAtTheEnd(gav),
                 token -> packageAuthorizer.requireRead(token, domain, repository));
         if (!isDownloadable(scope, domain, repository, gav)) {
             return Response.status(Response.Status.NOT_FOUND).build();
@@ -382,7 +383,7 @@ public class CodeArtifactMavenController {
     @HEAD
     public Response head(@Context HttpHeaders headers, @PathParam("domain") String domain,
                           @PathParam("repository") String repository, @PathParam("gav") String gav) {
-        MavenRequestScope scope = requireScope(headers, domain, repository,
+        MavenRequestScope scope = requireScope(headers, domain, repository, withoutSlashesAtTheEnd(gav),
                 token -> packageAuthorizer.requireRead(token, domain, repository));
         if (!isDownloadable(scope, domain, repository, gav)) {
             return Response.status(Response.Status.NOT_FOUND).build();
@@ -444,17 +445,28 @@ public class CodeArtifactMavenController {
         return StreamingResponses.streamingResponse(artifact.content(), stream -> builder.entity(stream).build());
     }
 
+    /** What a read names: a client may list a directory, whose path ends in a slash. A publish writes a file. */
+    private static String withoutSlashesAtTheEnd(String gav) {
+        return gav.replaceAll("/+$", "");
+    }
+
     private record MavenRequestScope(String repoId, String region, String owner) {}
 
     /**
      * The token's scope, the request it carries checked first by {@code check} (a read, or a publish of the package its
-     * path names), before the repository is looked for; 401 for no live token.
+     * path names), before the repository is looked for; 401 for no live token. 400 for a {@code gav} with an empty or a
+     * dot segment, which an encoded slash leaves in it: Reposilite files it without them, under another package than
+     * the one {@link #parseNamespaceAndPackageName} reads, so {@code check} could not be asked about the file it
+     * reaches.
      */
-    private MavenRequestScope requireScope(HttpHeaders headers, String domain, String repository,
+    private MavenRequestScope requireScope(HttpHeaders headers, String domain, String repository, String gav,
                                            Consumer<AuthorizationTokenScope> check) {
         String token = CodeArtifactTokenExtractor.extractToken(headers);
         AuthorizationTokenScope scope = service.resolveAuthorizationToken(token, domain)
                 .orElseThrow(() -> new NotAuthorizedException("Basic realm=\"floci-codeartifact\""));
+        if (!Arrays.stream(gav.split("/", -1)).allMatch(SidecarUriUtils::namesItself)) {
+            throw new BadRequestException();
+        }
         check.accept(scope);
         String repoId;
         try {

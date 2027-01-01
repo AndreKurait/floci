@@ -6,6 +6,7 @@ import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.floci.aws.testing.SidecarContainersProfile;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
+import io.restassured.RestAssured;
 import io.restassured.path.json.JsonPath;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeAll;
@@ -13,12 +14,14 @@ import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
+import org.junit.jupiter.api.function.Executable;
 
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.HashSet;
 import java.util.List;
@@ -33,7 +36,9 @@ import java.util.concurrent.atomic.AtomicInteger;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.startsWith;
+import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -871,6 +876,89 @@ class CodeArtifactMavenDockerIntegrationTest {
     }
 
     /**
+     * Every repository's files lie in the one shared Reposilite, a repository's under its own id. A path names a file of
+     * the repository it was sent to, in the package it spells, whatever its segments decode to.
+     */
+    @Test
+    @Order(26)
+    void aPathReachesNoFileOfAnotherRepositoryOrPackage() throws Exception {
+        given().contentType("application/json").header("Authorization", AUTH).body("{}")
+                .post("/v1/repository?domain=" + DOMAIN + "&repository=neighbour-repo")
+                .then().statusCode(200);
+        assertEquals(200, status("PUT", "neighbour-repo", GAV));
+        String neighbour = codeArtifact.ensureFormatContainerId("maven", "us-east-1", DOMAIN, "000000000000",
+                "neighbour-repo");
+        List<Executable> checks = new ArrayList<>();
+        List<String> ways = List.of("..%2F", "com%2F..%2F..%2F", "com/..%2F..%2F", "..%5C");
+        for (int i = 0; i < ways.size(); i++) {
+            String way = ways.get(i) + neighbour + "/";
+            int read = status("GET", REPO, way + GAV);
+            checks.add(() -> assertNotEquals(200, read, "read by " + way));
+            String planted = "com/example/planted" + i + "/1.0.0/planted" + i + "-1.0.0.jar";
+            int written = status("PUT", REPO, way + planted);
+            int found = status("GET", "neighbour-repo", planted);
+            checks.add(() -> assertEquals(404, found, "written by " + way + ", answered " + written));
+        }
+        int api = status("GET", REPO, "..%2Fapi/maven/details");
+        checks.add(() -> assertNotEquals(200, api, "Reposilite's own API"));
+        Map<String, String> packages = Map.of("open%2F..%2Fdots", "dots", "open/.%2Fdot", "open/dot",
+                "open%2F%2Fempty", "open/empty", "semicolon%3Bopen", "semicolon", "open%5Cback", "open/back",
+                "open%252Ftwice", "open/twice");
+        for (Map.Entry<String, String> name : packages.entrySet()) {
+            int written = status("PUT", REPO, "com/example/" + name.getKey() + "/1.0.0/f-1.0.0.jar");
+            int found = status("GET", REPO, "com/example/" + name.getValue() + "/1.0.0/f-1.0.0.jar");
+            checks.add(() -> assertEquals(404, found, name + ", answered " + written));
+        }
+
+        assertAll(checks);
+    }
+
+    /**
+     * {@code com.example:outer} and {@code com.example.outer:inner} share the directory {@code com/example/outer}, and
+     * an API call for the one reads and deletes no file of the other.
+     */
+    @Test
+    @Order(27)
+    void anApiCallForAPackageTouchesNoFileOfAnotherBelowItsDirectory() throws Exception {
+        String inner = "com/example/outer/inner/1.0.0/inner-1.0.0.jar";
+        assertEquals(200, status("PUT", REPO, "com/example/outer/2.0.0/outer-2.0.0.jar"));
+        assertEquals(200, status("PUT", REPO, inner));
+        List<Executable> checks = new ArrayList<>();
+        for (String other : List.of("namespace=com.example&package=outer&version=inner&asset=1.0.0/inner-1.0.0.jar",
+                "namespace=com.example..outer&package=inner&version=1.0.0&asset=inner-1.0.0.jar",
+                "namespace=com.example.outer.&package=inner&version=1.0.0&asset=inner-1.0.0.jar",
+                "namespace=com.example.outer&package=.&version=inner&asset=1.0.0/inner-1.0.0.jar",
+                "namespace=com.example.outer&package=inner&version=.&asset=1.0.0/inner-1.0.0.jar",
+                "namespace=com.example.outer.inner&package=1.0.0&version=.&asset=inner-1.0.0.jar",
+                "namespace=com.example.outer.inner&package=1.0.0.1&version=..&asset=1.0.0/inner-1.0.0.jar")) {
+            int read = api("GET", "/v1/package/version/asset", other);
+            checks.add(() -> assertNotEquals(200, read, "read as " + other));
+        }
+        int deleted = api("DELETE", "/v1/package", "namespace=com.example..outer&package=inner");
+        int found = status("GET", REPO, inner);
+        checks.add(() -> assertEquals(200, found, "answered " + deleted));
+
+        assertAll(checks);
+    }
+
+    private static int api(String method, String operation, String query) {
+        return given().header("Authorization", AUTH)
+                .request(method, operation + "?domain=" + DOMAIN + "&repository=" + REPO + "&format=maven&" + query)
+                .then().extract().statusCode();
+    }
+
+    /** The status of a request for {@code path}, sent as it is spelled. */
+    private static int status(String method, String repository, String path) throws Exception {
+        URI uri = URI.create("http://localhost:" + RestAssured.port + "/codeartifact/maven/" + DOMAIN + "/" + repository
+                + "/" + path);
+        HttpRequest request = HttpRequest.newBuilder(uri).header("Authorization", "Bearer " + bearerToken)
+                .method(method, "PUT".equals(method) ? HttpRequest.BodyPublishers.ofString("bytes of " + repository)
+                        : HttpRequest.BodyPublishers.noBody())
+                .build();
+        return HttpClient.newHttpClient().send(request, HttpResponse.BodyHandlers.discarding()).statusCode();
+    }
+
+    /**
      * Reads the real Reposilite instance's own {@code maven} settings domain directly (the same
      * shared container {@link ReposiliteSidecarManager} started for every test in this class).
      */
@@ -887,4 +975,7 @@ class CodeArtifactMavenDockerIntegrationTest {
 
     @Inject
     ReposiliteSidecarManager reposiliteManager;
+
+    @Inject
+    CodeArtifactService codeArtifact;
 }

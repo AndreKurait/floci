@@ -19,12 +19,14 @@ import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import java.util.UUID;
+import java.util.stream.Stream;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.floci.aws.testing.EnforcementFixtures.statement;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.junit.jupiter.api.Assertions.assertAll;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
  * A package manager's requests to a repository's endpoint under enforcement, as the AWS CodeArtifact user guide names
@@ -286,6 +288,32 @@ class CodeArtifactPackageEndpointIamEnforcementIntegrationTest {
         mavenPut(readOnly, domain, REPOSITORY)
                 .statusCode(403)
                 .body(containsString("codeartifact:PublishPackageVersion on resource: " + packageArn));
+    }
+
+    /** A path is filed under the package it is checked on, or refused before the check, whoever sends it. */
+    @Test
+    void aMavenPathWithAnEmptyOrADotSegmentIsRefused() {
+        String domain = domain();
+        String publisher = token(user(TOKEN, READ, statement("Allow", "codeartifact:PublishPackageVersion", "*"),
+                statement("Allow", "codeartifact:PutPackageMetadata", "*")).accessKeyId(), domain);
+        String path = "/codeartifact/maven/" + domain + "/" + REPOSITORY + "/";
+
+        assertAll(Stream.of("a%2F%2Fb/1.0/b-1.0.jar", "a/.%2Fb/1.0/b-1.0.jar", "a/c%2F..%2Fb/1.0/b-1.0.jar",
+                "%2Fa/b/1.0/b-1.0.jar", "a/b/1.0/b-1.0.jar%2F.", "a/b/1.0/c%2F..").map(gav -> () -> assertAll(gav,
+                        () -> assertEquals(400, maven(publisher, "PUT", path + gav)),
+                        () -> assertEquals(400, maven(publisher, "GET", path + gav)),
+                        () -> assertEquals(400, maven(publisher, "HEAD", path + gav)),
+                        () -> assertEquals(401, maven("none", "GET", path + gav)))));
+        assertEquals(404, maven(publisher, "PUT", path + "a/b/1.0/b-1.0..jar"));
+        assertEquals(400, maven(publisher, "PUT", path + "a/b/1.0/b-1.0.jar%2F"));
+        assertEquals(403, maven(token(user(TOKEN, READ).accessKeyId(), domain), "PUT", path + "a/b/1.0/b-1.0.jar/"));
+        assertEquals(404, maven(publisher, "PUT", path + "a/b/1.0/b-1.0.jar/"), "a plain slash at the end is dropped");
+        assertEquals(404, maven(publisher, "GET", path + "a/b/1.0/"));
+    }
+
+    private static int maven(String token, String method, String path) {
+        return basic(token).urlEncodingEnabled(false).body(new byte[] {1}).when().request(method, path)
+                .then().extract().statusCode();
     }
 
     /**

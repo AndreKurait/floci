@@ -1254,7 +1254,7 @@ public class CodeArtifactService implements Resettable {
         requireNonBlank(packageName, "package");
         requireNonBlank(version, "packageVersion");
         validatePackageToken("package", packageName);
-        validatePackageToken("packageVersion", version);
+        validatePackageVersion(format, version);
         if (namespace != null) {
             validatePackageToken("namespace", namespace);
         }
@@ -1300,7 +1300,7 @@ public class CodeArtifactService implements Resettable {
         requireNonBlank(domain, "domain");
         requireNonBlank(repository, "repository");
         requireNonBlank(version, "packageVersion");
-        validatePackageToken("packageVersion", version);
+        validatePackageVersion(format, version);
         String owner = effectiveOwner(domainOwner);
         requireRepository(owner, repositoryKey(region, domain, repository), repository);
 
@@ -1375,7 +1375,7 @@ public class CodeArtifactService implements Resettable {
         requireNonBlank(domain, "domain");
         requireNonBlank(repository, "repository");
         requireNonBlank(version, "packageVersion");
-        validatePackageToken("packageVersion", version);
+        validatePackageVersion(format, version);
         validatePackageCoordinates(format, namespace, packageName, "listing the dependencies of");
         String owner = effectiveOwner(domainOwner);
         requireRepository(owner, repositoryKey(region, domain, repository), repository);
@@ -1780,7 +1780,7 @@ public class CodeArtifactService implements Resettable {
         }
         List<String> requestedVersions = List.copyOf(new LinkedHashSet<>(versions));
         for (String version : requestedVersions) {
-            validatePackageToken("packageVersion", version);
+            validatePackageVersion(format, version);
         }
         String owner = effectiveOwner(domainOwner);
         requireRepository(owner, repositoryKey(region, domain, repository), repository);
@@ -2036,7 +2036,7 @@ public class CodeArtifactService implements Resettable {
         }
         List<String> requestedVersions = List.copyOf(new LinkedHashSet<>(versions));
         for (String version : requestedVersions) {
-            validatePackageToken("packageVersion", version);
+            validatePackageVersion(format, version);
         }
         Map<String, String> revisions = versionRevisions == null ? Map.of() : versionRevisions;
         for (Map.Entry<String, String> entry : revisions.entrySet()) {
@@ -4274,7 +4274,7 @@ public class CodeArtifactService implements Resettable {
         requireNonBlank(version, "packageVersion");
         requireNonBlank(assetName, "asset");
         validatePackageToken("package", packageName);
-        validatePackageToken("packageVersion", version);
+        validatePackageVersion(format, version);
         if (namespace != null) {
             validatePackageToken("namespace", namespace);
         }
@@ -4284,8 +4284,8 @@ public class CodeArtifactService implements Resettable {
     private PackageVersionAssetResult getContainerBackedPackageVersionAsset(String region, String domain,
             String owner, String repository, String format, String namespace, String packageName, String version,
             String assetName, String packageVersionRevision) {
-        if ("maven".equals(format) && (namespace == null || namespace.isBlank())) {
-            throw validation("namespace is required when requesting an asset from a maven package version.");
+        if ("maven".equals(format)) {
+            validateMavenAsset(namespace, packageName, version, assetName);
         }
         RepositorySidecarManager manager = sidecarRegistry.forFormat(format)
                 .orElseThrow(() -> notFound("Package version '" + version + "' of package '" + packageName
@@ -4324,8 +4324,8 @@ public class CodeArtifactService implements Resettable {
     private PackageVersionAssetStreamResult getContainerBackedPackageVersionAssetStreamed(String region,
             String domain, String owner, String repository, String format, String namespace, String packageName,
             String version, String assetName, String packageVersionRevision) {
-        if ("maven".equals(format) && (namespace == null || namespace.isBlank())) {
-            throw validation("namespace is required when requesting an asset from a maven package version.");
+        if ("maven".equals(format)) {
+            validateMavenAsset(namespace, packageName, version, assetName);
         }
         RepositorySidecarManager manager = sidecarRegistry.forFormat(format)
                 .orElseThrow(() -> notFound("Package version '" + version + "' of package '" + packageName
@@ -4514,7 +4514,7 @@ public class CodeArtifactService implements Resettable {
                 new LinkedHashSet<>(hasVersions ? versions : versionRevisions.keySet()));
         validatePackageCoordinates(format, namespace, packageName, "copying");
         for (String requestedVersion : requestedVersions) {
-            validatePackageToken("packageVersion", requestedVersion);
+            validatePackageVersion(format, requestedVersion);
             // AWS's own wire model: versionRevisions' map value has "Length Constraints: Minimum
             // length of 1. Maximum length of 50" and "Value Pattern: \S+". A value outside that
             // shape is a malformed request, not a per-version MISMATCHED_REVISION outcome the
@@ -5378,7 +5378,7 @@ public class CodeArtifactService implements Resettable {
         requireNonBlank(repository, "repository");
         requireNonBlank(packageName, "package");
         requireNonBlank(version, "packageVersion");
-        validatePackageToken("packageVersion", version);
+        validatePackageVersion(format, version);
         // Found by Qodo review: this used to only check namespace's token syntax, never whether
         // pypi or nuget (neither of which has one) was even given one; a caller-supplied
         // namespace for an existing pypi/nuget version could resolve a readme under a coordinate
@@ -6736,8 +6736,43 @@ public class CodeArtifactService implements Resettable {
         if (("maven".equals(format) || "generic".equals(format)) && (namespace == null || namespace.isBlank())) {
             throw validation("namespace is required when " + action + " a " + format + " package.");
         }
+        if ("maven".equals(format)) {
+            validateMavenCoordinates(namespace, packageName);
+        }
         if (("pypi".equals(format) || "nuget".equals(format) || "cargo".equals(format)) && namespace != null) {
             throw validation(format + " packages do not have a namespace.");
+        }
+    }
+
+    /**
+     * A Maven package is found by its directory, the parts of its namespace and then its name. Reposilite leaves an
+     * empty or a dot segment out of a path, so a coordinate with one would be answered for another package than the one
+     * it names, and than the one the caller was checked on.
+     */
+    private static void validateMavenCoordinates(String namespace, String packageName) {
+        if (!SidecarUriUtils.namesItself(packageName)
+                || !Arrays.stream(namespace.split("\\.", -1)).allMatch(SidecarUriUtils::namesItself)) {
+            throw validation("a maven package is named by a namespace of parts joined by single dots and a name.");
+        }
+    }
+
+    /** A version of a package of {@code format}: a Maven version is a directory too, and its name is its own. */
+    private static void validatePackageVersion(String format, String version) {
+        validatePackageToken("packageVersion", version);
+        if ("maven".equals(format) && !SidecarUriUtils.namesItself(version)) {
+            throw validation("packageVersion of a maven package must not be '.' or '..'.");
+        }
+    }
+
+    /** The files of a Maven version lie directly in its directory: a path below it is a file of another package. */
+    private static void validateMavenAsset(String namespace, String packageName, String version, String assetName) {
+        if (namespace == null || namespace.isBlank()) {
+            throw validation("namespace is required when requesting an asset from a maven package version.");
+        }
+        validateMavenCoordinates(namespace, packageName);
+        if (assetName.contains("/") || !SidecarUriUtils.namesItself(assetName)) {
+            throw notFound("Asset '" + assetName + "' was not found on package version '" + version + "'.",
+                    assetName, "asset");
         }
     }
 
