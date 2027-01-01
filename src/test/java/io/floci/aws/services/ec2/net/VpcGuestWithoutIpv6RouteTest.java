@@ -91,8 +91,8 @@ class VpcGuestWithoutIpv6RouteTest {
         when(docker.execCreateCmd(HELPER)).thenReturn(create);
         doAnswer(call -> {
             String[] command = (String[]) call.getRawArguments()[0];
-            if (command.length > 2) {
-                scripts.add(command[2]);
+            if ("sh".equals(command[0])) {
+                scripts.add(command[command.length - 1]);
             }
             return create;
         }).when(create).withCmd(any(String[].class));

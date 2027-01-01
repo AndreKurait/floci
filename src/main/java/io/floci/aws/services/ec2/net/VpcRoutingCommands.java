@@ -110,22 +110,22 @@ final class VpcRoutingCommands {
     private VpcRoutingCommands() {}
 
     /**
-     * The command that runs {@code script}, which grows with the callers and routes of a namespace: a long one goes in
-     * several arguments, which the shell puts together again. It then starts no other program with all of it. It reads
-     * them from no child: one that a signal interrupts while it writes into a full pipe loses a part of the script.
+     * The command that runs {@code first} and then {@code script}, which grows with the callers and routes of a
+     * namespace: a long one goes in several arguments, which the shell puts together again. It then starts no other
+     * program with all of it. It reads them from no child: one that a signal interrupts while it writes into a full
+     * pipe loses a part of the script. What the script finds as {@code $1} and so on are the {@code arguments}.
      */
-    static String[] shell(String script) {
-        if (script.length() <= ARGUMENT_LENGTH) {
-            return new String[]{"sh", "-c", script};
-        }
+    static String[] shell(String first, String script, String... arguments) {
         List<String> parts = new ArrayList<>();
         StringBuilder whole = new StringBuilder();
         for (int start = 0; start < script.length(); start += ARGUMENT_LENGTH) {
             parts.add(script.substring(start, Math.min(script.length(), start + ARGUMENT_LENGTH)));
             whole.append("${").append(parts.size()).append('}');
         }
-        List<String> command = new ArrayList<>(List.of("sh", "-c", "eval \"" + whole + "\"", "sh"));
+        String shift = arguments.length == 0 ? "" : "shift " + parts.size() + "\n";
+        List<String> command = new ArrayList<>(List.of("sh", "-c", first + "eval \"" + shift + whole + "\"", "sh"));
         command.addAll(parts);
+        command.addAll(List.of(arguments));
         return command.toArray(String[]::new);
     }
 

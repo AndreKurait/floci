@@ -84,9 +84,10 @@ class VpcAttachedInterfacePolicyTest {
         when(docker.execCreateCmd(HELPER)).thenReturn(create);
         doAnswer(call -> {
             String[] command = (String[]) call.getRawArguments()[0];
-            routes = command.length > 2 && command[2].contains("ip -4 route show");
-            if (command.length > 2) {
-                scripts.add(command[2]);
+            String script = command[command.length - 1];
+            routes = script.contains("ip -4 route show");
+            if ("sh".equals(command[0])) {
+                scripts.add(script);
             }
             return create;
         }).when(create).withCmd(any(String[].class));

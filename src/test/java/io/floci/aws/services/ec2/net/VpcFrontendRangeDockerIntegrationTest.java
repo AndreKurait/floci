@@ -157,7 +157,7 @@ class VpcFrontendRangeDockerIntegrationTest {
     }
 
     private String execute(String container, String script) {
-        ContainerExec.Result result = ContainerExec.run(docker, container, VpcRoutingCommands.shell(script), 30)
+        ContainerExec.Result result = ContainerExec.run(docker, container, VpcRoutingCommands.shell("", script), 30)
                 .throwIfTimedOut(container);
         assertEquals(0L, result.exitCode(), result.summary());
         return result.stdout();

@@ -106,6 +106,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
     private final Ec2Service ec2;
     private final VpcNetworkManager vpcs;
     private final DockerClient docker;
+    private final HelperScripts scripts;
     private final ContainerBuilder containers;
     private final ContainerLifecycleManager lifecycle;
     private final ObjectMapper mapper;
@@ -157,13 +158,15 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
     private final AtomicBoolean othersQueued = new AtomicBoolean();
     /** Ends the pause of a failed pass when another is asked for: what changed may let it succeed. */
     private final Semaphore othersAsked = new Semaphore(0);
+    /** How long a namespace has to take its routes. */
+    int routeSeconds = 40;
     /** The pause after the first attempt that failed; each later one is longer by the same time. */
     Duration retryPause = Duration.ofSeconds(1);
     /** Whether {@link #routeOthers} made the pass that runs now, and so repeats it. Used with the monitor held. */
     private boolean repeating;
     /** How often that pass has failed since all namespaces had their routes. Used with the monitor held. */
     private int failedAttempts;
-    /** The helpers that are closed alone, as they refused their routes. */
+    /** The helpers that are closed alone, as they did not take their routes. */
     private final Set<String> closedAlone = ConcurrentHashMap.newKeySet();
     /** The subnets and destinations of their routes that a warning has named. */
     private final Set<String> warnedRoutes = ConcurrentHashMap.newKeySet();
@@ -189,6 +192,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
         this.ec2 = ec2;
         this.vpcs = vpcs;
         this.docker = docker;
+        this.scripts = new HelperScripts(docker);
         this.containers = containers;
         this.lifecycle = lifecycle;
         this.mapper = mapper;
@@ -502,8 +506,8 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
 
     /** Installs the namespace's deny-first route policy and finds the device that holds {@code address}. */
     private String guardedDevice(String helper, String address) {
-        String script = VpcRoutingCommands.guardedEndpoint("ip -j -4 address");
-        return deviceFor(helper, address, new String[]{"sh", "-c", script}, 30);
+        return deviceFor(addresses(helper, scripts.close(helper,
+                VpcRoutingCommands.guardedEndpoint("ip -j -4 address"), 30)), address);
     }
 
     /** Called with the monitor held. */
@@ -812,7 +816,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
     private NativePublicAddress withInterfaces(String helper, NativePublicAddress address,
                                                InspectContainerResponse inspection) {
         String transport = networkAddress(inspection, address.network());
-        JsonNode devices = addresses(helper, new String[]{"ip", "-j", "-4", "address"}, 10);
+        JsonNode devices = addresses(helper);
         String device = deviceFor(devices, transport);
         String nativeDevice = deviceFor(devices, address.address());
         return new NativePublicAddress(address.address(), address.network(), device, transport,
@@ -835,7 +839,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
     private void detachPublicInstance(Endpoint endpoint) {
         NativePublicAddress address = endpoint.publicAddress;
         if (address != null && address.separateTransport() && exists(endpoint.helper)) {
-            run(endpoint.helper, VpcRoutingCommands.endpointGuard());
+            close(endpoint.helper, VpcRoutingCommands.endpointGuard());
             endpoint.applied = null;
             run(endpoint.helper, VpcRoutingCommands.nft(VpcRoutingCommands.publicInstanceSource(null, null, null)
                     + VpcRoutingCommands.nativePublicApi(null, null, null)));
@@ -879,7 +883,8 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
         docker.connectToNetworkCmd().withNetworkId(network).withContainerId(helper).exec();
         String transport = networkAddress(helper, network);
         String device = deviceFor(helper, transport);
-        run(helper, VpcRoutingCommands.publicAddress(address.address, eni.getPrivateIpAddress(), device));
+        close(helper, VpcRoutingCommands.guardedEndpoint(
+                VpcRoutingCommands.publicAddress(address.address, eni.getPrivateIpAddress(), device)));
         long asking = System.nanoTime();
         synchronized (this) {
             StartTimes.since(StartTimes.Step.WAITING, asking);
@@ -1518,13 +1523,13 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
             // Held from the moment it exists, so that every later failure removes it.
             String helper = lifecycle.createAndStart(spec).containerId();
             runtime.namespace = new NetworkNamespaceLease(helper, spec.name());
-            run(helper, VpcRoutingCommands.natGuard());
+            close(helper, VpcRoutingCommands.natGuard());
             if (vpcs.attach(runtime.account, runtime.region, runtime.vpc, runtime.subnet, helper,
                     runtime.privateIp).isEmpty()) {
                 throw new IllegalStateException("Cannot attach the NAT gateway at its native private address");
             }
             runtime.transport = networkAddress(helper, network);
-            JsonNode devices = addresses(helper, new String[]{"ip", "-j", "-4", "address"}, 10);
+            JsonNode devices = addresses(helper);
             runtime.privateDevice = deviceFor(devices, runtime.privateIp);
             runtime.publicDevice = deviceFor(devices, runtime.transport);
         } finally {
@@ -1954,7 +1959,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
         }
         configureAwsApi(reads);
         List<NatRuntime> unanswered = activeNats().stream().filter(nat -> !nat.answered).toList();
-        boolean complete = configureNats(arrivalsOnly, reads);
+        boolean complete = configureNats(arrivalsOnly, reads, closed);
         List<EndpointPolicy> policies = new ArrayList<>();
         List<EndpointPolicy> answering = new ArrayList<>();
         for (EndpointPolicy policy : planned(activeEndpoints(), reads)) {
@@ -2006,9 +2011,10 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
     }
 
     /**
-     * Writes the policies. A namespace that runs and refuses its own is closed at once and goes into {@code closed}, and
-     * the others get theirs all the same: one whose turn had not come would keep what this pass withdraws. After any
-     * other failure no further one is written; the namespaces that have all of theirs count as routed all the same.
+     * Writes the policies. A namespace that refuses its own or does not take it in time is closed at once and goes into
+     * {@code closed}, and the others get theirs all the same: one whose turn had not come would keep what this pass
+     * withdraws. After any other failure no further one is written; the namespaces that have all of theirs count as
+     * routed all the same.
      */
     private void write(List<EndpointPolicy> policies, BooleanSupplier overtaken, Set<String> unfinished,
                        Map<String, RuntimeException> closed) {
@@ -2030,18 +2036,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
                 try {
                     writeRoutes(endpoint.helper, policy.script());
                 } catch (RuntimeException failure) {
-                    Logger.Level level = closedAlone.contains(endpoint.helper) ? Logger.Level.DEBUG : Logger.Level.WARN;
-                    LOG.logv(level,
-                            "VPC endpoint policy failed on helper {0}, ENI {1}, after {2} ms: {3}",
-                            endpoint.helper, endpoint.identity.eniId(),
-                            TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started), failure.getMessage());
-                    if (!(failure instanceof RoutingCommandException) || !closedAlone(endpoint.helper)) {
-                        throw failure;
-                    }
-                    closedAlone.add(endpoint.helper);
-                    LOG.logv(level, "Closed VPC namespace {0} of ENI {1} until it takes its routes;"
-                            + " the others keep theirs: {2}",
-                            endpoint.helper, endpoint.identity.eniId(), failure.getMessage());
+                    closeAlone(endpoint.helper, "ENI " + endpoint.identity.eniId(), false, started, failure);
                     unfinished.remove(endpoint.helper);
                     closed.put(endpoint.helper, failure);
                     return;
@@ -2050,9 +2045,38 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
             }
             batch.forEach(policy -> policy.endpoint().applied = policy.script());
         }).toList(), routeWriteConcurrency());
-        for (String helper : byHelper.keySet()) {
+        reportRouted(byHelper.keySet(), closed);
+    }
+
+    /**
+     * Closes the namespace of {@code owner}, which did not take its routes, and leaves the others alone.
+     *
+     * @throws RuntimeException {@code failure} if it may be open, or the one for a namespace that has stopped
+     */
+    private void closeAlone(String helper, String owner, boolean nat, long started, RuntimeException failure) {
+        Logger.Level level = closedAlone.contains(helper) ? Logger.Level.DEBUG : Logger.Level.WARN;
+        LOG.logv(level, "VPC routes failed on helper {0}, {1}, after {2} ms: {3}", helper, owner,
+                TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started), failure.getMessage());
+        boolean late = failure instanceof UnendedCommandException;
+        // A helper that has just ended fails its command too. One that is late may still hold what it had.
+        if (!undisturbed() || !late && !(failure instanceof RoutingCommandException
+                && HelperProcess.runsCommands(docker, helper))) {
+            throw failure;
+        }
+        Map<String, RuntimeException> open = new LinkedHashMap<>();
+        if (!quarantine(helper, nat, open, true)) {
+            throw late && open.isEmpty() ? new UnavailableNamespaceException() : failure;
+        }
+        failedWrites.remove(helper);
+        closedAlone.add(helper);
+        LOG.logv(level, "Closed VPC namespace {0} of {1} until it takes its routes; the others keep theirs: {2}",
+                helper, owner, failure.getMessage());
+    }
+
+    private void reportRouted(Collection<String> helpers, Map<String, RuntimeException> closed) {
+        for (String helper : helpers) {
             if (!closed.containsKey(helper) && closedAlone.remove(helper)) {
-                LOG.infov("VPC namespace {0}, which had refused its routes, has them now", helper);
+                LOG.infov("VPC namespace {0}, which had not taken its routes, has them now", helper);
             }
         }
     }
@@ -2144,19 +2168,6 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
         return withdrawUnavailableNamespaces() && unavailableNamespaces.containsAll(failedWrites);
     }
 
-    /**
-     * Closes the namespace of a helper that runs commands but refused its routes. False when Docker does not say that it
-     * runs, or when it takes no guard either: it is then stopped, and the pass goes on without it, or closes all.
-     */
-    private boolean closedAlone(String helper) {
-        if (!undisturbed() || !HelperProcess.runsCommands(docker, helper)
-                || !quarantine(helper, false, new LinkedHashMap<>(), true)) {
-            return false;
-        }
-        failedWrites.remove(helper);
-        return true;
-    }
-
     /** Whether a command that fails says something about its helper: in a shutdown or an interrupted thread all fail. */
     private boolean undisturbed() {
         return !shuttingDown && !Thread.currentThread().isInterrupted();
@@ -2211,10 +2222,11 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
     }
 
     /**
-     * Plans every gateway first, then writes the changed ones side by side: each owns its namespace. With
-     * {@code arrivalsOnly} it writes those without routes and returns whether that is all.
+     * Plans every gateway first, then writes the changed ones side by side: each owns its namespace, and one that does
+     * not take its routes is closed alone, as {@link #write} closes a namespace. With {@code arrivalsOnly} it writes
+     * those without routes and returns whether that is all.
      */
-    private boolean configureNats(boolean arrivalsOnly, PassReads reads) {
+    private boolean configureNats(boolean arrivalsOnly, PassReads reads, Map<String, RuntimeException> closed) {
         Map<NatRuntime, String> changed = new LinkedHashMap<>();
         boolean complete = true;
         for (NatRuntime nat : activeNats()) {
@@ -2227,10 +2239,19 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
             }
         }
         changed.keySet().forEach(nat -> nat.applied = null);
-        PolicyApplyBatch.run(changed.entrySet().stream().<Runnable>map(write -> () ->
-                writeRoutes(write.getKey().namespace.id(), write.getValue()))
-                .toList(), routeWriteConcurrency());
-        changed.forEach((nat, script) -> nat.applied = script);
+        PolicyApplyBatch.run(changed.entrySet().stream().<Runnable>map(write -> () -> {
+            NatRuntime nat = write.getKey();
+            String helper = nat.namespace.id();
+            long started = System.nanoTime();
+            try {
+                writeRoutes(helper, write.getValue());
+            } catch (RuntimeException failure) {
+                closeAlone(helper, "the NAT gateway at " + nat.privateIp, true, started, failure);
+                closed.put(helper, failure);
+            }
+        }).toList(), routeWriteConcurrency());
+        changed.forEach((nat, script) -> nat.applied = closed.containsKey(nat.namespace.id()) ? null : script);
+        reportRouted(changed.keySet().stream().map(nat -> nat.namespace.id()).toList(), closed);
         return complete;
     }
 
@@ -2968,17 +2989,16 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
     }
 
     private String deviceFor(String helper, String address) {
-        return deviceFor(helper, address, new String[]{"ip", "-j", "-4", "address"}, 10);
+        return deviceFor(addresses(helper), address);
     }
 
-    private String deviceFor(String helper, String address, String[] command, int timeoutSeconds) {
-        return deviceFor(addresses(helper, command, timeoutSeconds), address);
+    private JsonNode addresses(String helper) {
+        return addresses(helper, ContainerExec.run(docker, helper, new String[]{"ip", "-j", "-4", "address"}, 10));
     }
 
     /** The namespace's devices and their addresses, as {@code ip -j address} prints them. */
-    private JsonNode addresses(String helper, String[] command, int timeoutSeconds) {
-        ContainerExec.Result result = ContainerExec.run(docker, helper, command, timeoutSeconds)
-                .throwIfTimedOut(helper);
+    private JsonNode addresses(String helper, ContainerExec.Result result) {
+        result.throwIfTimedOut(helper);
         if (result.exitCode() != 0) {
             throw new IllegalStateException("Cannot inspect namespace addresses: " + result.summary());
         }
@@ -3014,7 +3034,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
         runtime.retiring = true;
         if (runtime.namespace != null) {
             if (running(runtime.namespace.id())) {
-                run(runtime.namespace.id(), VpcRoutingCommands.natGuard());
+                close(runtime.namespace.id(), VpcRoutingCommands.natGuard());
             }
             runtime.applied = null;
             removeNatNamespace(runtime.namespace);
@@ -3027,6 +3047,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
         // Docker would delete them in the queue in which it attaches those of whatever starts meanwhile.
         NamespaceLinks.delete(docker, namespace.id());
         lifecycle.removeIfExistsStrict(namespace.id());
+        scripts.removed(namespace.id());
     }
 
     /**
@@ -3077,7 +3098,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
         endpoints.values().stream().filter(endpoint -> helper.equals(endpoint.helper))
                 .forEach(endpoint -> endpoint.applied = null);
         try {
-            run(helper, nat ? VpcRoutingCommands.natGuard() : VpcRoutingCommands.endpointGuard());
+            close(helper, nat ? VpcRoutingCommands.natGuard() : VpcRoutingCommands.endpointGuard());
             return true;
         } catch (RuntimeException guardFailure) {
             if (ended && !undisturbed()) {
@@ -3109,7 +3130,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
     /** {@link #run} for the routes that a pass writes. */
     private void writeRoutes(String helper, String script) {
         try {
-            run(helper, script, 40);
+            run(helper, script, routeSeconds);
         } catch (RuntimeException failure) {
             failedWrites.add(helper);
             throw failure;
@@ -3121,8 +3142,18 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
     }
 
     private void run(String helper, String script, int timeoutSeconds) {
-        ContainerExec.Result result = ContainerExec.run(docker, helper, VpcRoutingCommands.shell(script), timeoutSeconds)
-                .throwIfTimedOut(helper);
+        requireDone(helper, scripts.run(helper, script, timeoutSeconds), timeoutSeconds);
+    }
+
+    /** {@link #run} for a guard, which also shuts out what a former Floci had asked for in the helper. */
+    private void close(String helper, String guard) {
+        requireDone(helper, scripts.close(helper, guard, 20), 20);
+    }
+
+    private static void requireDone(String helper, ContainerExec.Result result, int timeoutSeconds) {
+        if (result.timedOut()) {
+            throw new UnendedCommandException(helper, timeoutSeconds);
+        }
         if (result.exitCode() != 0) {
             throw new RoutingCommandException(result.summary());
         }
@@ -3315,19 +3346,20 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
                 endpoint.attached.values().forEach(attached -> vpcs.add(attached.identity().vpcId()));
             }
         }
+        activeNats().stream().filter(nat -> helpers.contains(nat.namespace.id())).forEach(nat -> vpcs.add(nat.vpc));
         return vpcs;
     }
 
     /**
-     * Namespaces refused the routes of a pass and are closed. All others have theirs, and a pass that nobody waits for
-     * tries the closed ones again.
+     * Namespaces did not take the routes of a pass and are closed. All others have theirs, and a pass that nobody waits
+     * for tries the closed ones again.
      */
     public static final class ClosedNamespaceException extends IllegalStateException {
         private final Set<String> vpcIds;
         private final Set<String> helpers;
 
         public ClosedNamespaceException(Map<String, RuntimeException> closed, Set<String> vpcIds) {
-            super("VPC namespaces that refused their routes are closed: " + String.join(", ", closed.keySet())
+            super("VPC namespaces that did not take their routes are closed: " + String.join(", ", closed.keySet())
                     + ": " + closed.values().iterator().next().getMessage(), closed.values().iterator().next());
             this.vpcIds = Set.copyOf(vpcIds);
             this.helpers = Set.copyOf(closed.keySet());
@@ -3346,6 +3378,13 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
     private static final class RoutingCommandException extends IllegalStateException {
         private RoutingCommandException(String summary) {
             super("Cannot reconcile native VPC routing: " + summary);
+        }
+    }
+
+    /** The command goes on in the helper until the next one there ends it, see {@link HelperScripts}. */
+    private static final class UnendedCommandException extends IllegalStateException {
+        private UnendedCommandException(String helper, int seconds) {
+            super("Command in " + helper + " did not end within " + seconds + " s");
         }
     }
 

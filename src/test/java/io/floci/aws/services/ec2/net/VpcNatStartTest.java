@@ -111,6 +111,8 @@ class VpcNatStartTest {
     private final AtomicInteger mostStarting = new AtomicInteger();
     private final AtomicInteger publicNetworks = new AtomicInteger();
     private final Map<String, List<String>> scripts = new ConcurrentHashMap<>();
+    /** What the shell of each helper's first script is given ahead of the script. */
+    private final Map<String, String> beginnings = new ConcurrentHashMap<>();
     private final Map<String, String> execs = new ConcurrentHashMap<>();
     private final AtomicInteger execIds = new AtomicInteger();
     private volatile Consumer<String> onStart = gateway -> { };
@@ -177,6 +179,13 @@ class VpcNatStartTest {
     @AfterEach
     void stopThreads() {
         callers.values().forEach(Thread::interrupt);
+    }
+
+    /** Catches: a helper that takes no routes, as its first script is none that closes it. */
+    @AfterEach
+    void everyHelperIsClosedBeforeAnyOtherScriptRunsInIt() {
+        beginnings.forEach((helper, beginning) ->
+                assertTrue(beginning.contains("> \"$floci_scripts-owner\""), helper + " begins with " + beginning));
     }
 
     @Test
@@ -958,8 +967,11 @@ class VpcNatStartTest {
             String id = helper + "/" + execIds.incrementAndGet();
             ExecCreateCmd create = mock(ExecCreateCmd.class, RETURNS_SELF);
             when(create.withCmd(any(String[].class))).thenAnswer(words -> {
-                Object last = words.getArguments()[words.getArguments().length - 1];
-                execs.put(id, last instanceof String[] command ? command[command.length - 1] : (String) last);
+                String[] command = (String[]) words.getRawArguments()[0];
+                execs.put(id, command[command.length - 1]);
+                if ("sh".equals(command[0]) && command.length > 3) {
+                    beginnings.putIfAbsent(helper, command[2]);
+                }
                 return create;
             });
             ExecCreateCmdResponse created = mock(ExecCreateCmdResponse.class);
