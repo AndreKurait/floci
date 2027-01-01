@@ -11,13 +11,17 @@ import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
+import io.floci.aws.core.common.docker.ContainerLogSink;
+import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.StateDirectories;
 import io.floci.aws.services.iam.ServiceRoleRequestAuthorizer.ServiceRole;
 import io.floci.aws.services.s3.ServiceRoleS3Access;
+import io.floci.aws.services.s3.model.S3Object;
 import io.floci.aws.services.sagemaker.model.SageMakerEntities.EndpointResource;
 import io.floci.aws.services.sagemaker.model.SageMakerEntities.ModelResource;
+import io.floci.aws.testing.DockerArchiveUploadFixture;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testing.SideBySideStops;
 import io.floci.aws.testutil.SharedDaemon;
@@ -29,21 +33,27 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
+import java.io.Closeable;
 import java.io.IOException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.time.Duration;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -119,6 +129,40 @@ class SageMakerEndpointManagerTest {
         manager.stopManagedContainers();
     }
 
+    // Catches a pipeline silently serving predictions from just its first container.
+    @Test
+    void multiContainerEndpointFailsBeforeStartingTheFirstImage() throws InterruptedException {
+        ContainerBuilder builder = mock(ContainerBuilder.class);
+        SageMakerEndpointManager manager = new SageMakerEndpointManager(builder, mock(ContainerLifecycleManager.class),
+                mock(ContainerLogStreamer.class, RETURNS_SELF), mock(EmulatorConfig.class, RETURNS_DEEP_STUBS),
+                mock(ContainerDetector.class), mock(ServiceRoleS3Access.class));
+        SageMakerService service = mock(SageMakerService.class);
+        EndpointResource endpoint = new EndpointResource();
+        endpoint.endpointName = "pipeline";
+        endpoint.region = "us-east-1";
+        endpoint.accountId = "000000000000";
+        ModelResource model = new ModelResource();
+        model.primaryContainer.put("Image", "example/first:1");
+        model.containers.add(model.primaryContainer);
+        model.containers.add(Map.of("Image", "example/second:1"));
+        when(service.modelForEndpoint(endpoint)).thenReturn(model);
+        CountDownLatch published = new CountDownLatch(1);
+        doAnswer(invocation -> {
+            published.countDown();
+            return true;
+        }).when(service).finalizeEndpointStart(endpoint);
+
+        try {
+            manager.startEndpointAsync(endpoint, service);
+            assertTrue(published.await(5, TimeUnit.SECONDS));
+            assertEquals("Failed", endpoint.endpointStatus);
+            assertEquals("Multi-container SageMaker endpoints are not supported", endpoint.failureReason);
+            verify(builder, never()).newContainer(any());
+        } finally {
+            manager.stopManagedContainers();
+        }
+    }
+
     // Catches: an endpoint's container without its io.floci.service label, which leaves it outside
     // floci.docker.service-max-containers.sagemaker and its ResourceLimitExceeded error.
     @Test
@@ -130,7 +174,8 @@ class SageMakerEndpointManagerTest {
         when(lifecycleManager.create(any())).thenThrow(new IllegalStateException("stop after the spec"));
         EmulatorConfig config = StateDirectories.config();
         SageMakerEndpointManager manager = new SageMakerEndpointManager(containerBuilder, lifecycleManager,
-                config, mock(ContainerDetector.class), mock(ServiceRoleS3Access.class));
+                mock(ContainerLogStreamer.class, RETURNS_SELF), config, mock(ContainerDetector.class),
+                mock(ServiceRoleS3Access.class));
         SageMakerService service = mock(SageMakerService.class);
         EndpointResource endpoint = new EndpointResource();
         endpoint.endpointName = "labelled";
@@ -171,7 +216,8 @@ class SageMakerEndpointManagerTest {
         EmulatorConfig config = StateDirectories.config();
         when(config.services().iam().enforcementEnabled()).thenReturn(iamEnforced);
         SageMakerEndpointManager manager = new SageMakerEndpointManager(containerBuilder, lifecycleManager,
-                config, mock(ContainerDetector.class), mock(ServiceRoleS3Access.class));
+                mock(ContainerLogStreamer.class, RETURNS_SELF), config, mock(ContainerDetector.class),
+                mock(ServiceRoleS3Access.class));
         SageMakerService service = mock(SageMakerService.class);
         EndpointResource endpoint = new EndpointResource();
         endpoint.endpointName = "keyless";
@@ -213,22 +259,23 @@ class SageMakerEndpointManagerTest {
     /** Two endpoints of one name in two accounts are tracked apart: stopping one leaves the other's container. */
     @Test
     void stoppingOneOfTwoSameNamedEndpointsLeavesTheOthersContainer() throws Exception {
-        HttpServer ping = pingServer(200, new AtomicInteger());
+        HttpServer ping = pingServer();
+        SageMakerEndpointManager manager = null;
         try {
-            ContainerBuilder containerBuilder = mock(ContainerBuilder.class);
-            ContainerBuilder.Builder specBuilder = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
-            when(containerBuilder.newContainer(anyString())).thenReturn(specBuilder);
-            ContainerLifecycleManager lifecycleManager = mock(ContainerLifecycleManager.class);
+            EndpointFixture fixture = fixture();
+            ContainerLifecycleManager lifecycleManager = fixture.lifecycle();
             when(lifecycleManager.create(any())).thenReturn("container-of-111", "container-of-222",
                     "container-of-333");
             when(lifecycleManager.startCreated(anyString(), any())).thenAnswer(invocation -> new ContainerInfo(
                     invocation.getArgument(0), Map.of(8080, new EndpointInfo("127.0.0.1", ping.getAddress().getPort()))));
-            SageMakerEndpointManager manager = new SageMakerEndpointManager(containerBuilder, lifecycleManager,
-                    StateDirectories.config(), mock(ContainerDetector.class), mock(ServiceRoleS3Access.class));
-            SageMakerService service = mock(SageMakerService.class);
-            ModelResource model = new ModelResource();
-            model.primaryContainer.put("Image", "example/serve:1");
-            when(service.modelForEndpoint(any())).thenReturn(model);
+            ContainerLogStreamer logStreamer = fixture.streamer();
+            Closeable firstLogs = mock(Closeable.class);
+            Closeable secondLogs = mock(Closeable.class);
+            Closeable thirdLogs = mock(Closeable.class);
+            when(logStreamer.attachPolledForAccount(anyString(), anyString(), anyString(), anyString(),
+                    anyString(), anyString())).thenReturn(firstLogs, secondLogs, thirdLogs);
+            manager = fixture.manager();
+            SageMakerService service = fixture.service();
             for (String account : List.of("111111111111", "222222222222", "333333333333")) {
                 CountDownLatch published = new CountDownLatch(1);
                 doAnswer(invocation -> {
@@ -241,15 +288,23 @@ class SageMakerEndpointManagerTest {
 
             manager.stopEndpoint(sharedNameEndpoint("111111111111"));
 
-            verify(lifecycleManager).stopAndRemove("container-of-111", null);
+            verify(logStreamer).attachPolledForAccount("111111111111", "container-of-111",
+                    "/aws/sagemaker/Endpoints/shared", "Blue/container-of-111", "us-east-1", "sagemaker:shared");
+            verify(logStreamer).attachPolledForAccount("222222222222", "container-of-222",
+                    "/aws/sagemaker/Endpoints/shared", "Blue/container-of-222", "us-east-1", "sagemaker:shared");
+            verify(lifecycleManager).stopAndRemove("container-of-111", firstLogs);
             verify(lifecycleManager, never()).stopAndRemove(eq("container-of-222"), any());
             SideBySideStops stops = new SideBySideStops(2);
             doAnswer(stops).when(lifecycleManager).stopAndRemove(anyString(), any());
             manager.stopManagedContainers();
             stops.assertBegunTogether();
-            verify(lifecycleManager).stopAndRemove("container-of-222", null);
-            verify(lifecycleManager).stopAndRemove("container-of-333", null);
+            verify(lifecycleManager).stopAndRemove("container-of-222", secondLogs);
+            verify(lifecycleManager).stopAndRemove("container-of-333", thirdLogs);
+            verify(lifecycleManager, times(1)).stopAndRemove(eq("container-of-111"), any());
         } finally {
+            if (manager != null) {
+                manager.stopManagedContainers();
+            }
             ping.stop(0);
         }
     }
@@ -276,7 +331,7 @@ class SageMakerEndpointManagerTest {
         }
     }
 
-    /** A superseded start that brought up no container leaves the one of the start that took its place. */
+    /** A start that is superseded before it begins leaves the container of the start that took its place. */
     @Test
     void aSupersededStartLeavesTheNewerStartsContainer() throws Exception {
         HttpServer ping = pingServer(200, new AtomicInteger());
@@ -284,14 +339,355 @@ class SageMakerEndpointManagerTest {
             PurgeFixture fixture = new PurgeFixture();
             fixture.serveAt(ping, "newer");
             fixture.start(fixture.endpoint(ACCOUNT), true);
-            when(fixture.lifecycle.create(any())).thenThrow(new IllegalStateException("no such image"));
+            when(fixture.service.endpointStartSuperseded(any())).thenReturn(true);
 
             fixture.start(fixture.endpoint(ACCOUNT), false);
 
+            verify(fixture.lifecycle, times(1)).create(any());
             verify(fixture.lifecycle, never()).stopAndRemove(anyString(), any());
             fixture.manager.stopManagedContainers();
             verify(fixture.lifecycle).stopAndRemove("newer", null);
         } finally {
+            ping.stop(0);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void failedOrSupersededStartDiscardsTheLogHandle(boolean failedPing) throws Exception {
+        HttpServer ping = pingServer();
+        EndpointFixture fixture = fixture();
+        ContainerLifecycleManager lifecycle = fixture.lifecycle();
+        when(lifecycle.create(any())).thenReturn("container");
+        when(lifecycle.startCreated(anyString(), any())).thenReturn(new ContainerInfo("container", Map.of(
+                8080, new EndpointInfo(failedPing ? "bad host" : "127.0.0.1", ping.getAddress().getPort()))));
+        ContainerLogStreamer logStreamer = fixture.streamer();
+        Closeable logs = mock(Closeable.class);
+        when(logStreamer.attachPolledForAccount(anyString(), anyString(), anyString(), anyString(),
+                anyString(), anyString())).thenReturn(logs);
+        SageMakerEndpointManager manager = fixture.manager();
+        try {
+            SageMakerService service = fixture.service();
+            when(service.finalizeEndpointStart(any())).thenReturn(failedPing);
+            CountDownLatch discarded = new CountDownLatch(1);
+            doAnswer(invocation -> {
+                discarded.countDown();
+                return null;
+            }).when(lifecycle).stopAndRemove("container", logs);
+            manager.startEndpointAsync(sharedNameEndpoint("111111111111"), service);
+            assertTrue(discarded.await(5, TimeUnit.SECONDS));
+            verify(logStreamer).attachPolledForAccount("111111111111", "container",
+                    "/aws/sagemaker/Endpoints/shared", "Blue/container", "us-east-1", "sagemaker:shared");
+            verify(lifecycle).stopAndRemove("container", logs);
+        } finally {
+            manager.stopManagedContainers();
+            ping.stop(0);
+        }
+    }
+
+    @Test
+    void failedContainerStartDrainsAndClosesAttachedLogs() throws Exception {
+        EndpointFixture fixture = fixture();
+        ContainerLifecycleManager lifecycle = fixture.lifecycle();
+        when(lifecycle.create(any())).thenReturn("container");
+        when(lifecycle.startCreated(anyString(), any())).thenThrow(new IllegalStateException("endpoint inspection failed"));
+        ContainerLogStreamer streamer = fixture.streamer();
+        Closeable logs = mock(Closeable.class);
+        when(streamer.attachPolledForAccount(anyString(), anyString(), anyString(), anyString(),
+                anyString(), anyString())).thenReturn(logs);
+        SageMakerEndpointManager manager = fixture.manager();
+        try {
+            SageMakerService service = fixture.service();
+            CountDownLatch published = new CountDownLatch(1);
+            doAnswer(invocation -> {
+                published.countDown();
+                return true;
+            }).when(service).finalizeEndpointStart(any());
+            manager.startEndpointAsync(sharedNameEndpoint("111111111111"), service);
+            assertTrue(published.await(5, TimeUnit.SECONDS));
+            verify(lifecycle).stopAndRemove("container", logs);
+            verify(logs).close();
+        } finally {
+            manager.stopManagedContainers();
+        }
+    }
+
+    @Test
+    void resetPreventsAnOldStartFromAttachingLogs() throws Exception {
+        EndpointFixture fixture = fixture();
+        ContainerLifecycleManager lifecycle = fixture.lifecycle();
+        CountDownLatch creating = new CountDownLatch(1);
+        CompletableFuture<String> created = new CompletableFuture<>();
+        CompletableFuture<Boolean> interruptedAtCreateReturn = new CompletableFuture<>();
+        when(lifecycle.create(any())).thenAnswer(invocation -> {
+            creating.countDown();
+            String containerId = created.join();
+            interruptedAtCreateReturn.complete(Thread.currentThread().isInterrupted());
+            return containerId;
+        });
+        when(lifecycle.startCreated(anyString(), any())).thenReturn(new ContainerInfo("old", Map.of(
+                8080, new EndpointInfo("bad host", 1))));
+        ContainerLogStreamer streamer = fixture.streamer();
+        SageMakerEndpointManager manager = fixture.manager();
+        try {
+            SageMakerService service = fixture.service();
+            CountDownLatch published = new CountDownLatch(1);
+            doAnswer(invocation -> {
+                published.countDown();
+                return true;
+            }).when(service).finalizeEndpointStart(any());
+            manager.startEndpointAsync(sharedNameEndpoint("111111111111"), service);
+            assertTrue(creating.await(5, TimeUnit.SECONDS));
+            manager.stopManagedContainers();
+            manager.clear();
+            manager.afterReset();
+            created.complete("old");
+            assertTrue(interruptedAtCreateReturn.get(5, TimeUnit.SECONDS),
+                    "reset must interrupt the still-running start");
+            assertTrue(published.await(5, TimeUnit.SECONDS));
+            verify(streamer, never()).attachPolledForAccount(anyString(), anyString(), anyString(),
+                    anyString(), anyString(), anyString());
+            verify(lifecycle).stopAndRemove("old", null);
+        } finally {
+            created.complete("old");
+            manager.stopManagedContainers();
+        }
+    }
+
+    @Test
+    void interruptDuringLogRegistrationStillRemovesTheCreatedContainer() throws Exception {
+        EndpointFixture fixture = fixture();
+        SageMakerEndpointManager manager = fixture.manager();
+        ContainerLifecycleManager lifecycle = fixture.lifecycle();
+        EndpointResource starting = sharedNameEndpoint("111111111111");
+        EndpointResource previous = sharedNameEndpoint("111111111111");
+        previous.containerId = "previous";
+        CompletableFuture<Thread> creator = new CompletableFuture<>();
+        CompletableFuture<String> created = new CompletableFuture<>();
+        when(lifecycle.create(any())).thenAnswer(invocation -> {
+            creator.complete(Thread.currentThread());
+            return created.join();
+        });
+        CountDownLatch draining = new CountDownLatch(1);
+        CompletableFuture<Void> releaseDrain = new CompletableFuture<>();
+        doAnswer(invocation -> {
+            draining.countDown();
+            releaseDrain.join();
+            return null;
+        }).when(lifecycle).stopAndRemove("previous", null);
+        doAnswer(invocation -> {
+            // An interrupt waiting for the cleanup lock must not prevent the Docker attempt.
+            assertFalse(Thread.currentThread().isInterrupted());
+            return null;
+        }).when(lifecycle).stopAndRemove("unregistered", null);
+        CountDownLatch published = new CountDownLatch(1);
+        doAnswer(invocation -> {
+            published.countDown();
+            return true;
+        }).when(fixture.service()).finalizeEndpointStart(any());
+
+        CompletableFuture<Void> stop = null;
+        try {
+            manager.startEndpointAsync(starting, fixture.service());
+            Thread worker = creator.get(5, TimeUnit.SECONDS);
+            stop = CompletableFuture.runAsync(() -> manager.stopEndpoint(previous));
+            assertTrue(draining.await(5, TimeUnit.SECONDS));
+            created.complete("unregistered");
+            // Wait until the start actually waits behind the same endpoint's cleanup; no sleep or
+            // interruption of the earlier Docker creation fixture is used.
+            await().atMost(Duration.ofSeconds(5)).until(() -> waitingIn(worker, "registerLogs"));
+            worker.interrupt();
+            // The failed registration must wait for the same lock to discard its real container.
+            await().atMost(Duration.ofSeconds(5)).until(() -> waitingIn(worker, "discardContainer"));
+            worker.interrupt();
+            releaseDrain.complete(null);
+            assertTrue(published.await(5, TimeUnit.SECONDS));
+            assertEquals("Failed", starting.endpointStatus);
+            verify(fixture.streamer(), never()).attachPolledForAccount(anyString(), anyString(), anyString(),
+                    anyString(), anyString(), anyString());
+            verify(lifecycle, never()).startCreated(anyString(), any());
+            verify(lifecycle, times(1)).stopAndRemove("unregistered", null);
+        } finally {
+            created.complete("unregistered");
+            releaseDrain.complete(null);
+            if (stop != null) {
+                stop.get(5, TimeUnit.SECONDS);
+            }
+            manager.stopManagedContainers();
+        }
+    }
+
+    private static boolean waitingIn(Thread worker, String method) {
+        Thread.State state = worker.getState();
+        return (state == Thread.State.WAITING || state == Thread.State.BLOCKED)
+                && Arrays.stream(worker.getStackTrace()).anyMatch(frame ->
+                        frame.getClassName().equals(SageMakerEndpointManager.class.getName())
+                                && frame.getMethodName().equals(method));
+    }
+
+    @Test
+    void concurrentStopsCannotRemoveTheContainerDuringTheFirstDrain() throws Exception {
+        EndpointFixture fixture = fixture();
+        ContainerLifecycleManager lifecycle = fixture.lifecycle();
+        SageMakerEndpointManager manager = fixture.manager();
+        EndpointResource endpoint = sharedNameEndpoint("111111111111");
+        endpoint.containerId = "container";
+        CountDownLatch draining = new CountDownLatch(1);
+        CountDownLatch attempted = new CountDownLatch(1);
+        CountDownLatch secondEntered = new CountDownLatch(1);
+        CompletableFuture<Void> release = new CompletableFuture<>();
+        doAnswer(invocation -> {
+            draining.countDown();
+            release.join();
+            return null;
+        }).doAnswer(invocation -> {
+            secondEntered.countDown();
+            return null;
+        }).when(lifecycle).stopAndRemove("container", null);
+        CompletableFuture<Void> first = CompletableFuture.runAsync(() -> manager.stopEndpoint(endpoint));
+        CompletableFuture<Void> second = null;
+        try {
+            assertTrue(draining.await(5, TimeUnit.SECONDS));
+            second = CompletableFuture.runAsync(() -> {
+                attempted.countDown();
+                manager.stopEndpoint(endpoint);
+            });
+            assertTrue(attempted.await(5, TimeUnit.SECONDS));
+            assertFalse(secondEntered.await(250, TimeUnit.MILLISECONDS));
+        } finally {
+            release.complete(null);
+            first.get(5, TimeUnit.SECONDS);
+            if (second != null) {
+                second.get(5, TimeUnit.SECONDS);
+            }
+            manager.stopManagedContainers();
+        }
+        assertTrue(secondEntered.await(5, TimeUnit.SECONDS));
+    }
+
+    @Test
+    void slowCleanupDoesNotBlockAnotherEndpoint() throws Exception {
+        EndpointFixture fixture = fixture();
+        ContainerLifecycleManager lifecycle = fixture.lifecycle();
+        SageMakerEndpointManager manager = fixture.manager();
+        EndpointResource first = sharedNameEndpoint("111111111111");
+        first.containerId = "first";
+        EndpointResource second = sharedNameEndpoint("222222222222");
+        second.containerId = "second";
+        CountDownLatch draining = new CountDownLatch(1);
+        CountDownLatch secondEntered = new CountDownLatch(1);
+        CompletableFuture<Void> release = new CompletableFuture<>();
+        doAnswer(invocation -> {
+            draining.countDown();
+            release.join();
+            return null;
+        }).when(lifecycle).stopAndRemove("first", null);
+        doAnswer(invocation -> {
+            secondEntered.countDown();
+            return null;
+        }).when(lifecycle).stopAndRemove("second", null);
+        CompletableFuture<Void> firstStop = CompletableFuture.runAsync(() -> manager.stopEndpoint(first));
+        CompletableFuture<Void> secondStop = null;
+        try {
+            assertTrue(draining.await(5, TimeUnit.SECONDS));
+            secondStop = CompletableFuture.runAsync(() -> manager.stopEndpoint(second));
+            assertTrue(secondEntered.await(2, TimeUnit.SECONDS), "unrelated endpoint cleanup was blocked");
+            secondStop.get(5, TimeUnit.SECONDS);
+        } finally {
+            release.complete(null);
+            firstStop.get(5, TimeUnit.SECONDS);
+            if (secondStop != null) {
+                secondStop.get(5, TimeUnit.SECONDS);
+            }
+            manager.stopManagedContainers();
+        }
+    }
+
+    @Test
+    void slowCleanupDoesNotBlockAnotherEndpointStart() throws Exception {
+        EndpointFixture fixture = fixture();
+        ContainerLifecycleManager lifecycle = fixture.lifecycle();
+        SageMakerEndpointManager manager = fixture.manager();
+        EndpointResource first = sharedNameEndpoint("111111111111");
+        first.containerId = "slow";
+        CountDownLatch draining = new CountDownLatch(1);
+        CompletableFuture<Void> release = new CompletableFuture<>();
+        CountDownLatch published = new CountDownLatch(1);
+        doAnswer(invocation -> {
+            draining.countDown();
+            release.join();
+            return null;
+        }).when(lifecycle).stopAndRemove("slow", null);
+        when(lifecycle.create(any())).thenThrow(new IllegalStateException("end of start fixture"));
+        doAnswer(invocation -> {
+            published.countDown();
+            return true;
+        }).when(fixture.service()).finalizeEndpointStart(any());
+        CompletableFuture<Void> stop = CompletableFuture.runAsync(() -> manager.stopEndpoint(first));
+        try {
+            assertTrue(draining.await(5, TimeUnit.SECONDS));
+            manager.startEndpointAsync(sharedNameEndpoint("222222222222"), fixture.service());
+            assertTrue(published.await(2, TimeUnit.SECONDS), "unrelated endpoint start was blocked");
+        } finally {
+            release.complete(null);
+            stop.get(5, TimeUnit.SECONDS);
+            manager.stopManagedContainers();
+        }
+    }
+
+    private record EndpointFixture(SageMakerEndpointManager manager, ContainerLifecycleManager lifecycle,
+                                   ContainerLogStreamer streamer, SageMakerService service) {
+    }
+
+    private static EndpointFixture fixture() {
+        ContainerBuilder builder = mock(ContainerBuilder.class);
+        when(builder.newContainer(anyString())).thenReturn(mock(ContainerBuilder.Builder.class, RETURNS_SELF));
+        ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
+        ContainerLogStreamer streamer = mock(ContainerLogStreamer.class, RETURNS_SELF);
+        SageMakerEndpointManager manager = new SageMakerEndpointManager(builder, lifecycle, streamer,
+                StateDirectories.config(), mock(ContainerDetector.class), mock(ServiceRoleS3Access.class));
+        SageMakerService service = mock(SageMakerService.class);
+        ModelResource model = new ModelResource();
+        model.primaryContainer.put("Image", "example/serve:1");
+        when(service.modelForEndpoint(any())).thenReturn(model);
+        when(service.firstVariant(any())).thenReturn(Optional.of("Blue"));
+        return new EndpointFixture(manager, lifecycle, streamer, service);
+    }
+
+    private static HttpServer pingServer() throws Exception {
+        return pingServer(200, new AtomicInteger());
+    }
+
+    /** A superseded start that gets no container leaves the one of the start that took its place meanwhile. */
+    @Test
+    void aSupersededStartThatFailsLeavesTheNewerStartsContainer() throws Exception {
+        HttpServer ping = pingServer(200, new AtomicInteger());
+        CompletableFuture<String> formerCreated = new CompletableFuture<>();
+        try {
+            PurgeFixture fixture = new PurgeFixture();
+            fixture.serveAt(ping, "newer");
+            CountDownLatch creating = new CountDownLatch(1);
+            when(fixture.lifecycle.create(any())).thenAnswer(former -> {
+                creating.countDown();
+                return formerCreated.join();
+            }).thenReturn("newer");
+            EndpointResource former = fixture.endpoint(ACCOUNT);
+            EndpointResource newer = fixture.endpoint(ACCOUNT);
+            when(fixture.service.finalizeEndpointStart(newer)).thenReturn(true);
+            fixture.manager.startEndpointAsync(former, fixture.service);
+            assertTrue(creating.await(5, TimeUnit.SECONDS));
+            fixture.manager.startEndpointAsync(newer, fixture.service);
+            await().atMost(Duration.ofSeconds(5)).until(() -> "InService".equals(newer.endpointStatus));
+
+            formerCreated.completeExceptionally(new IllegalStateException("no such image"));
+            fixture.awaitEnd(ACCOUNT);
+
+            assertEquals("Failed", former.endpointStatus);
+            verify(fixture.lifecycle, never()).stopAndRemove(anyString(), any());
+            fixture.manager.stopManagedContainers();
+            verify(fixture.lifecycle).stopAndRemove("newer", null);
+        } finally {
+            formerCreated.completeExceptionally(new IllegalStateException("the test ended"));
             ping.stop(0);
         }
     }
@@ -323,7 +719,8 @@ class SageMakerEndpointManagerTest {
         ContainerLifecycleManager lifecycleManager = mock(ContainerLifecycleManager.class);
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         SageMakerEndpointManager manager = new SageMakerEndpointManager(mock(ContainerBuilder.class),
-                lifecycleManager, config, mock(ContainerDetector.class), mock(ServiceRoleS3Access.class));
+                lifecycleManager, mock(ContainerLogStreamer.class, RETURNS_SELF), config,
+                mock(ContainerDetector.class), mock(ServiceRoleS3Access.class));
         EndpointResource endpoint = new EndpointResource();
         endpoint.endpointName = "leftover";
         endpoint.region = "us-east-1";
@@ -445,7 +842,8 @@ class SageMakerEndpointManagerTest {
         when(containerBuilder.newContainer(anyString())).thenReturn(builder);
         when(builder.build()).thenReturn(spec);
         return new SageMakerEndpointManager(containerBuilder, lifecycleManager,
-                StateDirectories.config(), mock(ContainerDetector.class), s3Access, imagePulls);
+                mock(ContainerLogStreamer.class, RETURNS_SELF), StateDirectories.config(),
+                mock(ContainerDetector.class), s3Access, imagePulls);
     }
 
     private static void startAndAwait(SageMakerEndpointManager manager, EndpointResource endpoint)
@@ -517,6 +915,90 @@ class SageMakerEndpointManagerTest {
         fixture.manager.stopManagedContainers();
     }
 
+    // Catches: an endpoint whose model's role may not write logs filling the log group all the same.
+    @Test
+    void theOutputOfAnEndpointIsWrittenAsTheExecutionRoleOfItsModel() throws InterruptedException {
+        PurgeFixture fixture = new PurgeFixture();
+        fixture.model.executionRoleArn = "arn:aws:iam::000000000000:role/model";
+        when(fixture.lifecycle.create(any())).thenReturn("container-id");
+        when(fixture.lifecycle.startCreated(anyString(), any())).thenThrow(new IllegalStateException("port in use"));
+
+        fixture.start(fixture.endpoint(ACCOUNT));
+
+        verify(fixture.logStreamer).writingAs(new ContainerLogSink.Writer(ACCOUNT,
+                "arn:aws:iam::000000000000:role/model", "sagemaker.amazonaws.com",
+                "arn:aws:sagemaker:us-east-1:000000000000:*"));
+        verify(fixture.logStreamer).attachPolledForAccount(ACCOUNT, "container-id",
+                "/aws/sagemaker/Endpoints/purged", "AllTraffic/container-id", "us-east-1", "sagemaker:purged");
+        fixture.manager.stopManagedContainers();
+    }
+
+    // Catches: a shutdown or reset that overlooks a container which a failed start is stopping at that moment, and one
+    // that never ends, as it holds a lock the stops it waits for need.
+    @Test
+    void aTeardownWhileAFailedStartStopsItsContainerEndsOnceItIsGone() throws Exception {
+        PurgeFixture fixture = new PurgeFixture();
+        when(fixture.lifecycle.create(any())).thenReturn("container-id");
+        when(fixture.lifecycle.startCreated(anyString(), any())).thenThrow(new IllegalStateException("port in use"));
+        when(fixture.service.finalizeEndpointStart(any())).thenReturn(true);
+        CountDownLatch discarding = new CountDownLatch(1);
+        CompletableFuture<Void> release = new CompletableFuture<>();
+        // A join, as the teardown interrupts the start.
+        doAnswer(stop -> {
+            discarding.countDown();
+            return release.join();
+        }).when(fixture.lifecycle).stopAndRemove(eq("container-id"), any());
+        fixture.manager.startEndpointAsync(fixture.endpoint(ACCOUNT), fixture.service);
+        try {
+            assertTrue(discarding.await(5, TimeUnit.SECONDS));
+            CompletableFuture<Void> teardown = CompletableFuture.runAsync(fixture.manager::stopManagedContainers);
+
+            assertThrows(TimeoutException.class, () -> teardown.get(250, TimeUnit.MILLISECONDS));
+            release.complete(null);
+            teardown.get(5, TimeUnit.SECONDS);
+        } finally {
+            release.complete(null);
+        }
+        verify(fixture.lifecycle).stopAndRemove(eq("container-id"), any());
+    }
+
+    // Catches: the log of a closed account's endpoint read on, and its handle kept, after its container is gone.
+    @Test
+    void purgingAnAccountClosesTheLogsOfItsEndpoints() throws Exception {
+        HttpServer ping = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+        ping.createContext("/ping", exchange -> {
+            exchange.sendResponseHeaders(200, -1);
+            exchange.close();
+        });
+        ping.start();
+        PurgeFixture fixture = new PurgeFixture();
+        try {
+            when(fixture.lifecycle.create(any())).thenReturn("closed", "other");
+            when(fixture.lifecycle.startCreated(anyString(), any())).thenAnswer(start -> new ContainerInfo(
+                    start.getArgument(0), Map.of(8080, new EndpointInfo("127.0.0.1", ping.getAddress().getPort()))));
+            Closeable closedLogs = mock(Closeable.class);
+            Closeable otherLogs = mock(Closeable.class);
+            when(fixture.logStreamer.attachPolledForAccount(anyString(), anyString(), anyString(), anyString(),
+                    anyString(), anyString())).thenReturn(closedLogs, otherLogs);
+            fixture.start(fixture.endpoint(ACCOUNT));
+            fixture.start(fixture.endpoint("111111111111"));
+            fixture.listing(List.of(container("closed", ACCOUNT,
+                    ContainerStorageHelper.ownerIdentity(fixture.config), "endpoint")));
+
+            fixture.manager.purgeAccount(ACCOUNT);
+
+            verify(fixture.lifecycle).removeIfExistsStrict("closed", true);
+            verify(closedLogs).close();
+            verify(otherLogs, never()).close();
+            fixture.manager.stopManagedContainers();
+            verify(fixture.lifecycle).stopAndRemove("other", otherLogs);
+            verify(fixture.lifecycle, never()).stopAndRemove(eq("closed"), any());
+        } finally {
+            fixture.manager.stopManagedContainers();
+            ping.stop(0);
+        }
+    }
+
     // Catches: a container that stays after the purge is taken for removed, so the purge is never tried again.
     @Test
     void aContainerThatCannotBeRemovedFailsThePurgeUntilItIsGone() throws InterruptedException {
@@ -560,6 +1042,30 @@ class SageMakerEndpointManagerTest {
         verify(fixture.lifecycle).stopAndRemove("container-id", null);
         verify(fixture.lifecycle, never()).startCreated(any(), any());
         fixture.manager.purgeAccount(ACCOUNT);
+        fixture.manager.stopManagedContainers();
+    }
+
+    // Catches: a container started, and a log stream made in the closed account, for an endpoint whose model was still
+    // being copied.
+    @Test
+    void aPurgeWhileTheModelIsCopiedStartsNothingAndMakesNoLogStream() throws InterruptedException {
+        PurgeFixture fixture = new PurgeFixture();
+        fixture.listing(List.of());
+        new DockerArchiveUploadFixture(fixture.docker, "container-id");
+        fixture.model.primaryContainer.put("ModelDataUrl", "s3://models/model.bin");
+        when(fixture.lifecycle.create(any())).thenReturn("container-id");
+        when(fixture.s3Access.read(any(), anyString(), anyString(), anyString(), any())).thenAnswer(read -> {
+            assertThrows(IllegalStateException.class, () -> fixture.manager.purgeAccount(ACCOUNT));
+            return new S3Object("models", "model.bin", new byte[] {1}, "application/octet-stream");
+        });
+        EndpointResource endpoint = fixture.endpoint(ACCOUNT);
+
+        fixture.start(endpoint);
+
+        assertEquals("The account of the endpoint was closed", endpoint.failureReason);
+        verify(fixture.lifecycle).stopAndRemove("container-id", null);
+        verify(fixture.lifecycle, never()).startCreated(any(), any());
+        verifyNoInteractions(fixture.logStreamer);
         fixture.manager.stopManagedContainers();
     }
 
@@ -661,7 +1167,10 @@ class SageMakerEndpointManagerTest {
         private final DockerClient docker = mock(DockerClient.class);
         private final ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
         private final ContainerBuilder.Builder specBuilder = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
+        private final ContainerLogStreamer logStreamer = mock(ContainerLogStreamer.class, RETURNS_SELF);
+        private final ServiceRoleS3Access s3Access = mock(ServiceRoleS3Access.class);
         private final EmulatorConfig config = StateDirectories.config();
+        private final ModelResource model = new ModelResource();
         private final SageMakerService service = mock(SageMakerService.class);
         private final SageMakerEndpointManager manager;
 
@@ -669,9 +1178,8 @@ class SageMakerEndpointManagerTest {
             ContainerBuilder containerBuilder = mock(ContainerBuilder.class);
             when(containerBuilder.newContainer(anyString())).thenReturn(specBuilder);
             when(lifecycle.getDockerClient()).thenReturn(docker);
-            manager = new SageMakerEndpointManager(containerBuilder, lifecycle, config,
-                    mock(ContainerDetector.class), mock(ServiceRoleS3Access.class));
-            ModelResource model = new ModelResource();
+            manager = new SageMakerEndpointManager(containerBuilder, lifecycle, logStreamer, config,
+                    mock(ContainerDetector.class), s3Access);
             model.primaryContainer.put("Image", "example/serve:1");
             when(service.modelForEndpoint(any())).thenReturn(model);
         }
@@ -732,7 +1240,7 @@ class SageMakerEndpointManagerTest {
 
     private static SageMakerEndpointManager manager() {
         return new SageMakerEndpointManager(mock(ContainerBuilder.class), mock(ContainerLifecycleManager.class),
-                mock(EmulatorConfig.class, RETURNS_DEEP_STUBS), mock(ContainerDetector.class),
-                mock(ServiceRoleS3Access.class));
+                mock(ContainerLogStreamer.class, RETURNS_SELF), mock(EmulatorConfig.class, RETURNS_DEEP_STUBS),
+                mock(ContainerDetector.class), mock(ServiceRoleS3Access.class));
     }
 }

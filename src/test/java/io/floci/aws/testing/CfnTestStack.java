@@ -173,6 +173,16 @@ public final class CfnTestStack implements AfterEachCallback {
                 .collect(Collectors.toMap(StackResource::logicalResourceId, StackResource::physicalResourceId));
     }
 
+    /** The tags the template gives a resource of the stack, with the three CloudFormation gives it itself. */
+    public Map<String, String> withOwnTags(String logicalId, Map<String, String> template) {
+        Map<String, String> tags = new LinkedHashMap<>(template);
+        tags.put("aws:cloudformation:stack-name", name);
+        tags.put("aws:cloudformation:stack-id", client(CloudFormationClient.builder())
+                .describeStacks(request -> request.stackName(name)).stacks().getFirst().stackId());
+        tags.put("aws:cloudformation:logical-id", logicalId);
+        return tags;
+    }
+
     /** Why the last update of the resource failed, as the events of its stack say, or null when none did. */
     public String reasonOf(String stackName, String logicalId) {
         return client(CloudFormationClient.builder()).describeStackEvents(request -> request.stackName(stackName))

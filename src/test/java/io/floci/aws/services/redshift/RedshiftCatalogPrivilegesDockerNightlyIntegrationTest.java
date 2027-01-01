@@ -41,6 +41,9 @@ class RedshiftCatalogPrivilegesDockerNightlyIntegrationTest {
     private static final String READER = "reader";
     private static final String OPEN_ALL = "GRANT SELECT ON ALL TABLES IN SCHEMA pg_catalog TO PUBLIC";
     private static final String ODD_NAME = "it's \"b\" = 1";
+    private static final String WITHOUT_PGDATE_PART = "DO $$ DECLARE found record; BEGIN"
+            + " FOR found IN SELECT oid::regprocedure AS name FROM pg_proc WHERE proname = 'pgdate_part' LOOP"
+            + " EXECUTE 'DROP FUNCTION ' || found.name; END LOOP; END $$";
 
     /** Of PostgreSQL's own tables, views and columns there, whom each is open to. */
     private static final String PRIVILEGES = "SELECT c.relname, c.relacl FROM pg_class c"
@@ -130,14 +133,14 @@ class RedshiftCatalogPrivilegesDockerNightlyIntegrationTest {
         }
     }
 
-    /** An earlier version had opened the container to everybody, and so its dump. */
+    /** An earlier version had opened the container to everybody, and so its dump, and had no {@code pgdate_part}. */
     @ParameterizedTest
     @ValueSource(strings = {"resume", "reboot", "restore"})
     void whatAnEarlierVersionOpenedIsClosedAgain(String way) throws Exception {
         master("dev", "CREATE DATABASE \"" + ODD_NAME.replace("\"", "\"\"") + "\"");
         List<String> databases = List.of("dev", "template1", ODD_NAME);
         for (String database : databases) {
-            master(database, OPEN_ALL);
+            master(database, OPEN_ALL, WITHOUT_PGDATE_PART);
         }
         assertEquals(0, psql(READER, "dev", "SELECT rolpassword FROM pg_authid").exitCode());
 
@@ -160,6 +163,7 @@ class RedshiftCatalogPrivilegesDockerNightlyIntegrationTest {
         String fresh = master("postgres", PRIVILEGES);
         for (String database : databases) {
             assertEquals(fresh, master(database, PRIVILEGES), database);
+            assertEquals("2024", master(database, "SELECT pgdate_part('y', DATE '2024-05-06')").trim(), database);
         }
         assertEquals("1", master("dev", "SELECT count(*) FROM seen").trim());
     }

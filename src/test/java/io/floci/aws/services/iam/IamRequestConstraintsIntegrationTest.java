@@ -41,8 +41,8 @@ class IamRequestConstraintsIntegrationTest {
     private static final String ABSENT_POLICY = "arn:aws:iam::1:policy/abc";
 
     private static final String FILTER_REFUSAL = "1 validation error detected: Value at 'filter' failed to satisfy"
-            + " constraint: Member must satisfy constraint: [Member must satisfy enum value set: [User, Role, Group,"
-            + " LocalManagedPolicy, AWSManagedPolicy], Member must not be null]";
+            + " constraint: Member must satisfy constraint: [Member must satisfy enum value set: [LocalManagedPolicy,"
+            + " User, AWSManagedPolicy, Role, Group]]";
 
     private static final String MALFORMED_NAME = "The specified value for %s is invalid. It must contain only"
             + " alphanumeric characters and/or the following: +=,.@_-";
@@ -150,12 +150,11 @@ class IamRequestConstraintsIntegrationTest {
     }
 
     /**
-     * The parity case: the message for a role name outside its pattern is the one
-     * {@code validateRoleName} already answered, from the same bounds, so what changed is where it
-     * is read rather than what it says.
+     * A role name outside its pattern is answered in IAM's own sentence on the operations AWS's evaluation suite
+     * records answering it so, {@code AttachRolePolicy} among them.
      */
     @Test
-    void aRoleNameOutsideItsPatternKeepsTheMessageTheServiceAlreadyAnswered() {
+    void aRoleNameOutsideItsPatternIsAnsweredInTheSentenceAwsRecords() {
         iam("AttachRolePolicy")
             .formParam("RoleName", "two words")
             .formParam("PolicyArn", SHORTEST_ARN)
@@ -164,7 +163,11 @@ class IamRequestConstraintsIntegrationTest {
             .body(MESSAGE, equalTo(MALFORMED_NAME.formatted("roleName")));
     }
 
-    /** An empty name breaks its length too, and is told only what a name may contain. */
+    /**
+     * An empty name breaks the pattern as well as the minimum length, and the pattern is what IAM's own sentence
+     * answers, ahead of the model's constraints, on the operations AWS's evaluation suite records answering it:
+     * the suite records {@code GetRolePolicy} answering an empty policy name in that sentence.
+     */
     @Test
     void anEmptyRoleNameIsToldWhatANameMayContain() {
         iam("AttachRolePolicy")
@@ -316,7 +319,10 @@ class IamRequestConstraintsIntegrationTest {
             .body(containsString("GetAccountAuthorizationDetailsResult"));
     }
 
-    /** A list with several values that break a rule is one violation, told for the list. */
+    /**
+     * A list of strings is answered as one value, in the whole-list form AWS's evaluation suite records for every such
+     * list on IAM, so two broken members are one violation of the list.
+     */
     @Test
     void twoBrokenListMembersAreOneViolationOfTheList() {
         iam("GetAccountAuthorizationDetails")
@@ -438,9 +444,13 @@ class IamRequestConstraintsIntegrationTest {
                     + " Member must have length greater than or equal to 5"));
     }
 
-    /** A blank {@code PolicySourceArn} is a value, held to the 20 characters {@code arnType} declares. */
+    /**
+     * {@code PolicySourceArn} is read through the walk on both operations. A blank is a value on either, so both hold
+     * it to the 20 characters {@code arnType} declares, writing the value beside it as AWS's evaluation suite records
+     * both operations doing.
+     */
     @Test
-    void aBlankPolicySourceArnBreaksItsLengthRatherThanReadingAsAbsent() {
+    void aBlankArnBreaksItsLengthRatherThanReadingAsAbsent() {
         String refusal = "1 validation error detected: Value '' at 'policySourceArn' failed to satisfy"
                 + " constraint: Member must have length greater than or equal to 20";
 
@@ -458,8 +468,9 @@ class IamRequestConstraintsIntegrationTest {
             .body(MESSAGE, equalTo(refusal));
     }
 
+    /** The member left out is the required member the model declares, answered by the walk. */
     @Test
-    void thatArnLeftOutIsARequiredMember() {
+    void thatArnLeftOutIsTheRequiredMember() {
         iam("SimulatePrincipalPolicy")
             .formParam("ActionNames.member.1", "s3:GetObject")
         .when().post("/").then().statusCode(400)

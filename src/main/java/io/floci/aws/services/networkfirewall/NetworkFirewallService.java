@@ -11,6 +11,7 @@ import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.iam.StoredPolicyPrincipals;
 import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -76,7 +77,8 @@ public class NetworkFirewallService {
     private final Clock clock;
 
     @Inject
-    public NetworkFirewallService(ObjectMapper objectMapper, StorageFactory storageFactory, Clock clock) {
+    public NetworkFirewallService(ObjectMapper objectMapper, StorageFactory storageFactory, Clock clock,
+                                  StoredPolicyPrincipals principals) {
         this(objectMapper,
                 storageFactory.create("networkfirewall", "network-firewall-rule-groups.json",
                         new TypeReference<Map<String, ObjectNode>>() {}),
@@ -88,7 +90,7 @@ public class NetworkFirewallService {
                         new TypeReference<Map<String, ObjectNode>>() {}),
                 new NetworkFirewallResourcePolicies(
                         storageFactory.create("networkfirewall", "network-firewall-resource-policies.json",
-                                new TypeReference<Map<String, String>>() {}), objectMapper), clock);
+                                new TypeReference<Map<String, String>>() {}), principals, objectMapper), clock);
     }
 
     NetworkFirewallService(ObjectMapper objectMapper,

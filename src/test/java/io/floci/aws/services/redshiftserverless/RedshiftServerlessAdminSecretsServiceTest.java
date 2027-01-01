@@ -235,9 +235,9 @@ class RedshiftServerlessAdminSecretsServiceTest {
 
         InOrder told = inOrder(runtime);
         told.verify(runtime).updateIamRoles(ACCOUNT, REGION, WORKGROUP,
-                new RedshiftServerlessRuntime.NamespaceRoles(List.of(role), role));
+                new RedshiftServerlessRuntime.IamRoles(List.of(role), role));
         told.verify(runtime).updateIamRoles(ACCOUNT, REGION, WORKGROUP,
-                new RedshiftServerlessRuntime.NamespaceRoles(List.of(), null));
+                new RedshiftServerlessRuntime.IamRoles(List.of(), null));
     }
 
     @Test

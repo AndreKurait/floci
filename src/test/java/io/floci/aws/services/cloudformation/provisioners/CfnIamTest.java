@@ -26,6 +26,7 @@ import java.lang.reflect.Modifier;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Function;
@@ -125,7 +126,7 @@ class CfnIamTest {
         for (int i = 0; i < types.length; i++) {
             arguments[i] = types[i] == boolean.class ? false : types[i] == Boolean.class ? Boolean.TRUE
                     : types[i] == int.class || types[i] == Integer.class ? 7200 : types[i] == Map.class ? Map.of("team", "b")
-                    : types[i] == List.class ? List.of("team")
+                    : types[i] == List.class || types[i] == Collection.class ? List.of("team")
                     : types[i] == ContextProvider.class ? new ContextProvider()
                     : types[i] == StoredInlinePolicyChange.class
                             ? new StoredInlinePolicyChange(DOCUMENT, OTHER_DOCUMENT, 0, false) : ROLE_ID;

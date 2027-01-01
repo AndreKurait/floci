@@ -47,7 +47,9 @@ class RedshiftSnapshotCopyServiceTest {
     @Test
     void copiesAnAvailableSnapshotIntoTheDestinationRegionOnce() throws Exception {
         Fixture fixture = fixture();
-        seedCluster(fixture, "warehouse", Instant.now().minusSeconds(60));
+        Cluster cluster = seedCluster(fixture, "warehouse", Instant.now().minusSeconds(60));
+        cluster.setNodeType("ra3.xlplus");
+        fixture.clusters().putForAccount(ACCOUNT, "warehouse", cluster);
         fixture.service(SOURCE).createSnapshot("nightly", "warehouse");
 
         fixture.service(SOURCE).runSnapshotCopies(Instant.now());
@@ -56,6 +58,7 @@ class RedshiftSnapshotCopyServiceTest {
         Snapshot source = fixture.snapshots().getForAccount(ACCOUNT, "nightly").orElseThrow();
         assertTrue(source.getCopiedToRegions().contains(DESTINATION));
         Snapshot copy = fixture.copies().getForAccount(ACCOUNT, NIGHTLY_COPY).orElseThrow();
+        assertEquals("ra3.xlplus", copy.getNodeType());
         assertEquals("arn:aws:redshift:" + DESTINATION + ":" + ACCOUNT + ":snapshot:warehouse/nightly",
                 copy.getSnapshotArn());
         assertEquals(SOURCE, copy.getSourceRegion());
