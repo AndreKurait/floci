@@ -349,6 +349,15 @@ public class EcrRegistryManager implements ShutdownHook {
     }
 
     /**
+     * {@link #rewriteImageUri(String)} of an image that was deployed as {@code deployed}, its reference by digest, so that
+     * a tag that has moved since does not change what starts. An image that the daemon holds itself and
+     * {@code prefer-local-images} prefers stays the one its tag names.
+     */
+    public String rewriteImageUri(String image, String deployed) {
+        return rewriteImageUri(deployed == null || isLocallyBuilt(image) ? image : deployed);
+    }
+
+    /**
      * The repository, tag and digest named by an AWS-shaped or emulator ECR image reference.
      */
     public static Optional<EcrImage> ecrImage(String image) {
@@ -502,7 +511,8 @@ public class EcrRegistryManager implements ShutdownHook {
                 && isPresentOnDaemon(containerBuilder.resolveImage(image));
     }
 
-    private boolean isPresentOnDaemon(String image) {
+    /** Whether the Docker daemon holds the image under that reference. */
+    public boolean isPresentOnDaemon(String image) {
         try {
             lifecycleManager.getDockerClient().inspectImageCmd(image).exec();
             return true;

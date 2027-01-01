@@ -115,7 +115,7 @@ public class LambdaIssuedIdentityVerifier {
                     && binding.roleArn().equals(original.roleArn())
                     && binding.containerId() != null && binding.containerId().matches("[a-f0-9]{64}")
                     && binding.containerStartedAt() != null && !binding.containerStartedAt().isBlank()
-                    && binding.codeSha256() != null && binding.codeSha256().matches("[A-Za-z0-9+/]{43}="));
+                    && binding.codeSha256() != null);
             AwsArnUtils.Arn functionArn = AwsArnUtils.parse(binding.functionArn());
             require("lambda".equals(functionArn.service()) && binding.accountId().equals(functionArn.accountId())
                     && binding.region().equals(functionArn.region())
@@ -123,6 +123,8 @@ public class LambdaIssuedIdentityVerifier {
                     || functionArn.resource().equals(LambdaResourceType.FUNCTION.prefix() + binding.functionName() + ":" + binding.version())));
             LambdaFunction function = functions.getForAccount(binding.accountId(), binding.region(),
                     binding.functionName(), binding.version()).orElseThrow(LambdaIssuedIdentityVerifier::refused);
+            boolean image = "Image".equals(function.getPackageType());
+            require(binding.codeSha256().matches(image ? "[0-9a-f]{64}" : "[A-Za-z0-9+/]{43}="));
             require(!function.isHotReload() && Objects.equals(binding.functionArn(), function.getFunctionArn())
                     && Objects.equals(binding.roleArn(), function.getRole())
                     && Objects.equals(binding.codeSha256(), function.getCodeSha256())
@@ -131,11 +133,18 @@ public class LambdaIssuedIdentityVerifier {
             require(binding.containerId().equals(container.getId()) && container.getState() != null
                     && Boolean.TRUE.equals(container.getState().getRunning())
                     && binding.containerStartedAt().equals(container.getState().getStartedAt()));
+            require(!image || runsImage(container, binding.codeSha256()));
             matches.add(new Observation(candidate, root, current, original, binding));
             require(matches.size() == 1);
         }
         require(matches.size() == 1);
         return matches.getFirst();
+    }
+
+    /** Whether Docker knows the image that the container itself runs by that digest. A tag decides nothing: it can have moved. */
+    private boolean runsImage(InspectContainerResponse container, String digest) {
+        List<String> known = containers.getDockerClient().inspectImageCmd(container.getImageId()).exec().getRepoDigests();
+        return known != null && known.stream().anyMatch(name -> name.endsWith(LambdaFunction.IMAGE_DIGEST + digest));
     }
 
     private static Instant earlier(Instant a, Instant b) { return a.isBefore(b) ? a : b; }
