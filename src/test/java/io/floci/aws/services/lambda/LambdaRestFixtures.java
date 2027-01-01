@@ -4,11 +4,14 @@ import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamTestPolicies;
 import io.floci.aws.testing.PartitionCleanup;
 import io.restassured.RestAssured;
+import io.restassured.path.json.JsonPath;
 import io.restassured.response.Response;
 import io.restassured.response.ValidatableResponse;
 import io.restassured.specification.RequestSpecification;
 
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 import static io.floci.aws.testing.UniqueNames.Hex8.suffix;
@@ -55,6 +58,25 @@ final class LambdaRestFixtures {
                 "AssumeRolePolicyDocument", IamTestPolicies.LAMBDA_TRUST_POLICY)).statusCode(200);
         cleanup.register(() -> iam(account, "DeleteRole", Map.of("RoleName", name)).statusCode(200));
         return "arn:aws:iam::" + account + ":role/" + name;
+    }
+
+    /** Every function ListFunctions lists, page by page. */
+    static List<Map<String, Object>> listEveryFunction(String functionVersion) {
+        List<Map<String, Object>> functions = new ArrayList<>();
+        String marker = null;
+        do {
+            RequestSpecification request = given();
+            if (functionVersion != null) {
+                request.queryParam("FunctionVersion", functionVersion);
+            }
+            if (marker != null) {
+                request.queryParam("Marker", marker);
+            }
+            JsonPath page = request.get("/2015-03-31/functions").then().statusCode(200).extract().jsonPath();
+            functions.addAll(page.getList("Functions"));
+            marker = page.getString("NextMarker");
+        } while (marker != null);
+        return functions;
     }
 
     /** Publishes version 1 of the function {@code name} of {@code account} and points the alias {@code alias} at it. */
