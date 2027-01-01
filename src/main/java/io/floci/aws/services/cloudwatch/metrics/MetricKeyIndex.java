@@ -59,13 +59,21 @@ final class MetricKeyIndex {
     void add(String account, String key) {
         String series = seriesOf(key);
         endingsBySeriesByAccount.computeIfAbsent(account, ignored -> new ConcurrentHashMap<>())
-                .computeIfAbsent(series, ignored -> new ConcurrentSkipListSet<>())
-                .add(key.substring(series.length()));
+                .compute(series, (ignored, held) -> {
+                    NavigableSet<String> endings = held == null ? new ConcurrentSkipListSet<>() : held;
+                    endings.add(key.substring(series.length()));
+                    return endings;
+                });
     }
 
     /** The part of a key before its timestamp. */
     static String seriesOf(String key) {
         return key.substring(0, key.lastIndexOf("::", key.lastIndexOf("::") - 1) + 2);
+    }
+
+    /** How many series of {@code account} have a key. */
+    int seriesCount(String account) {
+        return endingsBySeriesByAccount.getOrDefault(account, Map.of()).size();
     }
 
     private NavigableSet<String> endings(String account, String series) {
@@ -79,11 +87,19 @@ final class MetricKeyIndex {
     }
 
     void remove(String account, String key) {
-        String series = seriesOf(key);
-        NavigableSet<String> endings = endings(account, series);
-        if (!endings.isEmpty()) {
-            endings.remove(key.substring(series.length()));
+        Map<String, NavigableSet<String>> endingsBySeries = endingsBySeriesByAccount.get(account);
+        if (endingsBySeries != null) {
+            String series = seriesOf(key);
+            remove(endingsBySeries, series, key.substring(series.length()));
         }
+    }
+
+    /** A series goes with its last key: names that never come again, such as a task's ID, would add up. */
+    private static void remove(Map<String, NavigableSet<String>> endingsBySeries, String series, String ending) {
+        endingsBySeries.computeIfPresent(series, (ignored, endings) -> {
+            endings.remove(ending);
+            return endings.isEmpty() ? null : endings;
+        });
     }
 
     /** Keys of one series that are stamped within the same hour. */
@@ -139,17 +155,51 @@ final class MetricKeyIndex {
     }
 
     /**
-     * Removes the keys of every {@code namespace} series, in every account, stamped before {@code cutoffSeconds}.
-     * Returns them by account.
+     * Hands over the keys whose datapoints are all older than {@code cutoffSeconds}, by account, in maps with
+     * {@code atOnce} keys or some more, and the rest in a last one.
+     */
+    void eachBefore(long cutoffSeconds, int atOnce, Consumer<Map<String, Set<String>>> keys) {
+        String cutoff = endedBy(cutoffSeconds);
+        Map<String, Set<String>> next = new HashMap<>();
+        int held = 0;
+        for (Map.Entry<String, Map<String, NavigableSet<String>>> account : endingsBySeriesByAccount.entrySet()) {
+            for (Map.Entry<String, NavigableSet<String>> series : account.getValue().entrySet()) {
+                for (String ending : series.getValue().headSet(cutoff)) {
+                    next.computeIfAbsent(account.getKey(), ignored -> new HashSet<>()).add(series.getKey() + ending);
+                    held++;
+                }
+                if (held >= atOnce) {
+                    keys.accept(next);
+                    next = new HashMap<>();
+                    held = 0;
+                }
+            }
+        }
+        if (!next.isEmpty()) {
+            keys.accept(next);
+        }
+    }
+
+    /**
+     * Up to where a key's timestamp says that its datapoints are older than {@code cutoffSeconds}. An entry can hold
+     * those of a whole hour, and has the timestamp of the first.
+     */
+    private static String endedBy(long cutoffSeconds) {
+        return timestampSegment(Math.floorDiv(cutoffSeconds, HOUR_SECONDS) * HOUR_SECONDS);
+    }
+
+    /**
+     * Removes the keys of every {@code namespace} series, in every account, whose datapoints are all older than
+     * {@code cutoffSeconds}. Returns them by account.
      */
     Map<String, Set<String>> removeBefore(String namespace, long cutoffSeconds) {
         String namespaceSegment = "::" + namespace + "::";
-        String cutoff = timestampSegment(cutoffSeconds);
+        String cutoff = endedBy(cutoffSeconds);
         Map<String, Set<String>> removedByAccount = new HashMap<>();
         endingsBySeriesByAccount.forEach((account, endingsBySeries) -> endingsBySeries.forEach((series, endings) -> {
             if (isInNamespace(series, namespaceSegment)) {
                 for (String ending : List.copyOf(endings.headSet(cutoff))) {
-                    endings.remove(ending);
+                    remove(endingsBySeries, series, ending);
                     removedByAccount.computeIfAbsent(account, ignored -> new HashSet<>()).add(series + ending);
                 }
             }
@@ -178,14 +228,14 @@ final class MetricKeyIndex {
             }
             List<SeriesEnding> oldestFirst = new ArrayList<>();
             for (String series : namespaceSeries) {
-                for (String ending : endingsBySeries.get(series)) {
+                for (String ending : endingsBySeries.getOrDefault(series, Collections.emptyNavigableSet())) {
                     oldestFirst.add(new SeriesEnding(series, ending));
                 }
             }
             oldestFirst.sort(Comparator.comparing(SeriesEnding::ending).thenComparing(SeriesEnding::series));
             Set<String> removed = new HashSet<>();
             for (SeriesEnding oldest : oldestFirst.subList(0, Math.max(0, oldestFirst.size() - keep))) {
-                endingsBySeries.get(oldest.series()).remove(oldest.ending());
+                remove(endingsBySeries, oldest.series(), oldest.ending());
                 removed.add(oldest.series() + oldest.ending());
             }
             removedByAccount.put(account, removed);

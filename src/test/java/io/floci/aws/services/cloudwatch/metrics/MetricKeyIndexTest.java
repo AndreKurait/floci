@@ -4,6 +4,7 @@ import io.floci.aws.services.cloudwatch.metrics.MetricKeyIndex.Hour;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -11,6 +12,7 @@ import java.util.Set;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
 
 class MetricKeyIndexTest {
 
@@ -82,14 +84,77 @@ class MetricKeyIndexTest {
     void removeBefore_keepsTheCutoffSecondAndOtherNamespaces() {
         String otherNamespace = "us-east-1::AWS/SQSX::NumberOfMessagesSent::QueueName=orders::";
         MetricKeyIndex index = new MetricKeyIndex();
-        index.add(ACCOUNT, key(SERIES, 59, "a"));
-        index.add(ACCOUNT, key(SERIES, 60, "b"));
-        index.add(ACCOUNT, key(otherNamespace, 59, "c"));
+        index.add(ACCOUNT, key(SERIES, 3_599, "a"));
+        index.add(ACCOUNT, key(SERIES, 3_600, "b"));
+        index.add(ACCOUNT, key(otherNamespace, 3_599, "c"));
 
-        assertEquals(Map.of(ACCOUNT, Set.of(key(SERIES, 59, "a"))), index.removeBefore("AWS/SQS", 60));
+        assertEquals(Map.of(ACCOUNT, Set.of(key(SERIES, 3_599, "a"))), index.removeBefore("AWS/SQS", 3_600));
 
-        assertEquals(List.of(key(SERIES, 60, "b")), index.keysBetween(ACCOUNT, SERIES, 0, 120));
-        assertEquals(List.of(key(otherNamespace, 59, "c")), index.keysBetween(ACCOUNT, otherNamespace, 0, 120));
+        assertEquals(List.of(key(SERIES, 3_600, "b")), index.keysBetween(ACCOUNT, SERIES, 0, 7_200));
+        assertEquals(List.of(key(otherNamespace, 3_599, "c")), index.keysBetween(ACCOUNT, otherNamespace, 0, 7_200));
+    }
+
+    /** An entry has the timestamp of its first datapoint, and the last one can be from the end of the hour. */
+    @Test
+    void anHourThatHasNotEndedByTheCutoffStaysWhole() {
+        MetricKeyIndex index = new MetricKeyIndex();
+        index.add(ACCOUNT, key(SERIES, 3_600, "a"));
+        List<Map<String, Set<String>>> expired = new ArrayList<>();
+
+        index.eachBefore(7_199, 10, expired::add);
+        assertEquals(Map.of(), index.removeBefore("AWS/SQS", 7_199));
+        assertEquals(List.of(), expired);
+
+        index.eachBefore(7_200, 10, expired::add);
+        assertEquals(List.of(Map.of(ACCOUNT, Set.of(key(SERIES, 3_600, "a")))), expired);
+        assertEquals(expired.getFirst(), index.removeBefore("AWS/SQS", 7_200));
+    }
+
+    @Test
+    void eachBefore_handsOverTheKeysOfEveryAccountAndNamespaceInParts() {
+        MetricKeyIndex index = new MetricKeyIndex();
+        Set<String> added = new HashSet<>();
+        for (int account = 0; account < 3; account++) {
+            for (int metric = 0; metric < 4; metric++) {
+                for (int second = 0; second < 2; second++) {
+                    String key = key("us-east-1::Shop" + account + "::Metric" + metric + "::::", second, "a");
+                    index.add("%012d".formatted(account), key);
+                    added.add(key);
+                }
+            }
+        }
+        List<Integer> sizes = new ArrayList<>();
+        Set<String> handedOver = new HashSet<>();
+
+        index.eachBefore(3_600, 5, part -> {
+            sizes.add(part.values().stream().mapToInt(Set::size).sum());
+            part.forEach((account, keys) -> {
+                handedOver.addAll(keys);
+                keys.forEach(key -> index.remove(account, key));
+            });
+        });
+
+        assertEquals(List.of(6, 6, 6, 6), sizes);
+        assertEquals(added, handedOver);
+        index.eachBefore(3_600, 5, part -> fail("Nothing is left: " + part));
+    }
+
+    /** A metric named for a task that has ended never gets another key. */
+    @Test
+    void aSeriesGoesWithItsLastKeyAndComesBackWithTheNext() {
+        MetricKeyIndex index = new MetricKeyIndex();
+        String key = key(SERIES, 60, "a");
+        List<Runnable> removals = List.of(() -> index.remove(ACCOUNT, key),
+                () -> index.removeBefore("AWS/SQS", 3_600), () -> index.removeOldest("AWS/SQS", 0, 0));
+        for (Runnable removal : removals) {
+            index.add(ACCOUNT, key);
+            assertEquals(1, index.seriesCount(ACCOUNT));
+
+            removal.run();
+
+            assertEquals(0, index.seriesCount(ACCOUNT));
+            assertFalse(index.contains(ACCOUNT, key));
+        }
     }
 
     @Test

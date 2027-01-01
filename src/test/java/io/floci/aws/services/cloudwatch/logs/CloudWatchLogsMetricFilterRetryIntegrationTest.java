@@ -11,6 +11,8 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -29,7 +31,8 @@ class CloudWatchLogsMetricFilterRetryIntegrationTest {
     @Inject CloudWatchLogsMetricFilterService publications;
     private static final String REGION = "eu-west-1";
     private static final String AUTH = "AWS4-HMAC-SHA256 Credential=AKID/20260916/" + REGION + "/monitoring/aws4_request";
-    private static final long TIME = 1_700_000_040_000L;
+    private static final long TIME = Instant.now().minus(Duration.ofHours(1)).truncatedTo(ChronoUnit.MINUTES)
+            .toEpochMilli();
 
     @BeforeAll
     static void contentTypes() { RestAssuredJsonUtils.configureAwsContentTypes(); }
