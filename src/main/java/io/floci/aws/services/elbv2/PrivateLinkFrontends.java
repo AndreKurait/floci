@@ -20,6 +20,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.Supplier;
 
 /** Binds accepted consumer interfaces to frontend listeners owned by the authorized NLB. */
 public class PrivateLinkFrontends implements DnsRecordSource, Resettable, AccountPurgeable {
@@ -97,6 +98,11 @@ public class PrivateLinkFrontends implements DnsRecordSource, Resettable, Accoun
             }
             throw failure;
         }
+    }
+
+    /** Runs a change of one interface's network process apart from the changes of the endpoints. */
+    synchronized <T> T apart(Supplier<T> change) {
+        return change.get();
     }
 
     private void retire(String id) {

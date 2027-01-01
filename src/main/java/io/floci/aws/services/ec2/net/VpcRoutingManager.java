@@ -79,6 +79,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
@@ -168,6 +169,10 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
     private int failedAttempts;
     /** The helpers that are closed alone, as they did not take their routes. */
     private final Set<String> closedAlone = ConcurrentHashMap.newKeySet();
+    /** Of NAT gateways; the other helpers have owners elsewhere. */
+    HelperReplacements replacements = new HelperReplacements();
+    /** What becomes of a helper of another owner that a pass has stopped. */
+    private volatile Consumer<StoppedHelper> stops = stopped -> { };
     /** The subnets and destinations of their routes that a warning has named. */
     private final Set<String> warnedRoutes = ConcurrentHashMap.newKeySet();
     /** Whether a pass has closed all namespaces since then. Used with the monitor held. */
@@ -215,6 +220,14 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
 
     public boolean enabled() {
         return config.network().vpcRouting().enabled();
+    }
+
+    /** A helper that Floci stopped as it did not take its rules, and one of its network interfaces. */
+    public record StoppedHelper(String helper, String interfaceId, String reason) {}
+
+    /** {@code action} is called with the monitor held for each helper that was registered here and is stopped. */
+    public void onHelperStop(Consumer<StoppedHelper> action) {
+        stops = action;
     }
 
     /**
@@ -3108,6 +3121,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
             LOG.debugv(guardFailure, "Could not install the guard of VPC namespace {0}; stopping it", helper);
             try {
                 docker.stopContainerCmd(helper).withTimeout(0).exec();
+                reportStop(helper, guardFailure.getMessage());
             } catch (NotFoundException | NotModifiedException gone) {
                 LOG.debugv("VPC namespace {0} ended by itself", helper);
             } catch (RuntimeException stopFailure) {
@@ -3116,6 +3130,51 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
             }
             return false;
         }
+    }
+
+    private void reportStop(String helper, String reason) {
+        if (!undisturbed() || draining) {
+            return;
+        }
+        for (Map.Entry<String, NatRuntime> gateway : nats.entrySet()) {
+            NatRuntime runtime = gateway.getValue();
+            if (runtime.namespace != null && helper.equals(runtime.namespace.id())) {
+                String key = gateway.getKey();
+                replacements.stopped(key, "NAT gateway " + key.substring(key.lastIndexOf('/') + 1) + " at "
+                        + runtime.privateIp, helper, reason, () -> replaceNat(key, runtime));
+                return;
+            }
+        }
+        endpoints.values().stream().filter(endpoint -> helper.equals(endpoint.helper)).findFirst()
+                .ifPresent(endpoint -> stops.accept(
+                        new StoppedHelper(helper, endpoint.identity.eniId(), reason)));
+    }
+
+    /**
+     * Makes the gateway of a stopped namespace again, if it is still declared and routes lead to it. The stopped
+     * namespace goes first, as it holds the gateway's private address.
+     */
+    private boolean replaceNat(String key, NatRuntime stopped) {
+        synchronized (this) {
+            NatRuntime current = nats.get(key);
+            if (draining || deletingNats.contains(key) || current != null && current != stopped) {
+                return false;
+            }
+        }
+        if (nats.containsKey(key)) {
+            removeNatNamespace(stopped.namespace);
+            synchronized (this) {
+                nats.remove(key, stopped);
+                forgetUnownedNamespaces();
+            }
+        }
+        makeRoutedNats(List.of(stopped.vpc));
+        try {
+            reconcile();
+        } catch (ClosedNamespaceException closed) {
+            LOG.debugv("The pass for the new NAT gateway {0} left others closed: {1}", key, closed.getMessage());
+        }
+        return nats.containsKey(key);
     }
 
     /** One error for all of them: when Docker does not answer, that is every namespace, for the same reason. */
