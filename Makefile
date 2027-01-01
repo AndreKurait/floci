@@ -373,7 +373,7 @@ PREFIX ?= $(HOME)/.local
 .DEFAULT_GOAL := help
 .PHONY: help dev build test native native-host run-native native-install native-image compat-image native-up native-down native-logs clean-sidecars clean-volumes compat docker-tests \
         docs-sync docs-check docs-test partition-check partition-baseline partition-audit partition-test rename-test \
-        slr-check slr-table slr-fetch slr-verify slr-docs-fetch slr-docs-verify slr-refusals-fetch slr-refusals-verify identity-center-guide-fetch identity-center-guide-verify cross-account-pass-role-fetch cross-account-pass-role-verify lambda-source-refusals-fetch lambda-source-refusals-verify redshift-data-credentials-fetch redshift-data-credentials-verify resource-policy-requirements-fetch resource-policy-requirements-verify iam-access-denied-messages-fetch iam-access-denied-messages-verify iam-quotas-fetch iam-quotas-verify control-catalog-fetch control-catalog-verify memorydb-parameters-fetch memorydb-parameters-verify amazonmq-configurations-fetch amazonmq-configurations-verify tag-policy-resource-types-fetch tag-policy-resource-types-verify sam-policies-fetch sam-policies-verify s3-policy-refusals-fetch s3-policy-refusals-verify sts-policy-arn-answers-fetch sts-policy-arn-answers-verify codebuild-sharing-actions-fetch codebuild-sharing-actions-verify stepfunctions-sdk-integrations-fetch stepfunctions-sdk-integrations-verify scheduler-role-trust-fetch scheduler-role-trust-verify scheduler-templated-targets-fetch scheduler-templated-targets-verify scheduler-unsupported-actions-fetch scheduler-unsupported-actions-verify slr-audit slr-test snapshot-mine snapshot-mine-test dynamodb-stream-view-type-fetch dynamodb-stream-view-type-verify iam-delegation-owner-permissions-fetch iam-delegation-owner-permissions-verify kinesisanalytics-maintenance-windows-fetch kinesisanalytics-maintenance-windows-verify rds-sqlserver-options-fetch rds-sqlserver-options-verify organizations-full-aws-access-fetch organizations-full-aws-access-verify \
+        slr-check slr-table slr-fetch slr-verify slr-docs-fetch slr-docs-verify slr-refusals-fetch slr-refusals-verify identity-center-guide-fetch identity-center-guide-verify cross-account-pass-role-fetch cross-account-pass-role-verify lambda-source-refusals-fetch lambda-source-refusals-verify redshift-data-credentials-fetch redshift-data-credentials-verify resource-policy-requirements-fetch resource-policy-requirements-verify iam-access-denied-messages-fetch iam-access-denied-messages-verify iam-quotas-fetch iam-quotas-verify control-catalog-fetch control-catalog-verify memorydb-parameters-fetch memorydb-parameters-verify amazonmq-configurations-fetch amazonmq-configurations-verify tag-policy-resource-types-fetch tag-policy-resource-types-verify sam-policies-fetch sam-policies-verify s3-policy-refusals-fetch s3-policy-refusals-verify sts-policy-arn-answers-fetch sts-policy-arn-answers-verify codebuild-sharing-actions-fetch codebuild-sharing-actions-verify stepfunctions-sdk-integrations-fetch stepfunctions-sdk-integrations-verify scheduler-role-trust-fetch scheduler-role-trust-verify scheduler-templated-targets-fetch scheduler-templated-targets-verify scheduler-unsupported-actions-fetch scheduler-unsupported-actions-verify slr-audit slr-test snapshot-mine snapshot-mine-test dynamodb-stream-view-type-fetch dynamodb-stream-view-type-verify dynamodb-throttling-fetch dynamodb-throttling-verify iam-delegation-owner-permissions-fetch iam-delegation-owner-permissions-verify kinesisanalytics-maintenance-windows-fetch kinesisanalytics-maintenance-windows-verify rds-sqlserver-options-fetch rds-sqlserver-options-verify organizations-full-aws-access-fetch organizations-full-aws-access-verify \
         aws-data-sync aws-data-sync-botocore aws-data-check aws-data-check-botocore aws-data-test aws-capture-test botocore-bump eks-addons-sync ec2-instance-types-sync eks-access-policies-sync \
         iam-namespaces-sync iam-namespaces-check iam-namespaces-verify iam-namespaces-test \
         iam-action-resources-sync iam-action-resources-check iam-action-resources-verify \
@@ -746,6 +746,12 @@ dynamodb-stream-view-type-fetch: ## Read what AWS says of changing a DynamoDB st
 
 dynamodb-stream-view-type-verify: ## Fail when the pages tools/aws/sources/dynamodb-stream-view-type.json vendors no longer say what the file does (network)
 	$(PYTHON) tools/aws/fetch_dynamodb_stream_view_type.py --verify
+
+dynamodb-throttling-fetch: ## Read what AWS says of throttling a hot partition key of DynamoDB into tools/aws/sources/dynamodb-throttling.json (network; commit the result)
+	$(PYTHON) tools/aws/fetch_dynamodb_throttling.py
+
+dynamodb-throttling-verify: ## Fail when the pages tools/aws/sources/dynamodb-throttling.json vendors no longer say what the file does (network)
+	$(PYTHON) tools/aws/fetch_dynamodb_throttling.py --verify
 
 stepfunctions-sdk-integrations-fetch: ## Read the AWS SDK services and operations Step Functions integrates with, as its guide says, into tools/aws/sources/stepfunctions-sdk-integrations.json (network; commit the result, then make aws-data-sync-botocore)
 	$(PYTHON) tools/aws/fetch_stepfunctions_sdk_integrations.py
@@ -2405,6 +2411,9 @@ SAM_POLICIES_PATHS := src/main/resources/aws/sam-policies.json tools/aws/fetch_s
 DYNAMODB_STREAM_VIEW_TYPE_PATHS := tools/aws/sources/dynamodb-stream-view-type.json \
 	tools/aws/fetch_dynamodb_stream_view_type.py tools/aws/test_fetch_dynamodb_stream_view_type.py \
 	tools/aws/vendored_sources.py
+DYNAMODB_THROTTLING_PATHS := tools/aws/sources/dynamodb-throttling.json \
+	tools/aws/fetch_dynamodb_throttling.py tools/aws/test_fetch_dynamodb_throttling.py \
+	tools/aws/vendored_sources.py
 IAM_PRINCIPAL_TYPES_PATHS := src/main/resources/aws/iam-principal-types.json \
 	tools/aws/sources/iam-principal-types.json tools/aws/fetch_iam_principal_types.py \
 	tools/aws/test_fetch_iam_principal_types.py tools/aws/regen_iam_principal_types.py \
@@ -2523,6 +2532,7 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 	check s3-policy-refusals-verify "$(S3_POLICY_REFUSALS_PATHS)" "what S3 answers a policy it refuses"; \
 	check sts-policy-arn-answers-verify "$(STS_POLICY_ARN_ANSWERS_PATHS)" "what STS answers the managed session policies a request names"; \
 	check dynamodb-stream-view-type-verify "$(DYNAMODB_STREAM_VIEW_TYPE_PATHS)" "what a DynamoDB stream allows of its view type"; \
+	check dynamodb-throttling-verify "$(DYNAMODB_THROTTLING_PATHS)" "when DynamoDB throttles a partition key"; \
 	check iam-principal-types-verify "$(IAM_PRINCIPAL_TYPES_PATHS)" "the principal types the IAM policy grammar gives"; \
 	check iam-access-denied-forms-verify "$(IAM_ACCESS_DENIED_FORMS_PATHS)" "the access denied messages AWS's evaluation suite records"; \
 	check error-message-members-verify "$(ERROR_MESSAGE_MEMBERS_PATHS)" "the member AWS's evaluation suite records an error's message in"; \

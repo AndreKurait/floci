@@ -20,11 +20,6 @@ public record DynamoDbCapacityUsage(String accountId, String region, String tabl
                 UUID.randomUUID().toString(), tableRead, tableWrite, indexReads, indexWrites);
     }
 
-    static double readUnits(long bytes, boolean consistentRead) {
-        double units = Math.max(1, (bytes + 4095) / 4096) * 0.5;
-        return consistentRead ? units * 2 : units;
-    }
-
     double totalRead() {
         return tableRead + indexReads.values().stream().mapToDouble(Double::doubleValue).sum();
     }

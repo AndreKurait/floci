@@ -589,6 +589,50 @@ A `BatchWriteItem`, or a write that is not part of a transaction, does not make 
 conflict. The setting works with the native backend only; with the `local` backend Floci does not
 start.
 
+## Throttling of hot partition keys
+
+By default, Floci never throttles a request. On AWS, a partition takes at most 1,000 write units and 3,000 read units
+per second, and a key that needs more is refused. To see whether a design has hot keys, and to exercise the code that
+handles the refusal, give each partition key a limit:
+
+- `FLOCI_SERVICES_DYNAMODB_PARTITION_WRITE_UNITS_PER_SECOND=1000`
+- `FLOCI_SERVICES_DYNAMODB_PARTITION_READ_UNITS_PER_SECOND=3000`
+
+A lower number makes a key hot with less load. Each limit works without the other, and reads and writes do not take
+units from each other. A limit counts for each partition key of a table and of a global secondary index on its own:
+
+- a request passes while its key has units left, and then takes its whole cost, also when that is more than what is
+  left. The following seconds pay the rest: 400 units at a limit of 100 block the key for four seconds;
+- unused units are not saved up;
+- a failed condition takes units too. On a hot key, the throttling error comes instead of
+  `ConditionalCheckFailedException`;
+- a global secondary index with a key that is hot for writes refuses every write to the table until the key has units
+  again, also a write of an item that is not in the index. AWS refused nearly all of them. A key that is hot for reads
+  refuses only its own reads.
+
+A refused request changes nothing. It fails with `ThrottlingException` on an on-demand table and with
+`ProvisionedThroughputExceededException` on a provisioned one. The throttling reasons name the table or the index, for
+example `TableWriteKeyRangeThroughputExceeded` or `IndexReadKeyRangeThroughputExceeded`.
+
+| Request | On a hot key |
+|---|---|
+| `PutItem`, `UpdateItem`, `DeleteItem`, `GetItem`, `Query`, `ExecuteStatement` with a key | Fails |
+| `BatchWriteItem`, `BatchGetItem` | Returns the refused items in `UnprocessedItems` or `UnprocessedKeys`. Fails when all items are refused |
+| `BatchExecuteStatement` | The refused statement has an `Error`, the others run |
+| `TransactWriteItems`, `TransactGetItems`, `ExecuteTransaction` | Fails as a whole when one key is hot, also the key of a `ConditionCheck`. A transaction takes twice the units from the keys of a table, and the usual units from those of an index |
+
+A throttled `TransactWriteItems` has two answers, as measured on AWS on 2026-12-30. The guide names only the second one:
+
+- when throttling is the only reason, it fails with one of the two exceptions above;
+- when another item of the transaction has a reason of its own, for example a false condition, it fails with
+  `TransactionCanceledException`. The reason of the item on the hot key is `ThrottlingError` on an on-demand table and
+  `ProvisionedThroughputExceeded` on a provisioned one.
+
+`Scan`, a PartiQL `SELECT` without a partition key and `SearchVectors` are not limited. Neither are TTL deletes, imports
+and bulk puts, which take no write capacity on AWS either. AWS can keep several keys in one partition, split a busy one,
+and lets a key burst for a short time. Floci does none of this, so only the units per second decide. The settings work
+with the native backend only; with the `local` backend Floci does not start.
+
 ## Attribute order
 
 AWS returns the top-level attributes and every map key in a new random order on some operations.
@@ -722,6 +766,7 @@ dimensions of the
 | `ReturnedItemCount` | `TableName`, `Operation` | The items that each `Query`, `Scan` and reading `ExecuteStatement` returned |
 | `SystemErrors` | `TableName`, `Operation` | Requests that ended with an HTTP 500 |
 | `ConditionalCheckFailedRequests` | `TableName` | Writes whose condition was false |
+| `ThrottledRequests` | `TableName`, `Operation` | Requests that a [limit of the partition keys](#throttling-of-hot-partition-keys) refused. A batch counts only when all of its items are refused |
 | `UserErrors` | none | All other requests that DynamoDB refused with an HTTP 400 |
 | `AccountMaxReads`, `AccountMaxWrites`, `AccountMaxTableLevelReads`, `AccountMaxTableLevelWrites` | none | The quotas of `DescribeLimits`, every five minutes in each account and Region with a table (native backend) |
 
@@ -730,8 +775,8 @@ dimensions of the
 - A batch that names several tables has no `TableName`, as on AWS. AWS does not say what a transaction on several tables
   has; Floci counts it for each of them. `BatchExecuteStatement` and `ExecuteTransaction` have `OperationType` (`Read` or
   `Write`), too.
-- Nothing is published for what did not happen, so an alarm on `SystemErrors` has missing data until there is one. Floci
-  throttles no item request, so `ThrottledRequests` and the throttle events never have data.
+- Nothing is published for what did not happen, so an alarm on `SystemErrors` has missing data until there is one. The
+  throttle events, such as `WriteThrottleEvents`, never have data.
 - `UserErrors` leaves out what Floci refuses before DynamoDB sees it: requests that IAM denies and bodies with a value of
   the wrong type.
 - Not published are the metrics of `GetRecords`, `TransactionConflict`, `TimeToLiveDeletedItemCount`, the utilization
@@ -852,6 +897,8 @@ region is rejected.
 | `FLOCI_SERVICES_DYNAMODB_STREAM_MAX_RECORDS` | `1000` | Most records each stream keeps across its shards; the oldest goes first. Must be at least `1` |
 | `FLOCI_SERVICES_DYNAMODB_STREAM_LABELS` | *(none)* | Labels for the first stream of single tables, as comma-separated `ACCOUNT/REGION/TABLE=LABEL` entries. Native backend only. See [Stream labels](#stream-labels) |
 | `FLOCI_SERVICES_DYNAMODB_TRANSACTION_CONFLICTS_ENABLED` | `false` | Reject requests that reach the items of a `TransactWriteItems` in flight, as AWS does, instead of making them wait. Native backend only. See [Transaction conflicts](#transaction-conflicts) |
+| `FLOCI_SERVICES_DYNAMODB_PARTITION_WRITE_UNITS_PER_SECOND` | `0` | Write units each partition key of a table or a global secondary index can use per second before its writes are throttled. `0` turns the limit off. Native backend only. See [Throttling of hot partition keys](#throttling-of-hot-partition-keys) |
+| `FLOCI_SERVICES_DYNAMODB_PARTITION_READ_UNITS_PER_SECOND` | `0` | Read units each partition key of a table or a global secondary index can use per second before its reads are throttled. `0` turns the limit off. Native backend only. See [Throttling of hot partition keys](#throttling-of-hot-partition-keys) |
 | `FLOCI_SERVICES_DYNAMODB_RANDOMIZE_ATTRIBUTE_ORDER` | `true` | Return attributes and map keys in a random order where AWS does. Native backend only. See [Attribute order](#attribute-order) |
 | `FLOCI_SERVICES_DYNAMODB_BACKEND` | `native` | Engine behind the DynamoDB API: `native` or `local`, case-insensitive. Any other value fails startup. See [DynamoDB Local backend](#dynamodb-local-backend) |
 | `FLOCI_SERVICES_DYNAMODB_NATIVE_ENGINE` | `v1` | How the native backend keeps items in memory: `v1` or `v2` (experimental), case-insensitive. Any other value fails startup. See [Engines of the native backend](#engines-of-the-native-backend) |

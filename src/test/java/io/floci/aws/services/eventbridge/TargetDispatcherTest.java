@@ -565,9 +565,10 @@ class TargetDispatcherTest {
         verifyNoDeadLetter();
     }
 
-    @Test
-    void throttledDeliveryLogsEachAttemptWithoutAStackTrace() {
-        AwsException failure = new AwsException("ThrottlingException", "Request limit reached.", 429);
+    @ParameterizedTest
+    @CsvSource({"ThrottlingException,429", "ProvisionedThroughputExceededException,400"})
+    void throttledDeliveryLogsEachAttemptWithoutAStackTrace(String errorCode, int status) {
+        AwsException failure = new AwsException(errorCode, "Request limit reached.", status);
         when(sqsService.sendMessage(TARGET_URL, EVENT, null, null, null, REGION))
                 .thenThrow(failure).thenThrow(failure).thenReturn(null);
         Target target = sqsTarget(null, DLQ_ARN);
