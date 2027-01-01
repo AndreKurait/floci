@@ -2,6 +2,7 @@ package io.floci.aws.services.aps;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.TlsCertificateManager;
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Digests;
@@ -27,6 +28,7 @@ import io.floci.aws.services.aps.model.WorkspaceConfiguration;
 import io.floci.aws.services.aps.model.WorkspacePolicy;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
 import io.floci.aws.services.iam.ServicePrincipalKeys;
+import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -37,6 +39,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -66,7 +69,7 @@ import java.util.stream.Collectors;
  * hand-over runs under this service's lock, which is always taken before the Cortex manager's, never after.
  */
 @ApplicationScoped
-public class ApsService implements TagHandler, StoredResourceArns {
+public class ApsService implements TagHandler, StoredResourceArns, AccountPurgeable, Resettable {
 
     private static final Logger LOG = Logger.getLogger(ApsService.class);
     // AMP's ListWorkspacesRequest declares maxResults with a default of 100 and a maximum of 1000.
@@ -128,6 +131,8 @@ public class ApsService implements TagHandler, StoredResourceArns {
      * a restart keeps them too.
      */
     private final StorageBackend<String, String> tenantsToDelete;
+    /** During a reset: the tenants that stay in a volume another data directory keeps. Guarded by this service. */
+    private final Set<String> tenantsLeft = new HashSet<>();
     private final ApsLoggingStore logging;
     /** The scrapers, which this service tags as it tags the other AMP resources. */
     private final ApsScraperStore scrapers;
@@ -478,6 +483,49 @@ public class ApsService implements TagHandler, StoredResourceArns {
             unsettle(new TenantNamespace(tenant, name));
         }
         unsettleDefinition(tenant);
+    }
+
+    /**
+     * A volume that another data directory keeps outlives the reset, with this Floci's workspaces in it. They are noted
+     * while the records name them, for the next Cortex to delete.
+     */
+    @Override
+    public synchronized void beforeReset() {
+        tenantsLeft.clear();
+        if (cortex.holdsOthersTenants()) {
+            tenantsLeft.addAll(knownTenants());
+        }
+    }
+
+    @Override
+    public synchronized void clear() {
+        noteToDelete(tenantsLeft);
+        tenantsLeft.clear();
+    }
+
+    /**
+     * Notes the account's workspaces for the next Cortex to delete, as their records go with the account. The notes are
+     * kept in Floci's default account.
+     */
+    @Override
+    public synchronized void purgeAccount(String accountId) {
+        if (cortex.keepsData()) {
+            String ofAccount = tenant(accountId, "");
+            noteToDelete(knownTenants().stream().filter(tenant -> tenant.startsWith(ofAccount)).toList());
+        }
+    }
+
+    /** The tenants of the stored workspaces of every account, and those still to delete. */
+    private Set<String> knownTenants() {
+        Set<String> tenants = new HashSet<>(workspacesByTenant().keySet());
+        tenantsToDelete().forEach(entry -> tenants.add(entry.value()));
+        return tenants;
+    }
+
+    private void noteToDelete(Collection<String> tenants) {
+        String defaultAccount = regionResolver.getDefaultAccountId();
+        tenants.forEach(tenant ->
+                AccountAwareStorageBackend.putInAccount(tenantsToDelete, defaultAccount, tenant, tenant));
     }
 
     public void updateWorkspaceAlias(String region, String workspaceId, String alias) {
@@ -1499,9 +1547,11 @@ public class ApsService implements TagHandler, StoredResourceArns {
      * Cortex ran, or before a restart, is: the tenants of deleted workspaces whole, samples included, the namespaces
      * {@code stored} does not name, and the alert manager definitions of the tenants {@code storedDefinitions} does
      * not name. Cortex lists every tenant's namespaces and definitions; the tenants it holds only samples of are those
-     * still to delete. One it fails to delete stays to be, by the next Cortex handed everything; until then its
-     * namespaces and definition, which Cortex would go on evaluating and sending, are unsettled, as a deleted
-     * workspace's are, and deleted one by one. Its samples, which no workspace reaches, hold up nothing.
+     * still to delete. Where another data directory's tenants can be among them, only those still to delete go: Floci
+     * wrote them down as it deleted their workspaces. One it fails to delete stays to be, by the next Cortex handed
+     * everything; until then its namespaces and definition, which Cortex would go on evaluating and sending, are
+     * unsettled, as a deleted workspace's are, and deleted one by one. Its samples, which no workspace reaches, hold up
+     * nothing.
      */
     private void deleteUnstored(String url, Set<TenantNamespace> stored, Set<String> storedDefinitions) {
         String defaultAccount = regionResolver.getDefaultAccountId();
@@ -1509,15 +1559,10 @@ public class ApsService implements TagHandler, StoredResourceArns {
         Map<String, Set<String>> namespaces = cortex.ruleNamespaces(url);
         Set<String> definitions = cortex.alertManagerTenants(url);
         Set<String> retired = new HashSet<>();
-        for (String tenant : namespaces.keySet()) {
-            if (!workspaces.contains(tenant)) {
-                retired.add(tenant);
-            }
-        }
-        for (String tenant : definitions) {
-            if (!workspaces.contains(tenant)) {
-                retired.add(tenant);
-            }
+        if (!cortex.holdsOthersTenants()) {
+            retired.addAll(namespaces.keySet());
+            retired.addAll(definitions);
+            retired.removeAll(workspaces);
         }
         List<AccountEntry<String>> recorded = tenantsToDelete();
         Set<String> toDelete = new HashSet<>();

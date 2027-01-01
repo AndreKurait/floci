@@ -59,6 +59,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * Manages the Docker lifecycle of the Postgres + Apache Airflow container pair backing a real-mode
@@ -84,6 +85,7 @@ public class MwaaEnvironmentManager {
     private static final int STATS_TIMEOUT_SECONDS = 20;
 
     private static final Logger LOG = Logger.getLogger(MwaaEnvironmentManager.class);
+    private static final String SERVICE = "mwaa";
     private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
 
     private static final int POSTGRES_PORT = 5432;
@@ -310,13 +312,16 @@ public class MwaaEnvironmentManager {
                 pluginsContent);
     }
 
-    /** Gives a new environment its secrets, and removes any container or volume an earlier one of its name left. */
+    /**
+     * Gives a new environment its secrets, and removes any container or volume an earlier one of its name left. What
+     * another Floci holds under the names is kept, and fails the start.
+     */
     public void prepareNewEnvironment(Environment environment) {
         requireNotShuttingDown(environment);
         newSecrets(environment);
-        removeSurvivingContainers(environment);
+        clearContainerNames(environment);
         for (String volume : allVolumeNames(environment)) {
-            lifecycleManager.removeVolumeStrict(volume);
+            lifecycleManager.removeOwnedVolumeStrict(volume);
         }
     }
 
@@ -367,7 +372,7 @@ public class MwaaEnvironmentManager {
                     + " has no saved secrets to start its metadata database with");
         }
         requireNotShuttingDown(environment);
-        removeSurvivingContainers(environment);
+        clearContainerNames(environment);
         // One removed from outside Floci is not found by its name, and still holds its VPC address.
         releaseVpcLeaseIfGone(environment.getAirflowContainerId());
         launch(environment, keptVolumes(environment), airflowVersion, startupScriptContent, requirementsContent,
@@ -462,10 +467,10 @@ public class MwaaEnvironmentManager {
                 .withCmd(List.of("infinity"))
                 .withDockerNetwork(network)
                 .withLogRotation()
-                .withLabels(ContainerStorageHelper.resourceIdentityLabels("mwaa", environment.getName(),
-                        environmentAccount(environment), regionOf(environment)))
+                .withLabels(containerLabels(environment))
                 .build();
-        lifecycleManager.removeIfExistsStrict(name);
+        ContainerStorageHelper.ownContainerId(config, lifecycleManager, name, SERVICE)
+                .ifPresent(lifecycleManager::removeIfExistsStrict);
         String containerId = lifecycleManager.create(spec);
         try {
             lifecycleManager.startCreated(containerId, spec);
@@ -568,7 +573,7 @@ public class MwaaEnvironmentManager {
             environment.setDbContainerId(running.get().getId());
             return;
         }
-        removeSurvivingContainers(environment);
+        clearContainerNames(environment);
         startDatabase(environment, keptVolumes(environment).db());
     }
 
@@ -577,7 +582,7 @@ public class MwaaEnvironmentManager {
         String name = environment.getName();
         String dbPassword = environment.getDbPassword();
         String dbContainerName = dbContainerName(environment);
-        lifecycleManager.ensureVolume(dbVolume);
+        lifecycleManager.ensureOwnedVolume(dbVolume, Map.of());
 
         ContainerSpec dbSpec = containerBuilder.newContainer(config.services().mwaa().defaultPostgresImage())
                 .withName(dbContainerName)
@@ -589,8 +594,7 @@ public class MwaaEnvironmentManager {
                 .withDockerNetwork(config.services().mwaa().dockerNetwork())
                 .withExposedPort(POSTGRES_PORT)
                 .withLogRotation()
-                .withLabels(ContainerStorageHelper.resourceIdentityLabels(
-                        "mwaa", name, environmentAccount(environment), regionOf(environment)))
+                .withLabels(containerLabels(environment))
                 .build();
 
         String dbContainerId = lifecycleManager.create(dbSpec);
@@ -760,14 +764,23 @@ public class MwaaEnvironmentManager {
         return Optional.empty();
     }
 
-    /** The container of that name, or empty when Docker has none; a Docker that cannot say throws. */
+    /**
+     * The container of that name, or empty when Docker has none or another Floci's, whose environment of the same name
+     * is not this one's; a Docker that cannot say throws.
+     */
     private Optional<InspectContainerResponse> inspectNamed(String name) {
-        try {
-            return Optional.of(lifecycleManager.getDockerClient().inspectContainerCmd(name).exec());
-        } catch (NotFoundException expected) {
-            // No container of that name, which is what the caller asks.
-            return Optional.empty();
-        }
+        return lifecycleManager.inspectByName(name).filter(this::isOwn);
+    }
+
+    private boolean isOwn(InspectContainerResponse container) {
+        return ContainerStorageHelper.isOwnContainer(config, container, SERVICE);
+    }
+
+    private Map<String, String> containerLabels(Environment environment) {
+        Map<String, String> labels = new HashMap<>(ContainerStorageHelper.resourceIdentityLabels(SERVICE,
+                environment.getName(), environmentAccount(environment), regionOf(environment)));
+        labels.put(ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config));
+        return labels;
     }
 
     /** A container's name, current and from before the {@code floci-aws-} prefix, which may have left one. */
@@ -863,9 +876,10 @@ public class MwaaEnvironmentManager {
         String dagsVolume = volumes.dags();
         String logsVolume = volumes.logs();
 
-        lifecycleManager.removeIfExists(airflowContainerName);
-        lifecycleManager.ensureVolume(dagsVolume);
-        lifecycleManager.ensureVolume(logsVolume);
+        ContainerStorageHelper.ownContainerId(config, lifecycleManager, airflowContainerName, SERVICE)
+                .ifPresent(lifecycleManager::removeIfExists);
+        lifecycleManager.ensureOwnedVolume(dagsVolume, Map.of());
+        lifecycleManager.ensureOwnedVolume(logsVolume, Map.of());
 
         String image = airflowImage(airflowVersion);
         // The environment's own, generated the first time it starts.
@@ -938,8 +952,7 @@ public class MwaaEnvironmentManager {
                 .withHostDockerInternalOnLinux()
                 .withEmbeddedDns()
                 .withLogRotation()
-                .withLabels(ContainerStorageHelper.resourceIdentityLabels(
-                        "mwaa", name, environmentAccount(environment), regionOf(environment)));
+                .withLabels(containerLabels(environment));
 
         if (!containerDetector.isRunningInContainer()) {
             specBuilder.withDynamicPort(AIRFLOW_WEBSERVER_PORT);
@@ -1131,7 +1144,12 @@ public class MwaaEnvironmentManager {
         stopContainers(environment);
         executionRole.revoke(environment);
         for (String volume : allVolumeNames(environment)) {
-            lifecycleManager.removeVolume(volume);
+            try {
+                lifecycleManager.removeOwnedVolumeStrict(volume);
+            } catch (RuntimeException e) {
+                LOG.warnv("Could not remove volume {0} of MWAA environment {1}: {2}", volume, environment.getName(),
+                        e.getMessage());
+            }
         }
         LOG.infov("Stopped MWAA containers for environment {0}", environment.getName());
     }
@@ -1169,20 +1187,35 @@ public class MwaaEnvironmentManager {
     }
 
     /**
-     * Removes the containers under the environment's names, current and from before the {@code floci-aws-} prefix:
-     * ones a Floci that stopped without removing them left behind. Throws when Docker cannot say which are left or
-     * will not remove one, so nothing starts beside it on the same volumes.
+     * {@link #removeSurvivingContainers} for a start, which needs the names: it throws, with nothing removed, when
+     * another Floci's container has one.
+     */
+    private void clearContainerNames(Environment environment) {
+        for (String name : containerNames(environment)) {
+            ContainerStorageHelper.requireOwnContainer(config, lifecycleManager, name, SERVICE);
+        }
+        removeSurvivingContainers(environment);
+    }
+
+    /**
+     * Removes the containers under the environment's names: ones a Floci that stopped without removing them left
+     * behind. Another Floci's are passed over. Throws when Docker cannot say which are left or will not remove one, so
+     * nothing starts beside it on the same volumes.
      */
     private void removeSurvivingContainers(Environment environment) {
-        for (String current : List.of(airflowContainerName(environment), dbContainerName(environment))) {
-            for (String name : namesOf(current)) {
-                Optional<InspectContainerResponse> survivor = inspectNamed(name);
-                if (survivor.isPresent()) {
-                    removeSurvivor(survivor.get().getId());
-                    releaseVpcLeaseIfGone(survivor.get().getId());
-                }
+        for (String name : containerNames(environment)) {
+            Optional<InspectContainerResponse> survivor = inspectNamed(name);
+            if (survivor.isPresent()) {
+                removeSurvivor(survivor.get().getId());
+                releaseVpcLeaseIfGone(survivor.get().getId());
             }
         }
+    }
+
+    /** The names the environment's containers may have, current and from before the {@code floci-aws-} prefix. */
+    private List<String> containerNames(Environment environment) {
+        return Stream.of(airflowContainerName(environment), dbContainerName(environment))
+                .flatMap(name -> namesOf(name).stream()).toList();
     }
 
     /**

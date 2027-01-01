@@ -17,6 +17,7 @@ import java.io.UncheckedIOException;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -54,6 +55,15 @@ class ContainerLifecycleManagerLivenessTest {
         when(state.getRunning()).thenReturn(running);
         when(response.getState()).thenReturn(state);
         return response;
+    }
+
+    @Test
+    void inspectByNameTellsAFreeNameFromAFailedLookUp() {
+        when(inspectCmd.exec()).thenThrow(new NotFoundException("no such container"))
+                .thenThrow(new UncheckedIOException(new IOException("timeout")));
+
+        assertTrue(manager.inspectByName("c1").isEmpty());
+        assertThrows(UncheckedIOException.class, () -> manager.inspectByName("c1"));
     }
 
     @Test

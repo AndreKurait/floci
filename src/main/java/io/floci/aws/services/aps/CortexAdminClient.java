@@ -106,6 +106,11 @@ public class CortexAdminClient {
         return manager.keepsData();
     }
 
+    /** Whether a tenant that no workspace names can be another Floci's, which keeps its workspaces elsewhere. */
+    boolean holdsOthersTenants() {
+        return manager.holdsOthersTenants();
+    }
+
     /** Gives the managed Cortex its runtime configuration; false for a Cortex Floci did not start. */
     boolean writeRuntimeConfig(String yaml) {
         return manager.writeRuntimeConfig(yaml);

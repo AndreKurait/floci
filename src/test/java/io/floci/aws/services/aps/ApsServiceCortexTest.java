@@ -7,6 +7,7 @@ import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.aps.model.AlertManagerDefinition;
 import io.floci.aws.services.aps.model.LabelSetLimit;
+import io.floci.aws.services.aps.model.PrometheusWorkspace;
 import io.floci.aws.services.aps.model.RuleGroupsNamespace;
 import io.floci.aws.services.aps.model.WorkspaceConfiguration;
 import io.floci.aws.services.iam.ServicePrincipalKeys;
@@ -15,6 +16,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
 import java.nio.charset.StandardCharsets;
@@ -48,6 +51,7 @@ class ApsServiceCortexTest {
 
     private static final String REGION = "us-east-1";
     private static final String ACCOUNT = "000000000000";
+    private static final String OTHER_ACCOUNT = "111111111111";
     private static final String CORTEX = "http://cortex.test:9009";
     private static final String FLOCI = "http://floci.test:4566";
     private static final String TWO_GROUPS = rules("""
@@ -74,6 +78,7 @@ class ApsServiceCortexTest {
             """);
 
     private final CortexAdminClient cortex = mock(CortexAdminClient.class);
+    private final Map<String, AccountAwareStorageBackend<Object>> accountStores = new HashMap<>();
     private ApsService service;
     private String workspaceId;
     private String tenant;
@@ -81,8 +86,9 @@ class ApsServiceCortexTest {
     @BeforeEach
     void setUp() {
         StorageFactory storageFactory = mock(StorageFactory.class);
-        when(storageFactory.create(anyString(), anyString(), any()))
-                .thenAnswer(invocation -> AccountAwareStorageBackend.inMemory(ACCOUNT));
+        when(storageFactory.create(anyString(), anyString(), any())).thenAnswer(invocation ->
+                accountStores.computeIfAbsent(invocation.getArgument(1),
+                        name -> AccountAwareStorageBackend.inMemory(ACCOUNT)));
         service = new ApsService(storageFactory, new RegionResolver(REGION, ACCOUNT),
                 new ApsEndpointFormatter(false, null, "http://localhost:4566"), mock(TlsCertificateManager.class),
                 cortex, () -> FLOCI);
@@ -621,6 +627,77 @@ class ApsServiceCortexTest {
         verify(cortex, never()).deleteTenant(CORTEX, tenant);
         verify(cortex, never()).deleteTenant(CORTEX, otherTenant);
         verify(cortex, never()).deleteNamespace(CORTEX, gone, "records");
+    }
+
+    @Test
+    void aCortexThatHoldsOthersTenantsDeletesOnlyTheWorkspacesDeletedHere() {
+        when(cortex.keepsData()).thenReturn(true);
+        when(cortex.holdsOthersTenants()).thenReturn(true);
+        when(cortex.isStarted()).thenReturn(false);
+        String deleted = service.createWorkspace(REGION, "deleted", null, null).getWorkspaceId();
+        service.deleteWorkspace(REGION, deleted);
+        String anothers = "222222222222_ws-of-another-data-directory";
+        String anothersDefinition = "222222222222_ws-of-another-with-only-a-definition";
+        when(cortex.ruleNamespaces(CORTEX)).thenReturn(Map.of(
+                tenant, Set.of("deleted"),
+                anothers, Set.of("records")));
+        when(cortex.alertManagerTenants(CORTEX)).thenReturn(Set.of(anothersDefinition));
+
+        cortexStarted(2);
+        service.syncedCortex();
+
+        verify(cortex).deleteTenant(CORTEX, ACCOUNT + "_" + deleted);
+        verify(cortex).deleteNamespace(CORTEX, tenant, "deleted");
+        verify(cortex, never()).deleteTenant(CORTEX, anothers);
+        verify(cortex, never()).deleteTenant(CORTEX, anothersDefinition);
+        verify(cortex, never()).deleteNamespace(CORTEX, anothers, "records");
+    }
+
+    // Catches: a volume that outlives the reset, whose rules of before it Cortex goes on evaluating.
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aCortexThatHoldsOthersTenantsDeletesTheWorkspacesOfBeforeAReset(boolean holdsOthers) {
+        when(cortex.keepsData()).thenReturn(true);
+        when(cortex.holdsOthersTenants()).thenReturn(holdsOthers);
+        when(cortex.isStarted()).thenReturn(false);
+        String deleted = service.createWorkspace(REGION, "deleted", null, null).getWorkspaceId();
+        service.deleteWorkspace(REGION, deleted);
+
+        service.beforeReset();
+        accountStores.values().forEach(AccountAwareStorageBackend::clear);
+        service.clear();
+        String anothers = "222222222222_ws-of-another-data-directory";
+        when(cortex.ruleNamespaces(CORTEX)).thenReturn(Map.of(anothers, Set.of("records")));
+        cortexStarted(2);
+        service.syncedCortex();
+
+        verify(cortex, times(holdsOthers ? 1 : 0)).deleteTenant(CORTEX, tenant);
+        verify(cortex, times(holdsOthers ? 1 : 0)).deleteTenant(CORTEX, ACCOUNT + "_" + deleted);
+        verify(cortex, times(holdsOthers ? 0 : 1)).deleteTenant(CORTEX, anothers);
+    }
+
+    // Catches: a closed account's workspaces that stay in the volume for good, as no record names them any more.
+    @Test
+    void aCortexThatHoldsOthersTenantsDeletesTheWorkspacesOfAClosedAccount() {
+        when(cortex.keepsData()).thenReturn(true);
+        when(cortex.holdsOthersTenants()).thenReturn(true);
+        PrometheusWorkspace closed = new PrometheusWorkspace();
+        closed.setWorkspaceId("ws-closed");
+        closed.setArn("arn:aws:aps:" + REGION + ":" + OTHER_ACCOUNT + ":workspace/ws-closed");
+        AccountAwareStorageBackend.putInAccount(accountStores.get("aps-workspaces.json"), OTHER_ACCOUNT,
+                REGION + "::ws-closed", closed);
+        String deleted = OTHER_ACCOUNT + "_ws-deleted-before";
+        AccountAwareStorageBackend.putInAccount(accountStores.get("aps-cortex-tenants-to-delete.json"),
+                OTHER_ACCOUNT, deleted, deleted);
+
+        service.purgeAccount(OTHER_ACCOUNT);
+        accountStores.values().forEach(store -> store.purgeAccounts(Set.of(OTHER_ACCOUNT)));
+        cortexStarted(2);
+        service.syncedCortex();
+
+        verify(cortex).deleteTenant(CORTEX, OTHER_ACCOUNT + "_ws-closed");
+        verify(cortex).deleteTenant(CORTEX, deleted);
+        verify(cortex, never()).deleteTenant(CORTEX, tenant);
     }
 
     @Test

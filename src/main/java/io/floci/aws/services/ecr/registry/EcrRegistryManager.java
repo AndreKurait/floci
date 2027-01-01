@@ -161,8 +161,8 @@ public class EcrRegistryManager implements ShutdownHook {
     private volatile String containerId;
     private volatile Closeable logStream;
     private volatile Consumer<List<String>> reconcileHook;
-    /** Whether this run made the registry's volume, so no other Floci had images in it before. */
-    private boolean volumeMade;
+    /** The registry's volume, if the running registry's start made it: nobody had images in it. Guarded by this. */
+    private String volumeMade;
     /** Whether the Docker daemon is Docker Desktop; null until the daemon has answered. */
     private volatile Boolean dockerDesktop;
 
@@ -560,16 +560,18 @@ public class EcrRegistryManager implements ShutdownHook {
             LOG.infov("ECR backing registry container {0} is {1}; recovering it without restarting Floci",
                     previousContainerId, presence == ContainerPresence.ABSENT ? "gone" : "stopped");
         }
+        // Another Floci can have run a registry on the volume since this one's last start.
+        volumeMade = null;
         String name = registryContainerName();
 
         // Check for existing container to adopt. The registry survives shutdown by design and is
         // adopted BY NAME, so look up the pre-migration name too: otherwise an upgraded emulator
         // orphans the old container while it still holds the registry host port and its data.
-        Optional<Container> existing = lifecycleManager.findByName(name);
+        Optional<Container> existing = survivor(name);
         String adoptedName = name;
         if (existing.isEmpty()) {
             adoptedName = legacyRegistryContainerName();
-            existing = lifecycleManager.findByName(adoptedName);
+            existing = survivor(adoptedName);
         }
         if (existing.isPresent()) {
             if (!hasLoopbackBinding(existing.get())) {
@@ -612,6 +614,20 @@ public class EcrRegistryManager implements ShutdownHook {
         completeStartup();
     }
 
+    /**
+     * The registry that is there under {@code name}, for this Floci to use or replace. Another Floci's holds that
+     * one's images and takes only its credential, so it is left as it is and fails the start.
+     */
+    private Optional<Container> survivor(String name) {
+        Optional<Container> found = lifecycleManager.findByName(name);
+        if (found.filter(registry -> ContainerStorageHelper.namesAnotherFloci(config, registry.getLabels()))
+                .isPresent()) {
+            throw new IllegalStateException("The container " + name + " is the ECR registry of another Floci. Set"
+                    + " floci.docker.resource-namespace so this Floci has a registry of its own.");
+        }
+        return found;
+    }
+
     private void completeStartup() {
         // Ready only once the registry takes Floci's own credential and refuses a request without it: one that refuses
         // the credential would refuse every request, and one that answers without it would serve its storage to anyone
@@ -643,7 +659,8 @@ public class EcrRegistryManager implements ShutdownHook {
                 .withLogRotation()
                 .withPushedLogs()
                 .withLabels(ContainerStorageHelper.resourceIdentityLabels(
-                        "ecr", null, regionResolver.getAccountId(), regionResolver.getDefaultRegion()));
+                        "ecr", null, regionResolver.getAccountId(), regionResolver.getDefaultRegion()))
+                .withLabel(ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config));
         addPersistenceMounts(specBuilder, env);
         return specBuilder.build();
     }
@@ -675,8 +692,10 @@ public class EcrRegistryManager implements ShutdownHook {
             String volumeName = registryVolumeName();
             boolean absent = lifecycleManager.tryListVolumeNames()
                     .filter(names -> !names.contains(volumeName)).isPresent();
-            lifecycleManager.ensureVolume(volumeName);
-            volumeMade |= absent;
+            lifecycleManager.ensureOwnedVolume(volumeName, Map.of());
+            if (absent) {
+                volumeMade = volumeName;
+            }
             specBuilder.withNamedVolume(volumeName, "/var/lib/registry");
             return;
         }
@@ -1003,8 +1022,9 @@ public class EcrRegistryManager implements ShutdownHook {
             }
             return;
         }
+        boolean onlyUser = isVolumesOnlyUser();
         stopRegistry();
-        removeStorageIfConfigured();
+        removeStorageIfConfigured(onlyUser);
     }
 
     /** Removes the shared registry storage after the final ECR repository is deleted. */
@@ -1012,8 +1032,25 @@ public class EcrRegistryManager implements ShutdownHook {
         if (!shouldPruneStorage()) {
             return;
         }
+        boolean onlyUser = isVolumesOnlyUser();
         stopRegistry();
-        removeStorageIfConfigured();
+        removeStorageIfConfigured(onlyUser);
+    }
+
+    /**
+     * Whether no Floci but this run has had images in the registry's volume: this run made it, and its registry still
+     * takes this run's credential, which another Floci that uses the registry replaces with its own.
+     */
+    private boolean isVolumesOnlyUser() {
+        if (volumeMade == null || containerId == null) {
+            return false;
+        }
+        try {
+            return httpClient().ready();
+        } catch (IllegalStateException e) {
+            LOG.debugv("The ECR registry is not used by this Floci alone: {0}", e.getMessage());
+            return false;
+        }
     }
 
     private void stopRegistry() {
@@ -1033,24 +1070,28 @@ public class EcrRegistryManager implements ShutdownHook {
         hostPort = config.services().ecr().registryBasePort();
     }
 
-    private void removeStorageIfConfigured() {
+    private void removeStorageIfConfigured(boolean onlyUser) {
         if (!shouldPruneStorage() || !ContainerStorageHelper.isNamedVolumeMode(config)) {
             return;
         }
         String volume = registryVolumeName();
-        // Every Floci in the resource namespace uses the volume of this name: the images of one that keeps its state
-        // are there.
-        Optional<Map<String, String>> labels = lifecycleManager.tryVolumeLabels(volume);
-        if (labels.isEmpty() || StateDirectoryId.keptByAnotherState(config, labels.get())) {
-            return;
+        try {
+            // Every Floci on the API port uses this volume: the images of one that keeps its state are there.
+            Optional<Map<String, String>> labels = lifecycleManager.tryVolumeLabels(volume);
+            if (labels.isEmpty() || StateDirectoryId.keptByAnotherState(config, labels.get())) {
+                return;
+            }
+            if (!(onlyUser && volume.equals(volumeMade))
+                    && !labels.get().containsKey(ContainerStorageHelper.STATE_LABEL)) {
+                LOG.warnv("Floci leaves the Docker volume {0} of the ECR registry: another Floci can have images in it."
+                        + " If nobody needs them, remove it with docker volume rm {0}.", volume);
+                return;
+            }
+            lifecycleManager.removeOwnedVolumeStrict(volume);
+            volumeMade = null;
+        } catch (RuntimeException e) {
+            LOG.warnv("Kept the ECR registry volume {0}: {1}", volume, e.getMessage());
         }
-        if (!volumeMade && !labels.get().containsKey(ContainerStorageHelper.STATE_LABEL)) {
-            LOG.warnv("Floci leaves the Docker volume {0} of the ECR registry: another Floci can have images in it. If"
-                    + " nobody needs them, remove it with docker volume rm {0}.", volume);
-            return;
-        }
-        ContainerStorageHelper.removeNamedVolume(config, lifecycleManager, volume);
-        volumeMade = false;
     }
 
     private boolean shouldPruneStorage() {
