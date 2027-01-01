@@ -139,6 +139,10 @@ class CloudFrontOriginPathReadingTest {
                 "/private%5Cpage.html", "/PRIVATE/page.html", "/private%3Bx/page.html")) {
             expected.put(path, served == Served.WEB_FUNCTION ? "503 ENDPOINT" : "404");
         }
+        if (served == Served.HTTP_API) {
+            // An API takes a dot segment with a parameter for one.
+            expected.put("/pub/..;/private/page.html", REFUSED);
+        }
         assertEquals(expected, answers(served, distribution, expected));
     }
 

@@ -4,12 +4,14 @@ import com.google.re2j.Matcher;
 import com.google.re2j.Pattern;
 import com.google.re2j.PatternSyntaxException;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.UriPaths;
 import io.floci.aws.services.elbv2.model.RuleTransform;
 import io.floci.aws.services.elbv2.model.RuleTransform.Rewrite;
 import io.vertx.core.http.HttpServerRequest;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 
 /**
  * The transforms of one listener rule, which rewrite the Host header and the URL of the requests it forwards. They are
@@ -134,6 +136,26 @@ public final class ElbV2RuleTransforms {
         String status = newHost.failed() || newUri.status() == null ? newHost.status() : newUri.status();
         return newHost.failed() || newUri.failed() ? new Outcome(null, null, status)
                 : new Outcome(changed(host, newHost), changed(uri, newUri), status);
+    }
+
+    /**
+     * Whether what the rewrites make of {@code uri} names one page, and the same one when the dot segments of
+     * {@code uri} are removed first: a rewrite sees them as the client sent them, unlike the rule's conditions.
+     */
+    boolean nameOnePage(String uri) {
+        if (url.isEmpty() || uri == null) {
+            return true;
+        }
+        int query = uri.indexOf('?') < 0 ? uri.length() : uri.indexOf('?');
+        Optional<String> page = rewrittenPage(uri);
+        return page.isPresent() && page.equals(rewrittenPage(
+                UriPaths.withoutDotSegments(uri.substring(0, query)) + uri.substring(query)));
+    }
+
+    private Optional<String> rewrittenPage(String uri) {
+        Part rewritten = rewrite(url, uri, PATH_AND_QUERY, INVALID_PATH);
+        String sent = rewritten.value() != null ? rewritten.value() : uri;
+        return UriPaths.singleReading(sent.split("\\?", 2)[0]);
     }
 
     private Part rewriteHost(String host) {

@@ -115,6 +115,14 @@ class ApiGatewayExecuteControllerTest {
     }
 
     @Test
+    void aGreedyParameterHoldsALineBreak() {
+        for (String value : List.of("a\nb", "\r\n", "a\u0085", "\u2028/b", "a/\u2029")) {
+            assertEquals(Map.of("proxy", value), ApiGatewayExecuteController.extractV2PathParams(
+                    "ANY /wallet/{proxy+}", "/wallet/" + value));
+        }
+    }
+
+    @Test
     void capturesNonGreedyNamedParam() {
         Map<String, String> p = ApiGatewayExecuteController.extractV2PathParams(
                 "GET /users/{id}", "/users/42");
