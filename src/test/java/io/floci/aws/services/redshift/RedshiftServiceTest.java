@@ -41,6 +41,7 @@ import io.floci.aws.services.redshiftserverless.model.Namespace;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.secretsmanager.model.Secret;
+import io.floci.aws.testing.AwsRefusals;
 import io.floci.aws.testing.ParkingStore;
 import io.floci.core.docker.DockerHostResolver;
 import jakarta.ws.rs.core.MultivaluedHashMap;
@@ -52,6 +53,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.nio.file.Files;
@@ -293,30 +295,67 @@ class RedshiftServiceTest {
 
     @Test
     void snapshotCreateAndRestorePreserveAndOverrideNumberOfNodes() {
-        Cluster cluster = lifecycleCluster("available");
-        cluster.setNumberOfNodes(4);
-        when(snapshotBackend.get("snap-4")).thenReturn(Optional.empty());
-        doNothing().when(cm).takeSnapshot(eq("111111111111"), eq("warehouse"), eq("admin"), any(Path.class));
-
-        Snapshot snapshot = service.createSnapshot("snap-4", "warehouse");
+        Snapshot snapshot = snapshotOf("dc2.large", 4);
         assertEquals(4, snapshot.getNumberOfNodes());
 
-        when(clusterBackend.get("restored-default")).thenReturn(Optional.empty());
-        when(clusterBackend.get("restored-override")).thenReturn(Optional.empty());
-        when(snapshotBackend.get("snap-4")).thenReturn(Optional.of(snapshot));
+        assertEquals(4, service.restoreFromClusterSnapshot("restored", "kept").getNumberOfNodes());
+        assertEquals(2, service.restoreFromClusterSnapshot("restored", "kept", null, "ra3.4xlarge", null, 2)
+                .getNumberOfNodes());
+        AwsRefusals.assertRefused("InvalidParameterValue", "NumberOfNodes must be at least 1",
+                () -> service.restoreFromClusterSnapshot("restored", "kept", null, null, null, 0));
+    }
+
+    @Test
+    void aRestoreTakesTheNodeTypeTheSnapshotKeptOfItsCluster() {
+        Snapshot snapshot = snapshotOf("ra3.xlplus", 2);
+
+        assertEquals("ra3.xlplus", service.restoreFromClusterSnapshot("restored", "kept").getNodeType());
+        assertEquals("ra3.xlplus", service.restoreFromClusterSnapshot("restored", "kept", "").getNodeType());
+        assertEquals("ra3.4xlarge",
+                service.restoreFromClusterSnapshot("restored", "kept", "ra3.4xlarge").getNodeType());
+        // The copies in this and in another Region are made from it this way.
+        assertEquals("ra3.xlplus", new Snapshot(snapshot).getNodeType());
+    }
+
+    @Test
+    void aSnapshotStoredWithoutANodeTypeNamesNoneAndRestoresAsDc2Large() {
+        JsonNode stored = JacksonConfig.jsonMapper().valueToTree(snapshotOf(null, 1));
+        assertFalse(stored.has("nodeType"), stored::toString);
+        when(snapshotBackend.get("kept")).thenReturn(
+                Optional.of(JacksonConfig.jsonMapper().treeToValue(stored, Snapshot.class)));
+
+        assertFalse(describedSnapshot("kept").contains("<NodeType>"));
+        assertEquals("dc2.large", service.restoreFromClusterSnapshot("restored", "kept").getNodeType());
+    }
+
+    @Test
+    void aSnapshotReportsTheNodeTypeItsClusterHadWhenItWasTaken() {
+        snapshotOf("ra3.xlplus", 2);
+
+        assertTrue(describedSnapshot("kept").contains("<NodeType>ra3.xlplus</NodeType>"));
+    }
+
+    /** The snapshot 'kept' of a cluster that had these nodes and has others since. */
+    private Snapshot snapshotOf(String nodeType, int nodes) {
+        Cluster cluster = lifecycleCluster("available");
+        cluster.setNodeType(nodeType);
+        cluster.setNumberOfNodes(nodes);
+        when(snapshotBackend.get("kept")).thenReturn(Optional.empty());
+        when(snapshotCopyBackend.get(anyString())).thenReturn(Optional.empty());
+        doNothing().when(cm).takeSnapshot(eq("111111111111"), eq("warehouse"), eq("admin"), any(Path.class));
+        Snapshot snapshot = service.createSnapshot("kept", "warehouse");
+        cluster.setNodeType("rg.xlarge");
+        cluster.setNumberOfNodes(1);
+        when(snapshotBackend.get("kept")).thenReturn(Optional.of(snapshot));
+        when(clusterBackend.get("restored")).thenReturn(Optional.empty());
         when(cm.start(eq("111111111111"), anyString(), eq("admin"), eq("Secret123")))
                 .thenReturn(new RedshiftContainerHandle("c-r", "restored", "localhost", 5432));
+        return snapshot;
+    }
 
-        Cluster restoredDefault = service.restoreFromClusterSnapshot("restored-default", "snap-4");
-        assertEquals(4, restoredDefault.getNumberOfNodes());
-
-        Cluster restoredOverride = service.restoreFromClusterSnapshot(
-                "restored-override", "snap-4", null, "ra3.4xlarge", null, 2);
-        assertEquals(2, restoredOverride.getNumberOfNodes());
-
-        assertEquals("InvalidParameterValue", assertThrows(AwsException.class,
-                () -> service.restoreFromClusterSnapshot("restored-bad", "snap-4", null, null, null, 0))
-                .getErrorCode());
+    private String describedSnapshot(String identifier) {
+        return RedshiftCalls.body(new RedshiftQueryHandlerBuilder().service(service).regionResolver(regionResolver)
+                .build().handle("DescribeClusterSnapshots", RedshiftCalls.params("SnapshotIdentifier", identifier)));
     }
 
     @Test

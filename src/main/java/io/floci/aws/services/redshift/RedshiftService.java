@@ -94,6 +94,8 @@ import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
 
+import static io.floci.aws.core.common.Strings.blankToNull;
+
 @ApplicationScoped
 public class RedshiftService implements ManagedSecretRotator {
     private static final Logger LOG = Logger.getLogger(RedshiftService.class);
@@ -2409,6 +2411,7 @@ public class RedshiftService implements ManagedSecretRotator {
         snapshot.setSnapshotIdentifier(snapshotIdentifier);
         snapshot.setClusterIdentifier(clusterIdentifier);
         snapshot.setStatus("available");
+        snapshot.setNodeType(cluster.getNodeType());
         snapshot.setNumberOfNodes(cluster.getNumberOfNodes());
         snapshot.setMasterUsername(cluster.getMasterUsername());
         snapshot.setMasterPassword(cluster.getMasterPassword());
@@ -3173,7 +3176,9 @@ public class RedshiftService implements ManagedSecretRotator {
                     "Snapshot " + snapshotIdentifier + " has an unusable dump location", 400);
         }
 
-        String effectiveNodeType = (nodeType != null && !nodeType.isBlank()) ? nodeType : "dc2.large";
+        String effectiveNodeType = Optional.ofNullable(blankToNull(nodeType))
+                .or(() -> Optional.ofNullable(snapshot.getNodeType()))
+                .orElse("dc2.large");
         String username = snapshot.getMasterUsername() != null ? snapshot.getMasterUsername() : "admin";
         String sourceCluster = snapshot.getClusterIdentifier();
         String password = Optional.ofNullable(snapshot.getMasterPassword())
