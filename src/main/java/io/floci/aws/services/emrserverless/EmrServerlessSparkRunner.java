@@ -750,7 +750,7 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
             Map<String, String> labels = new LinkedHashMap<>(ContainerStorageHelper.resourceIdentityLabels(
                     job.service(), job.runId(), job.accountId(), job.region()));
             // The deployment that started the driver, which removeLeftoverDrivers() goes by.
-            labels.putAll(FlociOwnership.labels(config));
+            labels.putAll(FlociOwnership.labels(config, labels));
             // A step on its cluster's YARN, whose executors run on the primary node, reaches Floci at Floci's address on
             // the cluster's network, which its container joins too, and its executors get its AWS environment. A run on
             // the primary node, and its driver too, reaches it as the node does, with the node's resolver.

@@ -109,7 +109,7 @@ public class EmrServerlessHistories {
         Map<String, String> labels = new LinkedHashMap<>(ContainerStorageHelper.resourceIdentityLabels(
                 EmrServerlessJobRunService.SERVICE, runId, accountId, region));
         labels.put(ContainerStorageHelper.COMPONENT_LABEL, component);
-        labels.putAll(FlociOwnership.labels(config));
+        labels.putAll(FlociOwnership.labels(config, labels));
         return labels;
     }
 

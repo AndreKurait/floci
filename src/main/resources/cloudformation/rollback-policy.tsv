@@ -638,7 +638,7 @@ AWS::Signer::SigningProfile	own
 AWS::StepFunctions::Activity	own
 AWS::StepFunctions::StateMachine	own
 AWS::StepFunctions::StateMachineAlias	own
-AWS::StepFunctions::StateMachineVersion	own
+AWS::StepFunctions::StateMachineVersion	none:no property is updated in place
 AWS::Transfer::Server	own
 AWS::Transfer::User	own
 AWS::VerifiedPermissions::IdentitySource	own

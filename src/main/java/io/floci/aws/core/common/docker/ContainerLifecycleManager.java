@@ -580,7 +580,16 @@ public class ContainerLifecycleManager implements ContainerTeardown {
     }
 
     public String createWithCredentials(ContainerSpec spec, String platform, Supplier<AuthConfig> credentials) {
-        String resolvedImage = imageProvider.ensureImageExistsWithCredentials(spec.image(), platform, credentials);
+        return createFromImage(spec, spec.image(), platform, credentials);
+    }
+
+    /**
+     * Creates a container from {@code image}, another reference of the image that the specification names.
+     *
+     * @param credentials authorizes the pull, or null for one that needs no credentials of the caller's
+     */
+    public String createFromImage(ContainerSpec spec, String image, String platform, Supplier<AuthConfig> credentials) {
+        String resolvedImage = imageProvider.ensureImageExistsWithCredentials(image, platform, credentials);
         return create(spec, resolvedImage, platform);
     }
 
@@ -1720,7 +1729,7 @@ public class ContainerLifecycleManager implements ContainerTeardown {
      */
     public void ensureOwnedVolume(String volumeName, Map<String, String> labels) {
         Map<String, String> wanted = new LinkedHashMap<>(labels == null ? Map.of() : labels);
-        wanted.putAll(FlociOwnership.labels(config));
+        wanted.putAll(FlociOwnership.labels(config, wanted));
         InspectVolumeResponse volume;
         try {
             volume = dockerClient.inspectVolumeCmd(volumeName).exec();
@@ -1769,7 +1778,7 @@ public class ContainerLifecycleManager implements ContainerTeardown {
             labels.putAll(specLabels);
         }
         if (labels.containsKey(ContainerStorageHelper.OWNER_LABEL)) {
-            FlociOwnership.labels(config).forEach(labels::putIfAbsent);
+            FlociOwnership.labels(config, labels).forEach(labels::putIfAbsent);
         }
         return ContainerStorageHelper.CONTAINER_LABEL_ALIASES.withLegacyAliases(labels);
     }

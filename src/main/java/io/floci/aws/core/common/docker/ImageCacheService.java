@@ -274,7 +274,11 @@ public class ImageCacheService implements ImageProvider {
         return pulled;
     }
 
-    private static boolean digestTaken(RuntimeException failure) {
+    /**
+     * Whether Docker refused a pull by digest because its classic image store holds that digest already, with the image of
+     * another platform. Asking again gives the same answer.
+     */
+    public static boolean digestTaken(RuntimeException failure) {
         return failure.getMessage() != null && failure.getMessage().contains("cannot overwrite digest");
     }
 
@@ -319,7 +323,7 @@ public class ImageCacheService implements ImageProvider {
      * @param platform the platform to ask the registry for, or null for the daemon's own
      */
     private LocalImage pull(ImageKey imageKey, String platform, Supplier<AuthConfig> credentials) {
-        return pull(imageKey, platform, credentials, failure -> true);
+        return pull(imageKey, platform, credentials, failure -> !digestTaken(failure));
     }
 
     private LocalImage pull(ImageKey imageKey, String platform, Supplier<AuthConfig> credentials,

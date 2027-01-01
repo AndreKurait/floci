@@ -87,6 +87,7 @@ public class EcrService implements ResourceProvider, Resettable, AccountPurgeabl
     /** The pattern of a repository's name in ECR's API model, but for its length. */
     private static final Pattern REPO_NAME = Pattern.compile(NAME_PART + "(?:/" + NAME_PART + ")*");
     private static final String REPOSITORY_RESOURCE = EcrResourceType.REPOSITORY.prefix();
+    private static final Pattern MANIFEST_DIGEST = Pattern.compile("sha256:[0-9a-f]{64}");
     private static final Pattern LAYER_DIGEST = Pattern.compile("[a-zA-Z0-9-_+.]+:[a-fA-F0-9]+");
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final Pattern ECR_IMAGE_TAG = Pattern.compile("[a-zA-Z0-9_.-]{1,300}");
@@ -243,6 +244,68 @@ public class EcrService implements ResourceProvider, Resettable, AccountPurgeabl
             LOG.debugv("Registry cannot say whether it holds {0}: {1}", image, e.getMessage());
             return Optional.empty();
         }
+    }
+
+    /**
+     * Whether Floci's registry answered that it does not hold the image (see {@link #holdsImage}) while the Docker daemon
+     * does, under {@code reference}.
+     */
+    public boolean isOnlyOnDockerHost(EcrRegistryManager.EcrImage image, String reference) {
+        return !holdsImage(image).orElse(true) && registryManager.isPresentOnDaemon(reference);
+    }
+
+    /**
+     * The digest of the manifest that an image index in Floci's registry names for a platform, such as
+     * {@code linux/arm64}. The index is read by its own digest, never by a tag. Empty where the registry does not hold it
+     * or cannot say, and where it is no index or has nothing for that platform.
+     */
+    public Optional<String> platformDigest(EcrRegistryManager.EcrImage index, String platform) {
+        if (index.digest() == null || !registryManager.tryEnsureStarted()) {
+            return Optional.empty();
+        }
+        registryManager.ensureCatalogReconciled();
+        try {
+            Repository repo = requireRepo(index.repository(), index.registryId(), index.region());
+            String internal = resolveRegistryRepoNameStrict(repo.getRegistryId(), index.region(), index.repository());
+            RegistryHttpClient.ManifestResult manifest =
+                    registryManager.httpClient().getManifest(internal, index.digest(), null);
+            return manifest == null || manifest.body() == null ? Optional.empty()
+                    : platformDigest(MAPPER.readTree(manifest.body()), platform);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return Optional.empty();
+        } catch (Exception e) {
+            LOG.debugv("Registry cannot say what {0} has for {1}: {2}", index, platform, e.getMessage());
+            return Optional.empty();
+        }
+    }
+
+    /** The entry of that operating system and architecture, before others the one of the very variant. */
+    private static Optional<String> platformDigest(JsonNode index, String platform) {
+        String[] wanted = platform.split("/", 3);
+        if (wanted.length < 2) {
+            return Optional.empty();
+        }
+        String variant = variant(wanted[1], wanted.length > 2 ? wanted[2] : "");
+        String first = null;
+        for (JsonNode entry : index.path("manifests")) {
+            JsonNode has = entry.path("platform");
+            String digest = JsonNodes.asText(entry.path("digest"));
+            if (!MANIFEST_DIGEST.matcher(digest).matches() || !wanted[0].equals(JsonNodes.asText(has.path("os")))
+                    || !wanted[1].equals(JsonNodes.asText(has.path("architecture")))) {
+                continue;
+            }
+            if (variant.equals(variant(wanted[1], JsonNodes.asText(has.path("variant"))))) {
+                return Optional.of(digest);
+            }
+            first = first == null ? digest : first;
+        }
+        return Optional.ofNullable(first);
+    }
+
+    /** Docker leaves the variant out where it is the architecture's first: v8 of arm64. */
+    private static String variant(String architecture, String variant) {
+        return "arm64".equals(architecture) && variant.isEmpty() ? "v8" : variant;
     }
 
     /** Whether the Docker daemon already holds this image, so it needs no push to Floci's registry. */

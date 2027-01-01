@@ -413,6 +413,8 @@ RESOURCE_TYPES = [
     'AWS::ServiceCatalog::TagOption',
     'AWS::ServiceCatalog::TagOptionAssociation',
     'AWS::ServiceDiscovery::Instance',
+    'AWS::StepFunctions::StateMachineAlias',
+    'AWS::StepFunctions::StateMachineVersion',
     'AWS::VerifiedPermissions::PolicyStoreAlias',
     'AWS::XRay::SamplingRule',
 ]
@@ -487,7 +489,6 @@ REQUEST_TYPES = [
     'AWS::SSM::Association',
     'AWS::Scheduler::Schedule',
     'AWS::ServiceDiscovery::Service',
-    'AWS::StepFunctions::StateMachineAlias',
     'AWS::VerifiedPermissions::IdentitySource',
 ]
 

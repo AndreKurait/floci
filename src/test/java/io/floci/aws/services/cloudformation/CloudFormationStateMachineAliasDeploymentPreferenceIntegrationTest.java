@@ -240,18 +240,23 @@ class CloudFormationStateMachineAliasDeploymentPreferenceIntegrationTest {
     @Test
     void anIncompletePreferenceIsRefusedWithItsReason() {
         Map<String, String> broken = new LinkedHashMap<>();
-        broken.put("{\"Type\":\"ALL_AT_ONCE\"}", "requires StateMachineVersionArn");
+        broken.put("{\"Type\":\"ALL_AT_ONCE\"}",
+                "#/DeploymentPreference: required key [StateMachineVersionArn] not found");
         broken.put("{\"StateMachineVersionArn\":{\"Ref\":\"VersionA\"},\"Type\":\"WOBBLY\"}",
-                "Type must be LINEAR, ALL_AT_ONCE or CANARY");
+                "#/DeploymentPreference/Type: failed validation constraint for keyword [enum]");
         broken.put("{\"StateMachineVersionArn\":{\"Ref\":\"VersionA\"},\"Type\":\"LINEAR\","
-                + "\"Percentage\":20,\"Interval\":2101}", "Interval must be an integer from 1 to 2100");
+                + "\"Percentage\":20,\"Interval\":2101}",
+                "#/DeploymentPreference/Interval: failed validation constraint for keyword [maximum]");
         broken.put("{\"StateMachineVersionArn\":{\"Ref\":\"VersionA\"},\"Type\":\"CANARY\","
-                + "\"Percentage\":100,\"Interval\":5}", "Percentage must be an integer from 1 to 99");
+                + "\"Percentage\":100,\"Interval\":5}",
+                "#/DeploymentPreference/Percentage: failed validation constraint for keyword [maximum]");
         String version = "{\"StateMachineVersionArn\":{\"Ref\":\"VersionA\"},\"Type\":\"ALL_AT_ONCE\",\"Alarms\":";
-        broken.put(version + "[]}", "Alarms must hold from 1 to 100 alarm names");
-        broken.put(version + "[\"same\",\"same\"]}", "Alarms must be unique: same");
-        broken.put(version + "[\"\"]}", "alarm names of 1 to 256 characters");
-        broken.put(version + "[\"" + "x".repeat(257) + "\"]}", "alarm names of 1 to 256 characters");
+        broken.put(version + "[]}", "#/DeploymentPreference/Alarms: expected minimum item count: 1, found: 0");
+        broken.put(version + "[\"same\",\"same\"]}",
+                "#/DeploymentPreference/Alarms: array items are not unique");
+        broken.put(version + "[\"\"]}", "#/DeploymentPreference/Alarms/0: expected minLength: 1, actual: 0");
+        broken.put(version + "[\"" + "x".repeat(257) + "\"]}",
+                "#/DeploymentPreference/Alarms/0: expected maxLength: 256, actual: 257");
         for (Map.Entry<String, String> entry : broken.entrySet()) {
             String stack = "cfn-alias-bad-" + UUID.randomUUID();
             try (CloudFormationClient cfn = AwsTestClients.create(CloudFormationClient.builder(), ACCOUNT, Region.US_WEST_2)) {

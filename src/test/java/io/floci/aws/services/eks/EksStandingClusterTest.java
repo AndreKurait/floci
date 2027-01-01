@@ -85,6 +85,19 @@ class EksStandingClusterTest {
         assertNothingRemoved(docker);
     }
 
+    // Catches: a new cluster with EKS in memory that starts on the data of one which EKS's records in the same directory
+    // name.
+    @Test
+    void aNewClusterInMemoryTakesNoVolumeOfARecordInTheDirectory() {
+        DockerClient docker = SharedDaemon.holding("another-container", Map.of());
+        addVolume(docker, labels(null));
+        configure(StateDirectories.startMixed(directory, 4566, "memory", Map.of("ec2", "persistent"),
+                StateDirectories.docker(new HashMap<>())));
+
+        assertTrue(refusal(docker).startsWith("The volume " + NAME + " has the data of another cluster"));
+        assertNothingRemoved(docker);
+    }
+
     /** One created while no Docker answered may be on record as ACTIVE, without certificate data. */
     @Test
     void anActiveClusterWithoutCertificateDataTakesNoVolumeThatAnotherStateDirectoryKeeps() {

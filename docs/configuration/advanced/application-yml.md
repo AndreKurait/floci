@@ -292,7 +292,7 @@ floci:
     cloudwatchlogs:
       enabled: true
       max-events-per-query: 10000
-      max-stored-events: 20000   # per account; oldest events are evicted once the store exceeds this
+      max-stored-events: 20000   # per account; beyond it the oldest events go, each log group keeps its newest
       cloudwatch-metrics-enabled: true   # Publish the AWS/Logs metrics of the log groups to CloudWatch once a minute
 
     cloudwatchmetrics:

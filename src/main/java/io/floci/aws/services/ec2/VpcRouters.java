@@ -627,8 +627,8 @@ public abstract class VpcRouters {
     private String startRouter(String resourceId, List<Side> joining) {
         String image = firewall.networkHelperImage();
         Map<String, String> labels = new HashMap<>(ContainerStorageHelper.defaultLabels(config));
-        labels.putAll(FlociOwnership.labels(config));
         labels.put(ContainerStorageHelper.SERVICE_LABEL, "ec2");
+        labels.putAll(FlociOwnership.labels(config, labels));
         labels.put(ContainerStorageHelper.COMPONENT_LABEL, component);
         labels.put(resourceLabel, resourceId);
         labels.put(ContainerStorageHelper.RESOURCE_ID_LABEL, resourceId);

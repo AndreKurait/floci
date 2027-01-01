@@ -192,8 +192,8 @@ final class TransitGatewayPeeringLinks {
                 return Optional.empty();
             }
             Map<String, String> labels = new HashMap<>(ContainerStorageHelper.defaultLabels(config));
-            labels.putAll(FlociOwnership.labels(config));
             labels.put(ContainerStorageHelper.SERVICE_LABEL, "ec2");
+            labels.putAll(FlociOwnership.labels(config, labels));
             labels.put(ContainerStorageHelper.COMPONENT_LABEL, COMPONENT);
             labels.put(ContainerStorageHelper.RESOURCE_ID_LABEL, attachmentId);
             labels.put(ATTACHMENT_LABEL, attachmentId);

@@ -3747,7 +3747,8 @@ public interface EmulatorConfig extends FlociCoreConfig {
          * Upper bound on log events kept across all groups. The store is compacted into one JSON
          * document on every flush (under persistent mode it is journaled in between), so an
          * unbounded store turns a chatty or retrying Lambda into a sustained multi-hundred-MB/s
-         * disk writer. Oldest events are evicted first once exceeded.
+         * disk writer. Once exceeded the oldest events are evicted, but each group keeps its newest
+         * ones, an equal share of half this number.
          */
         @WithDefault("20000")
         int maxStoredEvents();
