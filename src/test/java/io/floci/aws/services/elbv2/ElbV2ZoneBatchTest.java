@@ -796,6 +796,40 @@ class ElbV2ZoneBatchTest {
         assertFalse(stopped("b"));
     }
 
+    /**
+     * Catches: a load balancer that can neither be deleted nor give a zone up any more, as the network process that
+     * took no command there was stopped only after the first attempt.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"deletion", "zone"})
+    void aNodeThatIsStoppedOnceItsWithdrawalHasFailedIsWithdrawnByTheNext(String end) {
+        LoadBalancer balancer = balancer();
+        manager.reconcile(balancer, () -> { });
+        manager.selectFrontend("listener", BALANCER, 8443);
+        manager.publishFrontend("listener", BALANCER, 8443, this, new Backend(18443, false, () -> true));
+        interfacesAreKept();
+        List<AvailabilityZone> zones = balancer.getAvailabilityZones();
+        Runnable change = () -> manager.release(balancer, () -> { });
+        if (end.equals("zone")) {
+            balancer.setAvailabilityZones(List.of(zones.getFirst(), zones.getLast()));
+            change = () -> manager.reconcile(balancer, () -> { });
+        }
+        onStep = (step, zone) -> {
+            if (step.equals("command") && zone.equals("b")) {
+                throw new IllegalStateException("it takes no command");
+            }
+        };
+        assertThrows(IllegalStateException.class, change::run);
+        onStep = (step, zone) -> { };
+
+        assertFalse(stopped("b"), "no other one takes its place");
+        change.run();
+
+        assertEquals(end.equals("zone") ? List.of("eni-a", "eni-c") : List.of(),
+                balancer.getBackendNetworkInterfaceIds());
+        verify(ec2).deleteNetworkInterface(REGION, "eni-b");
+    }
+
     @Test
     void anEndpointsInterfaceWhoseNetworkProcessFlociStoppedGetsAnotherAlone() {
         manager.selectFrontend("listener", BALANCER, 8443);
