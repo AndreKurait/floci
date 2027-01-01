@@ -35,7 +35,7 @@ class MarketplaceAgreementTest {
         try (MarketplaceCatalogClient catalog = TestFixtures.marketplaceCatalogClient();
              MarketplaceAgreementClient client = TestFixtures.marketplaceAgreementClient()) {
             String change = catalog.startChangeSet(r -> r.catalog("AWSMarketplace").changeSet(c -> c.changeType("CreateOffer")
-                    .entity(e -> e.type("Offer@1.0").identifier("@1")).details("""
+                    .entity(e -> e.type("Offer@1.0")).details("""
                             {"AgreementProposalId":"%s","OfferTerms":[{"type":"LegalTerm","id":"term-1"}]}
                             """.formatted(proposal)))).changeSetId();
             catalog.describeChangeSet(r -> r.catalog("AWSMarketplace").changeSetId(change));
