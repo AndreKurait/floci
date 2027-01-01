@@ -783,9 +783,8 @@ public class SageMakerService {
      * own fields are written onto the stored endpoint, so tags added meanwhile are kept.
      */
     synchronized boolean finalizeEndpointStart(EndpointResource run) {
-        String key = regionKey(run.region, run.endpointName);
-        EndpointResource current = getInAccount(endpointStore, run.accountId, key).orElse(null);
-        if (current == null || current.generation != run.generation) {
+        EndpointResource current = startedEndpoint(run).orElse(null);
+        if (current == null) {
             return false;
         }
         current.endpointStatus = run.endpointStatus;
@@ -796,8 +795,22 @@ public class SageMakerService {
         current.hostedVariant = run.hostedVariant;
         current.hostedRoleArn = run.hostedRoleArn;
         current.lastModifiedTime = nowMillis();
-        putInAccount(endpointStore, run.accountId, key, current);
+        putInAccount(endpointStore, run.accountId, regionKey(run.region, run.endpointName), current);
         return true;
+    }
+
+    /** Whether a delete or a newer start has superseded {@code run}, whose result nothing would take any more. */
+    boolean endpointStartSuperseded(EndpointResource run) {
+        return startedEndpoint(run).isEmpty();
+    }
+
+    /**
+     * The stored endpoint {@code run} is the newest start of. One created again under a deleted one's name counts its
+     * starts anew, so its creation time tells it apart.
+     */
+    private Optional<EndpointResource> startedEndpoint(EndpointResource run) {
+        return getInAccount(endpointStore, run.accountId, regionKey(run.region, run.endpointName))
+                .filter(current -> current.generation == run.generation && current.creationTime == run.creationTime);
     }
 
     /**
