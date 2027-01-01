@@ -8591,7 +8591,8 @@ A consumer that decides on a federated user's request also applies these rules:
   omitted, and those in `sessionTags`, which
   [take the place](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_session-tags.html) of a tag of the user with the
   same key, regardless of case.
-* A policy in `sessionPolicyArns` that IAM no longer has allows nothing. It is no reason to leave the limit out.
+* A policy in `sessionPolicyArns` that IAM no longer has when its document is read allows nothing. It is no reason to
+  leave the limit out.
 
 Success returns `correlationId`, `operation` (`Verify` or `Lookup`),
 `kind` (`ASSUMED_ROLE`, `EC2_INSTANCE_PROFILE`, `ECS_TASK_ROLE`, `LAMBDA_EXECUTION`, `USER` or `FEDERATED_USER`), `accountId`, `originAccountId`,
@@ -8603,7 +8604,10 @@ returns `ecsServiceArn`, that service's ARN; every other response omits it. Toke
 signing keys are never returned. Inline `Policy` or any supplied managed `PolicyArns` marks restrictions
 present; this flag does not claim those policies were evaluated. `Verify` also returns them, to whoever proves the
 session: `sessionPolicy` is the inline policy document as a string, just as the AssumeRole request gave it, and
-`sessionPolicyArns` the list of managed policy ARNs, whose documents IAM's own API returns. `sessionTags` is an object
+`sessionPolicyArns` the list of managed policy ARNs, whose documents IAM's own API returns. A managed policy that
+was deleted since allows the session nothing, also when another policy has its ARN now: `Verify` leaves its ARN out, with
+`sessionPolicyPresent` still `true`, and refuses a session that has none of its session policies any more. A policy
+managed by AWS is known by its ARN alone, and so are those of a job's session. `sessionTags` is an object
 with the session's tags, those that came along from the session that assumed the role included, for a consumer that
 decides on `aws:PrincipalTag`; the tags of the role itself are read from IAM. Each is omitted when the
 session has none, and `Lookup` never returns them. `issuedAt` is the time that Floci's own policy evaluation uses as
@@ -8687,8 +8691,8 @@ The replay set lives in memory, so a restart forgets it: keep the transport priv
 `sessionToken` (the session's token, empty for the access key of a user), `date` (`YYYYMMDD`), `region`, `service` and `level`.
 The date must be the current UTC date, or the neighbouring one within 15 minutes of midnight.
 
-**Eligible credentials.** Those whose proofs the issued-session `Verify` above takes, but for a federated user's: AssumeRole
-sessions (including those chained from a Lambda execution role), EC2 instance-profile sessions minted
+**Eligible credentials.** Those of the kinds that the issued-session `Verify` above takes, but for a federated user's:
+AssumeRole sessions (including those chained from a Lambda execution role), EC2 instance-profile sessions minted
 through IMDS, the session of an ECS task's role while the task runs, that of a Lambda function's
 execution role, the active access key of an IAM user and a session of GetSessionToken. Federation,
 web-identity, SAML and identity-role credentials, and any role session restored after a restart, are

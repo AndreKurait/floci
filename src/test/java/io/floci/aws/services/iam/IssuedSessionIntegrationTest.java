@@ -23,8 +23,10 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.stream.Stream;
 
+import static io.floci.aws.testing.IamTestPolicies.allow;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -166,6 +168,31 @@ class IssuedSessionIntegrationTest {
                 assertFalse(found.containsKey("sessionPolicy") || found.containsKey("sessionPolicyArns"), found::toString);
             }
         }
+    }
+
+    @Test
+    void verifyTakesNoPolicyMadeAgainUnderTheArnForTheSessionsOwn() throws Exception {
+        String inline = allow("\"s3:GetObject\"", "*");
+        for (String policy : new String[] {inline, null}) {
+            List<String> session = credentials(assume(policy, true));
+            verified(session, null).statusCode(200).body("sessionPolicyArns", equalTo(List.of(policyArn)));
+
+            query("iam", Map.of("Action", "DeletePolicy", "PolicyArn", policyArn)).statusCode(200);
+            query("iam", Map.of("Action", "CreatePolicy", "PolicyName", role, "PolicyDocument", inline)).statusCode(200)
+                    .body("CreatePolicyResponse.CreatePolicyResult.Policy.Arn", equalTo(policyArn));
+            ValidatableResponse again = verified(session, null);
+            if (policy == null) {
+                again.statusCode(403).body("code", equalTo("IssuedSessionVerificationFailed"));
+            } else {
+                again.statusCode(200).body("sessionPolicyPresent", equalTo(true))
+                        .body("sessionPolicy", equalTo(inline)).body("sessionPolicyArns", nullValue());
+            }
+        }
+    }
+
+    private static List<String> credentials(ValidatableResponse assumed) {
+        return Stream.of("AccessKeyId", "SessionToken", "SecretAccessKey")
+                .map(name -> field(assumed, "Credentials." + name)).toList();
     }
 
     /** A tag set as transitive comes along when the session assumes the next role, the other one does not. */

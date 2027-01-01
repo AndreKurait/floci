@@ -6,7 +6,9 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.auth.SigV4RequestValidator;
 import io.floci.aws.core.storage.InMemoryStorage;
+import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.iam.IssuedSessionVerifier.Identity;
+import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.iam.model.IamUser;
 import io.floci.aws.services.iam.model.SessionCredential;
@@ -31,6 +33,7 @@ import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import static io.floci.aws.testing.IamTestPolicies.allow;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
@@ -49,6 +52,7 @@ class IssuedSessionVerifierTest {
     private final Map<String, String> runningTasks = new HashMap<>();
     private InMemoryStorage<String, SessionCredential> sessions;
     private InMemoryStorage<String, IamRole> roles;
+    private InMemoryStorage<String, IamUser> users;
     private IamService iam;
     private IamRole role;
     private IssuedSessionVerifier verifier;
@@ -57,9 +61,8 @@ class IssuedSessionVerifierTest {
     void prepare() {
         sessions = new InMemoryStorage<>();
         roles = new InMemoryStorage<>();
-        iam = new IamService(new InMemoryStorage<>(), new InMemoryStorage<>(), roles,
-                new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(), sessions,
-                new RegionResolver("us-gov-west-1", ACCOUNT), false);
+        users = new InMemoryStorage<>();
+        iam = started();
         role = new IamRole();
         role.setRoleName("worker");
         role.setRoleId("AROAABCDEFGHIJKLMNOP");
@@ -67,6 +70,12 @@ class IssuedSessionVerifierTest {
         roles.put("worker", role);
         issue(KEY, null, false, ACCOUNT, NOW.plusSeconds(3600));
         verifier = new IssuedSessionVerifier(iam, this::runningTask, Clock.fixed(NOW, ZoneOffset.UTC));
+    }
+
+    private IamService started() {
+        return new IamService(users, new InMemoryStorage<>(), roles,
+                new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(), sessions,
+                new RegionResolver("us-gov-west-1", ACCOUNT), false);
     }
 
     private Optional<RunningTaskLookup.RunningTask> runningTask(String taskArn, String roleArn) {
@@ -169,6 +178,103 @@ class IssuedSessionVerifierTest {
         sessions.put(KEY, session);
 
         assertThrows(IllegalArgumentException.class, () -> verifier.verify(proof()));
+    }
+
+    /**
+     * A session of a role, or of a federated user, that may do everything, with the inline policy, null for none, and
+     * the managed ones.
+     */
+    private void issueWith(boolean federated, String inline, String... managed) {
+        sessions.delete(KEY);
+        Instant expiry = Instant.now().plusSeconds(3600);
+        String everything = allow("\"*\"", "*");
+        if (!federated) {
+            iam.putRolePolicy("worker", "everything", everything);
+            iam.registerAssumeRoleSession(KEY, "dummy-secret", "dummy-token", role.getArn(), expiry, inline, ACCOUNT,
+                    "session", role.getRoleId() + ":session", false, null, Map.of(), Map.of(), null, List.of(managed));
+            return;
+        }
+        iam.createUser("issuer", "/");
+        iam.putUserPolicy("issuer", "everything", everything);
+        iam.registerIssuedSession(KEY, "dummy-secret", "dummy-token",
+                "arn:aws-us-gov:sts::" + ACCOUNT + ":federated-user/visitor", expiry, inline, ACCOUNT,
+                iam.createAccessKey("issuer").getAccessKeyId(), List.of(managed));
+    }
+
+    private String policy(String name) {
+        return iam.createPolicy(name, "/", null, LIMIT, null).getArn();
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void leavesOutASessionPolicyDeletedSinceAlsoOnceAnotherOneHasItsArn(boolean federated) throws Exception {
+        String kept = policy("kept");
+        String deleted = policy("deleted");
+        issueWith(federated, null, kept, deleted);
+        assertEquals(List.of(kept, deleted), verifier.verify(proof()).sessionPolicyArns());
+
+        iam.deletePolicy(deleted);
+        assertEquals(List.of(kept), verifier.verify(proof()).sessionPolicyArns());
+
+        assertEquals(deleted, policy("deleted"));
+        Identity identity = verifier.verify(proof());
+        assertEquals(List.of(kept), identity.sessionPolicyArns());
+        assertTrue(identity.sessionPolicyPresent());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void refusesASessionWhoseOnlyPolicyWasDeletedAlsoOnceAnotherOneHasItsArn(boolean federated) throws Exception {
+        String only = policy("only");
+        issueWith(federated, null, only);
+        assertEquals(List.of(only), verifier.verify(proof()).sessionPolicyArns());
+
+        iam.deletePolicy(only);
+        assertThrows(IllegalArgumentException.class, () -> verifier.verify(proof()));
+
+        assertEquals(only, policy("only"));
+        assertThrows(IllegalArgumentException.class, () -> verifier.verify(proof()));
+    }
+
+    /** What is named then decides as IAM's own evaluation of the session does. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void namesTheInlineSessionPolicyAloneOnceTheManagedOneWasDeleted(boolean federated) throws Exception {
+        String sending = allow("\"sqs:SendMessage\"", "*");
+        String managed = iam.createPolicy("managed", "/", null, sending, null).getArn();
+        issueWith(federated, LIMIT, managed);
+        assertEquals(Decision.ALLOW, decide(iam.resolveCallerContext(KEY), "es:ESHttpGet"));
+        assertEquals(Decision.ALLOW, decide(iam.resolveCallerContext(KEY), "sqs:SendMessage"));
+
+        iam.deletePolicy(managed);
+        assertEquals(managed, iam.createPolicy("managed", "/", null, sending, null).getArn());
+        Identity identity = verifier.verify(proof());
+        assertEquals(LIMIT, identity.sessionPolicy());
+        assertEquals(List.of(), identity.sessionPolicyArns());
+        assertTrue(identity.sessionPolicyPresent());
+
+        CallerContext evaluated = iam.resolveCallerContext(KEY);
+        CallerContext named = new CallerContext(evaluated.identityPolicies(), identity.sessionPolicy(), null);
+        for (CallerContext caller : List.of(evaluated, named)) {
+            assertEquals(Decision.ALLOW, decide(caller, "es:ESHttpGet"));
+            assertEquals(Decision.DENY, decide(caller, "sqs:SendMessage"));
+        }
+    }
+
+    private Decision decide(CallerContext caller, String action) {
+        return new IamPolicyEvaluator(json).evaluate(caller, List.of(), action, "*", null);
+    }
+
+    /** Floci gives AWS's own policies new IDs at each start, and a federated user's session outlives it. */
+    @Test
+    void namesAPolicyManagedByAwsAfterARestartToo() throws Exception {
+        String readOnly = "arn:aws-us-gov:iam::aws:policy/ReadOnlyAccess";
+        issueWith(true, null, readOnly);
+
+        IamService restarted = started();
+        assertNotEquals(iam.getPolicy(readOnly).getPolicyId(), restarted.getPolicy(readOnly).getPolicyId());
+        assertEquals(List.of(readOnly), new IssuedSessionVerifier(restarted, this::runningTask,
+                Clock.fixed(NOW, ZoneOffset.UTC)).verify(proof()).sessionPolicyArns());
     }
 
     @Test
