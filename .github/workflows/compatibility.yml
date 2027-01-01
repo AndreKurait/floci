@@ -1,5 +1,8 @@
 name: Compatibility Tests
 'on':
+  push:
+    branches:
+    - candidate/compat-*
   pull_request:
     types:
     - opened
@@ -56,7 +59,7 @@ jobs:
     name: compat / aws CLI endpoint resolution
     runs-on: ubuntu-24.04-arm
     concurrency:
-      group: floci-compat-slot-3
+      group: floci-compat-slot-own317-3
       cancel-in-progress: false
       queue: max
     timeout-minutes: 10
@@ -148,7 +151,7 @@ jobs:
   build-native:
     name: Build native floci image (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 30
+    timeout-minutes: 50
     if: |-
       github.event_name != 'pull_request' || (
         github.event.pull_request.draft == false &&
@@ -156,7 +159,7 @@ jobs:
         github.event.action != 'edited'
       )
     concurrency:
-      group: floci-compat-native-build
+      group: floci-compat-native-build-candidate-b
       cancel-in-progress: false
       queue: max
     strategy:
@@ -238,7 +241,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
     concurrency:
-      group: floci-compat-slot-${{ matrix.slot }}
+      group: floci-compat-slot-own317-${{ matrix.slot }}
       cancel-in-progress: false
       queue: max
     strategy:
@@ -535,7 +538,7 @@ jobs:
     needs: build-native
     runs-on: ubuntu-24.04-arm
     concurrency:
-      group: floci-compat-slot-2
+      group: floci-compat-slot-own317-2
       cancel-in-progress: false
       queue: max
     timeout-minutes: 20
@@ -651,7 +654,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     concurrency:
-      group: floci-compat-slot-1
+      group: floci-compat-slot-own317-1
       cancel-in-progress: false
       queue: max
     steps:
