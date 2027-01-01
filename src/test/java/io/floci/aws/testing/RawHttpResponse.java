@@ -1,8 +1,10 @@
 package io.floci.aws.testing;
 
+import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
@@ -10,6 +12,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -51,6 +54,24 @@ public record RawHttpResponse(String statusLine, List<String> headerLines, Strin
                 received.write(buffer, 0, read);
             }
             return parse(received.toString(StandardCharsets.ISO_8859_1));
+        }
+    }
+
+    /**
+     * The status with which the loopback {@code port} answers a WebSocket handshake for {@code target} as it stands. A
+     * WebSocket client sends the path and query alone.
+     */
+    public static int handshake(int port, String target) throws IOException {
+        try (Socket socket = new Socket("127.0.0.1", port)) {
+            socket.setSoTimeout(30_000);
+            String request = "GET " + target + " HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: Upgrade\r\n"
+                    + "Upgrade: websocket\r\nSec-WebSocket-Version: 13\r\n"
+                    + "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n";
+            socket.getOutputStream().write(request.getBytes(StandardCharsets.ISO_8859_1));
+            String statusLine = new BufferedReader(new InputStreamReader(socket.getInputStream(),
+                    StandardCharsets.ISO_8859_1)).readLine();
+            assertNotNull(statusLine, "no answer to the handshake");
+            return Integer.parseInt(statusLine.split(" ")[1]);
         }
     }
 

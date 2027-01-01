@@ -777,7 +777,7 @@ public class ApiGatewayExecuteController {
                 status));
     }
 
-    /** The answer to a request whose path has more than one reading, given before an API is looked up for it. */
+    /** The answer to a request whose path has more than one reading, before a route is matched for it. */
     private Response badRequest() {
         return Response.status(400).entity(jsonMessage("Bad Request")).type(MediaType.APPLICATION_JSON).build();
     }
