@@ -805,6 +805,8 @@ class ElbV2ListenerOwnershipTest {
             plane.register(router);
             RoutingContext context = mock(RoutingContext.class);
             HttpServerRequest request = mock(HttpServerRequest.class);
+            when(request.uri()).thenReturn("/");
+            when(request.scheme()).thenReturn("http");
             when(request.version()).thenReturn(HttpVersion.HTTP_1_1);
             HttpServerResponse response = mock(HttpServerResponse.class);
             when(context.request()).thenReturn(request);
@@ -824,6 +826,8 @@ class ElbV2ListenerOwnershipTest {
 
         private void serves(int port, String body) {
             HttpServerRequest request = mock(HttpServerRequest.class);
+            when(request.uri()).thenReturn("/");
+            when(request.scheme()).thenReturn("http");
             when(request.version()).thenReturn(HttpVersion.HTTP_1_1);
             HttpServerResponse response = mock(HttpServerResponse.class);
             when(request.getHeader("Host")).thenReturn(HOST);

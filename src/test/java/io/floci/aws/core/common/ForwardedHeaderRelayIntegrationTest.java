@@ -30,14 +30,15 @@ class ForwardedHeaderRelayIntegrationTest {
     @RegisterExtension
     final PartitionCleanup cleanup = new PartitionCleanup();
 
-    /** A route ahead of it would see the relay's header in place of the ones it carries. */
+    /** A route ahead of it sees the relay's header in place of the ones it carries. This one reads no header. */
     @Test
-    void noOtherRouteOfFlociRunsAheadOfIt() {
+    void onlyTheCheckOfTheTargetRunsAheadOfIt() {
         List<String> flocis = router.getRoutes().stream().map(Object::toString)
                 .filter(route -> route.contains("io.floci.")).toList();
 
-        assertTrue(flocis.size() > 1, () -> "routes of Floci: " + flocis);
-        assertTrue(flocis.getFirst().contains(ForwardedHeaderRelay.class.getName()), flocis::getFirst);
+        assertTrue(flocis.size() > 2, () -> "routes of Floci: " + flocis);
+        assertTrue(flocis.get(0).contains(RequestTargets.class.getName()), () -> flocis.get(0));
+        assertTrue(flocis.get(1).contains(ForwardedHeaderRelay.class.getName()), () -> flocis.get(1));
     }
 
     @Test
