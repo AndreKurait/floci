@@ -159,6 +159,61 @@ class EcrServiceTest {
     }
 
     @Test
+    void platformDigest_readsThePlatformsManifestFromTheIndexOfThatDigest() throws Exception {
+        String amd64 = "sha256:" + "1".repeat(64);
+        String arm64 = "sha256:" + "2".repeat(64);
+        String armV6 = "sha256:" + "3".repeat(64);
+        String armV7 = "sha256:" + "4".repeat(64);
+        RegistryHttpClient http = indexInTheRegistry("""
+                {"mediaType":"application/vnd.oci.image.index.v1+json","manifests":[
+                 {"digest":"sha256:%s","platform":{"os":"unknown","architecture":"unknown"}},
+                 {"digest":"%s","platform":{"os":"linux","architecture":"amd64"}},
+                 {"digest":"%s","platform":{"os":"linux","architecture":"arm64","variant":"v8"}},
+                 {"digest":"%s","platform":{"os":"linux","architecture":"arm","variant":"v6"}},
+                 {"digest":"%s","platform":{"os":"linux","architecture":"arm","variant":"v7"}}]}
+                """.formatted("0".repeat(64), amd64, arm64, armV6, armV7));
+        EcrRegistryManager.EcrImage index = ecrImage(REPO, "moved", DELETE_DIGEST);
+
+        assertEquals(Optional.of(amd64), service.platformDigest(index, "linux/amd64"));
+        assertEquals(Optional.of(arm64), service.platformDigest(index, "linux/arm64"));
+        assertEquals(Optional.of(arm64), service.platformDigest(index, "linux/arm64/v8"));
+        assertEquals(Optional.of(armV7), service.platformDigest(index, "linux/arm/v7"));
+        assertEquals(Optional.of(armV6), service.platformDigest(index, "linux/arm"));
+        assertEquals(Optional.empty(), service.platformDigest(index, "linux/s390x"));
+        assertEquals(Optional.empty(), service.platformDigest(index, "windows/amd64"));
+        assertEquals(Optional.empty(), service.platformDigest(index, "linux"));
+        verify(http, never()).getManifest(anyString(), eq("moved"), any());
+    }
+
+    @Test
+    void platformDigest_isNotKnownForATagAPlainImageOrAnIndexTheRegistryCannotGive() throws Exception {
+        RegistryHttpClient http = indexInTheRegistry("""
+                {"mediaType":"application/vnd.oci.image.manifest.v1+json","config":{"digest":"%s"}}
+                """.formatted(DELETE_DIGEST));
+        EcrRegistryManager.EcrImage image = ecrImage(REPO, null, DELETE_DIGEST);
+
+        assertEquals(Optional.empty(), service.platformDigest(ecrImage(REPO, "v1", null), "linux/amd64"));
+        verify(http, never()).getManifest(anyString(), any(), any());
+        assertEquals(Optional.empty(), service.platformDigest(image, "linux/amd64"));
+        assertEquals(Optional.empty(), service.platformDigest(ecrImage("norepo", null, DELETE_DIGEST), "linux/amd64"));
+        when(http.getManifest(anyString(), eq(DELETE_DIGEST), any())).thenReturn(null);
+        assertEquals(Optional.empty(), service.platformDigest(image, "linux/amd64"));
+        when(http.getManifest(anyString(), eq(DELETE_DIGEST), any())).thenThrow(new IOException("HTTP 500"));
+        assertEquals(Optional.empty(), service.platformDigest(image, "linux/amd64"));
+        when(registryManager.tryEnsureStarted()).thenReturn(false);
+        assertEquals(Optional.empty(), service.platformDigest(image, "linux/amd64"));
+    }
+
+    private RegistryHttpClient indexInTheRegistry(String manifest) throws Exception {
+        RegistryHttpClient http = Mockito.mock(RegistryHttpClient.class);
+        when(http.getManifest(anyString(), eq(DELETE_DIGEST), any()))
+                .thenReturn(new RegistryHttpClient.ManifestResult(DELETE_DIGEST, manifest, null));
+        when(registryManager.httpClient()).thenReturn(http);
+        service.createRepository(REPO, null, null, null, null, null, null, REGION);
+        return http;
+    }
+
+    @Test
     void holdsImage_saysNothingWhileTheCatalogIsUnreadAndWhenItCannotBeRead() throws Exception {
         RegistryHttpClient http = Mockito.mock(RegistryHttpClient.class);
         when(registryManager.httpClient()).thenReturn(http);

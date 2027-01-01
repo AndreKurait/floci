@@ -54,7 +54,17 @@ public class LambdaImagePullService {
         if (refusal.isPresent()) {
             throw denied(refusal.get());
         }
-        return pulls.withLambdaPull(imageUri, roleArn, functionArn, operation);
+        return pulls.withLambdaPull(imageUri, roleArn, functionArn, function.getResolvedImageUri(), operation);
+    }
+
+    /** {@link EcrWorkloadImagePull#platformImage}. */
+    public Optional<String> platformImage(String imageUri, String platform) {
+        return pulls.platformImage(imageUri, platform);
+    }
+
+    /** {@link EcrWorkloadImagePull#untaggedImage}. */
+    public Optional<String> untaggedImage(LambdaFunction function, String imageUri, RuntimeException failure) {
+        return pulls.untaggedImage(imageUri, function.getResolvedImageUri(), failure);
     }
 
     private static AwsException denied(String reason) {

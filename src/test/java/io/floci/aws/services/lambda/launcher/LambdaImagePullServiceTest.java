@@ -1,5 +1,7 @@
 package io.floci.aws.services.lambda.launcher;
 
+import com.github.dockerjava.api.exception.DockerClientException;
+import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.AuthConfig;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
@@ -97,6 +99,82 @@ class LambdaImagePullServiceTest {
     void sameAccountExecutionRoleReadGrantNeedsNeitherRepositoryGrantNorAuthorizationTokenPermission() {
         assertPulled(IMAGE);
         verifyNoInteractions(request);
+    }
+
+    /** The first attempt asks the registry; only an image it says it does not have may come from the Docker host. */
+    @Test
+    void anImageByDigestThatOnlyTheDockerHostHasStartsAfterTheRegistryWasAsked() {
+        String deployed = IMAGE.replaceFirst(":latest$", "@sha256:" + "a".repeat(64));
+        when(ecr.isOnlyOnDockerHost(any(), eq(deployed))).thenReturn(true);
+        function.setResolvedImageUri(deployed);
+        assertEquals("host", startsFrom(deployed, new NotFoundException("manifest unknown")));
+        assertEquals("host", startsFrom(deployed, new DockerClientException("Could not pull image: x: not found")));
+    }
+
+    @Test
+    void theDockerHostsImageNeverReplacesARefusalATagOrAnImageNobodyHas() {
+        String deployed = IMAGE.replaceFirst(":latest$", "@sha256:" + "a".repeat(64));
+        when(ecr.isOnlyOnDockerHost(any(), anyString())).thenReturn(true);
+        function.setResolvedImageUri(deployed);
+        assertSame(NotFoundException.class, refusal(IMAGE, new NotFoundException("manifest unknown")));
+        assertSame(NotFoundException.class, refusal(deployed, new NotFoundException("pull access denied, not found")));
+        assertSame(AwsException.class, refusal(deployed, new AwsException("AccessDenied", "not found", 403)));
+        when(ecr.isOnlyOnDockerHost(any(), anyString())).thenReturn(false);
+        assertSame(NotFoundException.class, refusal(deployed, new NotFoundException("manifest unknown")));
+        when(ecr.isOnlyOnDockerHost(any(), anyString())).thenReturn(true);
+        when(iam.resolvePrincipalContext(ROLE)).thenReturn(CallerContext.of(List.of()));
+        assertDenied(deployed);
+    }
+
+    @Test
+    void theDockerHostsImageStandsInOnlyForTheDigestTheFunctionRecorded() {
+        String deployed = IMAGE.replaceFirst(":latest$", "@sha256:" + "a".repeat(64));
+        when(ecr.isOnlyOnDockerHost(any(), anyString())).thenReturn(true);
+        function.setImageUri(deployed);
+        for (String recorded : new String[] {null, IMAGE, IMAGE.replaceFirst(":latest$", "@sha256:" + "b".repeat(64))}) {
+            function.setResolvedImageUri(recorded);
+            assertSame(NotFoundException.class, refusal(deployed, new NotFoundException("manifest unknown")));
+        }
+        function.setResolvedImageUri(deployed);
+        assertEquals("host", startsFrom(deployed, new NotFoundException("manifest unknown")));
+    }
+
+    /** Docker's containerd image store keeps the ID alone of an image whose tag names another one. */
+    @Test
+    void theDockerHostsImageWithoutANameIsTheRecordedOneByItsId() {
+        String id = "sha256:" + "a".repeat(64);
+        String deployed = IMAGE.replaceFirst(":latest$", "@" + id);
+        NotFoundException missing = new NotFoundException("manifest unknown");
+        function.setResolvedImageUri(deployed);
+        assertEquals(Optional.empty(), pulls.untaggedImage(function, deployed, missing), "the host does not have it either");
+
+        when(ecr.isOnlyOnDockerHost(any(), eq(id))).thenReturn(true);
+        assertEquals(Optional.of(id), pulls.untaggedImage(function, deployed, missing));
+        assertEquals(Optional.of(id), pulls.untaggedImage(function, deployed,
+                new DockerClientException("Could not pull image: x: not found")));
+
+        for (RuntimeException other : List.of(new NotFoundException("pull access denied, not found"),
+                new AwsException("AccessDenied", "not found", 403), new IllegalStateException("no answer"))) {
+            assertEquals(Optional.empty(), pulls.untaggedImage(function, deployed, other), other.getMessage());
+        }
+        assertEquals(Optional.empty(), pulls.untaggedImage(function, IMAGE, missing), "a tag");
+        for (String recorded : new String[] {null, IMAGE, IMAGE.replaceFirst(":latest$", "@sha256:" + "b".repeat(64))}) {
+            function.setResolvedImageUri(recorded);
+            assertEquals(Optional.empty(), pulls.untaggedImage(function, deployed, missing), recorded);
+        }
+    }
+
+    private Class<?> refusal(String image, RuntimeException failure) {
+        return assertThrows(RuntimeException.class, () -> startsFrom(image, failure)).getClass();
+    }
+
+    private String startsFrom(String image, RuntimeException failure) {
+        return pulls.pull(function, image, credentials -> {
+            if (credentials != null) {
+                throw failure;
+            }
+            return "host";
+        });
     }
 
     @Test
@@ -221,7 +299,7 @@ class LambdaImagePullServiceTest {
 
         new LambdaImagePullService(config, authorizer, credentials).pull(changing, IMAGE, ignored -> "pulled");
 
-        verify(credentials).withLambdaPull(eq(IMAGE), eq(ROLE), eq(SOURCE), any());
+        verify(credentials).withLambdaPull(eq(IMAGE), eq(ROLE), eq(SOURCE), isNull(), any());
         verify(changing, times(1)).getRole();
     }
 
