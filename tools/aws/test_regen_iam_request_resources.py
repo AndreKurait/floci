@@ -2803,6 +2803,17 @@ def test_fields_of_each_of_one_lists_structures_may_fill_several_variables():
     assert any("more than one list" in problem for problem in r.validate(document))
 
 
+def test_a_member_documented_as_the_account_of_a_types_owner_gives_that_types_account_alone():
+    service = model({"ShareThing": {"ThingName": "String", "PoolId": "String", "Owner": "String", "PeerOwner": "String"}})
+    members = service["shapes"]["ShareThingIn"]["members"]
+    members["Owner"]["documentation"] = "<p>The Amazon Web Services account ID of the owner of the thing. Optional.</p>"
+    members["PeerOwner"]["documentation"] = "<p>The Amazon Web Services account ID of the owner of the peer pool.</p>"
+    assert r.documented_owner_accounts({"svc": service}, "ShareThing", ["thing", "pool"]) == {"thing": "Owner"}
+    # Two such members say nothing about which one is the type's account.
+    members["PeerOwner"]["documentation"] = members["Owner"]["documentation"]
+    assert r.documented_owner_accounts({"svc": service}, "ShareThing", ["thing", "pool"]) == {}
+
+
 def test_an_account_member_of_a_types_own_structure_gives_that_types_account_alone(tmp_path):
     service = model({"RestoreThing": {"ThingName": "String", "PoolId": "String", "OwnerAccount": "String"}})
     service["shapes"]["Thing"] = {"type": "structure", "members": {"OwnerAccount": {"shape": "String"}}}

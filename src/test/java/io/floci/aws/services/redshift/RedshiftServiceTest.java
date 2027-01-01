@@ -5313,6 +5313,12 @@ class RedshiftServiceTest {
         assertEquals(Optional.of(theirs), service.findSnapshotAt("arn:aws:redshift:us-east-1:222222222222:snapshot:c1/snap"));
         assertEquals(Optional.empty(), service.findSnapshotAt("arn:aws:redshift:eu-west-1:222222222222:snapshot:c1/snap"));
         assertEquals(Optional.empty(), stored.recorded("arn:aws:redshift:eu-west-1:222222222222:snapshot:*/snap", "KmsKeyId"));
+        for (String named : List.of("snapshot:c1/snap", "cluster:c1")) {
+            String arn = "arn:aws:redshift:us-east-1:222222222222:" + named;
+            assertTrue(stored.reachedInItsAccount(arn, "111111111111"));
+            assertFalse(stored.reachedInItsAccount(arn, "222222222222"));
+        }
+        assertFalse(stored.reachedInItsAccount("arn:aws:redshift:us-east-1:222222222222:namespace:ns", "111111111111"));
     }
 
     private static Snapshot snapshot(String cluster, String identifier, String arn) {
@@ -5744,8 +5750,9 @@ class RedshiftServiceTest {
         endpoint.setNetworkInterfaces(List.of(new EndpointAccess.NetworkInterface("eni-1", "subnet-9", null)));
         service.endpointVpcs((accountId, region, clusterIdentifier) ->
                 List.of(accountId, region, clusterIdentifier).equals(List.of("acc", "us-east-1", "c1"))
-                        ? List.of(endpoint) : List.of());
-        VpcResource endpointVpc = NamedVpcs.named("acc", "us-east-1", "vpc-2", "subnet-9");
+                        ? List.of(new AccountAwareStorageBackend.AccountEntry<>("holder", "key", endpoint))
+                        : List.of());
+        VpcResource endpointVpc = NamedVpcs.named("holder", "us-east-1", "vpc-2", "subnet-9");
         assertEquals(NamedVpcs.named("acc", "us-east-1", "vpc-1", "subnet-1", "subnet-2").and(endpointVpc),
                 validator.vpc());
         cluster.setClusterSubnetGroupName("gone");
