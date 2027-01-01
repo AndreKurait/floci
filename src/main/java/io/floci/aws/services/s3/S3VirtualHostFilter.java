@@ -280,16 +280,7 @@ public class S3VirtualHostFilter implements ContainerRequestFilter {
     }
 
     private boolean isExcludedFromS3Routing(ContainerRequestContext requestContext, String path) {
-        // Do not rewrite S3 Control API paths — the account ID appears as a host label
-        // in the S3ControlClient but the path belongs to the S3 Control service, not S3.
-        if (path.startsWith("/v20180820/")) {
-            return true;
-        }
-
-        // The Floci control plane is matched before any service routing, so a health probe sent with a
-        // bucket-style Host still reaches it. The cost is that a virtual-hosted request cannot address
-        // an object key under _floci/ or _localstack/; a path-style request still can.
-        if (ControlPlaneNotFoundFilter.isControlPlanePath(path)) {
+        if (neverReachesBucket(path)) {
             return true;
         }
 
@@ -300,6 +291,20 @@ public class S3VirtualHostFilter implements ContainerRequestFilter {
                 || Boolean.TRUE.equals(requestContext.getProperty(CloudFrontDistributionFilter.ROUTED_PROPERTY))
                 || Boolean.TRUE.equals(requestContext.getProperty(AmplifySiteFilter.ROUTED_PROPERTY))
                 || requestContext.getProperty(CognitoCustomDomainFilter.POOL_PROPERTY) != null;
+    }
+
+    /** Whether a virtual-hosted request for {@code path} goes to another part of Floci than its host's bucket. */
+    public static boolean neverReachesBucket(String path) {
+        // Do not rewrite S3 Control API paths: the account ID appears as a host label
+        // in the S3ControlClient but the path belongs to the S3 Control service, not S3.
+        if (path.startsWith("/v20180820/")) {
+            return true;
+        }
+
+        // The Floci control plane is matched before any service routing, so a health probe sent with a
+        // bucket-style Host still reaches it. The cost is that a virtual-hosted request cannot address
+        // an object key under _floci/ or _localstack/; a path-style request still can.
+        return ControlPlaneNotFoundFilter.isControlPlanePath(path);
     }
 
     private void routeVirtualHostAccessPoint(ContainerRequestContext requestContext, AccessPointHost apHost) {

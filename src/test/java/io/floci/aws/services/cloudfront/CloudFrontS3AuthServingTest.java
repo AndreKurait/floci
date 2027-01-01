@@ -10,6 +10,7 @@ import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.AccessKey;
 import io.floci.aws.services.iam.model.IamUser;
 import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.S3EnforceAuthProfile;
 import io.floci.aws.testutil.S3RequestSigner;
 import io.quarkus.test.junit.QuarkusTest;
@@ -17,6 +18,7 @@ import io.quarkus.test.junit.TestProfile;
 import io.restassured.specification.RequestSpecification;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
 
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -44,6 +46,9 @@ class CloudFrontS3AuthServingTest {
     @Inject
     IamService iamService;
 
+    @RegisterExtension
+    final PartitionCleanup cleanup = new PartitionCleanup();
+
     @Test
     void enforcesAnonymousS3OriginReadAccess() {
         String suffix = Long.toString(System.nanoTime(), 36);
@@ -56,6 +61,72 @@ class CloudFrontS3AuthServingTest {
                 .then().statusCode(403);
         given().header("Host", publicDistribution.getDomainName()).when().get("/index.html")
                 .then().statusCode(200).body(equalTo("PUBLIC-ORIGIN"));
+    }
+
+    /** A website endpoint takes no credentials, so neither the viewer's nor a grant to CloudFront open it. */
+    @Test
+    void aWebsiteEndpointOriginServesOnlyWhatEverybodyMayRead() throws Exception {
+        String bucket = "cf-website-" + Long.toString(System.nanoTime(), 36);
+        Distribution distribution = websiteDistribution(bucket);
+
+        // The owner's signature for the very request that reaches the website endpoint.
+        Map<String, String> owner = S3RequestSigner.signedAs("test", "test").headersFor("GET",
+                URI.create("http://" + bucket + ".s3-website-us-east-1.amazonaws.com/index.html"), new byte[0]);
+        given().header("Host", distribution.getDomainName()).headers(owner)
+                .when().get("/index.html").then().statusCode(403);
+        assertWebsiteStatus(distribution, 403);
+        s3Service.putBucketPolicy(bucket, oacReadPolicy(bucket, distribution.getArn()));
+        assertWebsiteStatus(distribution, 403);
+
+        s3Service.deletePublicAccessBlock(bucket);
+        s3Service.putBucketPolicy(bucket, publicReadPolicy(bucket));
+        assertWebsiteStatus(distribution, 200);
+        s3Service.putPublicAccessBlock(bucket, configuration(false, false, false, true));
+        assertWebsiteStatus(distribution, 403);
+
+        s3Service.deletePublicAccessBlock(bucket);
+        s3Service.deleteBucketPolicy(bucket);
+        assertWebsiteStatus(distribution, 403);
+        s3Service.putBucketOwnershipControls(bucket, "<OwnershipControls><Rule>"
+                + "<ObjectOwnership>ObjectWriter</ObjectOwnership></Rule></OwnershipControls>");
+        s3Service.putObjectAcl(bucket, "index.html", null, null, "public-read", null, null, null, null, null);
+        assertWebsiteStatus(distribution, 200);
+        s3Service.putPublicAccessBlock(bucket, configuration(false, true, false, false));
+        assertWebsiteStatus(distribution, 403);
+    }
+
+    /** A grant to whoever names a secret {@code Referer} serves the distribution that sends it, and nobody else. */
+    @Test
+    void aWebsiteEndpointOriginIsReadWithTheRefererOfTheOriginsCustomHeaders() {
+        String bucket = "cf-referer-" + Long.toString(System.nanoTime(), 36);
+        Distribution distribution = websiteDistribution(bucket);
+        s3Service.deletePublicAccessBlock(bucket);
+        s3Service.putBucketPolicy(bucket, conditionalReadPolicy(bucket, "StringEquals", "aws:Referer", "secret"));
+        assertWebsiteStatus(distribution, 403);
+
+        distribution.getConfig().getOrigins().getFirst().setCustomHeaders(
+                List.of(Map.of("HeaderName", "Referer", "HeaderValue", "secret")));
+        cloudFrontService.updateDistribution(distribution.getId(), distribution.getEtag(), distribution);
+        assertWebsiteStatus(distribution, 200);
+        given().header("Host", distribution.getDomainName()).header("Referer", "https://example.com/")
+                .when().get("/").then().statusCode(200);
+    }
+
+    /** Lets everybody read whose request meets one condition. */
+    static String conditionalReadPolicy(String bucket, String operator, String key, String value) {
+        return """
+                {"Version":"2012-10-17","Statement":{"Effect":"Allow","Principal":"*","Action":"s3:GetObject",
+                 "Resource":"arn:aws:s3:::%s/*","Condition":{"%s":{"%s":"%s"}}}}"""
+                .formatted(bucket, operator, key, value);
+    }
+
+    private Distribution websiteDistribution(String bucket) {
+        return new CustomOriginDistributions(cloudFrontService, cleanup).website(s3Service, bucket);
+    }
+
+    private static void assertWebsiteStatus(Distribution distribution, int status) {
+        given().header("Host", distribution.getDomainName()).when().get("/").then().statusCode(status);
+        given().header("Host", distribution.getDomainName()).when().head("/index.html").then().statusCode(status);
     }
 
     @Test
