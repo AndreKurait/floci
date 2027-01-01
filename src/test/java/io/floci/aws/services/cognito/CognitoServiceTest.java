@@ -1682,11 +1682,13 @@ class CognitoServiceTest {
         assertEquals(1, service.listUserPoolClients(poolId).size());
         assertEquals(scopes, service.describeUserPoolClient(poolId, client.getClientId()).getAllowedOAuthScopes());
 
-        // A client keeps the scopes that are gone, and a new one cannot take them.
+        // A client keeps a scope that is gone until its next update, which cannot name it again.
         service.updateResourceServer(poolId, "notes", "notes", List.of(scope("read")));
-        assertEquals(scopes, clientOf(poolId, client.getClientId(), scopes, providers).getAllowedOAuthScopes());
-        AwsRefusals.assertRefused("ScopeDoesNotExistException", 400, "Invalid scope requested: notes/write",
-                () -> clientOf(poolId, null, scopes, List.of("COGNITO")));
+        for (String clientId : Arrays.asList(null, client.getClientId())) {
+            AwsRefusals.assertRefused("ScopeDoesNotExistException", 400, "Invalid scope requested: notes/write",
+                    () -> clientOf(poolId, clientId, scopes, List.of("COGNITO")));
+        }
+        assertEquals(scopes, service.describeUserPoolClient(poolId, client.getClientId()).getAllowedOAuthScopes());
     }
 
     @Test

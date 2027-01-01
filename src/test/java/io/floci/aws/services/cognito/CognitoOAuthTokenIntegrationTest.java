@@ -97,6 +97,8 @@ class CognitoOAuthTokenIntegrationTest {
                   ]
                 }
                 """.formatted(poolId));
+        assertTrue(resourceServerResponse.path("ResourceServer").path("CreationDate").asLong() > 0);
+        assertTrue(resourceServerResponse.path("ResourceServer").path("LastModifiedDate").asLong() > 0);
 
         JsonNode confidentialClientResponse = cognitoJson("CreateUserPoolClient", """
                 {
@@ -122,9 +124,6 @@ class CognitoOAuthTokenIntegrationTest {
                 }
                 """.formatted(poolId));
         limitedClientId = limitedClientResponse.path("UserPoolClient").path("ClientId").asString();
-
-        assertTrue(resourceServerResponse.path("ResourceServer").path("CreationDate").asLong() > 0);
-        assertTrue(resourceServerResponse.path("ResourceServer").path("LastModifiedDate").asLong() > 0);
     }
 
     @Test
