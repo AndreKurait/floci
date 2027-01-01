@@ -464,7 +464,7 @@ Floci also stamps bookkeeping labels it reads back itself: which Floci deploymen
 |---|---|---|---|
 | `io.floci.owner` | `floci_owner_port` | ECS task containers, ECS credentials proxies, EC2 instance containers, security-group helpers | The owning deployment: `<namespace>/<port>`, or the bare API port without a resource namespace |
 | `io.floci.owner` | `floci_vpc_owner_port` | EC2 VPC networks | As above |
-| `io.floci.state` | | Everything with `io.floci.owner` | The owning deployment's state directory: `<namespace>/<ID>`, or the bare ID without a resource namespace. Absent when Floci keeps its state in memory |
+| `io.floci.state` | | Everything with `io.floci.owner` | The owning deployment's state directory: `<namespace>/<ID>`, or the bare ID without a resource namespace. Absent when Floci keeps its state in memory. For EC2, EMR Serverless, Redshift and Amazon Managed Service for Prometheus [their own storage mode](#changing-the-api-port) decides |
 | `io.floci.state-moved` | | An empty volume for each API port a state directory was used on before | `<state>@<owner>`, with the two values above |
 | `io.floci.ecs.run` | `floci.ecs-run` | ECS task containers and their security-group helpers | The process run that created the container |
 | `io.floci.ecs.credentials-proxy` | `floci.ecs-task-role-credentials-proxy` | ECS credentials proxies | `true` |
@@ -488,6 +488,7 @@ Floci knows its containers, volumes and networks by its API port and resource na
 - The names of VPC networks, their routers and transit gateway links contain the port the state directory was first used on, also after the port changes.
 - Another Floci may use the port once the first one has moved. It leaves alone what the first one created there, which the empty `io.floci.state-moved` volumes tell it.
 - With `floci.storage.mode: memory`, and for what a version of Floci without the `io.floci.state` label created, only the port and the resource namespace count, so change the port only after removing those containers and volumes.
+- EC2, EMR Serverless, Redshift and Amazon Managed Service for Prometheus follow their own storage mode where one is set, such as `FLOCI_STORAGE_SERVICES_EC2_MODE`: with `persistent`, `hybrid` or `wal`, what they create names the state directory also while `floci.storage.mode` is `memory`.
 
 ### Several State Directories on One Port
 
@@ -500,6 +501,7 @@ docker network ls --filter label=io.floci.state=<ID>
 docker images --filter label=io.floci.state=<ID>
 ```
 
+- A service that keeps its state in memory leaves alone what it created while its records were in the state directory, also on that same directory. Start Floci with the service's former storage mode to use it again.
 - The ID is in the file `docker-state-id` of the other directory. The next Floci started on that directory uses what its records name and removes the rest. If the directory is gone, remove what stays yourself.
 - A state directory that was moved, renamed, copied or restored counts as another one than before, and so does one whose disk got another device number, as after a change of the host's disks. On the same port, a Floci on it still uses and removes what its records name. What no record names, such as an instance whose launch a crash interrupted, stays until you remove it.
 - A VPC network that stays keeps its address range, so a VPC of the same range gets another one, as next to every other Docker network of that range. The default VPC is the same one in every state directory: instances share its network with those of the other directory, and get none of their addresses.

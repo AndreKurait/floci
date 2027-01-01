@@ -6,7 +6,9 @@ import io.floci.aws.testing.CfnTestStack;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.cloudformation.model.Stack;
+import software.amazon.awssdk.services.cloudformation.model.StackEvent;
 import software.amazon.awssdk.services.sfn.SfnClient;
 import software.amazon.awssdk.services.sfn.model.DescribeStateMachineAliasResponse;
 import software.amazon.awssdk.services.sfn.model.RoutingConfigurationListItem;
@@ -16,6 +18,7 @@ import java.util.List;
 
 import static io.floci.aws.testing.CfnStackWaits.output;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** A stack's {@code AWS::StepFunctions::StateMachineVersion} and {@code AWS::StepFunctions::StateMachineAlias}. */
 @QuarkusTest
@@ -26,7 +29,7 @@ class StepFunctionsVersionAliasCfnIntegrationTest {
 
     @Test
     void aNewRevisionReplacesTheVersionAndTheAliasFollowsItInPlace() {
-        Stack created = stack.create(template("Red", "first"));
+        Stack created = stack.create(template("Red", "first", routing(), ""));
         String machine = output(created, "Machine");
         String version = output(created, "VersionRef");
         String alias = output(created, "AliasRef");
@@ -37,7 +40,7 @@ class StepFunctionsVersionAliasCfnIntegrationTest {
         assertEquals("INITIAL", output(created, "Revision"));
         assertRouted(alias, "first", version);
 
-        Stack updated = stack.update(template("Blue", "second"), "UPDATE_COMPLETE");
+        Stack updated = stack.update(template("Blue", "second", routing(), ""), "UPDATE_COMPLETE");
 
         String next = output(updated, "VersionRef");
         assertEquals(machine + ":2", next);
@@ -52,6 +55,27 @@ class StepFunctionsVersionAliasCfnIntegrationTest {
                 () -> sfn().describeStateMachineAlias(request -> request.stateMachineAliasArn(alias)));
         AwsSdkErrors.assertAwsError("StateMachineDoesNotExist", 400,
                 () -> sfn().describeStateMachine(request -> request.stateMachineArn(next)));
+    }
+
+    @Test
+    void aFailedUpdatePutsTheAliasBackOnItsVersion() {
+        Stack created = stack.create(template("Red", "before", preference("ALL_AT_ONCE"), ""));
+        String version = output(created, "VersionRef");
+        String alias = output(created, "AliasRef");
+        assertRouted(alias, "before", version);
+
+        stack.update(template("Blue", "after", preference("CANARY"), CfnStackWaits.failingResourceAfter("Alias")),
+                "UPDATE_ROLLBACK_COMPLETE");
+
+        // The alias moved before the stack failed, so there was something to put back.
+        List<StackEvent> events = stack.client(CloudFormationClient.builder())
+                .describeStackEvents(request -> request.stackName(stack.name())).stackEvents();
+        String moved = "CANARY shift over 90 minutes not emulated: "
+                + "the alias points at its version with all traffic at once";
+        assertTrue(events.stream().anyMatch(event -> "Alias".equals(event.logicalResourceId())
+                && moved.equals(event.resourceStatusReason())), events.toString());
+        assertRouted(alias, "before", version);
+        assertEquals(List.of(version), versions(output(created, "Machine")));
     }
 
     private void assertRouted(String alias, String description, String version) {
@@ -73,8 +97,20 @@ class StepFunctionsVersionAliasCfnIntegrationTest {
         return stack.client(SfnClient.builder());
     }
 
+    private static String routing() {
+        return """
+                "RoutingConfiguration":[{"StateMachineVersionArn":{"Ref":"Version"},"Weight":100}]""";
+    }
+
+    private static String preference(String type) {
+        String shift = "ALL_AT_ONCE".equals(type) ? "" : ",\"Percentage\":30,\"Interval\":90";
+        return """
+                "DeploymentPreference":{"StateMachineVersionArn":{"Ref":"Version"},"Type":"%s"%s}"""
+                .formatted(type, shift);
+    }
+
     /** A machine whose only state is {@code state}, its version, pinned to its revision, and the alias on it. */
-    private static String template(String state, String description) {
+    private static String template(String state, String description, String routing, String more) {
         return """
                 {
                   "Resources":{
@@ -89,8 +125,7 @@ class StepFunctionsVersionAliasCfnIntegrationTest {
                       "StateMachineArn":{"Ref":"Machine"},
                       "StateMachineRevisionId":{"Fn::GetAtt":["Machine","StateMachineRevisionId"]}}},
                     "Alias":{"Type":"AWS::StepFunctions::StateMachineAlias","Properties":{
-                      "Name":"live","Description":"%2$s",
-                      "RoutingConfiguration":[{"StateMachineVersionArn":{"Ref":"Version"},"Weight":100}]}}
+                      "Name":"live","Description":"%2$s",%3$s}}%4$s
                   },
                   "Outputs":{
                     "Machine":{"Value":{"Ref":"Machine"}},
@@ -101,6 +136,6 @@ class StepFunctionsVersionAliasCfnIntegrationTest {
                     "AliasArn":{"Value":{"Fn::GetAtt":["Alias","Arn"]}}
                   }
                 }
-                """.formatted(state, description);
+                """.formatted(state, description, routing, more);
     }
 }

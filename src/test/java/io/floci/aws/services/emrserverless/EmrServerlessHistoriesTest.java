@@ -271,6 +271,38 @@ class EmrServerlessHistoriesTest {
         verify(lifecycle, never()).removeOwnedVolume(anyString());
     }
 
+    // Catches: a start with EMR Serverless in memory that removes the kept histories of the runs its records in the same
+    // directory name; and one with its records there that leaves for good what none of them names.
+    @Test
+    void theHistoriesOfRecordsInTheDirectoryStayWhileTheServiceIsInMemory(@TempDir Path directory) {
+        when(lifecycle.getDockerClient()).thenReturn(docker);
+        DockerClient marks = StateDirectories.docker(new HashMap<>());
+        StateDirectories.startMixed(directory, config, "memory", Map.of("emrserverless", "persistent"), marks);
+        InspectVolumeResponse onRecord = historyOf("on-record");
+        StateDirectories.startMixed(directory, config, "memory", Map.of("ec2", "persistent"), marks);
+        InspectVolumeResponse left = historyOf("left");
+        when(docker.listVolumesCmd().withFilter(eq("label"), any()).exec().getVolumes())
+                .thenReturn(List.of(onRecord, left));
+
+        histories.removeAllBut(runId -> false);
+
+        verify(lifecycle).removeOwnedVolume("left");
+        verify(lifecycle, never()).removeOwnedVolume("on-record");
+
+        StateDirectories.startMixed(directory, config, "memory", Map.of("emrserverless", "persistent"), marks);
+        histories.removeAllBut(runId -> false);
+
+        verify(lifecycle).removeOwnedVolume("on-record");
+    }
+
+    private InspectVolumeResponse historyOf(String name) {
+        Map<String, String> labels = EmrServerlessHistories.labels(config, RUN, "111111111111", "us-east-1",
+                EmrServerlessHistories.VOLUME_COMPONENT);
+        InspectVolumeResponse volume = volume(name, RUN);
+        when(volume.getLabels()).thenReturn(labels);
+        return volume;
+    }
+
     // Catches: a sweep removes a run's history that an earlier version of Floci kept, whose labels name no state
     // directory, though a seed file names the run.
     @Test
