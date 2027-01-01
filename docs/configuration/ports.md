@@ -66,6 +66,10 @@ aws sqs list-queues --endpoint-url http://localhost:4566
 aws lambda list-functions --endpoint-url http://localhost:4566
 ```
 
+A request's target is a path, or a whole URI of the request's own scheme, as a client sends it to a proxy
+([RFC 9112 section 3.2](https://www.rfc-editor.org/rfc/rfc9112#section-3.2)). Another whole URI and a target with a
+fragment (`#`) are answered `400`, and a target without a path `404`.
+
 ## Ports 6379–6399 — ElastiCache
 
 When you create an ElastiCache replication group, Floci starts a Valkey/Redis Docker container and creates a TCP proxy on the next available port in the `6379–6399` range. The proxy runs inside the Floci container, so this range must be mapped in `docker-compose.yml`.

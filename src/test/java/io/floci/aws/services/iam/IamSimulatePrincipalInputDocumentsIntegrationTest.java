@@ -509,14 +509,14 @@ class IamSimulatePrincipalInputDocumentsIntegrationTest {
                         + " " + (PAST_THE_MAXIMUM - 1)));
     }
 
-    /** The list is optional on the principal simulation and required on the custom one. */
+    /** The custom simulator requires the list, which the walk answers as the required member. */
     @Test
-    void theCustomSimulatorRequiresTheList() {
+    void theCustomSimulatorAnswersAnAbsentListAsTheRequiredMember() {
         iam("SimulateCustomPolicy")
                 .formParam("ActionNames.member.1", "s3:GetObject")
             .when().post("/").then().statusCode(400)
                 .body(CODE, equalTo("ValidationError"))
-                .body(MESSAGE, equalTo("1 validation error detected: Value null at 'policyInputList' failed to"
-                        + " satisfy constraint: Member must not be null"));
+                .body(MESSAGE, equalTo("1 validation error detected: Value at 'policyInputList' failed to satisfy"
+                        + " constraint: Member must not be null"));
     }
 }

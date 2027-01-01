@@ -5,7 +5,6 @@ import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
 
 import java.util.List;
-import java.util.Set;
 
 /**
  * The declared constraints IAM reads from its model rather than from a hand-written check, as
@@ -42,13 +41,6 @@ public final class IamRequestShapes {
     private static final QueryConstraintCheck CHECK = QueryConstraintCheck.load(
             "aws/iam-request-shapes.json", "IAM request shapes", IamValidationErrors.MESSAGES);
 
-    private static final QueryConstraintCheck SIMULATOR_CHECK =
-            CHECK.answering(IamValidationErrors.SIMULATOR_MESSAGES);
-
-    /** The operations whose violations quote the value, see {@link IamValidationErrors#SIMULATOR_MESSAGES}. */
-    private static final Set<String> SIMULATORS = Set.of("SimulateCustomPolicy", "SimulatePrincipalPolicy",
-            "GetContextKeysForCustomPolicy", "GetContextKeysForPrincipalPolicy");
-
     private static final String MARKER = "Marker";
 
     private IamRequestShapes() {
@@ -59,8 +51,43 @@ public final class IamRequestShapes {
         return CHECK.hasMember(operation, member);
     }
 
-    /** Every constraint the model declares for {@code operation}'s {@code member} that {@code value} breaks. */
+    /**
+     * The most tags {@code operation}'s {@code Tags} carries, the {@code max} the model gives its list. It bounds the
+     * tags a resource holds after a tag call as well as the list one request sends: AWS's emulator takes "Number of
+     * tags per IAM resource: 50" against the merged set, "the same bound {@code tagListType} puts on a single
+     * request's list".
+     */
+    static int tagLimit(String operation) {
+        return CHECK.maximum(operation, "Tags").orElseThrow(() -> new IllegalStateException(
+                "aws/iam-request-shapes.json gives " + operation + "'s Tags no maximum"));
+    }
+
+    /** The largest value, or length, the model gives {@code operation}'s {@code member}. */
+    static int maximum(String operation, String member) {
+        return CHECK.maximum(operation, member).orElseThrow(() -> new IllegalStateException(
+                "aws/iam-request-shapes.json gives " + operation + "'s " + member + " no maximum"));
+    }
+
+    /** The largest value, or length, the model gives {@code operation}'s top-level output {@code member}. */
+    static int outputMaximum(String operation, String member) {
+        return CHECK.outputMaximum(operation, member).orElseThrow(() -> new IllegalStateException(
+                "aws/iam-request-shapes.json gives " + operation + "'s output " + member + " no maximum"));
+    }
+
+    /** The smallest value, or length, the model gives {@code operation}'s {@code member}. */
+    static int minimum(String operation, String member) {
+        return CHECK.minimum(operation, member).orElseThrow(() -> new IllegalStateException(
+                "aws/iam-request-shapes.json gives " + operation + "'s " + member + " no minimum"));
+    }
+
+    /**
+     * The violations {@code value} carries as {@code operation}'s {@code member}, held to what the model declares for
+     * it; none for a member the operation does not declare, which is a caller defect this refuses.
+     */
     static List<String> valueViolations(String operation, String member, String value) {
+        if (!CHECK.hasMember(operation, member)) {
+            throw new IllegalStateException("aws/iam-request-shapes.json gives " + operation + " no " + member);
+        }
         return CHECK.valueViolations(operation, member, value);
     }
 
@@ -83,6 +110,19 @@ public final class IamRequestShapes {
             read.putAll(params);
             read.remove(MARKER);
         }
-        (SIMULATORS.contains(action) ? SIMULATOR_CHECK : CHECK).check(action, read);
+        CHECK.check(action, read);
+    }
+
+    /**
+     * Throws what {@link #check} throws for {@code value} as {@code operation}'s {@code member}, the rest of the
+     * request not read: a value reaching the service some other way than as the member, from a configuration or
+     * another service, answered as a request naming it would be. A member the operation does not declare is a caller
+     * defect this refuses.
+     */
+    public static void checkMember(String operation, String member, String value) {
+        if (!CHECK.hasMember(operation, member)) {
+            throw new IllegalStateException("aws/iam-request-shapes.json gives " + operation + " no " + member);
+        }
+        CHECK.checkMember(operation, member, value);
     }
 }

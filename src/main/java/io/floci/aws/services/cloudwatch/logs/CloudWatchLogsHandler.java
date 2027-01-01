@@ -458,7 +458,7 @@ public class CloudWatchLogsHandler {
     private ObjectNode buildResourcePolicy(ResourcePolicy policy) {
         ObjectNode node = objectMapper.createObjectNode();
         node.put("policyName", policy.getPolicyName());
-        node.put("policyDocument", policy.getPolicyDocument());
+        node.put("policyDocument", logsService.policyAsKept(policy));
         node.put("lastUpdatedTime", policy.getLastUpdatedTime());
         node.put("policyScope", policy.getResourceArn() != null ? "RESOURCE" : "ACCOUNT");
         if (policy.getResourceArn() != null) {

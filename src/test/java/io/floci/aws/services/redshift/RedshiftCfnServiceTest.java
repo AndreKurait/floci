@@ -219,7 +219,7 @@ class RedshiftCfnServiceTest {
         StackResource r = ProvisionContexts.resource(TYPE, "Warehouse");
         r.setPhysicalId("warehouse");
         new RedshiftClusterCfnProvisioner(service, mock(CfnOperationCaller.class),
-                new RedshiftResourcePolicies(service, null, regions, MAPPER), mock(RedshiftKeyAccess.class))
+                new RedshiftResourcePolicies(service, null, regions, MAPPER, null), mock(RedshiftKeyAccess.class))
                 .provision(r, properties, ctx);
     }
 

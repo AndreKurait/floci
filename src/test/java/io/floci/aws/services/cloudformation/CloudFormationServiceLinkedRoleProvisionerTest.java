@@ -32,7 +32,7 @@ class CloudFormationServiceLinkedRoleProvisionerTest {
 
     private static final String ACCOUNT_ID = "123456789012";
     private static final String PATTERN_VIOLATION = "1 validation error detected: Value at 'aWSServiceName' failed to "
-            + "satisfy constraint: Member must satisfy regular expression pattern: [\\w+=.@-]*";
+            + "satisfy constraint: Member must satisfy regular expression pattern: [\\w+=,.@-]+";
 
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private IamService iamService;

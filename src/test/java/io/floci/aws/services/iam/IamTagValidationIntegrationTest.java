@@ -180,11 +180,11 @@ class IamTagValidationIntegrationTest {
         return request;
     }
 
-    private static void assertQuotaExceeded(RequestSpecification request, String quota) {
+    private static void assertQuotaExceeded(RequestSpecification request) {
         request.when().post("/").then()
             .statusCode(409)
             .body("ErrorResponse.Error.Code", equalTo("LimitExceeded"))
-            .body("ErrorResponse.Error.Message", equalTo("Cannot exceed quota for " + quota + ": 50"));
+            .body("ErrorResponse.Error.Message", equalTo("The number of tags has reached the maximum limit."));
     }
 
     private static RequestSpecification singleTag(RequestSpecification request, String key, String value) {
@@ -204,7 +204,7 @@ class IamTagValidationIntegrationTest {
         String name = unique("tag-quota-user");
         createUser(name);
         tagUser(name, 1, 30).when().post("/").then().statusCode(200);
-        assertQuotaExceeded(tagUser(name, 31, 60), "TagsPerUser");
+        assertQuotaExceeded(tagUser(name, 31, 60));
 
         iam("ListUserTags").formParam("UserName", name).when().post("/").then()
             .statusCode(200)
@@ -229,7 +229,7 @@ class IamTagValidationIntegrationTest {
         for (int i = 1; i <= 30; i++) {
             second.formParam("Tags.member." + i + ".Key", "other" + i).formParam("Tags.member." + i + ".Value", "v");
         }
-        assertQuotaExceeded(second, "TagsPerRole");
+        assertQuotaExceeded(second);
     }
 
     @Test
@@ -243,7 +243,7 @@ class IamTagValidationIntegrationTest {
         for (int i = 1; i <= 30; i++) {
             second.formParam("Tags.member." + i + ".Key", "other" + i).formParam("Tags.member." + i + ".Value", "v");
         }
-        assertQuotaExceeded(second, "TagsPerPolicy");
+        assertQuotaExceeded(second);
     }
 
     @Test
@@ -260,7 +260,7 @@ class IamTagValidationIntegrationTest {
         for (int i = 1; i <= 30; i++) {
             second.formParam("Tags.member." + i + ".Key", "other" + i).formParam("Tags.member." + i + ".Value", "v");
         }
-        assertQuotaExceeded(second, "TagsPerOpenIdConnectProvider");
+        assertQuotaExceeded(second);
     }
 
     @Test

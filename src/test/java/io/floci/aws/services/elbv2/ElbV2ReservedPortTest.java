@@ -748,6 +748,8 @@ class ElbV2ReservedPortTest {
         ArgumentCaptor<Handler<HttpServerRequest>> handler = ArgumentCaptor.captor();
         verify(server).requestHandler(handler.capture());
         HttpServerRequest request = mock(HttpServerRequest.class);
+        when(request.uri()).thenReturn("/");
+        when(request.scheme()).thenReturn("http");
         when(request.version()).thenReturn(HttpVersion.HTTP_1_1);
             SocketAddress localAddress = SocketAddress.inetSocketAddress(server.actualPort(), "127.0.0.1");
             when(request.localAddress()).thenReturn(localAddress);

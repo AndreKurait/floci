@@ -170,6 +170,8 @@ class ElbV2TlsCohortTest {
             firstPublication.get(5, TimeUnit.SECONDS);
             secondPublication.get(5, TimeUnit.SECONDS);
             HttpServerRequest request = mock(HttpServerRequest.class);
+            when(request.uri()).thenReturn("/");
+            when(request.scheme()).thenReturn("http");
             SocketAddress localAddress = SocketAddress.inetSocketAddress(server.actualPort(), "127.0.0.1");
             when(request.localAddress()).thenReturn(localAddress);
             when(request.version()).thenReturn(HttpVersion.HTTP_1_1);
@@ -185,6 +187,8 @@ class ElbV2TlsCohortTest {
                     servedCertificate(options.getValue(), alias));
             removeRuntime(dataPlane, right.getListenerArn(), right.getPort());
             HttpServerRequest survivingRequest = mock(HttpServerRequest.class);
+            when(survivingRequest.uri()).thenReturn("/");
+            when(survivingRequest.scheme()).thenReturn("http");
             SocketAddress survivingLocalAddress = SocketAddress.inetSocketAddress(server.actualPort(), "127.0.0.1");
             when(survivingRequest.localAddress()).thenReturn(survivingLocalAddress);
             when(survivingRequest.version()).thenReturn(HttpVersion.HTTP_1_1);

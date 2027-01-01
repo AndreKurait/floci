@@ -1,6 +1,8 @@
 package io.floci.aws.config;
 
+import io.floci.aws.testing.RawHttpResponse;
 import io.floci.aws.testutil.FreePorts;
+import io.floci.aws.testutil.PlainHttp2;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.vertx.core.Vertx;
@@ -8,6 +10,7 @@ import jakarta.inject.Inject;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -124,6 +127,34 @@ class TlsProtocolsIntegrationTest {
         assertTrue(dnsSans(after).contains(newHost));
         assertNotEquals(before, after);
         assertProtocolVersionAlert(minorVersion);
+    }
+
+    /** The scheme of a request's target is that of the connection the proxy took it from. */
+    @Test
+    void aTargetOfNoFormOfTheHttpSpecificationIsRefusedBehindTheProxyToo() throws Exception {
+        String page = "/_floci/health";
+
+        assertEquals(200, statusOverTls(page));
+        assertEquals(200, statusOverTls("https://localhost" + page));
+        for (String target : List.of(page + "#a", "http://localhost" + page, "a://localhost" + page)) {
+            assertEquals(400, statusOverTls(target), target);
+        }
+        assertEquals(200, RawHttpResponse.get(publicPort, "http://localhost" + page).status());
+        assertEquals(400, RawHttpResponse.get(publicPort, page + "#a").status());
+        assertEquals(200, PlainHttp2.getOverTls(publicPort, "localhost", "localhost", page).status());
+        assertEquals(400, PlainHttp2.getOverTls(publicPort, "localhost", "localhost", page + "#a").status());
+    }
+
+    private int statusOverTls(String target) throws Exception {
+        try (Socket socket = trustOnlyTheCa().getSocketFactory().createSocket("127.0.0.1", publicPort)) {
+            socket.setSoTimeout(5000);
+            socket.getOutputStream().write(("GET " + target + " HTTP/1.1\r\nHost: localhost"
+                    + "\r\nConnection: close\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
+            String status = new BufferedReader(new InputStreamReader(
+                    socket.getInputStream(), StandardCharsets.US_ASCII)).readLine();
+            assertNotNull(status, target);
+            return Integer.parseInt(status.split(" ")[1]);
+        }
     }
 
     private void assertProtocolVersionAlert(int minorVersion) throws Exception {

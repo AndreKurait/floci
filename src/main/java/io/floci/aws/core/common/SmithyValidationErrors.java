@@ -64,8 +64,11 @@ public final class SmithyValidationErrors {
     }
 
     /** The awsQuery protocol's code. */
+    public static final String QUERY_CODE = "ValidationError";
+
+    /** The awsQuery protocol's code, with {@code violations}. */
     public static AwsException validationError(List<String> violations) {
-        return exception("ValidationError", violations);
+        return exception(QUERY_CODE, violations);
     }
 
     public static AwsException validationError(String violation) {
@@ -211,16 +214,11 @@ public final class SmithyValidationErrors {
         public static final Violations WITHOUT_VALUES = new Violations(false, "Value");
 
         /**
-         * As {@link #WITHOUT_VALUES}, with a list answered for as {@link #QUOTED_WHOLE} has it, "Member must not be
-         * null" among the rules of its values: what IAM answers.
+         * As {@link #WITHOUT_VALUES}, with a list answered for as {@link #QUOTED_WHOLE} has it: what IAM answers. The
+         * operations of it that quote a value ({@link #quoting}) write a structure in a list with the members the
+         * request gives it alone.
          */
         public static final Violations WITHOUT_VALUES_WHOLE = new Violations(false, "Value", true, true);
-
-        /**
-         * As {@link #WITHOUT_VALUES_WHOLE} with the values quoted, a structure in a list with the members the request
-         * gives it alone: what IAM's policy simulators answer.
-         */
-        public static final Violations QUOTED_WHOLE_NOT_NULL = new Violations(true, "Value", true, true);
 
         /**
          * As {@link #QUOTED}, a value of more than 64 characters cut after them: "Value 'aaaa ...' at 'description'",
@@ -234,7 +232,7 @@ public final class SmithyValidationErrors {
         private final boolean quoted;
         private final String subject;
         private final boolean whole;
-        private final boolean nullRule;
+        private final boolean sentMembersAlone;
         /** The most characters quoted of a value, 0 for all of them. */
         private final int longest;
 
@@ -246,15 +244,15 @@ public final class SmithyValidationErrors {
             this(quoted, subject, whole, false);
         }
 
-        private Violations(boolean quoted, String subject, boolean whole, boolean nullRule) {
-            this(quoted, subject, whole, nullRule, 0);
+        private Violations(boolean quoted, String subject, boolean whole, boolean sentMembersAlone) {
+            this(quoted, subject, whole, sentMembersAlone, 0);
         }
 
-        private Violations(boolean quoted, String subject, boolean whole, boolean nullRule, int longest) {
+        private Violations(boolean quoted, String subject, boolean whole, boolean sentMembersAlone, int longest) {
             this.quoted = quoted;
             this.subject = subject;
             this.whole = whole;
-            this.nullRule = nullRule;
+            this.sentMembersAlone = sentMembersAlone;
             this.longest = longest;
         }
 
@@ -265,12 +263,12 @@ public final class SmithyValidationErrors {
 
         /** Whether a structure in a quoted list leaves out a member the request does, which others write as null. */
         boolean leavesOutAbsent() {
-            return quoted && nullRule;
+            return sentMembersAlone;
         }
 
         /** This form for a value the model marks sensitive, which no message quotes. */
         Violations withoutValue() {
-            return quoted ? new Violations(false, subject, whole, nullRule) : this;
+            return quoting(false);
         }
 
         /**
@@ -279,11 +277,18 @@ public final class SmithyValidationErrors {
          * [Member must have length less than or equal to 255, Member must have length greater than or equal to 1]".
          */
         public String listValues(String path, String list, List<String> rules) {
-            List<String> all = new ArrayList<>(rules);
-            if (nullRule) {
-                all.add("Member must not be null");
-            }
-            return constraint(path, list, "Member must satisfy constraint: " + all);
+            return constraint(path, list, "Member must satisfy constraint: " + rules);
+        }
+
+        /** Whether this form writes the offending value beside the member. */
+        public boolean quoted() {
+            return quoted;
+        }
+
+        /** This form, writing the offending value beside the member or not as {@code quoted} says. */
+        public Violations quoting(boolean quoted) {
+            return quoted == this.quoted ? this
+                    : new Violations(quoted, subject, whole, sentMembersAlone, longest);
         }
 
         /**

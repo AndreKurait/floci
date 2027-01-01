@@ -308,6 +308,19 @@ class ElbV2FlociTargetIntegrationTest {
         assertTrue(received.isEmpty(), received::toString);
     }
 
+    @Test
+    void aTargetOfNoFormOfTheHttpSpecificationIsRefusedForEveryTarget() throws Exception {
+        listen("HTTP1", LOOPBACK, backend());
+
+        for (String target : List.of("/shop#a", "shop", "a://" + host + "/shop", "https://" + host + "/shop",
+                "HTTP://" + host + "/shop", "http://" + host + "?a=/shop")) {
+            assertRefused(target);
+        }
+        assertEquals(400, RawHttpResponse.handshake(listenerPort, "/shop#a"));
+        assertTrue(received.isEmpty(), "the endpoint received one");
+        assertEquals(200, asSent("http://" + host + "/shop"));
+    }
+
     /** The path of a WebSocket API of this Floci, whose backend keeps the headers of a handshake. */
     private String webSocketApi() throws IOException {
         ApiGatewayV2Client apis = AwsTestClients.create(ApiGatewayV2Client.builder(), "test", Region.US_EAST_1);

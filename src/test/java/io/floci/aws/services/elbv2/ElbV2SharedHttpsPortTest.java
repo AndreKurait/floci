@@ -323,6 +323,8 @@ class ElbV2SharedHttpsPortTest {
 
     private static HttpServerRequest nativeRequest(String host, String address) {
         HttpServerRequest request = mock(HttpServerRequest.class);
+        when(request.uri()).thenReturn("/");
+        when(request.scheme()).thenReturn("https");
         when(request.getHeader("Host")).thenReturn(host);
         when(request.version()).thenReturn(HttpVersion.HTTP_1_1);
         when(request.localAddress()).thenReturn(SocketAddress.inetSocketAddress(443, address));
