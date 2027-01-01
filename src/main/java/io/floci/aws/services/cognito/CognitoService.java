@@ -1550,7 +1550,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         if (client.getSupportedIdentityProviders().isEmpty()) {
             client.setSupportedIdentityProviders(List.of("COGNITO"));
         }
-        requireExistingScopes(userPoolId, client.getAllowedOAuthScopes(), List.of());
+        requireDefinedClientScopes(userPoolId, client.getAllowedOAuthScopes());
         client.setClientId(clientId);
         client.setUserPoolId(userPoolId);
         client.setGenerateSecret(generateSecret);
@@ -1842,8 +1842,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
             if (formerSettings) {
                 leaveOutMissingProviders(userPoolId, settings);
             } else {
-                requireExistingScopes(userPoolId, settings.getAllowedOAuthScopes(),
-                        normalizeStringList(stored.getAllowedOAuthScopes()));
+                requireDefinedClientScopes(userPoolId, settings.getAllowedOAuthScopes());
                 requireExistingProviders(userPoolId, settings.getSupportedIdentityProviders(),
                         normalizeStringList(stored.getSupportedIdentityProviders()));
             }
@@ -1855,35 +1854,6 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
             LOG.infov("Updated User Pool Client: {0} for pool {1}", clientId, userPoolId);
             return client;
         }
-    }
-
-    /**
-     * Refuses a scope that no resource server of the pool defines. One the client {@code held} already is not asked
-     * again: a client keeps the scopes that its resource server drops.
-     */
-    private void requireExistingScopes(String userPoolId, List<String> scopes, List<String> held) {
-        Set<String> defined = null;
-        for (String scope : scopes) {
-            if (isBuiltInScope(scope) || held.contains(scope)) {
-                continue;
-            }
-            if (defined == null) {
-                defined = resourceServerScopes(userPoolId);
-            }
-            if (!defined.contains(scope)) {
-                throw new AwsException("ScopeDoesNotExistException", "Invalid scope requested: " + scope, 400);
-            }
-        }
-    }
-
-    private Set<String> resourceServerScopes(String userPoolId) {
-        Set<String> scopes = new HashSet<>();
-        for (ResourceServer server : listResourceServers(userPoolId)) {
-            for (ResourceServerScope scope : server.getScopes()) {
-                scopes.add(server.getIdentifier() + "/" + scope.getScopeName());
-            }
-        }
-        return scopes;
     }
 
     /** Refuses an identity provider that the pool does not have, but for one the client {@code held} already. */
@@ -7728,6 +7698,31 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         }
 
         return String.join(" ", effectiveScopes);
+    }
+
+    private void requireDefinedClientScopes(String userPoolId, List<String> requested) {
+        Set<String> definedScopes = null;
+        for (String scope : requested) {
+            if (isBuiltInScope(scope)) {
+                continue;
+            }
+            if (definedScopes == null) {
+                definedScopes = resourceServerScopes(userPoolId);
+            }
+            if (!definedScopes.contains(scope)) {
+                throw new AwsException("ScopeDoesNotExistException", "Invalid scope requested: " + scope, 400);
+            }
+        }
+    }
+
+    private Set<String> resourceServerScopes(String userPoolId) {
+        Set<String> definedScopes = new HashSet<>();
+        for (ResourceServer server : listResourceServers(userPoolId)) {
+            for (ResourceServerScope serverScope : server.getScopes()) {
+                definedScopes.add(server.getIdentifier() + "/" + serverScope.getScopeName());
+            }
+        }
+        return definedScopes;
     }
 
     private String normalizeRequestedScope(String scope) {

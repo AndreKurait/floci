@@ -44,7 +44,6 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.OffsetDateTime;
-import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -464,19 +463,23 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable, A
         return !executor.isShutdown();
     }
 
+    /** The variables of the request, then the ones Floci sets, which keep their value when the request names one too. */
     private List<String> environment(TrainingJobResource job) {
-        List<String> env = new ArrayList<>();
-        env.add("TRAINING_JOB_NAME=" + job.trainingJobName);
-        env.add("TRAINING_JOB_ARN=" + job.trainingJobArn);
-        env.add("SAGEMAKER_REGION=" + job.region);
-        env.add("AWS_REGION=" + job.region);
-        env.add("AWS_DEFAULT_REGION=" + job.region);
-        boolean iamEnforced = LaunchedContainerAwsEnv.iamEnforced(config);
-        env.addAll(LaunchedContainerAwsEnv.placeholderCredentials(iamEnforced, "test"));
+        Map<String, String> env = new LinkedHashMap<>(job.environment);
+        env.put("TRAINING_JOB_NAME", job.trainingJobName);
+        env.put("TRAINING_JOB_ARN", job.trainingJobArn);
+        env.put("SAGEMAKER_REGION", job.region);
+        env.put("AWS_REGION", job.region);
+        env.put("AWS_DEFAULT_REGION", job.region);
+        for (String variable : LaunchedContainerAwsEnv.placeholderCredentials(
+                LaunchedContainerAwsEnv.iamEnforced(config), "test")) {
+            int equals = variable.indexOf('=');
+            env.put(variable.substring(0, equals), variable.substring(equals + 1));
+        }
         String endpoint = "http://" + resolveEndpointHostname() + ":" + config.port();
-        env.add("AWS_ENDPOINT_URL=" + endpoint);
-        env.add("FLOCI_ENDPOINT=" + endpoint);
-        return env;
+        env.put("AWS_ENDPOINT_URL", endpoint);
+        env.put("FLOCI_ENDPOINT", endpoint);
+        return env.entrySet().stream().map(e -> e.getKey() + "=" + e.getValue()).toList();
     }
 
     private String resolveEndpointHostname() {

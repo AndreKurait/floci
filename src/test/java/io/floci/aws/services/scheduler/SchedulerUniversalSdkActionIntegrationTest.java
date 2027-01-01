@@ -149,6 +149,25 @@ class SchedulerUniversalSdkActionIntegrationTest {
         }
     }
 
+    /** Earlier versions stored an Input with a member the action does not have, and sent it. */
+    @Test
+    void anInputStoredWithAnUnknownMemberIsStillSent() {
+        String table = uniqueName("usdk");
+        Schedule schedule = storedPutItem(table, ACCOUNT, ACCOUNT);
+        Target target = schedule.getTarget();
+        target.setInput(target.getInput().replaceFirst("\\{", "{\"Bogus\":1,"));
+        try (DynamoDbClient own = dynamoDb(ACCOUNT)) {
+            createTable(own, table);
+            try {
+                scheduleInvoker.invoke(schedule, Instant.parse("2026-01-01T00:00:00Z"));
+
+                assertEquals(1, own.scan(r -> r.tableName(table)).count());
+            } finally {
+                own.deleteTable(r -> r.tableName(table));
+            }
+        }
+    }
+
     /** A schedule as the store has it, without an account of its own, that puts one item into {@code table}. */
     private static Schedule storedPutItem(String table, String account, String roleAccount) {
         Target target = new Target();

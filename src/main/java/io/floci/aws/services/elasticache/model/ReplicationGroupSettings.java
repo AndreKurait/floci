@@ -1,5 +1,6 @@
 package io.floci.aws.services.elasticache.model;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.BackupWindows;
@@ -10,8 +11,8 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * The encryption, snapshot and maintenance settings of a replication group as a request carries
- * them: a null member is one the request left out — the AWS default on create, unchanged on modify.
+ * The encryption, snapshot, maintenance and, on modify, parameter group settings of a replication group as a
+ * request carries them: a null member is one the request left out, the AWS default on create and unchanged on modify.
  * A blank {@code notificationTopicArn} on modify clears the topic.
  */
 @RegisterForReflection
@@ -25,13 +26,24 @@ public record ReplicationGroupSettings(Boolean atRestEncryptionEnabled,
                                        String preferredMaintenanceWindow,
                                        String notificationTopicArn,
                                        String ipDiscovery,
-                                       String networkType) {
+                                       String networkType,
+                                       @JsonInclude(JsonInclude.Include.NON_NULL) ParameterGroupChange parameterGroup) {
 
     public ReplicationGroupSettings(Boolean atRestEncryptionEnabled, String kmsKeyId,
                                     Integer snapshotRetentionLimit, String snapshotWindow,
                                     String transitEncryptionMode, Boolean transitEncryptionEnabled) {
         this(atRestEncryptionEnabled, kmsKeyId, snapshotRetentionLimit, snapshotWindow, transitEncryptionMode,
-                transitEncryptionEnabled, null, null, null, null, null);
+                transitEncryptionEnabled, null, null, null, null, null, null);
+    }
+
+    public ReplicationGroupSettings(Boolean atRestEncryptionEnabled, String kmsKeyId,
+                                    Integer snapshotRetentionLimit, String snapshotWindow,
+                                    String transitEncryptionMode, Boolean transitEncryptionEnabled,
+                                    Boolean autoMinorVersionUpgrade, String preferredMaintenanceWindow,
+                                    String notificationTopicArn, String ipDiscovery, String networkType) {
+        this(atRestEncryptionEnabled, kmsKeyId, snapshotRetentionLimit, snapshotWindow, transitEncryptionMode,
+                transitEncryptionEnabled, autoMinorVersionUpgrade, preferredMaintenanceWindow, notificationTopicArn,
+                ipDiscovery, networkType, null);
     }
 
     public ReplicationGroupSettings(Boolean atRestEncryptionEnabled, String kmsKeyId,
@@ -137,7 +149,8 @@ public record ReplicationGroupSettings(Boolean atRestEncryptionEnabled,
     public ReplicationGroupSettings withKmsKeyId(String resolvedKmsKeyId) {
         return new ReplicationGroupSettings(atRestEncryptionEnabled, resolvedKmsKeyId,
                 snapshotRetentionLimit, snapshotWindow, transitEncryptionMode, transitEncryptionEnabled,
-                autoMinorVersionUpgrade, preferredMaintenanceWindow, notificationTopicArn, ipDiscovery, networkType);
+                autoMinorVersionUpgrade, preferredMaintenanceWindow, notificationTopicArn, ipDiscovery, networkType,
+                parameterGroup);
     }
 
     public void validateTransitEncryption(boolean enabled) {
@@ -180,6 +193,9 @@ public record ReplicationGroupSettings(Boolean atRestEncryptionEnabled,
         }
         if (networkType != null) {
             group.setNetworkType(networkType);
+        }
+        if (parameterGroup != null) {
+            group.setCacheParameterGroupName(parameterGroup.name());
         }
     }
 }

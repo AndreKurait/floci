@@ -1985,6 +1985,9 @@ public class S3Controller {
                         uriInfo.getRequestUri());
                 boolean virtualHosted = bucket.equalsIgnoreCase(requestContext.getS3VirtualHostBucket());
                 return handlePresignedPost(bucket, contentType, body,
+                        S3ExpectedBucketOwnerFilter.expectedOwner(
+                                httpHeaders.getHeaderString(S3ExpectedBucketOwnerFilter.EXPECTED_OWNER),
+                                ResteasyRequests.queryParameters(uriInfo)),
                         postObjectBaseUrl(uriInfo, effectiveScheme(httpHeaders, uriInfo), effectiveHost,
                                 bucket, virtualHosted));
             }
@@ -4811,9 +4814,10 @@ public class S3Controller {
         return contentType != null && contentType.startsWith("multipart/form-data");
     }
 
-    private Response handlePresignedPost(String bucket, String contentType, byte[] body, String objectBaseUrl) {
+    private Response handlePresignedPost(String bucket, String contentType, byte[] body, String expectedOwner,
+                                         String objectBaseUrl) {
         try {
-            return doHandlePresignedPost(bucket, contentType, body, objectBaseUrl);
+            return doHandlePresignedPost(bucket, contentType, body, expectedOwner, objectBaseUrl);
         } catch (AwsException e) {
             // Presigned POST errors must be returned as XML (matching LocalStack/AWS),
             // not JSON which is what the global AwsExceptionMapper would produce.
@@ -4821,7 +4825,8 @@ public class S3Controller {
         }
     }
 
-    private Response doHandlePresignedPost(String bucket, String contentType, byte[] body, String objectBaseUrl) {
+    private Response doHandlePresignedPost(String bucket, String contentType, byte[] body, String expectedOwner,
+                                           String objectBaseUrl) {
         String boundary = MultipartFormParser.extractBoundary(contentType).orElseThrow(() ->
                 new AwsException("InvalidArgument",
                         "Could not determine multipart boundary from Content-Type.", 400));
@@ -4837,6 +4842,15 @@ public class S3Controller {
         Map<String, String> lcFields = new LinkedHashMap<>();
         for (Map.Entry<String, String> e : form.fields().entrySet()) {
             lcFields.put(e.getKey().toLowerCase(Locale.ROOT), e.getValue().replace("${filename}", fileName));
+        }
+        // Read first, as AccountContextFilter reads a signed request's: what refuses the form below is answered for the
+        // bucket of its account too.
+        String credential = lcFields.get("x-amz-credential");
+        rejectUnknownPostRegion(credential);
+        String formCredential = credential == null || credential.isEmpty() ? null
+                : AccountResolver.SIGV4_SCHEME + " Credential=" + credential;
+        if (formCredential != null) {
+            serveInFormAccount(formCredential);
         }
 
         String key = lcFields.get("key");
@@ -4869,31 +4883,13 @@ public class S3Controller {
                 "KMS key ID requires aws:kms or aws:kms:dsse server-side encryption.", 400);
         }
 
-        /*
-         * IamEnforcementFilter's own filter() method only ever sees the Authorization header or,
-         * for a presigned URL, the X-Amz-Credential query parameter - a presigned POST's
-         * credential arrives only inside this multipart form body, invisible at that JAX-RS
-         * filter stage. Evaluate the signing principal's IAM identity policy here whenever a
-         * credential is present, independent of whether S3's own presigned-POST signature and
-         * condition checks (s3.enforce-auth) are enabled, so an IAM deny is not bypassed by
-         * running S3 without its own presigned-POST enforcement. authorizePostObject
-         * itself no-ops when IAM enforcement is disabled.
-         */
-        String credential = lcFields.get("x-amz-credential");
-        rejectUnknownPostRegion(credential);
-        rejectClosedPostAccount(credential);
-        String formCredential = credential == null || credential.isEmpty() ? null : AccountResolver.SIGV4_SCHEME + " Credential=" + credential;
         // The form's fields give the keys the request condition key table reads from the headers they stand for
-        // (headerField). Its KMS key is found where S3 reads it: in the bucket's Region and the account of the form's credential, the caller's, read as a
-        // request of that account, as KMS reads a caller's own keys, the AWS managed key under alias/aws/s3 included.
-        // A form naming none is read in the request's.
-        String formAccount = credential == null || credential.isEmpty() ? requestContext.getAccountId()
-                : iamEnforcementFilter.credentialAccountId(formCredential);
-        String bucketRegion = s3Service.findBucketRegion(bucket).orElse(null);
-        Map<String, List<String>> requestConditions = new HashMap<>(requestContext.asAccount(formAccount,
-                () -> conditionContextResolver.withFoundResourceArns(IamAuthorizedActions.postObjectFields(),
-                        IamConditionContextResolver.headerConditions(IamAuthorizedActions.postObjectFields(), false,
-                                headerField), null, bucketRegion)));
+        // (headerField). Its KMS key is found where S3 reads it: in the bucket's Region and the request's account, the
+        // caller's, as KMS reads a caller's own keys, the AWS managed key under alias/aws/s3 included.
+        Map<String, List<String>> requestConditions = new HashMap<>(conditionContextResolver.withFoundResourceArns(
+                IamAuthorizedActions.postObjectFields(),
+                IamConditionContextResolver.headerConditions(IamAuthorizedActions.postObjectFields(), false,
+                        headerField), null, s3Service.findBucketRegion(bucket).orElse(null)));
         RequestSigning formSigning = null;
         if (credential != null && !credential.isEmpty()) {
             // A form naming a credential is decided as its principal below, so it is a presigned POST to a policy,
@@ -4929,11 +4925,22 @@ public class S3Controller {
         }
         String formRegion = credential == null || credential.isEmpty() ? null
                 : regionResolver.resolveRegionFromPresignedCredential(credential);
+        /*
+         * IamEnforcementFilter's own filter() method only ever sees the Authorization header or,
+         * for a presigned URL, the X-Amz-Credential query parameter - a presigned POST's
+         * credential arrives only inside this multipart form body, invisible at that JAX-RS
+         * filter stage. Evaluate the signing principal's IAM identity policy here whenever a
+         * credential is present, independent of whether S3's own presigned-POST signature and
+         * condition checks (s3.enforce-auth) are enabled, so an IAM deny is not bypassed by
+         * running S3 without its own presigned-POST enforcement. authorizePostObject
+         * itself no-ops when IAM enforcement is disabled.
+         */
         if (credential != null && !credential.isEmpty()) {
             iamEnforcementFilter.authorizePostObject(formCredential,
                     S3ResourceArns.object(s3Service.bucketPartition(bucket), bucket, key), formRegion,
                     requestConditions);
         }
+        s3Service.requireExpectedBucketOwner(bucket, key, expectedOwner);
 
         if (verifiedForm) {
             validatePresignedPostAuth(lcFields, bucket, key, fileData.length, requestConditions);
@@ -4945,9 +4952,11 @@ public class S3Controller {
                 authorizePostObjectWrite(bucket, key, S3Service.RequestAuthorization.unsigned(), requestConditions);
             } else if (s3Service.checksAccess()) {
                 // IAM has decided the form's credential above, unless it names no key and scope IAM can read, which
-                // IAM leaves undecided and which is refused as under enforce-auth, or a key IAM does not hold.
+                // IAM leaves undecided and which is refused as under enforce-auth, or a key IAM does not hold. The key
+                // is the one IAM decided: a credential the two read differently is refused too.
                 Optional<String> formKey = SigV4CredentialScope.accessKeyId(formCredential);
-                if (formKey.isEmpty() || SigV4CredentialScope.serviceName(formCredential).isEmpty()) {
+                if (formKey.isEmpty() || !formKey.get().equals(accountResolver.extractAccessKeyId(formCredential))
+                        || SigV4CredentialScope.serviceName(formCredential).isEmpty()) {
                     throw new AwsException("AccessDenied", "Access Denied", 403);
                 }
                 s3Service.authorizeSignedRequest(new S3Service.RequestAuthorization(true, formKey.get(),
@@ -4978,9 +4987,9 @@ public class S3Controller {
 
         // The form's write asks KMS as the operation the IAM table serves a POST as (PutObject, whose request headers
         // the form's fields are) does: the key it encrypts under, named by the bucket the write goes to, which is read
-        // where the write reads it, and found in the form credential's account
-        // (IamEnforcementFilter#authorizeForwarded), with the Region and partition the credential names, as a request
-        // signed for them runs in. A refusal is recorded as the POST's own are.
+        // where the write reads it, and found in the request's account (IamEnforcementFilter#authorizeForwarded), with
+        // the Region and partition the credential names, as a request signed for them runs in. A refusal is recorded
+        // as the POST's own are.
         if (credential != null && !credential.isEmpty()) {
             Supplier<S3Service.NamedKmsKey> formKey = () -> creationKmsKey(bucket, key, lcFields::get, null);
             try {
@@ -5005,16 +5014,14 @@ public class S3Controller {
         S3Object obj;
         try {
             if (credential != null && !credential.isEmpty()) {
-                String accessKey = accountResolver.extractAccessKeyId(
-                    AccountResolver.SIGV4_SCHEME + " Credential=" + credential);
+                String accessKey = accountResolver.extractAccessKeyId(formCredential);
                 if (accessKey != null) {
                     requestContext.setAccessKeyId(accessKey);
                     requestContext.setSessionToken(lcFields.get("x-amz-security-token"));
                 }
             }
             verifyChecksums(uploadChecksums(headerField, null), fileData);
-            // The object is written by the form's account, as a PutObject is by its caller's.
-            obj = s3Service.postObject(formAccount, bucket, key, fileData, objectContentType,
+            obj = s3Service.postObject(bucket, key, fileData, objectContentType,
                 metadata.isEmpty() ? null : metadata, new PutObjectOptions()
                     .withServerSideEncryption(encryption)
                     .withSseKmsKeyId(kmsKeyId)
@@ -5085,9 +5092,12 @@ public class S3Controller {
         if (credential == null || credential.isEmpty()) {
             return;
         }
-        SigV4CredentialScope.accessKeyId(AccountResolver.SIGV4_SCHEME + " Credential=" + credential)
-                .ifPresent(accessKeyId -> iamService.recordAccessKeyUse(accessKeyId,
-                        regionResolver.resolveRegionFromPresignedCredential(credential), () -> "s3"));
+        String accessKeyId = accountResolver.extractAccessKeyId(
+                AccountResolver.SIGV4_SCHEME + " Credential=" + credential);
+        if (accessKeyId != null) {
+            iamService.recordAccessKeyUse(accessKeyId,
+                    regionResolver.resolveRegionFromPresignedCredential(credential), () -> "s3");
+        }
     }
 
     /**
@@ -5217,18 +5227,19 @@ public class S3Controller {
     }
 
     /**
-     * A presigned POST carries its credential in the form, which AccountContextFilter never sees, so a closed
-     * account's POST is refused here as the filter refuses its other requests.
+     * Serves the request from here on in the account of {@code formCredential}, a presigned POST's, as
+     * {@code AccountContextFilter} serves one signed in its header or its query: the filter never sees a credential in
+     * a form. It is the account IAM decides the credential in ({@link IamEnforcementFilter#credentialAccountId}), and
+     * stays the request's for what reads the bucket once it is answered, its CORS rules. A closed account's POST is
+     * refused as the filter refuses its other requests. Called before anything of S3's is looked up.
      */
-    private void rejectClosedPostAccount(String credential) {
-        if (credential == null || credential.isEmpty() || !closedAccountLookup.isResolvable()) {
-            return;
-        }
-        String akid = accountResolver.extractPresignedAccessKeyId(credential);
-        String accountId = AccountResolver.isAccountId(akid) ? akid : iamService.requestAccountOf(akid).orElse(null);
-        if (closedAccountLookup.get().isClosed(accountId)) {
+    private void serveInFormAccount(String formCredential) {
+        String account = iamEnforcementFilter.credentialAccountId(formCredential);
+        if (closedAccountLookup.isResolvable() && closedAccountLookup.get().isClosed(
+                iamService.purgedAccountOf(accountResolver.extractAccessKeyId(formCredential)).orElse(account))) {
             throw IamEnforcementFilter.unrecognizedClientException("s3");
         }
+        requestContext.setAccountId(account);
     }
 
     /**

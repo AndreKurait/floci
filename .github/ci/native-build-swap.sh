@@ -1,28 +1,39 @@
 #!/usr/bin/env bash
-# Grows the runner's swap before a native build.
+# Makes room on the runner for a native build: more swap, and a Maven that gives its memory back.
 #
-# After the analysis 9,800 to 10,300 MB of the builder's objects stay in use, and the builder takes
-# about 3 GB more outside its heap. So on a 16 GB runner the build's own settings belong to the swap:
-#   native-image-xmx=13g             a larger heap leaves too little of the runner outside it.
-#   -J-XX:MaxNewSize=2g              by default a third of the heap is the young generation. The old one
-#                                    then holds 8,875 MB at 13g and 9,557 MB at 14g, which is less than
-#                                    what is in use, so every collection is a full one. With a young
-#                                    generation of 2 GB it holds 11,264 MB.
+# During the build up to 10,470 MB of the builder's objects stay in use, and the builder takes about
+# 1.5 GB more outside its heap. The runner has 16.7 GB, for its own processes too; twice a runner that
+# ran out of it stood still, deaf to a cancel and without a log. So these settings belong together:
+#   native-image-xmx=12g             a larger heap leaves too little of the runner outside it.
+#   -J-XX:MaxNewSize=512m            by default a third of the heap is the young generation. The old one
+#                                    then holds less than what is in use, and every collection is a full
+#                                    one; with 2 GB of young generation too. With 512 MB it holds
+#                                    11,776 MB.
 #   -J-XX:+UseCompactObjectHeaders   smaller objects.
 #   -H:DeadlockWatchdogInterval=20   the watchdog stops a build that shows no progress for 10 minutes by
-#                                    default. Building the universe shows none and took 1 to 5 minutes,
+#                                    default. Building the universe shows none and took 1 to 6 minutes,
 #                                    depending on the runner. 20 is still under every job's time limit.
-# Swap takes the overflow outside the heap instead of the runner going down.
+#   MAVEN_OPTS, set below            Maven compiles first, holds up to 3 GB then and only waits while the
+#                                    builder runs. With these options it gives its free heap back and
+#                                    keeps 0.9 GB.
+# Swap takes the overflow instead of the runner going down.
 #
-# Measured on 2026-12-30, full builds: at 14g without MaxNewSize arm64 ended when the build watchdog
-# saw no progress for ten minutes. At 13g without it arm64 passed, with 34 percent of the time in GC.
-# With these settings arm64 and amd64 passed, with 12 and 13 percent, at a peak RSS of 14.0 GiB of the
-# runners' 15.6 and 15.3. The runners differ in speed: arm64 took 19 minutes, amd64 15.
+# Measured on 2027-01-01, amd64, 4 CPUs, peak RSS of the builder and of Maven beside it:
+#   quick build, 13g and 2g of young generation   14 min 20 s, 16.0 GB + 3.0 GB
+#   quick build, 12g and 2g                       19 min 28 s, 14.5 GB, 25 percent of the time in GC
+#   quick build, 12g and 512m                     13 min 13 s, 14.6 GB + 0.9 GB
+#   full build,  12g and 512m                     14 min 37 s, 14.6 GB
 #
 # Best effort: it never fails the job. Usage: native-build-swap.sh [target-gib], default 8.
 set -uo pipefail
 
 target_gib="${1:-8}"
+
+# For the job's later steps: an idle Maven collects every ten seconds and returns what it freed.
+if [ -n "${GITHUB_ENV:-}" ]; then
+  echo "MAVEN_OPTS=${MAVEN_OPTS:+${MAVEN_OPTS} }-XX:+UseG1GC -XX:G1PeriodicGCInterval=10000 -XX:MinHeapFreeRatio=5 -XX:MaxHeapFreeRatio=10" >> "${GITHUB_ENV}"
+fi
+
 # The x64 runners mount a large temporary disk at /mnt; elsewhere the swap file goes on the root disk.
 if [ -d /mnt ] && mountpoint -q /mnt; then
   swapfile=/mnt/native-build.swap

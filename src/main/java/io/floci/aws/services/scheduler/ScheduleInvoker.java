@@ -12,6 +12,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ReservedTagKeys;
 import io.floci.aws.core.common.SdkActionCaller;
+import io.floci.aws.core.common.SdkRequestReader;
 import io.floci.aws.core.common.SentRequest;
 import io.floci.aws.core.common.ServiceRegistry;
 import io.floci.aws.core.common.SmithyValidationErrors;
@@ -967,7 +968,7 @@ public class ScheduleInvoker {
         }
         try {
             // The account comes from the ARN, as a schedule stored by an older version has no account of its own.
-            sdkActions.call(service, action, params, region, new SdkActionCaller.Caller(
+            sdkActions.call(service, action, sdkRequest(service, action, params), region, new SdkActionCaller.Caller(
                     schedule.getTarget().getRoleArn(), UUID.randomUUID().toString().replace("-", ""),
                     AwsArnUtils.parse(schedule.getArn()).accountId()));
         } catch (IllegalArgumentException e) {
@@ -977,6 +978,15 @@ public class ScheduleInvoker {
                     "Unexpected error occurred while processing the request.", 400);
         }
         LOG.debugv("Scheduler called {0} (universal target)", serviceAction);
+    }
+
+    /** The request the Input gives. One that an earlier version stored without reading it is sent as it stands. */
+    private static JsonNode sdkRequest(String service, String action, JsonNode params) {
+        try {
+            return SdkRequestReader.read(SdkRequestReader.Reader.SCHEDULER, service, action, params);
+        } catch (SdkRequestReader.UnreadableException e) {
+            return params;
+        }
     }
 
     /**

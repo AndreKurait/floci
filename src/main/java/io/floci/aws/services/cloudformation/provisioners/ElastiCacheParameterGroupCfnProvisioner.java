@@ -60,17 +60,23 @@ public class ElastiCacheParameterGroupCfnProvisioner implements CfnResourceProvi
         if (update && SettledValues.unchanged(r, props, digest, ctx)) {
             return;
         }
+        String family = ctx.resolveOptional(props, "CacheParameterGroupFamily");
         String description = ctx.resolveOptional(props, "Description");
-        if (description == null || description.isBlank()) {
-            throw new AwsException("ValidationException", "Description is required", 400);
+        if (family == null || family.isBlank() || description == null || description.isBlank()) {
+            throw new AwsException("ValidationException",
+                    "CacheParameterGroupFamily and Description are required", 400);
+        }
+        // A stack that has another value already is asked for a map of strings once the value changes.
+        if (!ctx.takesFormerValues()
+                && (!ctx.isUpdate() || ctx.changes(TYPE, props).written().contains("Properties"))) {
+            ctx.resolveStringMap(props, "Properties", TYPE);
         }
         Map<String, String> parameters = parameters(props, ctx.engine());
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
         if (update) {
             update(r, props, description, parameters, tags, ctx);
         } else {
-            elastiCache.createCacheParameterGroup(name.name(), ctx.resolveOptional(props, "CacheParameterGroupFamily"),
-                    description, tags);
+            elastiCache.createCacheParameterGroup(name.name(), family, description, tags);
             r.setPhysicalId(name.name());
             r.getAttributes().put("CacheParameterGroupName", name.name());
             elastiCache.modifyCacheParameterGroup(name.name(), parameters);
