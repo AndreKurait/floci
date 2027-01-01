@@ -10,6 +10,7 @@ import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 REPORT = ROOT / '.github' / 'ci' / 'native-build-report.py'
+SWAP = ROOT / '.github' / 'ci' / 'native-build-swap.sh'
 WORKFLOWS = ROOT / '.github' / 'workflows'
 NATIVE_WORKFLOWS = ['nightly.yml', 'release.yml', 'build-images.yml', 'compatibility.yml']
 
@@ -91,14 +92,28 @@ class NativeBuildStepsTest(unittest.TestCase):
                     continue
                 builds += 1
                 where = f'{name}: {step.splitlines()[0].strip()}'
-                self.assertIn('-Dquarkus.native.native-image-xmx=13g ', run.group(0), where)
-                self.assertIn('-J-XX:+UseCompactObjectHeaders,-J-XX:MaxNewSize=2g', run.group(0), where)
+                self.assertIn('-Dquarkus.native.native-image-xmx=12g ', run.group(0), where)
+                self.assertIn('-J-XX:+UseCompactObjectHeaders,-J-XX:MaxNewSize=512m', run.group(0), where)
                 self.assertIn('-H:DeadlockWatchdogInterval=20,', run.group(0), where)
                 swap = '.workflow-ci/.github/ci/native-build-swap.sh' if name == 'release.yml' else '.github/ci/native-build-swap.sh'
                 self.assertIn(f'run: {swap}', steps[i - 1], where)
                 self.assertIn('native-build-report.py', steps[i + 1], where)
                 self.assertIn('if: ${{ !cancelled() }}', steps[i + 1], where)
         self.assertEqual(builds, 8)
+
+    def test_maven_gives_its_memory_back_while_the_builder_runs(self):
+        for given, kept in ((None, ''), ('-Xmx3g', '-Xmx3g ')):
+            with tempfile.TemporaryDirectory() as work:
+                target = pathlib.Path(work) / 'env'
+                env = {k: v for k, v in os.environ.items() if k != 'MAVEN_OPTS'} | {'GITHUB_ENV': str(target)}
+                if given:
+                    env['MAVEN_OPTS'] = given
+                # No swap is asked for, so the script changes nothing on the machine that runs the test.
+                result = subprocess.run(['bash', str(SWAP), '0'], env=env, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(target.read_text(),
+                                 f'MAVEN_OPTS={kept}-XX:+UseG1GC -XX:G1PeriodicGCInterval=10000 '
+                                 '-XX:MinHeapFreeRatio=5 -XX:MaxHeapFreeRatio=10\n')
 
     def test_release_runs_the_helpers_from_the_workflow_commit(self):
         # A backfill checks out an older tag, which may predate the helpers: each Linux build job
