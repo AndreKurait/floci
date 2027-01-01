@@ -680,11 +680,7 @@ class VpcNetworkManagerTest {
         assertFalse(manager.claimPrivateIp(ACCOUNT, REGION, "subnet-default", "10.221.1.11"));
         assertEquals("[10.221.1.208/28]",
                 manager.allocatePrefixes(ACCOUNT, REGION, "subnet-default", 1, Set.of()).toString());
-        InspectContainerCmd router = mock(InspectContainerCmd.class);
-        when(router.exec()).thenReturn(mock(InspectContainerResponse.class, RETURNS_DEEP_STUBS));
-        when(docker.inspectContainerCmd("router")).thenReturn(router);
-        assertEquals(Optional.of("10.221.0.3"),
-                manager.attachContainerHoldingAddress(ACCOUNT, REGION, "vpc-default", "router"));
+        assertEquals(Optional.of("10.221.0.3"), attachedHolding(ACCOUNT, "vpc-default", "router"));
         verify(list, times(onRecord ? 1 : 2)).withShowAll(true);
         verify(list, times(onRecord ? 1 : 2)).withNetworkFilter(List.of(network));
     }
@@ -752,6 +748,40 @@ class VpcNetworkManagerTest {
                 warnings.getFirst());
     }
 
+    // Catches: a Docker that fails once to list the containers, after which the address of a stopped container of
+    // another state directory is given out for as long as Floci runs; and an instance given one meanwhile that loses
+    // it.
+    @Test
+    void theAddressesOfAnotherStateDirectoryAreKeptOnceDockerTellsThem() {
+        ListContainersCmd list = defaultVpcWithAddressesDockerTellsLate("10.225.0.0/16", "10.225.1.0/24",
+                "10.225.1.10", "10.225.1.11", "10.225.1.13");
+        Optional<String> network = Optional.of(manager.networkName(ACCOUNT, REGION, "vpc-default"));
+
+        // The record of an instance of this Floci, whose container has the ID the state directory had before.
+        assertTrue(manager.reservePrivateIp(ACCOUNT, REGION, "subnet-default", "10.225.1.10"));
+        assertEquals(Optional.of("10.225.1.11"), manager.allocatePrivateIp(ACCOUNT, REGION, "subnet-default"));
+        assertEquals(Optional.of("10.225.1.12"), manager.allocatePrivateIp(ACCOUNT, REGION, "subnet-default"));
+        assertEquals(Optional.of("10.225.1.14"), manager.allocatePrivateIp(ACCOUNT, REGION, "subnet-default"));
+        assertEquals(network, manager.prepare(ACCOUNT, REGION, "vpc-default", "subnet-default", "10.225.1.11"));
+        assertEquals(network,
+                manager.attach(ACCOUNT, REGION, "vpc-default", "subnet-default", "container-1", "10.225.1.11"));
+
+        manager.releasePrivateIp(ACCOUNT, REGION, "subnet-default", "10.225.1.10");
+        manager.releasePrivateIp(ACCOUNT, REGION, "subnet-default", "10.225.1.11");
+        assertTrue(manager.claimPrivateIp(ACCOUNT, REGION, "subnet-default", "10.225.1.10"));
+        assertFalse(manager.claimPrivateIp(ACCOUNT, REGION, "subnet-default", "10.225.1.11"));
+        verify(list, times(2)).exec();
+    }
+
+    // Catches: a router, which takes its address without a subnet, that is the first to ask after Docker has recovered.
+    @Test
+    void aRouterKeepsClearOfAnotherStateDirectoryOnceDockerTellsItsAddresses() {
+        defaultVpcWithAddressesDockerTellsLate("10.226.0.0/16", "10.226.1.0/24", "10.226.0.2");
+
+        assertEquals(Optional.of("10.226.1.10"), manager.allocatePrivateIp(ACCOUNT, REGION, "subnet-default"));
+        assertEquals(Optional.of("10.226.0.3"), attachedHolding(ACCOUNT, "vpc-default", "router"));
+    }
+
     // Catches: one network whose containers Docker does not list ending the sweep for those after it.
     @Test
     void aNetworkWhoseContainersCannotBeListedStaysAndTheOthersGo() {
@@ -779,20 +809,43 @@ class VpcNetworkManagerTest {
         manager.declareVpc(ACCOUNT, REGION, "vpc-default", "10.222.0.0/16");
         manager.declareSubnet(ACCOUNT, REGION, "vpc-default", "subnet-default", "10.222.1.0/24");
 
-        List<String> said = LogCapture.formattedFromThisThread(FlociOwnership.class, () -> assertTrue(
-                manager.reservePrivateIp(ACCOUNT, REGION, "subnet-default", "10.222.1.10")));
+        List<String> said = LogCapture.formattedFromThisThread(FlociOwnership.class, () -> {
+            assertTrue(manager.reservePrivateIp(ACCOUNT, REGION, "subnet-default", "10.222.1.10"));
+            assertFalse(manager.claimPrivateIp(ACCOUNT, REGION, "subnet-default", "10.222.1.11"));
+        });
         assertEquals(List.of(), said, "a record names the container");
         assertFalse(manager.reservePrivateIp(ACCOUNT, REGION, "subnet-default", "10.222.1.10"));
-        assertFalse(manager.claimPrivateIp(ACCOUNT, REGION, "subnet-default", "10.222.1.11"));
         assertEquals(Optional.of("10.222.1.12"), manager.allocatePrivateIp(ACCOUNT, REGION, "subnet-default"));
-        manager.releasePrivateIp(ACCOUNT, REGION, "subnet-default", "10.222.1.10");
-        assertTrue(manager.claimPrivateIp(ACCOUNT, REGION, "subnet-default", "10.222.1.10"));
+        assertTrue(manager.reservePrivateIp(ACCOUNT, REGION, "subnet-default", "10.222.1.11"));
+        for (String address : List.of("10.222.1.10", "10.222.1.11")) {
+            manager.releasePrivateIp(ACCOUNT, REGION, "subnet-default", address);
+            assertTrue(manager.claimPrivateIp(ACCOUNT, REGION, "subnet-default", address), address);
+        }
     }
 
     private ListContainersCmd listed(Container... containers) {
         ListContainersCmd list = mock(ListContainersCmd.class, RETURNS_SELF);
         when(list.exec()).thenReturn(List.of(containers));
         when(docker.listContainersCmd()).thenReturn(list);
+        return list;
+    }
+
+    /**
+     * The default VPC on its network, which stopped containers of another state directory are on at these addresses:
+     * Docker fails the first time it is asked for its containers.
+     */
+    private ListContainersCmd defaultVpcWithAddressesDockerTellsLate(String vpcCidr, String subnetCidr,
+                                                                     String... addresses) {
+        String network = manager.networkName(ACCOUNT, REGION, "vpc-default");
+        Map<String, String> other = Map.of(ContainerStorageHelper.STATE_LABEL, "0".repeat(32));
+        List<Container> containers = Stream.of(addresses)
+                .map(address -> onNetwork(network, address, "", other)).toList();
+        ListContainersCmd list = mock(ListContainersCmd.class, RETURNS_SELF);
+        when(list.exec()).thenThrow(new InternalServerErrorException("timeout")).thenReturn(containers);
+        when(docker.listContainersCmd()).thenReturn(list);
+        existingNetwork(network, vpcCidr, bothLabels("vpc-default", "4650"));
+        manager.declareVpc(ACCOUNT, REGION, "vpc-default", vpcCidr);
+        manager.declareSubnet(ACCOUNT, REGION, "vpc-default", "subnet-default", subnetCidr);
         return list;
     }
 
@@ -809,10 +862,15 @@ class VpcNetworkManagerTest {
 
     /** Whether {@code helper}, a container on no network yet, joins the network of {@code vpcId}. */
     private boolean attachedHelper(String helper, String vpcId) {
+        return attachedHolding("111111111111", vpcId, helper).isPresent();
+    }
+
+    /** The address {@code container}, on no network yet, holds on the network of {@code vpcId} once it is attached. */
+    private Optional<String> attachedHolding(String account, String vpcId, String container) {
         InspectContainerCmd inspect = mock(InspectContainerCmd.class);
         when(inspect.exec()).thenReturn(mock(InspectContainerResponse.class, RETURNS_DEEP_STUBS));
-        when(docker.inspectContainerCmd(helper)).thenReturn(inspect);
-        return manager.attachContainerHoldingAddress("111111111111", REGION, vpcId, helper).isPresent();
+        when(docker.inspectContainerCmd(container)).thenReturn(inspect);
+        return manager.attachContainerHoldingAddress(account, REGION, vpcId, container);
     }
 
     /** This Floci from here on: one started on the state directory {@code state} and {@code port}. */
