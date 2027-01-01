@@ -1,11 +1,9 @@
 package io.floci.aws.services.kinesis.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
-import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
-import java.util.HashMap;
 import java.util.Map;
 
 @RegisterForReflection
@@ -16,12 +14,9 @@ public class KinesisConsumer {
     private String consumerStatus;
     private Instant consumerCreationTimestamp;
     private String streamArn;
-    private volatile Map<String, String> tags = new HashMap<>();
+    private String policyStreamGeneration;
+    private volatile Map<String, String> tags = Map.of();
     private volatile String resourcePolicy;
-    // The unique id the policy keeps each role or user it names by, by the ARN it names it with, as IAM reads them when
-    // the policy is saved. Left out of a stored record when empty.
-    @JsonInclude(JsonInclude.Include.NON_EMPTY)
-    private volatile Map<String, String> resourcePolicyPrincipalIds;
 
     public KinesisConsumer() {}
 
@@ -32,6 +27,12 @@ public class KinesisConsumer {
         this.consumerStatus = "ACTIVE";
         this.consumerCreationTimestamp = Instant.now();
     }
+
+    public String getPolicyStreamGeneration() { return policyStreamGeneration; }
+    public void setPolicyStreamGeneration(String generation) { this.policyStreamGeneration = generation; }
+
+    public Map<String, String> getTags() { return tags; }
+    public void setTags(Map<String, String> tags) { this.tags = tags == null ? Map.of() : Map.copyOf(tags); }
 
     public String getConsumerName() { return consumerName; }
     public void setConsumerName(String consumerName) { this.consumerName = consumerName; }
@@ -48,14 +49,6 @@ public class KinesisConsumer {
     public String getStreamArn() { return streamArn; }
     public void setStreamArn(String streamArn) { this.streamArn = streamArn; }
 
-    public Map<String, String> getTags() { return tags; }
-    public void setTags(Map<String, String> tags) { this.tags = tags == null ? new HashMap<>() : tags; }
-
     public String getResourcePolicy() { return resourcePolicy; }
     public void setResourcePolicy(String resourcePolicy) { this.resourcePolicy = resourcePolicy; }
-
-    public Map<String, String> getResourcePolicyPrincipalIds() { return resourcePolicyPrincipalIds; }
-    public void setResourcePolicyPrincipalIds(Map<String, String> resourcePolicyPrincipalIds) {
-        this.resourcePolicyPrincipalIds = resourcePolicyPrincipalIds;
-    }
 }

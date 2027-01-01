@@ -2,7 +2,6 @@ package io.floci.aws.services.kinesis.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
-import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
@@ -13,6 +12,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 @RegisterForReflection
@@ -24,21 +24,23 @@ public class KinesisStream {
     @JsonProperty("streamStatus")
     private String streamStatus;
     private Instant statusTransitionDeadline;
+    private String resourcePolicyGeneration;
+    private Map<String, String> resourcePolicies = Map.of();
     private volatile List<KinesisShard> shards = new CopyOnWriteArrayList<>();
     private int retentionPeriodHours = 24;
     private Instant streamCreationTimestamp;
     private volatile Map<String, String> tags = new HashMap<>();
     private volatile String resourcePolicy;
-    // The unique id the policy keeps each role or user it names by, by the ARN it names it with, as IAM reads them when
-    // the policy is saved. Left out of a stored record when empty.
-    @JsonInclude(JsonInclude.Include.NON_EMPTY)
-    private volatile Map<String, String> resourcePolicyPrincipalIds;
     private String encryptionType = "NONE";
     private String keyId;
     private String streamMode = "PROVISIONED";
     private Set<String> enhancedMonitoringMetrics = new HashSet<>();
     // AWS's default; streams persisted before this field existed read as the default too.
     private int maxRecordSizeInKiB = 1024;
+    private RecordDistributionStrategy recordDistributionStrategy = RecordDistributionStrategy.USER_PARTITION_KEY;
+    private Integer warmThroughputMiBps;
+    // The open shard the next record of an AUTO stream goes to. Read and moved under the stream's lock, never stored.
+    private transient int nextAutoShard;
     /**
      * UpdateShardCount call timestamps, kept to enforce the rolling 24-hour scaling-operation
      * limit. Streams persisted before this field existed read back as an empty history.
@@ -48,10 +50,45 @@ public class KinesisStream {
     public KinesisStream() {}
 
     public KinesisStream(String streamName, String streamArn) {
+        this.resourcePolicyGeneration = UUID.randomUUID().toString();
         this.streamName = streamName;
         this.streamArn = streamArn;
         this.streamStatus = "ACTIVE";
         this.streamCreationTimestamp = Instant.now();
+    }
+
+    public String getResourcePolicyGeneration() { return resourcePolicyGeneration; }
+    public void setResourcePolicyGeneration(String generation) { this.resourcePolicyGeneration = generation; }
+
+    public Map<String, String> getResourcePolicies() { return resourcePolicies; }
+    public void setResourcePolicies(Map<String, String> policies) {
+        this.resourcePolicies = policies == null ? Map.of() : Map.copyOf(policies);
+    }
+
+    /** Detached policy replacement; callers hold the stream lock shared by all metadata writers. */
+    public KinesisStream withResourcePolicies(Map<String, String> policies) {
+        KinesisStream copy = new KinesisStream();
+        copy.streamName = streamName;
+        copy.streamArn = streamArn;
+        copy.accountId = accountId;
+        copy.streamStatus = streamStatus;
+        copy.statusTransitionDeadline = statusTransitionDeadline;
+        copy.resourcePolicyGeneration = resourcePolicyGeneration;
+        copy.resourcePolicy = resourcePolicy;
+        copy.setResourcePolicies(policies);
+        copy.shards = shards;
+        copy.retentionPeriodHours = retentionPeriodHours;
+        copy.streamCreationTimestamp = streamCreationTimestamp;
+        copy.tags = tags;
+        copy.encryptionType = encryptionType;
+        copy.keyId = keyId;
+        copy.streamMode = streamMode;
+        copy.enhancedMonitoringMetrics = enhancedMonitoringMetrics;
+        copy.maxRecordSizeInKiB = maxRecordSizeInKiB;
+        copy.recordDistributionStrategy = recordDistributionStrategy;
+        copy.warmThroughputMiBps = warmThroughputMiBps;
+        copy.shardCountUpdateTimestamps = shardCountUpdateTimestamps;
+        return copy;
     }
 
     public String getStreamName() { return streamName; }
@@ -98,11 +135,6 @@ public class KinesisStream {
     public String getResourcePolicy() { return resourcePolicy; }
     public void setResourcePolicy(String resourcePolicy) { this.resourcePolicy = resourcePolicy; }
 
-    public Map<String, String> getResourcePolicyPrincipalIds() { return resourcePolicyPrincipalIds; }
-    public void setResourcePolicyPrincipalIds(Map<String, String> resourcePolicyPrincipalIds) {
-        this.resourcePolicyPrincipalIds = resourcePolicyPrincipalIds;
-    }
-
     public String getEncryptionType() { return encryptionType; }
     public void setEncryptionType(String encryptionType) { this.encryptionType = encryptionType; }
 
@@ -114,6 +146,25 @@ public class KinesisStream {
 
     public int getMaxRecordSizeInKiB() { return maxRecordSizeInKiB; }
     public void setMaxRecordSizeInKiB(int maxRecordSizeInKiB) { this.maxRecordSizeInKiB = maxRecordSizeInKiB; }
+
+    public RecordDistributionStrategy getRecordDistributionStrategy() { return recordDistributionStrategy; }
+    public void setRecordDistributionStrategy(RecordDistributionStrategy strategy) {
+        this.recordDistributionStrategy = strategy == null ? RecordDistributionStrategy.USER_PARTITION_KEY : strategy;
+    }
+
+    /** Whether Kinesis chooses the shards, so that a record needs no partition key. */
+    public boolean ignoresPartitionKeys() { return recordDistributionStrategy == RecordDistributionStrategy.AUTO; }
+
+    /** Takes the {@code openShards} open shards in turn. */
+    public int takeAutoShard(int openShards) {
+        int shard = nextAutoShard % openShards;
+        nextAutoShard = shard + 1;
+        return shard;
+    }
+
+    /** The write throughput the stream was asked to be ready for, or null when it was never set. */
+    public Integer getWarmThroughputMiBps() { return warmThroughputMiBps; }
+    public void setWarmThroughputMiBps(Integer warmThroughputMiBps) { this.warmThroughputMiBps = warmThroughputMiBps; }
 
     public Set<String> getEnhancedMonitoringMetrics() { return enhancedMonitoringMetrics; }
     public void setEnhancedMonitoringMetrics(Set<String> enhancedMonitoringMetrics) { this.enhancedMonitoringMetrics = enhancedMonitoringMetrics; }

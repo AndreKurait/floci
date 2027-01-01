@@ -80,7 +80,8 @@ public class OamController {
     public Response getSinkPolicy(Map<String, Object> request) {
         OamSink sink = service.getSink(string(request, "SinkIdentifier"));
         Map<String, Object> out = new LinkedHashMap<>();
-        if (sink.getPolicy() != null) out.put("Policy", service.policyAsKept(sink));
+        String policy = service.policyOf(sink);
+        if (policy != null) out.put("Policy", policy);
         out.put("SinkArn", sink.getArn()); out.put("SinkId", sink.getId());
         return Response.ok(out).build();
     }

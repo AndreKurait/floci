@@ -18,15 +18,14 @@ import java.util.function.Consumer;
 import java.util.function.Function;
 
 /**
- * The unique id a policy keeps each role or user it names by: a role's trust policy, the IAM User Guide saying "If your
- * Principal element in a role trust policy contains an ARN that points to a specific IAM role, then that ARN transforms
- * to the role's unique principal ID when you save the policy", and a bucket or access point policy, the S3 User Guide
- * naming "S3 resource-based policies (bucket policies and access point policies)". The guide says the policy is shown
+ * The unique id a resource's policy keeps each role or user it names by. The IAM User Guide says a role's ARN in a
+ * {@code Principal} element "transforms to the role's unique principal ID when you save the policy", that it is shown
  * by "a reverse transformation back to the role ARN", and that once the principal is deleted "The policy no longer
  * applies, even if you recreate the role" and "the principal ID appears in resource-based policies because AWS can no
- * longer map it back to a valid ARN", as AWS's evaluation suite records {@code GetBucketPolicy} answering for a deleted
- * user. A user renamed is mapped back to its new ARN, the guide saying "Any resource or role policies that refer to the
- * user as a principal (the user is being granted access) are automatically updated to use the new name or path".
+ * longer map it back to a valid ARN". AWS's evaluation suite records {@code GetBucketPolicy} answering so for a deleted
+ * user, and {@code GetQueueAttributes} for a deleted user, a deleted role and a session of one. A user renamed is
+ * mapped back to its new ARN, the guide saying "resource-based policies in Amazon S3 are automatically updated to use
+ * the new name and path".
  */
 public final class PolicyPrincipalIds {
 
@@ -41,33 +40,43 @@ public final class PolicyPrincipalIds {
      * its ARN; empty for a policy that is not JSON.
      */
     public static Map<String, String> kept(String policy, Function<String, Optional<String>> idOf) {
+        return keptOfAll(policy, arn -> StoredPolicyForm.resolvedOnSave(arn) ? idOf.apply(arn) : Optional.empty());
+    }
+
+    /**
+     * The unique id {@code iam} holds each role, user and role session under that a {@code Principal} element of
+     * {@code policy} names, by its ARN, a session's being its role's with its name ({@link IamService#heldSessionId}).
+     * Null, which a stored resource keeps as nothing, when it names none IAM holds and when there is no IAM.
+     */
+    public static Map<String, String> keptBy(IamService iam, String policy) {
+        if (iam == null) {
+            return null;
+        }
+        Map<String, String> kept = keptOfAll(policy, arn -> StoredPolicyForm.resolvedOnSave(arn)
+                ? iam.heldPrincipalId(arn) : iam.heldSessionId(arn));
+        return kept.isEmpty() ? null : kept;
+    }
+
+    /**
+     * {@code policy} as it is shown and evaluated with the ids {@link #keptBy} gave ({@link #shown}): a principal IAM
+     * holds no more, deleted or another made under its name, is written as its id, and so is each when there is no IAM.
+     */
+    public static String shownBy(IamService iam, String policy, Map<String, String> kept) {
+        return shown(policy, kept, (arn, id) -> iam == null ? Optional.empty() : StoredPolicyForm.resolvedOnSave(arn)
+                ? iam.heldPrincipalArnById(arn, id) : iam.heldSessionId(arn).filter(id::equals).map(held -> arn));
+    }
+
+    private static Map<String, String> keptOfAll(String policy, Function<String, Optional<String>> idOf) {
         Map<String, String> kept = new HashMap<>();
         Optional<JsonNode> document = read(policy);
         if (document.isEmpty()) {
             return kept;
         }
-        for (Named named : awsPrincipals(document.get())) {
+        for (Named named : awsPrincipals(statements(document.get()))) {
             String arn = named.arn();
-            keptId(arn, idOf).ifPresent(id -> kept.put(arn, id));
+            idOf.apply(arn).ifPresent(id -> kept.put(arn, id));
         }
         return kept;
-    }
-
-    /**
-     * The unique id {@code idOf} gives {@code principal}, an identifier of the {@code AWS} principal type, when IAM
-     * resolves it as a policy naming it is saved ({@link StoredPolicyForm#resolvedOnSave}); empty for any other.
-     */
-    public static Optional<String> keptId(String principal, Function<String, Optional<String>> idOf) {
-        return StoredPolicyForm.resolvedOnSave(principal) ? idOf.apply(principal) : Optional.empty();
-    }
-
-    /**
-     * The principal a policy kept by {@code id}, named by {@code arn} when it was kept, as it is shown and evaluated:
-     * the ARN {@code heldArn} gives that id from {@code arn}, or the id itself when it gives none, the principal
-     * deleted.
-     */
-    public static String shownAs(String arn, String id, BiFunction<String, String, Optional<String>> heldArn) {
-        return heldArn.apply(arn, id).orElse(id);
     }
 
     /**
@@ -77,13 +86,13 @@ public final class PolicyPrincipalIds {
      * is still held under the ARN it was kept by.
      */
     public static String shown(String policy, Map<String, String> kept,
-                        BiFunction<String, String, Optional<String>> heldArn) {
+                               BiFunction<String, String, Optional<String>> heldArn) {
         if (policy == null || kept == null || kept.isEmpty()) {
             return policy;
         }
         Map<String, String> rewritten = new HashMap<>();
         kept.forEach((arn, id) -> {
-            String shownAs = shownAs(arn, id, heldArn);
+            String shownAs = heldArn.apply(arn, id).orElse(id);
             if (!shownAs.equals(arn)) {
                 rewritten.put(arn, shownAs);
             }
@@ -95,13 +104,35 @@ public final class PolicyPrincipalIds {
         if (document.isEmpty()) {
             return policy;
         }
-        for (Named named : awsPrincipals(document.get())) {
+        for (Named named : awsPrincipals(statements(document.get()))) {
             String shownAs = rewritten.get(named.arn());
             if (shownAs != null) {
                 named.rewrite().accept(shownAs);
             }
         }
         return StoredPolicyForm.compact(MAPPER, document.get());
+    }
+
+    /**
+     * Whether {@code stored} is the statement {@code written}, which names each principal by its ARN; {@code stored}
+     * may name one by its unique id, as a policy does that was stored again as it was shown.
+     */
+    public static boolean isStatement(JsonNode written, JsonNode stored) {
+        JsonNode named = stored.deepCopy();
+        List<Named> before = awsPrincipals(List.of(written));
+        List<Named> now = awsPrincipals(List.of(named));
+        for (int index = 0; index < Math.min(before.size(), now.size()); index++) {
+            if (isUniqueId(now.get(index).arn())) {
+                now.get(index).rewrite().accept(before.get(index).arn());
+            }
+        }
+        return named.equals(written);
+    }
+
+    /** Whether {@code principal} is the unique id of a role or user, or of a role session. */
+    private static boolean isUniqueId(String principal) {
+        int session = principal.indexOf(':');
+        return TrustPolicyPrincipalIds.isIdentityId(session < 0 ? principal : principal.substring(0, session));
     }
 
     private static Optional<JsonNode> read(String policy) {
@@ -130,10 +161,10 @@ public final class PolicyPrincipalIds {
     private record Named(String arn, Consumer<String> rewrite) {
     }
 
-    /** Each principal of the {@code AWS} type the {@code Principal} elements of {@code document} name, in order. */
-    private static List<Named> awsPrincipals(JsonNode document) {
+    /** Each principal of the {@code AWS} type the {@code Principal} elements of {@code statements} name, in order. */
+    private static List<Named> awsPrincipals(List<JsonNode> statements) {
         List<Named> named = new ArrayList<>();
-        for (JsonNode statement : statements(document)) {
+        for (JsonNode statement : statements) {
             if (!(statement.get("Principal") instanceof ObjectNode principal)) {
                 continue;
             }

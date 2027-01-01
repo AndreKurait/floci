@@ -1,9 +1,11 @@
 package io.floci.aws.services.msk;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.msk.model.ConfigurationRevision;
 import io.floci.aws.services.msk.model.ConfigurationRevisionDetail;
 import io.floci.aws.services.msk.model.CreateClusterRequest;
@@ -22,13 +24,17 @@ import jakarta.ws.rs.Path;
 import jakarta.ws.rs.PathParam;
 import jakarta.ws.rs.Produces;
 import jakarta.ws.rs.QueryParam;
+import jakarta.ws.rs.core.Context;
+import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import jakarta.ws.rs.core.UriInfo;
 
 import java.nio.charset.StandardCharsets;
 import java.time.format.DateTimeFormatter;
 import java.util.Base64;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -52,20 +58,28 @@ public class MskController {
 
     @POST
     @Path("/v1/clusters")
-    public Response createCluster(CreateClusterRequest request) {
-        MskCluster cluster = mskService.createCluster(request);
+    public Response createCluster(@Context HttpHeaders headers, @Context UriInfo uriInfo,
+                                  CreateClusterRequest request) {
+        MskCluster cluster = mskService.createCluster(request, caller(headers, uriInfo));
         return Response.ok(Map.of("clusterArn", cluster.getClusterArn(), "clusterName", cluster.getClusterName(), "state", cluster.getState())).build();
     }
 
     @POST
     @Path("/api/v2/clusters")
-    public Response createClusterV2(CreateClusterV2Request request) {
-        MskCluster cluster = mskService.createCluster(request);
+    public Response createClusterV2(@Context HttpHeaders headers, @Context UriInfo uriInfo,
+                                    CreateClusterV2Request request) {
+        MskCluster cluster = mskService.createCluster(request, caller(headers, uriInfo));
         return Response.ok(Map.of(
                 "clusterArn", cluster.getClusterArn(),
                 "clusterName", cluster.getClusterName(),
                 "state", cluster.getState(),
                 "clusterType", clusterType(cluster))).build();
+    }
+
+    /** Who a request to AWS KMS is made as: whoever signed the one being served. */
+    private static Caller caller(HttpHeaders headers, UriInfo uriInfo) {
+        return Caller.signer(IamEnforcementFilter.requestAuthorization(
+                headers.getHeaderString(HttpHeaders.AUTHORIZATION), uriInfo.getQueryParameters()));
     }
 
     @GET
@@ -106,8 +120,18 @@ public class MskController {
     @GET
     @Path("/v1/clusters/{clusterArn}/bootstrap-brokers")
     public Response getBootstrapBrokers(@PathParam("clusterArn") String clusterArn) {
+        // AWS names each string by how its clients sign in, and returns none for a way the cluster does not take.
+        Map<String, String> strings = new LinkedHashMap<>();
         String bootstrapBrokers = mskService.getBootstrapBrokers(clusterArn);
-        return Response.ok(Map.of("bootstrapBrokerString", bootstrapBrokers)).build();
+        if (bootstrapBrokers != null) {
+            strings.put(mskService.requiresScram(clusterArn) ? "bootstrapBrokerStringSaslScram"
+                    : "bootstrapBrokerString", bootstrapBrokers);
+        }
+        String forIam = mskService.getBootstrapBrokersSaslIam(clusterArn);
+        if (forIam != null) {
+            strings.put("bootstrapBrokerStringSaslIam", forIam);
+        }
+        return Response.ok(strings).build();
     }
 
     @GET
@@ -177,8 +201,7 @@ public class MskController {
     @Path("/v1/clusters/{clusterArn}/policy")
     public Response getClusterPolicy(@PathParam("clusterArn") String clusterArn) {
         MskClusterPolicy policy = mskService.getClusterPolicy(clusterArn);
-        return Response.ok(Map.of("currentVersion", policy.getCurrentVersion(), "policy",
-                mskService.policyAsKept(policy))).build();
+        return Response.ok(Map.of("currentVersion", policy.getCurrentVersion(), "policy", policy.getPolicy())).build();
     }
 
     @DELETE

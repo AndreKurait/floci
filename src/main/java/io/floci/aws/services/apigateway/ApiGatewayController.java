@@ -2,6 +2,7 @@ package io.floci.aws.services.apigateway;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
@@ -17,13 +18,13 @@ import io.floci.aws.services.apigateway.model.CustomDomain;
 import io.floci.aws.services.apigateway.model.DocumentationPart;
 import io.floci.aws.services.apigateway.model.DocumentationVersion;
 import io.floci.aws.services.apigateway.model.EndpointConfiguration;
-import io.floci.aws.services.apigateway.model.EndpointType;
 import io.floci.aws.services.apigateway.model.GatewayResponse;
 import io.floci.aws.services.apigateway.model.MethodConfig;
 import io.floci.aws.services.apigateway.model.MethodResponse;
 import io.floci.aws.services.apigateway.model.MethodSetting;
 import io.floci.aws.services.apigateway.model.RequestValidator;
 import io.floci.aws.services.apigateway.model.RestApi;
+import io.floci.aws.services.apigateway.model.TestInvokeMethodResult;
 import io.floci.aws.services.apigateway.model.UsagePlan;
 import io.floci.aws.services.apigateway.model.UsagePlanKey;
 import io.floci.aws.services.apigatewayv2.ApiGatewayV2JsonHandler;
@@ -70,6 +71,8 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
 import java.util.function.Function;
 
 /**
@@ -87,13 +90,22 @@ public class ApiGatewayController {
     private final ObjectMapper objectMapper;
     private final RestLambdaAuthorizer restLambdaAuthorizer;
     private final ApiGatewayClientCertificateService clientCertificates;
+    private final ApiGatewayExecuteController executeController;
+
+    public ApiGatewayController(ApiGatewayService service, ApiGatewayV2Service v2Service,
+                                ApiGatewayV2OpenApiImporter v2OpenApiImporter,
+                                RegionResolver regionResolver, ObjectMapper objectMapper,
+                                RestLambdaAuthorizer restLambdaAuthorizer) {
+        this(service, v2Service, v2OpenApiImporter, regionResolver, objectMapper, restLambdaAuthorizer, null, null);
+    }
 
     @Inject
     public ApiGatewayController(ApiGatewayService service, ApiGatewayV2Service v2Service,
                                 ApiGatewayV2OpenApiImporter v2OpenApiImporter,
                                 RegionResolver regionResolver, ObjectMapper objectMapper,
                                 RestLambdaAuthorizer restLambdaAuthorizer,
-                                ApiGatewayClientCertificateService clientCertificates) {
+                                ApiGatewayClientCertificateService clientCertificates,
+                                ApiGatewayExecuteController executeController) {
         this.service = service;
         this.v2Service = v2Service;
         this.v2OpenApiImporter = v2OpenApiImporter;
@@ -101,6 +113,7 @@ public class ApiGatewayController {
         this.objectMapper = objectMapper;
         this.restLambdaAuthorizer = restLambdaAuthorizer;
         this.clientCertificates = clientCertificates;
+        this.executeController = executeController;
     }
 
     @DELETE
@@ -419,15 +432,21 @@ public class ApiGatewayController {
     public Response createRestApi(@Context HttpHeaders headers,
                                   @QueryParam("mode") String mode,
                                   @QueryParam("failonwarnings") boolean failOnWarnings,
+                                  @Context UriInfo uriInfo,
                                   String body) {
         String region = regionResolver.resolveRegion(headers);
         if ("import".equals(mode)) {
-            RestApi api = service.importRestApi(region, body, failOnWarnings);
+            ApiGatewayService.requireDefinitionVersion(body);
+            RestApi api = service.importRestApi(region, body, failOnWarnings,
+                    RestApiImportParameters.of(uriInfo.getQueryParameters()::getFirst));
             return Response.status(201).entity(toApiNode(region, api).toString()).type(MediaType.APPLICATION_JSON).build();
         }
         try {
             @SuppressWarnings("unchecked")
             Map<String, Object> request = objectMapper.readValue(body, Map.class);
+            if (request.get("name") == null) {
+                throw SmithyValidationErrors.badRequest(SmithyValidationErrors.notNull("createRestApiInput.name"));
+            }
             RestApi api = service.createRestApi(region, request);
             return Response.status(201).entity(toApiNode(region, api).toString()).type(MediaType.APPLICATION_JSON).build();
         } catch (JacksonException e) {
@@ -442,9 +461,12 @@ public class ApiGatewayController {
                                @PathParam("apiId") String apiId,
                                @QueryParam("mode") String mode,
                                @QueryParam("failonwarnings") boolean failOnWarnings,
+                               @Context UriInfo uriInfo,
                                String body) {
         String region = regionResolver.resolveRegion(headers);
-        RestApi api = service.putRestApi(region, apiId, mode, body, failOnWarnings);
+        ApiGatewayService.requireDefinitionVersion(body);
+        RestApi api = service.putRestApi(region, apiId, mode, body, failOnWarnings,
+                RestApiImportParameters.of(uriInfo.getQueryParameters()::getFirst));
         return Response.ok(toApiNode(region, api).toString()).type(MediaType.APPLICATION_JSON).build();
     }
 
@@ -546,6 +568,17 @@ public class ApiGatewayController {
     }
 
     // ──────────────────────────── Methods (v1) ────────────────────────────
+
+    @POST
+    @Path("/restapis/{apiId}/resources/{resourceId}/methods/{httpMethod}")
+    public TestInvokeMethodResult testInvokeMethod(@Context HttpHeaders headers,
+                                                   @PathParam("apiId") String apiId,
+                                                   @PathParam("resourceId") String resourceId,
+                                                   @PathParam("httpMethod") String httpMethod,
+                                                   JsonNode request) {
+        return executeController.testInvokeMethod(regionResolver.resolveRegion(headers),
+                apiId, resourceId, httpMethod, request);
+    }
 
     @PUT
     @Path("/restapis/{apiId}/resources/{resourceId}/methods/{httpMethod}")
@@ -718,6 +751,8 @@ public class ApiGatewayController {
         try {
             @SuppressWarnings("unchecked")
             Map<String, Object> request = objectMapper.readValue(body, Map.class);
+            // No members of CreateStage: only a stack gives the service these with it.
+            request.keySet().removeAll(Set.of("accessLogSettings", "methodSettings"));
             io.floci.aws.services.apigateway.model.Stage stage = service.createStage(region, apiId, request);
             return Response.status(201).entity(toStageNode(stage).toString()).type(MediaType.APPLICATION_JSON).build();
         } catch (JacksonException e) {
@@ -814,14 +849,15 @@ public class ApiGatewayController {
     }
 
     private Response importApiKeys(HttpHeaders headers, String mode, String format, boolean failOnWarnings, String body) {
-        if (!"import".equals(mode) || !"csv".equals(format)) {
+        if (format != null && !"csv".equals(format)) {
+            throw new AwsException("BadRequestException", "1 validation error detected: Value '" + format
+                    + "' at 'format' failed to satisfy constraint: Member must satisfy enum value set: [csv]", 400);
+        }
+        if (!"import".equals(mode) || format == null) {
             throw new AwsException("BadRequestException", "mode=import and format=csv are required", 400);
         }
         String region = regionResolver.resolveRegion(headers);
-        ApiGatewayService.ImportApiKeysResult result = service.importApiKeys(region, body);
-        if (failOnWarnings && !result.warnings().isEmpty()) {
-            throw new AwsException("BadRequestException", String.join("; ", result.warnings()), 400);
-        }
+        ApiGatewayService.ImportApiKeysResult result = service.importApiKeys(region, body, failOnWarnings);
         ObjectNode root = objectMapper.createObjectNode();
         ArrayNode idArray = root.putArray("ids");
         result.ids().forEach(idArray::add);
@@ -1266,8 +1302,10 @@ public class ApiGatewayController {
                                             String body) {
         String region = regionResolver.resolveRegion(headers);
         try {
-            @SuppressWarnings("unchecked")
-            Map<String, Object> request = objectMapper.readValue(body, Map.class);
+            Map<String, Object> request = JsonNodes.members(objectMapper, body);
+            if (request != null && request.get("location") instanceof Map<?, ?> location) {
+                location.values().removeIf(Objects::isNull);
+            }
             DocumentationPart part = service.createDocumentationPart(region, apiId, request);
             return Response.status(201).entity(objectMapper.valueToTree(part).toString())
                     .type(MediaType.APPLICATION_JSON).build();
@@ -1318,61 +1356,86 @@ public class ApiGatewayController {
         return Response.accepted().build();
     }
 
-    // ──────────────────────────── Documentation Versions (v1) ────────────────────────────
-
     @POST
     @Path("/restapis/{apiId}/documentation/versions")
     public Response createDocumentationVersion(@Context HttpHeaders headers, @PathParam("apiId") String apiId,
-                                               String body) {
-        String region = regionResolver.resolveRegion(headers);
-        return json(201, toDocumentationVersionNode(
-                service.createDocumentationVersion(region, apiId, requestObject(body))));
+                                                 String body) {
+        try {
+            Map<String, Object> request = objectMapper.readerFor(JSON_OBJECT)
+                    .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).readValue(body);
+            DocumentationVersion version = service.createDocumentationVersion(
+                    regionResolver.resolveRegion(headers), apiId, request);
+            return Response.status(201).entity(toDocumentationVersionNode(version).toString())
+                    .type(MediaType.APPLICATION_JSON).build();
+        } catch (JacksonException failure) {
+            throw new AwsException("BadRequestException", "Invalid documentation version request", 400);
+        }
     }
 
     @GET
     @Path("/restapis/{apiId}/documentation/versions")
     public Response getDocumentationVersions(@Context HttpHeaders headers, @PathParam("apiId") String apiId,
-                                             @QueryParam("limit") String limit,
-                                             @QueryParam("position") String position, @Context UriInfo uriInfo) {
-        String region = regionResolver.resolveRegion(headers);
-        return pageResponse(service.getDocumentationVersions(region, apiId, pageLimit(limit),
-                requestedPosition(position, uriInfo)), this::toDocumentationVersionNode);
+                                              @QueryParam("limit") String limit,
+                                              @QueryParam("position") String position, @Context UriInfo uriInfo) {
+        ApiGatewayService.DocumentationVersionPage page = service.getDocumentationVersions(
+                regionResolver.resolveRegion(headers), apiId, pageLimit(limit), requestedPosition(position, uriInfo));
+        ObjectNode response = objectMapper.createObjectNode();
+        ArrayNode items = response.putArray("item");
+        page.items().forEach(version -> items.add(toDocumentationVersionNode(version)));
+        if (page.position() != null) {
+            response.put("position", page.position());
+        }
+        return Response.ok(response.toString()).type(MediaType.APPLICATION_JSON).build();
     }
 
     @GET
     @Path("/restapis/{apiId}/documentation/versions/{version}")
     public Response getDocumentationVersion(@Context HttpHeaders headers, @PathParam("apiId") String apiId,
-                                            @PathParam("version") String version) {
-        String region = regionResolver.resolveRegion(headers);
-        return json(200, toDocumentationVersionNode(service.getDocumentationVersion(region, apiId, version)));
+                                             @PathParam("version") String version) {
+        DocumentationVersion snapshot = service.getDocumentationVersion(
+                regionResolver.resolveRegion(headers), apiId, version);
+        return Response.ok(toDocumentationVersionNode(snapshot).toString()).type(MediaType.APPLICATION_JSON).build();
     }
 
     @PATCH
     @Path("/restapis/{apiId}/documentation/versions/{version}")
     public Response updateDocumentationVersion(@Context HttpHeaders headers, @PathParam("apiId") String apiId,
-                                               @PathParam("version") String version, String body) {
-        String region = regionResolver.resolveRegion(headers);
-        List<Map<String, String>> operations = parsePatchOperations(body, "updateDocumentationVersionInput");
-        return json(200, toDocumentationVersionNode(
-                service.updateDocumentationVersion(region, apiId, version, operations)));
+                                                @PathParam("version") String version, String body) {
+        DocumentationVersion snapshot = service.updateDocumentationVersion(
+                regionResolver.resolveRegion(headers), apiId, version,
+                parsePatchOperations(body, "updateDocumentationVersionInput"));
+        return Response.ok(toDocumentationVersionNode(snapshot).toString()).type(MediaType.APPLICATION_JSON).build();
     }
 
     @DELETE
     @Path("/restapis/{apiId}/documentation/versions/{version}")
     public Response deleteDocumentationVersion(@Context HttpHeaders headers, @PathParam("apiId") String apiId,
-                                               @PathParam("version") String version) {
+                                                @PathParam("version") String version) {
         service.deleteDocumentationVersion(regionResolver.resolveRegion(headers), apiId, version);
         return Response.accepted().build();
     }
 
     private ObjectNode toDocumentationVersionNode(DocumentationVersion version) {
-        ObjectNode node = objectMapper.createObjectNode();
-        node.put("version", version.version());
-        node.put("createdDate", version.createdDate());
+        ObjectNode node = objectMapper.createObjectNode().put("version", version.version())
+                .put("createdDate", version.createdDate());
         if (version.description() != null) {
             node.put("description", version.description());
         }
         return node;
+    }
+
+    @PUT
+    @Path("/restapis/{apiId}/documentation/parts")
+    public Response importDocumentationParts(@Context HttpHeaders headers, @PathParam("apiId") String apiId,
+                                             @QueryParam("mode") String mode,
+                                             @QueryParam("failonwarnings") boolean failOnWarnings, String body) {
+        String region = regionResolver.resolveRegion(headers);
+        ApiGatewayService.DocumentationPartImportResult result = service.importDocumentationParts(
+                region, apiId, mode, body, failOnWarnings);
+        ObjectNode response = objectMapper.createObjectNode();
+        response.set("ids", objectMapper.valueToTree(result.ids()));
+        response.set("warnings", objectMapper.valueToTree(result.warnings()));
+        return Response.ok(response.toString()).type(MediaType.APPLICATION_JSON).build();
     }
 
     private static Response json(int status, ObjectNode body) {
@@ -1412,7 +1475,7 @@ public class ApiGatewayController {
         Map<String, String> tags = new HashMap<>();
         members.forEach((key, value) -> {
             if (!(value instanceof String text)) {
-                throw new AwsException("BadRequestException", "The value of tag " + key + " must be a string.", 400);
+                throw ApiGatewayErrors.tagValueNotString(String.valueOf(key));
             }
             tags.put(String.valueOf(key), text);
         });
@@ -1643,8 +1706,7 @@ public class ApiGatewayController {
     public Response updateApi(@Context HttpHeaders headers, @PathParam("apiId") String apiId, String body) {
         String region = regionResolver.resolveRegion(headers);
         try {
-            @SuppressWarnings("unchecked")
-            Map<String, Object> request = objectMapper.readValue(body, Map.class);
+            Map<String, Object> request = JsonNodes.members(objectMapper, body);
             Api updatedApi = v2Service.updateApi(region, apiId, request);
             return Response.ok(toV2ApiNode(updatedApi).toString()).type(MediaType.APPLICATION_JSON).build();
         } catch (JacksonException e) {
@@ -2553,12 +2615,7 @@ public class ApiGatewayController {
             api.getBinaryMediaTypes().forEach(binaryTypes::add);
         }
 
-        EndpointConfiguration epConfig = api.getEndpointConfiguration();
-        if (epConfig == null) {
-            epConfig = new EndpointConfiguration();
-            epConfig.setTypes(List.of(EndpointType.REGIONAL));
-        }
-
+        EndpointConfiguration epConfig = ApiGatewayService.endpointConfigurationOf(api);
         ObjectNode epNode = objectMapper.createObjectNode();
         ArrayNode types = epNode.putArray("types");
         epConfig.getTypes().forEach(t -> types.add(t.name()));
@@ -2582,15 +2639,23 @@ public class ApiGatewayController {
         if (api.getMinimumCompressionSize() != null) {
             node.put("minimumCompressionSize", api.getMinimumCompressionSize());
         }
-        // Not settable on a REST API here, so the emulated value is always the AWS default.
-        // Report it rather than omitting it, because a client that reads an absent member back
-        // as null sees it as a difference from the configuration it just sent and never converges.
-        node.put("disableExecuteApiEndpoint", false);
+        // Always reported, never omitted: a client that reads an absent member back as null sees it as
+        // a difference from the configuration it just sent and never converges.
+        node.put("disableExecuteApiEndpoint", api.isDisableExecuteApiEndpoint());
+        if (api.getVersion() != null) {
+            node.put("version", api.getVersion());
+        }
+        if (api.getSecurityPolicy() != null) {
+            node.put("securityPolicy", api.getSecurityPolicy());
+        }
+        if (api.getEndpointAccessMode() != null) {
+            node.put("endpointAccessMode", api.getEndpointAccessMode());
+        }
 
         // AWS returns the policy JSON-escaped inside the string ({\"Version\":...}), and the
         // Terraform provider unquotes it on read, so a raw document here would fail to parse.
         if (api.getPolicy() != null) {
-            node.put("policy", escapePolicy(service.policyAsKept(api)));
+            node.put("policy", escapePolicy(service.policyOf(region, api)));
         }
 
         return node;
@@ -2737,6 +2802,9 @@ public class ApiGatewayController {
         if (s.getClientCertificateId() != null) {
             node.put("clientCertificateId", s.getClientCertificateId());
         }
+        if (s.getCanarySettings() != null) {
+            node.set("canarySettings", toCanaryNode(s.getCanarySettings()));
+        }
         if (s.getDocumentationVersion() != null) {
             node.put("documentationVersion", s.getDocumentationVersion());
         }
@@ -2764,6 +2832,24 @@ public class ApiGatewayController {
         return node;
     }
 
+    private ObjectNode toCanaryNode(io.floci.aws.services.apigateway.model.Stage.CanarySettings canary) {
+        ObjectNode node = objectMapper.createObjectNode();
+        if (canary.percentTraffic() != null) {
+            node.put("percentTraffic", canary.percentTraffic());
+        }
+        if (canary.deploymentId() != null) {
+            node.put("deploymentId", canary.deploymentId());
+        }
+        if (canary.stageVariableOverrides() != null && !canary.stageVariableOverrides().isEmpty()) {
+            ObjectNode overrides = node.putObject("stageVariableOverrides");
+            canary.stageVariableOverrides().forEach(overrides::put);
+        }
+        if (canary.useStageCache() != null) {
+            node.put("useStageCache", canary.useStageCache());
+        }
+        return node;
+    }
+
     private ObjectNode toMethodSettingNode(MethodSetting setting) {
         ObjectNode node = objectMapper.createObjectNode();
         node.put("metricsEnabled", setting.isMetricsEnabled());
@@ -2787,7 +2873,16 @@ public class ApiGatewayController {
         node.put("name", a.getName());
         node.put("type", a.getType());
         if (a.getAuthorizerUri() != null) node.put("authorizerUri", a.getAuthorizerUri());
+        if (a.getAuthorizerCredentials() != null) {
+            node.put("authorizerCredentials", a.getAuthorizerCredentials());
+        }
         if (a.getIdentitySource() != null) node.put("identitySource", a.getIdentitySource());
+        if (a.getIdentityValidationExpression() != null) {
+            node.put("identityValidationExpression", a.getIdentityValidationExpression());
+        }
+        if (a.getAuthType() != null) {
+            node.put("authType", a.getAuthType());
+        }
         node.put("authorizerResultTtlInSeconds", Integer.parseInt(a.getAuthorizerResultTtlInSeconds()));
         if (a.getProviderARNs() != null && !a.getProviderARNs().isEmpty()) {
             ArrayNode arns = node.putArray("providerARNs");
@@ -2881,9 +2976,7 @@ public class ApiGatewayController {
 
     private Map<String, Object> readJsonBody(String body) {
         try {
-            @SuppressWarnings("unchecked")
-            Map<String, Object> request = objectMapper.readValue(body, Map.class);
-            return request;
+            return JsonNodes.members(objectMapper, body);
         } catch (JacksonException e) {
             throw new AwsException("BadRequestException", e.getMessage(), 400);
         }
@@ -2902,7 +2995,8 @@ public class ApiGatewayController {
         configuration.put("hostedZoneId", d.getRegionalHostedZoneId());
         configuration.put("endpointType", d.getEndpointConfigurationType());
         configuration.put("domainNameStatus", d.getDomainNameStatus());
-        configuration.put("ipAddressType", "ipv4");
+        // An HTTP API domain answers ipv4 until a REST API's setting says otherwise: both read one store.
+        configuration.put("ipAddressType", d.getIpAddressType() != null ? d.getIpAddressType() : "ipv4");
         String certificateArn = ApiGatewayService.v2CertificateArn(d);
         if (certificateArn != null) {
             configuration.put("certificateArn", certificateArn);
@@ -2942,7 +3036,11 @@ public class ApiGatewayController {
         node.put("domainNameArn", ApiGatewayService.domainNameArn(region, d.getDomainName()));
         node.put("domainNameStatus", d.getDomainNameStatus());
         node.put("endpointConfigurationType", d.getEndpointConfigurationType());
-        node.putObject("endpointConfiguration").putArray("types").add(d.getEndpointConfigurationType());
+        ObjectNode endpointConfiguration = node.putObject("endpointConfiguration");
+        endpointConfiguration.putArray("types").add(d.getEndpointConfigurationType());
+        if (d.getIpAddressType() != null) {
+            endpointConfiguration.put("ipAddressType", d.getIpAddressType());
+        }
         if (d.getCertificateName() != null) node.put("certificateName", d.getCertificateName());
         if (d.getCertificateArn() != null) node.put("certificateArn", d.getCertificateArn());
         // An edge-optimized domain reports only its distribution (aws-cli
@@ -2966,6 +3064,22 @@ public class ApiGatewayController {
         }
         if (d.getSecurityPolicy() != null) {
             node.put("securityPolicy", d.getSecurityPolicy());
+        }
+        if (d.getRoutingMode() != null) {
+            node.put("routingMode", d.getRoutingMode());
+        }
+        if (d.getEndpointAccessMode() != null) {
+            node.put("endpointAccessMode", d.getEndpointAccessMode());
+        }
+        if (d.getOwnershipVerificationCertificateArn() != null) {
+            node.put("ownershipVerificationCertificateArn", d.getOwnershipVerificationCertificateArn());
+        }
+        if (d.getMutualTlsTruststoreUri() != null) {
+            ObjectNode truststore = node.putObject("mutualTlsAuthentication");
+            truststore.put("truststoreUri", d.getMutualTlsTruststoreUri());
+            if (d.getMutualTlsTruststoreVersion() != null) {
+                truststore.put("truststoreVersion", d.getMutualTlsTruststoreVersion());
+            }
         }
         if (d.getTags() != null && !d.getTags().isEmpty()) {
             ObjectNode tags = node.putObject("tags");
@@ -3053,6 +3167,12 @@ public class ApiGatewayController {
         if (api.getVersion() != null) {
             node.put("version", api.getVersion());
         }
+        if (api.isDisableSchemaValidation()) {
+            node.put("disableSchemaValidation", true);
+        }
+        if (api.getIpAddressType() != null) {
+            node.put("ipAddressType", api.getIpAddressType());
+        }
         if (api.getWarnings() != null && !api.getWarnings().isEmpty()) {
             ArrayNode warnings = node.putArray("warnings");
             api.getWarnings().forEach(warnings::add);
@@ -3107,6 +3227,19 @@ public class ApiGatewayController {
         }
         if (r.getTarget() != null) node.put("target", r.getTarget());
         if (r.getRouteResponseSelectionExpression() != null) node.put("routeResponseSelectionExpression", r.getRouteResponseSelectionExpression());
+        if (r.isApiGatewayManaged()) {
+            node.put("apiGatewayManaged", true);
+        }
+        node.put("apiKeyRequired", r.isApiKeyRequired());
+        if (r.getModelSelectionExpression() != null) {
+            node.put("modelSelectionExpression", r.getModelSelectionExpression());
+        }
+        if (r.getOperationName() != null) {
+            node.put("operationName", r.getOperationName());
+        }
+        if (r.getRequestModels() != null) {
+            r.getRequestModels().forEach(node.putObject("requestModels")::put);
+        }
         ApiGatewayV2JsonHandler.putRequestParameters(node, "requestParameters", "required", r);
         return node;
     }
@@ -3114,6 +3247,9 @@ public class ApiGatewayController {
     private ObjectNode toV2IntegrationNode(Integration i) {
         ObjectNode node = objectMapper.createObjectNode();
         node.put("integrationId", i.getIntegrationId());
+        if (i.isApiGatewayManaged()) {
+            node.put("apiGatewayManaged", true);
+        }
         if (i.getDescription() != null) {
             node.put("description", i.getDescription());
         }
@@ -3195,6 +3331,9 @@ public class ApiGatewayController {
         node.put("stageName", s.getStageName());
         if (s.getDeploymentId() != null) node.put("deploymentId", s.getDeploymentId());
         node.put("autoDeploy", s.isAutoDeploy());
+        if (s.isApiGatewayManaged()) {
+            node.put("apiGatewayManaged", true);
+        }
         node.put("createdDate", Instant.ofEpochMilli(s.getCreatedDate()).toString());
         node.put("lastUpdatedDate", Instant.ofEpochMilli(s.getLastUpdatedDate()).toString());
         if (s.getStageVariables() != null) {
@@ -3207,6 +3346,9 @@ public class ApiGatewayController {
         }
         if (s.getDescription() != null) {
             node.put("description", s.getDescription());
+        }
+        if (s.getClientCertificateId() != null) {
+            node.put("clientCertificateId", s.getClientCertificateId());
         }
         if (s.getAccessLogSettings() != null) {
             ObjectNode logs = node.putObject("accessLogSettings");
@@ -3275,6 +3417,9 @@ public class ApiGatewayController {
                 jwt.put("issuer", a.getJwtConfiguration().issuer());
             }
         }
+        if (a.getIdentityValidationExpression() != null) {
+            node.put("identityValidationExpression", a.getIdentityValidationExpression());
+        }
         if (a.getAuthorizerCredentialsArn() != null) {
             node.put("authorizerCredentialsArn", a.getAuthorizerCredentialsArn());
         }
@@ -3305,9 +3450,7 @@ public class ApiGatewayController {
             node.set("responseModels", models);
         }
         if (rr.getResponseParameters() != null) {
-            ObjectNode params = objectMapper.createObjectNode();
-            rr.getResponseParameters().forEach(params::put);
-            node.set("responseParameters", params);
+            node.set("responseParameters", objectMapper.valueToTree(rr.getResponseParameters()));
         }
         return node;
     }

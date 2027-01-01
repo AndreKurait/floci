@@ -18,14 +18,16 @@ public class IamRole {
     private String roleName;
     private String path;
     private String arn;
-    private String assumeRolePolicyDocument;
+    private volatile String assumeRolePolicyDocument;
     private String description;
     private int maxSessionDuration = 3600;
+    /** Null until a request sets it: the role then has no console sign-in session limit of its own. */
+    private Integer maxSigninSessionDuration;
     private Instant createDate;
     private Map<String, String> tags = new ConcurrentHashMap<>();
-    private List<String> attachedPolicyArns = new CopyOnWriteArrayList<>();
-    private Map<String, String> inlinePolicies = new ConcurrentHashMap<>();
-    private String permissionsBoundaryArn;
+    private volatile List<String> attachedPolicyArns = new CopyOnWriteArrayList<>();
+    private volatile Map<String, String> inlinePolicies = new ConcurrentHashMap<>();
+    private volatile String permissionsBoundaryArn;
     /** Set only by CreateServiceLinkedRole; the path alone cannot classify a role. */
     private boolean serviceLinkedRole;
     /**
@@ -36,13 +38,6 @@ public class IamRole {
      */
     @JsonInclude(JsonInclude.Include.NON_DEFAULT)
     private boolean identityCenterRole;
-    /**
-     * The unique id the trust policy keeps each role or user it names by, by the ARN it names it with, as
-     * {@code PolicyPrincipalIds#kept} reads them when the policy is saved. Left out of a stored record when empty, so a
-     * role naming none is stored as before.
-     */
-    @JsonInclude(JsonInclude.Include.NON_EMPTY)
-    private Map<String, String> assumeRolePolicyPrincipalIds;
 
     public IamRole() {}
 
@@ -54,6 +49,26 @@ public class IamRole {
         this.arn = arn;
         this.assumeRolePolicyDocument = assumeRolePolicyDocument;
         this.createDate = Instant.now();
+    }
+
+    /** A role of its own with the fields of {@code source}, none of its collections shared. */
+    public IamRole(IamRole source) {
+        this.roleId = source.roleId;
+        this.roleName = source.roleName;
+        this.path = source.path;
+        this.arn = source.arn;
+        this.assumeRolePolicyDocument = source.assumeRolePolicyDocument;
+        this.description = source.description;
+        this.maxSessionDuration = source.maxSessionDuration;
+        this.maxSigninSessionDuration = source.maxSigninSessionDuration;
+        this.createDate = source.createDate;
+        this.tags = source.tags == null ? null : new ConcurrentHashMap<>(source.tags);
+        this.attachedPolicyArns = source.attachedPolicyArns == null ? null
+                : new CopyOnWriteArrayList<>(source.attachedPolicyArns);
+        this.inlinePolicies = source.inlinePolicies == null ? null : new ConcurrentHashMap<>(source.inlinePolicies);
+        this.permissionsBoundaryArn = source.permissionsBoundaryArn;
+        this.serviceLinkedRole = source.serviceLinkedRole;
+        this.identityCenterRole = source.identityCenterRole;
     }
 
     public String getRoleId() { return roleId; }
@@ -71,16 +86,16 @@ public class IamRole {
     public String getAssumeRolePolicyDocument() { return assumeRolePolicyDocument; }
     public void setAssumeRolePolicyDocument(String assumeRolePolicyDocument) { this.assumeRolePolicyDocument = assumeRolePolicyDocument; }
 
-    public Map<String, String> getAssumeRolePolicyPrincipalIds() { return assumeRolePolicyPrincipalIds; }
-    public void setAssumeRolePolicyPrincipalIds(Map<String, String> assumeRolePolicyPrincipalIds) {
-        this.assumeRolePolicyPrincipalIds = assumeRolePolicyPrincipalIds;
-    }
-
     public String getDescription() { return description; }
     public void setDescription(String description) { this.description = description; }
 
     public int getMaxSessionDuration() { return maxSessionDuration; }
     public void setMaxSessionDuration(int maxSessionDuration) { this.maxSessionDuration = maxSessionDuration; }
+
+    public Integer getMaxSigninSessionDuration() { return maxSigninSessionDuration; }
+    public void setMaxSigninSessionDuration(Integer maxSigninSessionDuration) {
+        this.maxSigninSessionDuration = maxSigninSessionDuration;
+    }
 
     public Instant getCreateDate() { return createDate; }
     public void setCreateDate(Instant createDate) { this.createDate = createDate; }

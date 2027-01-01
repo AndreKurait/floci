@@ -1,6 +1,8 @@
 package io.floci.aws.services.redshiftserverless;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountPurgeable;
+import io.floci.aws.core.common.ArnResourcePrefix;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PaginatedResult;
@@ -8,12 +10,16 @@ import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.core.common.StoredResourceArns;
+import io.floci.aws.core.common.docker.VpcResource;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.MemoryRunDirectory;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.ec2.VpcResources;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.redshift.RedshiftAuditLogPublisher;
 import io.floci.aws.services.redshift.RedshiftAuditTarget;
 import io.floci.aws.services.redshift.SnapshotDumpCopier;
+import io.floci.aws.services.redshift.SnapshotDumpDirectories;
 import io.floci.aws.services.redshift.TempCredential;
 import io.floci.aws.services.redshift.model.Endpoint;
 import io.floci.aws.services.redshiftserverless.RedshiftServerlessSnapshotCopyService.CopyRule;
@@ -26,8 +32,10 @@ import io.floci.aws.services.secretsmanager.ManagedSecretRotator;
 import io.floci.aws.services.secretsmanager.model.Secret;
 import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.StorageSettings;
+import io.quarkus.runtime.ShutdownEvent;
 import io.quarkus.runtime.StartupEvent;
 import io.quarkus.runtime.annotations.RegisterForReflection;
+import jakarta.annotation.PostConstruct;
 import jakarta.annotation.Priority;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
@@ -44,7 +52,6 @@ import java.nio.file.Paths;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -55,16 +62,17 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
-import java.util.stream.Stream;
 
 import static io.floci.aws.core.common.Strings.blankToNull;
 
 @ApplicationScoped
-public class RedshiftServerlessService implements Resettable, StoredResourceArns, ManagedSecretRotator {
+public class RedshiftServerlessService implements Resettable, AccountPurgeable, StoredResourceArns,
+        ManagedSecretRotator {
     private static final Logger LOG = Logger.getLogger(RedshiftServerlessService.class);
     private static final String DUMPS = "redshift-serverless-dumps";
 
@@ -136,9 +144,16 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
     /** Whether the snapshots' records are in memory. */
     private final boolean inMemory;
     private final Map<String, String> rotationReservations = new ConcurrentHashMap<>();
+    /** The accounts closed since the last reset, for which nothing is started or copied any more. */
+    private final Set<String> purgedAccounts = ConcurrentHashMap.newKeySet();
+    /** Whether a reset runs, during which nothing is started or copied for any account. Guarded by the monitor. */
+    private boolean resetting;
     /** Looked up lazily: the endpoint service is built on this one. */
     @Inject
     Instance<RedshiftServerlessEndpointAccessService> endpointAccess;
+    /** The VPCs of the workgroups, for their listeners; set by CDI. */
+    @Inject
+    VpcResources vpcResources;
     /** Looked up lazily so a build without the publisher, and the unit tests that never wire one, still start. */
     @Inject
     Instance<RedshiftAuditLogPublisher> auditPublisher;
@@ -158,10 +173,10 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
                 StorageSettings.MEMORY.equals(serviceConfigAccess.storageMode("redshiftserverless")));
     }
 
-    /** Package-private constructor for testing. */
     RedshiftServerlessService(StorageFactory storageFactory, RegionResolver regionResolver,
                               RedshiftServerlessEndpoints endpoints, RedshiftServerlessRuntime runtime,
-                              EmulatorConfig config, RedshiftServerlessAdminSecrets adminSecrets, boolean inMemory) {
+                              EmulatorConfig config, RedshiftServerlessAdminSecrets adminSecrets,
+                              boolean inMemory) {
         this.namespaces = storageFactory.create("redshiftserverless", "redshiftserverless-namespaces.json",
                 new TypeReference<Map<String, Namespace>>() {});
         this.workgroups = storageFactory.create("redshiftserverless", "redshiftserverless-workgroups.json",
@@ -181,15 +196,25 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
      * shared pool; if a provisioned cluster already took it, the workgroup gets a new endpoint and the
      * change is stored. The priority places this after the default-priority observers, which includes
      * {@code RedshiftService}, so every persisted cluster has reserved its own port by then and the
-     * two services cannot be handed the same one.
+     * two services cannot be handed the same one. The monitor makes a purge of an account wait for the recovery,
+     * which would otherwise start and store a workgroup again that the purge has just removed.
      */
-    void onStart(@Observes @Priority(Interceptor.Priority.APPLICATION + 600) StartupEvent event) {
+    synchronized void onStart(@Observes @Priority(Interceptor.Priority.APPLICATION + 600) StartupEvent event) {
+        SnapshotDumpDirectories.deleteOfMemoryRun(config, DUMPS, inMemory);
         for (AccountAwareStorageBackend.AccountEntry<Workgroup> entry : workgroups.scanAllAccountEntries(key -> true)) {
             Workgroup workgroup = new Workgroup(entry.value());
+            if (inMemory) {
+                runtime.seeded(entry.accountId(), regionOf(entry.key()), workgroup.getWorkgroupName());
+            }
             workgroup.setEndpoint(endpoints.restore(workgroup.getEndpoint()));
             recoverRuntime(entry.accountId(), regionOf(entry.key()), workgroup);
             workgroups.putForAccount(entry.accountId(), entry.key(), workgroup);
         }
+    }
+
+    /** Nobody knows the namespaces and snapshots of a memory run after its stop, so their data goes with it. */
+    void onStop(@Observes ShutdownEvent event) {
+        SnapshotDumpDirectories.deleteOfMemoryRun(config, DUMPS, inMemory);
     }
 
     /**
@@ -206,8 +231,18 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
             LOG.warnv("Workgroup {0} has no namespace admin credentials to restore its runtime with", workgroup.getWorkgroupName());
             return;
         }
+        Path data = savedData(accountId, region, namespace.get());
         try {
+            if (Files.exists(data) && !runtime.hasContainer(accountId, region, workgroup.getWorkgroupName())) {
+                clearRuntime(workgroup);
+                LOG.warnv("Workgroup {0} is not started: Floci stopped while it was deleted. Delete it again. The data"
+                        + " of its namespace is in {1}, and the next workgroup gets it.",
+                        workgroup.getWorkgroupName(), data);
+                return;
+            }
             startRuntime(accountId, region, workgroup, namespace.get(), true);
+            // The container has been in use since the data was saved.
+            deleteDumpQuietly(dataFile(accountId, region, namespace.get()));
         } catch (RuntimeException e) {
             clearRuntime(workgroup);
             LOG.warnv(e, "Failed to recover the runtime of workgroup {0}", workgroup.getWorkgroupName());
@@ -226,15 +261,65 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
      */
     private void startRuntime(String accountId, String region, Workgroup workgroup, Namespace namespace,
                               boolean adopt) {
+        if (resetting) {
+            throw new AwsException("ServiceUnavailable", "Floci's state is being reset. Try again.", 503);
+        }
+        if (purgedAccounts.contains(accountId)) {
+            throw new IllegalStateException("Workgroup " + workgroup.getWorkgroupName()
+                    + " was not started because its account was closed.");
+        }
         String masterUsername = workgroup.getMasterUsername() != null
                 ? workgroup.getMasterUsername() : adminUserOf(namespace);
-        RedshiftServerlessRuntime.Backend backend = runtime.start(accountId, region, workgroup.getWorkgroupName(),
-                masterUsername, namespace.getAdminUserPassword(), namespace.getDbName(), workgroup.getEndpoint(),
-                adopt, adminSupplier(accountId, region, namespace.getNamespaceName()), workgroup.getWorkgroupArn());
+        Supplier<Optional<RedshiftServerlessRuntime.AdminCredentials>> admin =
+                adminSupplier(accountId, region, namespace.getNamespaceName());
+        RedshiftServerlessRuntime.NamespaceRoles roles = rolesOf(namespace);
+        Path data = savedData(accountId, region, namespace);
+        RedshiftServerlessRuntime.Backend backend = adopt || !Files.exists(data)
+                ? runtime.start(accountId, region, workgroup.getWorkgroupName(), masterUsername,
+                        namespace.getAdminUserPassword(), namespace.getDbName(), workgroup.getEndpoint(), adopt, admin,
+                        workgroup.getWorkgroupArn(), roles)
+                : runtime.start(accountId, region, workgroup.getWorkgroupName(), masterUsername,
+                        namespace.getAdminUserPassword(), namespace.getDbName(), workgroup.getEndpoint(), false, admin,
+                        workgroup.getWorkgroupArn(), roles, data);
         workgroup.setMasterUsername(masterUsername);
         workgroup.setRuntimeHost(backend.host());
         workgroup.setRuntimePort(backend.port());
         registerAudit(accountId, region, workgroup, namespace);
+    }
+
+    @PostConstruct
+    void registerWorkgroupVpcs() {
+        runtime.workgroupVpcs(this::workgroupVpc);
+        runtime.restoreNotes(this::restoreNote);
+    }
+
+    /** Under the workgroup's ID, which no later workgroup of its name has. */
+    private Path restoreNote(String accountId, String region, String workgroupName) {
+        String id = workgroups.getForAccount(accountId, storageKey(region, workgroupName))
+                .map(Workgroup::getWorkgroupId).orElse(null);
+        return id == null ? null : dumpDir(accountId, region).resolve("restores").resolve(id).resolve("running");
+    }
+
+    /**
+     * Where a workgroup is: in its subnets' VPC, or without any in the default VPC, and in the VPC of each endpoint
+     * access that leads to it, which reports its address. Null for a publicly accessible one, which any VPC reaches.
+     */
+    private VpcResource workgroupVpc(String accountId, String region, String workgroupName) {
+        Workgroup workgroup = workgroups.getForAccount(accountId, storageKey(region, workgroupName)).orElse(null);
+        if (workgroup == null) {
+            return VpcResource.UNKNOWN;
+        }
+        if (workgroup.isPubliclyAccessible()) {
+            return null;
+        }
+        VpcResource vpc = vpcResources.in(accountId, region, null, workgroup.getSubnetIds());
+        if (endpointAccess == null || endpointAccess.isUnsatisfied()) {
+            return vpc;
+        }
+        for (List<String> subnetIds : endpointAccess.get().subnetsLeadingTo(accountId, region, workgroup)) {
+            vpc = vpc.and(vpcResources.in(accountId, region, null, subnetIds));
+        }
+        return vpc;
     }
 
     /** Stops the workgroup's runtime, and with it the audit export of its namespace. */
@@ -253,10 +338,17 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
                 ? Optional.empty() : Optional.of(auditPublisher.get());
     }
 
-    /** Re-registers the audit export of the namespace's workgroup after the namespace's settings changed. */
-    private void syncAudit(String accountId, String region, Namespace namespace) {
-        workgroupOf(namespace.getNamespaceName(), region)
-                .ifPresent(workgroup -> registerAudit(accountId, region, workgroup, namespace));
+    /** Gives the namespace's workgroup the roles and the audit export of the namespace after its settings changed. */
+    private void syncWorkgroup(String accountId, String region, Namespace namespace) {
+        workgroupOf(namespace.getNamespaceName(), region).ifPresent(workgroup -> {
+            runtime.updateIamRoles(accountId, region, workgroup.getWorkgroupName(), rolesOf(namespace));
+            registerAudit(accountId, region, workgroup, namespace);
+        });
+    }
+
+    private static RedshiftServerlessRuntime.NamespaceRoles rolesOf(Namespace namespace) {
+        return new RedshiftServerlessRuntime.NamespaceRoles(namespace.getIamRoles(),
+                blankToNull(namespace.getDefaultIamRoleArn()));
     }
 
     /**
@@ -289,7 +381,7 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
                 .anyMatch(parameter -> "enable_user_activity_logging".equals(parameter.getParameterKey())
                         && "true".equalsIgnoreCase(parameter.getParameterValue()));
         return new RedshiftAuditTarget(backendId, "serverless", "/aws/redshift/" + namespace.getNamespaceName(),
-                "namespace/" + namespace.getNamespaceName(), !exports.isEmpty(), "cloudwatch", null, null, exports,
+                RedshiftServerlessResourceType.NAMESPACE.prefix() + namespace.getNamespaceName(), !exports.isEmpty(), "cloudwatch", null, null, exports,
                 activityLogging, 0L);
     }
 
@@ -331,6 +423,18 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
                                                   List<String> logExports, Map<String, String> tags,
                                                   Boolean manageAdminPassword, String adminPasswordSecretKmsKeyId,
                                                   String region) {
+        return createNamespace(namespaceName, adminUsername, adminUserPassword, dbName, kmsKeyId,
+                defaultIamRoleArn, iamRoles, logExports, tags, manageAdminPassword, adminPasswordSecretKmsKeyId,
+                region, null);
+    }
+
+    /** As above, for {@code caller}; null where the request is made for none, who is checked for nothing. */
+    public synchronized Namespace createNamespace(String namespaceName, String adminUsername,
+                                                  String adminUserPassword, String dbName, String kmsKeyId,
+                                                  String defaultIamRoleArn, List<String> iamRoles,
+                                                  List<String> logExports, Map<String, String> tags,
+                                                  Boolean manageAdminPassword, String adminPasswordSecretKmsKeyId,
+                                                  String region, Caller caller) {
         validateManagedPassword(manageAdminPassword, adminUserPassword, adminPasswordSecretKmsKeyId);
         validateNamespaceName(namespaceName);
         String key = storageKey(region, namespaceName);
@@ -342,7 +446,7 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
         namespace.setNamespaceName(namespaceName);
         namespace.setNamespaceId(UUID.randomUUID().toString());
         namespace.setNamespaceArn(regionResolver.buildArn("redshift-serverless", region,
-                "namespace/" + namespace.getNamespaceId()));
+                RedshiftServerlessResourceType.NAMESPACE.prefix() + namespace.getNamespaceId()));
         namespace.setAdminUsername(adminUsername);
         namespace.setAdminUsername(adminUserOf(namespace));
         namespace.setAdminUserPassword(blankToNull(adminUserPassword));
@@ -356,7 +460,7 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
         namespace.setTags(tags == null ? new LinkedHashMap<>() : new LinkedHashMap<>(tags));
         if (Boolean.TRUE.equals(manageAdminPassword)) {
             namespace.setAdminUserPassword(runtime.generatePassword());
-            requireAdminSecrets().create(namespace, adminPasswordSecretKmsKeyId, region);
+            requireAdminSecrets().create(namespace, adminPasswordSecretKmsKeyId, region, caller);
         }
         try {
             namespaces.put(key, namespace);
@@ -399,7 +503,8 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
                                                   String defaultIamRoleArn, List<String> iamRoles,
                                                   List<String> logExports, String region) {
         return applyNamespaceUpdate(namespaceName, adminUsername, adminUserPassword, kmsKeyId,
-                defaultIamRoleArn, iamRoles, logExports, null, null, region, false, false);
+                defaultIamRoleArn, iamRoles, logExports, null, null, region, false, false,
+                null);
     }
 
     public synchronized Namespace updateNamespace(String namespaceName, String adminUsername,
@@ -407,9 +512,19 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
                                                   String defaultIamRoleArn, List<String> iamRoles,
                                                   List<String> logExports, Boolean manageAdminPassword,
                                                   String adminPasswordSecretKmsKeyId, String region) {
+        return updateNamespace(namespaceName, adminUsername, adminUserPassword, kmsKeyId, defaultIamRoleArn, iamRoles,
+                logExports, manageAdminPassword, adminPasswordSecretKmsKeyId, region, null);
+    }
+
+    /** As above, for {@code caller}; null where the request is made for none, who is checked for nothing. */
+    public synchronized Namespace updateNamespace(String namespaceName, String adminUsername,
+                                                  String adminUserPassword, String kmsKeyId,
+                                                  String defaultIamRoleArn, List<String> iamRoles,
+                                                  List<String> logExports, Boolean manageAdminPassword,
+                                                  String adminPasswordSecretKmsKeyId, String region, Caller caller) {
         return applyNamespaceUpdate(namespaceName, adminUsername, adminUserPassword, kmsKeyId,
                 defaultIamRoleArn, iamRoles, logExports, manageAdminPassword, adminPasswordSecretKmsKeyId, region, false,
-                false);
+                false, caller);
     }
 
     /**
@@ -422,17 +537,19 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
                                                      String defaultIamRoleArn, List<String> iamRoles,
                                                      List<String> logExports, String region) {
         return applyNamespaceUpdate(namespaceName, adminUsername, adminUserPassword, kmsKeyId,
-                defaultIamRoleArn, iamRoles, logExports, null, null, region, true, false);
+                defaultIamRoleArn, iamRoles, logExports, null, null, region, true, false,
+                null);
     }
 
     public synchronized Namespace reconcileNamespace(String namespaceName, String adminUsername,
                                                      String adminUserPassword, String kmsKeyId,
                                                      String defaultIamRoleArn, List<String> iamRoles,
                                                      List<String> logExports, Boolean manageAdminPassword,
-                                                     String adminPasswordSecretKmsKeyId, String region) {
+                                                     String adminPasswordSecretKmsKeyId, String region,
+                                                     Caller caller) {
         return applyNamespaceUpdate(namespaceName, adminUsername, adminUserPassword, kmsKeyId,
                 defaultIamRoleArn, iamRoles, logExports, manageAdminPassword, adminPasswordSecretKmsKeyId, region, true,
-                false);
+                false, caller);
     }
 
     /**
@@ -445,7 +562,7 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
                                            String defaultIamRoleArn, List<String> iamRoles,
                                            List<String> logExports, Boolean manageAdminPassword,
                                            String adminPasswordSecretKmsKeyId, String region, boolean resetOmitted,
-                                           boolean forceManagedPasswordRotation) {
+                                           boolean forceManagedPasswordRotation, Caller caller) {
         String key = storageKey(region, namespaceName);
         Namespace current = getNamespace(namespaceName, region);
         boolean wasManaged = current.getAdminPasswordSecretArn() != null;
@@ -472,6 +589,9 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
         if (!managed && wasManaged && blankToNull(adminUserPassword) == null) {
             throw ServerlessSupport.validation("adminUserPassword is required when disabling managed admin credentials.");
         }
+        if (wasManaged && !managed) {
+            requireAdminSecrets().requireCallerMayGiveUp(current, caller);
+        }
         if (managed) {
             updated.setAdminUsername(adminUserOf(updated));
             if (!wasManaged || forceManagedPasswordRotation) {
@@ -492,11 +612,17 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
                 && (!Objects.equals(current.getAdminUsername(), updated.getAdminUsername())
                 || !Objects.equals(current.getAdminPasswordSecretKmsKeyId(), updated.getAdminPasswordSecretKmsKeyId())
                 || !Objects.equals(current.getAdminUserPassword(), updated.getAdminUserPassword()));
+        boolean callerChecked = secretUpdated && requireAdminSecrets().checks(caller);
+        // An update for a checked caller changes the secret whole or not at all; any other may stop halfway.
+        boolean secretChanged = !callerChecked;
         boolean backendChanged = false;
         boolean storeAttempted = false;
         try {
             if (managed && !wasManaged) {
-                requireAdminSecrets().create(updated, adminPasswordSecretKmsKeyId, region);
+                requireAdminSecrets().create(updated, adminPasswordSecretKmsKeyId, region, caller);
+            } else if (secretUpdated && callerChecked) {
+                requireAdminSecrets().update(current, updated, region, caller);
+                secretChanged = true;
             } else if (secretUpdated) {
                 requireAdminSecrets().update(updated, region);
             }
@@ -506,7 +632,7 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
             }
             storeAttempted = true;
             namespaces.put(key, updated);
-            syncAudit(workgroups.accountId(), region, updated);
+            syncWorkgroup(workgroups.accountId(), region, updated);
             if (wasManaged && !managed) {
                 requireAdminSecrets().delete(current, region);
             }
@@ -514,7 +640,7 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
             if (storeAttempted) {
                 compensate(() -> {
                     namespaces.put(key, current);
-                    syncAudit(workgroups.accountId(), region, current);
+                    syncWorkgroup(workgroups.accountId(), region, current);
                 }, failure, "restore namespace credentials");
             }
             if (backendChanged) {
@@ -522,7 +648,7 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
             }
             if (managed && !wasManaged && updated.getAdminPasswordSecretArn() != null) {
                 compensate(() -> requireAdminSecrets().delete(updated, region), failure, "delete orphaned admin secret");
-            } else if (secretUpdated) {
+            } else if (secretUpdated && secretChanged) {
                 compensate(() -> requireAdminSecrets().update(current, region), failure, "restore managed admin secret");
             }
             throw failure;
@@ -564,49 +690,83 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
             }
         }
         namespaces.put(storageKey(region, previous.getNamespaceName()), previous);
-        syncAudit(workgroups.accountId(), region, previous);
+        syncWorkgroup(workgroups.accountId(), region, previous);
     }
 
-    public Namespace deleteNamespace(String namespaceName, String region) {
-        return deleteNamespace(namespaceName, null, null, region);
+    public synchronized Namespace deleteNamespace(String namespaceName, String region) {
+        return deleteNamespace(namespaceName, region, null);
     }
 
     /**
-     * Deletes a namespace, taking a snapshot named {@code finalSnapshotName} first when one is given. The
-     * snapshot is what {@link #createSnapshot} takes of a namespace without a workgroup: metadata only.
+     * Deletes a namespace that whoever created it can't finish, unless it has gone by now. It goes by its ID: someone
+     * may have deleted it meanwhile and made another one of its name.
      */
-    public synchronized Namespace deleteNamespace(String namespaceName, String finalSnapshotName,
-                                                  Integer finalSnapshotRetentionPeriod, String region) {
+    public synchronized void deleteCreated(Namespace created, String region, Caller caller) {
+        if (!hasGone(created, region)) {
+            deleteNamespace(created.getNamespaceName(), region, caller);
+        }
+    }
+
+    /** Refuses to go on with a namespace that has gone since its create. */
+    public void requireCreated(Namespace created, String region) {
+        if (hasGone(created, region)) {
+            throw notFound(created.getNamespaceName());
+        }
+    }
+
+    /** Whether {@code created} has gone since its create, whether or not another one has its name. */
+    public boolean hasGone(Namespace created, String region) {
+        return namespaces.get(storageKey(region, created.getNamespaceName()))
+                .filter(stored -> created.getNamespaceId().equals(stored.getNamespaceId())).isEmpty();
+    }
+
+    /** Deletes the namespace; with {@code caller} checked, the managed secret is deleted only if it may be. */
+    public synchronized Namespace deleteNamespace(String namespaceName, String region, Caller caller) {
+        return deleteNamespace(namespaceName, region, caller, null, null);
+    }
+
+    /**
+     * As above; a {@code finalSnapshotName} takes a snapshot of the namespace first and keeps it for
+     * {@code finalSnapshotRetentionPeriod} days, so the snapshot outlives the namespace. The snapshot is
+     * refused before anything is deleted, and removed again if the delete then fails. A workgroup has to
+     * be deleted first, so the snapshot holds the database that the last one left to the namespace.
+     */
+    public synchronized Namespace deleteNamespace(String namespaceName, String region, Caller caller,
+                                                  String finalSnapshotName, Integer finalSnapshotRetentionPeriod) {
+        Namespace current = getNamespace(namespaceName, region);
         if (finalSnapshotName != null) {
             validateSnapshotName(finalSnapshotName, "finalSnapshotName");
             validateRetentionPeriod(finalSnapshotRetentionPeriod, "finalSnapshotRetentionPeriod");
         }
-        Namespace current = getNamespace(namespaceName, region);
         Namespace deleted = new Namespace(current);
         // A workgroup cannot outlive its namespace; the model lists ConflictException for this call
         // but not its trigger, so this guard is the single place to relax if AWS turns out to differ.
         if (workgroupOf(namespaceName, region).isPresent()) {
             throw ServerlessSupport.conflict("The namespace " + namespaceName + " still has a workgroup. Delete the workgroup first.");
         }
-        if (finalSnapshotName != null) {
-            createSnapshot(finalSnapshotName, namespaceName, finalSnapshotRetentionPeriod, null, region);
+        if (current.getAdminPasswordSecretArn() != null) {
+            requireAdminSecrets().requireCallerMayGiveUp(current, caller);
         }
         String key = storageKey(region, namespaceName);
+        if (finalSnapshotName != null) {
+            createSnapshot(finalSnapshotName, namespaceName, finalSnapshotRetentionPeriod, new LinkedHashMap<>(),
+                    region);
+        }
         try {
             namespaces.delete(key);
             if (deleted.getAdminPasswordSecretArn() != null) {
                 requireAdminSecrets().delete(deleted, region);
             }
         } catch (RuntimeException failure) {
-            compensate(() -> {
-                namespaces.put(key, current);
-                if (finalSnapshotName != null) {
-                    // Left behind, it would refuse the retry of this deletion as a name already in use.
-                    deleteSnapshot(finalSnapshotName, region);
-                }
-            }, failure, "restore namespace after failed deletion");
+            compensate(() -> namespaces.put(key, current), failure, "restore namespace after failed deletion");
+            if (finalSnapshotName != null) {
+                // Left behind, it would refuse the retry of this deletion as a name already in use.
+                compensate(() -> deleteSnapshot(finalSnapshotName, region), failure,
+                        "remove the final snapshot after failed deletion");
+            }
             throw failure;
         }
+        forgetData(dataFile(workgroups.accountId(), region, deleted), snapshots, namespaces);
         deleted.setStatus("DELETING");
         return deleted;
     }
@@ -616,7 +776,8 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
      * in the source namespace's own region; a snapshot that should appear as a cross-region copy
      * is created by calling this in the standby region, where it is immediately AVAILABLE. When
      * the namespace's workgroup has a live database its contents are dumped with pg_dump, the way
-     * provisioned Redshift snapshots work; with no live database the snapshot is metadata only.
+     * provisioned Redshift snapshots work, and a namespace without a workgroup gives what its last one
+     * left. With no live database and nothing left the snapshot is metadata only.
      */
     public synchronized RedshiftServerlessSnapshot createSnapshot(String snapshotName, String namespaceName,
                                                                   Integer retentionPeriod,
@@ -635,7 +796,7 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
         snapshot.setRegion(region);
         snapshot.setAccountId(regionResolver.getAccountId());
         snapshot.setOwnerAccount(regionResolver.getAccountId());
-        snapshot.setSnapshotArn(regionResolver.buildArn("redshift-serverless", region, "snapshot/" + snapshotName));
+        snapshot.setSnapshotArn(regionResolver.buildArn("redshift-serverless", region, RedshiftServerlessResourceType.SNAPSHOT.prefix() + snapshotName));
         snapshot.setStatus("AVAILABLE");
         snapshot.setSnapshotCreateTime(Instant.now());
         snapshot.setAdminUsername(adminUserOf(namespace));
@@ -661,7 +822,11 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
 
     private void dumpDatabase(RedshiftServerlessSnapshot snapshot, Namespace namespace, String region) {
         Optional<Workgroup> attached = workgroupOf(namespace.getNamespaceName(), region);
-        if (attached.isEmpty() || !hasLiveRuntime(attached.get())) {
+        if (attached.isEmpty()) {
+            copyData(snapshot, namespace, region);
+            return;
+        }
+        if (!hasLiveRuntime(attached.get())) {
             return;
         }
         Path dumpFile = dumpFileOf(snapshot.getSnapshotName(), region);
@@ -679,6 +844,56 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
         }
     }
 
+    private void copyData(RedshiftServerlessSnapshot snapshot, Namespace namespace, String region) {
+        Path data = savedData(workgroups.accountId(), region, namespace);
+        if (!Files.exists(data)) {
+            return;
+        }
+        try {
+            snapshot.setSqlDump(SnapshotDumpCopier.copy(data, data.getParent(), dumpDir(region)).toString());
+        } catch (IOException e) {
+            throw new AwsException("InternalServerException",
+                    "Failed to take snapshot " + snapshot.getSnapshotName() + ": " + e.getMessage(), 500);
+        }
+    }
+
+    /**
+     * Where the namespace's database is while the namespace has no workgroup, whose container it is in otherwise.
+     * Under the namespace's ID, which no later namespace of its name has.
+     */
+    private Path dataFile(String accountId, String region, Namespace namespace) {
+        return dataFile(dumpDir(accountId, region), namespace);
+    }
+
+    private static Path dataFile(Path dumpDir, Namespace namespace) {
+        return dumpDir.resolve("namespaces").resolve(namespace.getNamespaceId() + ".sql");
+    }
+
+    /** {@link #dataFile} to read: in memory mode a seeded namespace can have it where another run keeps it. */
+    private Path savedData(String accountId, String region, Namespace namespace) {
+        Path own = dataFile(accountId, region, namespace);
+        return Files.exists(own) ? own : dataFile(dumpDir(false, accountId, region), namespace);
+    }
+
+    /**
+     * Deletes a namespace's data that nobody needs there any more, once {@code changed} is on disk: a stop of Floci
+     * before that brings back the records that need the data.
+     */
+    private static void forgetData(Path data, AccountAwareStorageBackend<?>... changed) {
+        if (!Files.exists(data)) {
+            return;
+        }
+        try {
+            for (AccountAwareStorageBackend<?> store : changed) {
+                store.flushOrThrow();
+            }
+        } catch (RuntimeException e) {
+            LOG.warnv(e, "The data of a namespace is left in {0}", data);
+            return;
+        }
+        deleteDumpQuietly(data);
+    }
+
     private static boolean hasLiveRuntime(Workgroup workgroup) {
         return workgroup.getRuntimeHost() != null && workgroup.getRuntimePort() > 0;
     }
@@ -689,6 +904,10 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
     }
 
     private Path dumpDir(String accountId, String region) {
+        return dumpDir(inMemory, accountId, region);
+    }
+
+    private Path dumpDir(boolean inMemory, String accountId, String region) {
         return dumpRoot(inMemory).resolve(accountId).resolve(region).normalize();
     }
 
@@ -697,14 +916,12 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
      * that another run keeps in {@code <persistentPath>/redshift-serverless-dumps/<accountId>/<region>}.
      */
     private Path readDumpDir(String accountId, String region, String stored) {
-        Path kept = dumpRoot(false).resolve(accountId).resolve(region).normalize();
-        return MemoryRunDirectory.readFrom(dumpDir(accountId, region), kept,
+        return MemoryRunDirectory.readFrom(dumpDir(accountId, region), dumpDir(false, accountId, region),
                 Paths.get(stored).toAbsolutePath().normalize()::startsWith);
     }
 
     private Path dumpRoot(boolean inMemory) {
-        return MemoryRunDirectory.of(Paths.get(config.storage().persistentPath()), inMemory)
-                .resolve(DUMPS).toAbsolutePath().normalize();
+        return SnapshotDumpDirectories.root(config, DUMPS, inMemory);
     }
 
     private Path dumpFileOf(String snapshotName, String region) {
@@ -759,7 +976,7 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
 
     /** Same as above for a snapshot {@code ownerAccount} owns, as a cross-account restore names it. */
     public String snapshotNameFromArn(String snapshotArn, String region, String ownerAccount, String memberName) {
-        String prefix = regionResolver.buildArn("redshift-serverless", region, ownerAccount, "snapshot/");
+        String prefix = regionResolver.buildArn("redshift-serverless", region, ownerAccount, RedshiftServerlessResourceType.SNAPSHOT.prefix());
         if (snapshotArn == null || !snapshotArn.startsWith(prefix) || snapshotArn.length() == prefix.length()) {
             throw ServerlessSupport.validation(memberName + " does not identify a snapshot in this account and Region.");
         }
@@ -854,7 +1071,7 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
         for (CopyRule rule : rules) {
             boolean sameNamespace = findNamespaceForAccount(rule.accountId(), rule.namespaceName(), rule.sourceRegion())
                     .map(namespace -> Objects.equals(namespace.getNamespaceId(), rule.namespaceId())).orElse(false);
-            if (!sameNamespace) {
+            if (!sameNamespace || resetting || purgedAccounts.contains(rule.accountId())) {
                 continue;
             }
             for (RedshiftServerlessSnapshot snapshot : snapshots.scanForAccount(rule.accountId(),
@@ -910,7 +1127,7 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
         RedshiftServerlessSnapshot copy = new RedshiftServerlessSnapshot(source);
         copy.setRegion(rule.destinationRegion());
         copy.setSnapshotArn(AwsArnUtils.Arn.of("redshift-serverless", rule.destinationRegion(), rule.accountId(),
-                "snapshot/" + name).toString());
+                RedshiftServerlessResourceType.SNAPSHOT.prefix() + name).toString());
         copy.setStatus("AVAILABLE");
         copy.setSnapshotCreateTime(now);
         copy.setKmsKeyId(rule.destinationKmsKeyId());
@@ -1062,6 +1279,16 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
                                                           String snapshotName, String ownerAccount,
                                                           Boolean manageAdminPassword,
                                                           String adminPasswordSecretKmsKeyId, String region) {
+        return restoreFromSnapshot(namespaceName, workgroupName, snapshotName, ownerAccount, manageAdminPassword,
+                adminPasswordSecretKmsKeyId, region, null);
+    }
+
+    /** As above, for {@code caller}; null where the request is made for none, who is checked for nothing. */
+    public synchronized RestoreResult restoreFromSnapshot(String namespaceName, String workgroupName,
+                                                          String snapshotName, String ownerAccount,
+                                                          Boolean manageAdminPassword,
+                                                          String adminPasswordSecretKmsKeyId, String region,
+                                                          Caller caller) {
         validateManagedPassword(manageAdminPassword, null, adminPasswordSecretKmsKeyId);
         validateNamespaceName(namespaceName);
         RedshiftServerlessSnapshot snapshot = getSnapshot(snapshotName, region);
@@ -1070,7 +1297,7 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
             throw snapshotNotFound(snapshotName);
         }
         return restoreFrom(namespaceName, workgroupName, snapshot, workgroups.accountId(), manageAdminPassword,
-                adminPasswordSecretKmsKeyId, region);
+                adminPasswordSecretKmsKeyId, region, caller);
     }
 
     /**
@@ -1081,13 +1308,23 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
                                                                 String snapshotName, String snapshotAccountId,
                                                                 Boolean manageAdminPassword,
                                                                 String adminPasswordSecretKmsKeyId, String region) {
+        return restoreFromSharedSnapshot(namespaceName, workgroupName, snapshotName, snapshotAccountId,
+                manageAdminPassword, adminPasswordSecretKmsKeyId, region, null);
+    }
+
+    /** As above, for {@code caller}; null where the request is made for none, who is checked for nothing. */
+    public synchronized RestoreResult restoreFromSharedSnapshot(String namespaceName, String workgroupName,
+                                                                String snapshotName, String snapshotAccountId,
+                                                                Boolean manageAdminPassword,
+                                                                String adminPasswordSecretKmsKeyId, String region,
+                                                                Caller caller) {
         validateManagedPassword(manageAdminPassword, null, adminPasswordSecretKmsKeyId);
         validateNamespaceName(namespaceName);
         RedshiftServerlessSnapshot snapshot = findSnapshotOfAccount(snapshotAccountId, snapshotName, region)
                 .orElseThrow(() -> snapshotNotFound(snapshotName));
         requireAvailableSnapshot(snapshot);
         return restoreFrom(namespaceName, workgroupName, snapshot, snapshotAccountId, manageAdminPassword,
-                adminPasswordSecretKmsKeyId, region);
+                adminPasswordSecretKmsKeyId, region, caller);
     }
 
     /** Whether {@code ownerAccount} names an account other than the caller's. */
@@ -1110,20 +1347,23 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
             return Optional.empty();
         }
         String name = names.getFirst();
-        return switch (type) {
-            case "namespace" -> findNamespace(name, region).map(Namespace::getNamespaceArn);
-            case "workgroup" -> findWorkgroup(name, region).map(Workgroup::getWorkgroupArn);
-            case "snapshot" -> findSnapshot(name, region).map(RedshiftServerlessSnapshot::getSnapshotArn);
-            case "endpointAccess" -> endpointAccess == null || endpointAccess.isUnsatisfied() ? Optional.empty()
+        if ("endpointAccess".equals(type)) {
+            return endpointAccess == null || endpointAccess.isUnsatisfied() ? Optional.empty()
                     : endpointAccess.get().findEndpointArn(name, region);
-            default -> Optional.empty();
+        }
+        return switch (ArnResourcePrefix.forStem(
+                RedshiftServerlessResourceType.values(), Objects.requireNonNull(type))) {
+            case NAMESPACE -> findNamespace(name, region).map(Namespace::getNamespaceArn);
+            case WORKGROUP -> findWorkgroup(name, region).map(Workgroup::getWorkgroupArn);
+            case SNAPSHOT -> findSnapshot(name, region).map(RedshiftServerlessSnapshot::getSnapshotArn);
+            case null, default -> Optional.empty();
         };
     }
 
     /** The ARN of the snapshot {@code account} owns under the name the request gives, which its policy may share. */
     @Override
     public Optional<String> findInAccount(String type, List<String> names, String account, String region) {
-        if (names.isEmpty() || !"snapshot".equals(type)) {
+        if (names.isEmpty() || !RedshiftServerlessResourceType.SNAPSHOT.stem().equals(type)) {
             return Optional.empty();
         }
         return findSnapshotOfAccount(account, names.getFirst(), region).map(RedshiftServerlessSnapshot::getSnapshotArn);
@@ -1197,7 +1437,7 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
 
     private RestoreResult restoreFrom(String namespaceName, String workgroupName, RedshiftServerlessSnapshot snapshot,
                                       String snapshotAccountId, Boolean manageAdminPassword,
-                                      String adminPasswordSecretKmsKeyId, String region) {
+                                      String adminPasswordSecretKmsKeyId, String region, Caller caller) {
         String snapshotName = snapshot.getSnapshotName();
         Workgroup workgroup = getWorkgroup(workgroupName, region);
         if (!namespaceName.equals(workgroup.getNamespaceName())) {
@@ -1205,14 +1445,23 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
                     + namespaceName + ".");
         }
         Namespace namespace = getNamespace(namespaceName, region);
+        // Before the workgroup's data is replaced, which a refusal after it would have to put back.
+        if (Boolean.TRUE.equals(manageAdminPassword)) {
+            requireAdminSecrets().requireCallerMayManage(namespace, adminPasswordSecretKmsKeyId, region, caller);
+        } else if (snapshot.getAdminUserPassword() != null && namespace.getAdminPasswordSecretArn() != null) {
+            requireAdminSecrets().requireCallerMayGiveUp(namespace, caller);
+        }
         Runnable restoreCredentials = () -> restoreSnapshotCredentials(namespace, snapshot, manageAdminPassword,
-                adminPasswordSecretKmsKeyId, region);
+                adminPasswordSecretKmsKeyId, region, caller);
         if (snapshot.getSqlDump() != null && hasLiveRuntime(workgroup)) {
             Path dump = trustedDump(snapshot, snapshotAccountId, region).filter(Files::exists).orElseThrow(() -> new AwsException(
                     "InternalServerException", "The data of snapshot " + snapshotName + " is no longer available.",
                     500));
+            // The snapshot has the name the admin user signs in with, and that of the backend's superuser is not known.
+            String dumpedBy = workgroup.getMasterUsername().equals(snapshot.getAdminUsername())
+                    ? workgroup.getMasterUsername() : null;
             runtime.restoreSnapshot(workgroups.accountId(), region, workgroupName, workgroup.getMasterUsername(),
-                    namespace.getDbName(), dump, restoreCredentials);
+                    namespace.getDbName(), dump, dumpedBy, restoreCredentials);
         } else {
             restoreCredentials.run();
         }
@@ -1221,13 +1470,13 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
 
     private void restoreSnapshotCredentials(Namespace namespace, RedshiftServerlessSnapshot snapshot,
                                             Boolean manageAdminPassword, String adminPasswordSecretKmsKeyId,
-                                            String region) {
+                                            String region, Caller caller) {
         if (Boolean.TRUE.equals(manageAdminPassword)) {
             applyNamespaceUpdate(namespace.getNamespaceName(), null, null, null, null, null, null,
-                    true, adminPasswordSecretKmsKeyId, region, false, true);
+                    true, adminPasswordSecretKmsKeyId, region, false, true, caller);
         } else if (snapshot.getAdminUserPassword() != null) {
             applyNamespaceUpdate(namespace.getNamespaceName(), snapshot.getAdminUsername(), snapshot.getAdminUserPassword(),
-                    null, null, null, null, false, null, region, false, false);
+                    null, null, null, null, false, null, region, false, false, caller);
         } else {
             Namespace restored = new Namespace(namespace);
             restored.setStatus("AVAILABLE");
@@ -1386,7 +1635,7 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
         workgroup.setWorkgroupName(workgroupName);
         workgroup.setWorkgroupId(UUID.randomUUID().toString());
         workgroup.setWorkgroupArn(regionResolver.buildArn("redshift-serverless", region,
-                "workgroup/" + workgroup.getWorkgroupId()));
+                RedshiftServerlessResourceType.WORKGROUP.prefix() + workgroup.getWorkgroupId()));
         workgroup.setNamespaceName(namespaceName);
         workgroup.setBaseCapacity(orDefault(settings.baseCapacity(), DEFAULT_BASE_CAPACITY));
         workgroup.setMaxCapacity(settings.maxCapacity());
@@ -1410,18 +1659,21 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
             startRuntime(workgroups.accountId(), region, workgroup, ensureAdminPassword(namespace, region), false);
             workgroups.put(key, workgroup);
         } catch (RuntimeException e) {
-            // The runtime may have started before the failure (a failed put), so tear it down; a
-            // runtime that failed to start has already rolled itself back and this is then a no-op.
-            try {
-                stopRuntime(workgroups.accountId(), region, workgroupName);
-            } catch (RuntimeException stopFailure) {
-                LOG.warnv(stopFailure, "Could not stop the runtime of workgroup {0} after a failed create",
-                        workgroupName);
-                e.addSuppressed(stopFailure);
+            // The runtime may have started before the failure (a failed put), so tear it down. One that failed to
+            // start has rolled itself back, and the name may be that of a container which has failed the start.
+            if (hasLiveRuntime(workgroup)) {
+                try {
+                    stopRuntime(workgroups.accountId(), region, workgroupName);
+                } catch (RuntimeException stopFailure) {
+                    LOG.warnv(stopFailure, "Could not stop the runtime of workgroup {0} after a failed create",
+                            workgroupName);
+                    e.addSuppressed(stopFailure);
+                }
             }
             endpoints.release(workgroup.getEndpoint());
             throw e;
         }
+        forgetData(dataFile(workgroups.accountId(), region, namespace), workgroups);
         return workgroup;
     }
 
@@ -1492,8 +1744,37 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
         return updated;
     }
 
+    /** As {@link #deleteCreated(Namespace, String, Caller)}, for a workgroup. */
+    public synchronized void deleteCreated(Workgroup created, String region) {
+        if (!hasGone(created, region)) {
+            deleteWorkgroup(created.getWorkgroupName(), region);
+        }
+    }
+
+    /**
+     * Has {@code restore} replace the data of a new workgroup, and no other one's: one that has gone since its create
+     * is refused, whether or not another one has its name, and none takes its place meanwhile.
+     */
+    public synchronized void restoreCreated(Workgroup created, String region, Runnable restore) {
+        if (hasGone(created, region)) {
+            throw workgroupNotFound(created.getWorkgroupName());
+        }
+        restore.run();
+    }
+
+    /** As {@link #hasGone(Namespace, String)}, for a workgroup. */
+    public boolean hasGone(Workgroup created, String region) {
+        return workgroups.get(storageKey(region, created.getWorkgroupName()))
+                .filter(stored -> created.getWorkgroupId().equals(stored.getWorkgroupId())).isEmpty();
+    }
+
+    /**
+     * Deletes the workgroup with its container. The database in it is the namespace's: it is saved first, and a
+     * workgroup whose database cannot be saved is kept.
+     */
     public synchronized Workgroup deleteWorkgroup(String workgroupName, String region) {
         Workgroup deleted = new Workgroup(getWorkgroup(workgroupName, region));
+        saveData(deleted, region);
         // The proxy goes first and its failure aborts the delete: a listener that could not be closed
         // keeps its port, so the workgroup must stay on record and the call can be retried.
         try {
@@ -1503,10 +1784,28 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
             throw new AwsException("InternalServerException",
                     "Failed to stop workgroup " + workgroupName + "; it was not deleted", 500);
         }
+        runtime.forgetInterruptedRestore(workgroups.accountId(), region, workgroupName);
         workgroups.delete(storageKey(region, workgroupName));
         endpoints.release(deleted.getEndpoint());
         deleted.setStatus("DELETING");
         return deleted;
+    }
+
+    private void saveData(Workgroup workgroup, String region) {
+        Namespace namespace = findNamespace(workgroup.getNamespaceName(), region).orElse(null);
+        if (namespace == null) {
+            return;
+        }
+        String accountId = workgroups.accountId();
+        try {
+            runtime.saveDatabase(accountId, region, workgroup.getWorkgroupName(), workgroup.getMasterUsername(),
+                    namespace.getDbName(), dataFile(accountId, region, namespace));
+        } catch (RuntimeException e) {
+            LOG.warnv(e, "Failed to save the data of namespace {0}", namespace.getNamespaceName());
+            throw new AwsException("InternalServerException", "Failed to save the data of namespace "
+                    + namespace.getNamespaceName() + ", so workgroup " + workgroup.getWorkgroupName()
+                    + " was not deleted: " + e.getMessage(), 500);
+        }
     }
 
     /**
@@ -1783,46 +2082,70 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
                 .findFirst();
     }
 
+    /**
+     * Removes every account's workgroups while their records still name them. The monitor lets a create, a restore or
+     * a copy in progress end first. A workgroup whose runtime could not be stopped stays on record with its port and
+     * fails the reset, which can then run again.
+     */
+    @Override
+    public synchronized void beforeReset() {
+        resetting = true;
+        List<Runnable> all = new ArrayList<>(workgroupPurges(accountId -> true));
+        all.add(runtime::stopAll);
+        // One after the other on this thread, which holds the monitor.
+        AccountPurgeable.purgeEach(all, Runnable::run);
+    }
+
     @Override
     public void clear() {
-        for (AccountAwareStorageBackend.AccountEntry<Workgroup> entry : workgroups.scanAllAccountEntries(key -> true)) {
-            String region = regionOf(entry.key());
-            String workgroupName = entry.value().getWorkgroupName();
-            try {
-                stopRuntime(entry.accountId(), region, workgroupName);
-                endpoints.release(entry.value().getEndpoint());
-            } catch (RuntimeException e) {
-                // The workgroup record is about to be cleared, so drop its audit target even if shutdown failed.
-                unregisterAudit(entry.accountId(), region, workgroupName);
-                // The listener may still be bound, so the endpoint stays reserved rather than being
-                // handed to a later cluster or workgroup whose proxy could not bind it.
-                LOG.warnv(e, "Could not stop the runtime of workgroup {0} while clearing state; "
-                        + "its endpoint stays reserved", workgroupName);
-            }
-        }
         namespaces.clear();
         workgroups.clear();
         snapshots.clear();
-        deleteDumpTree();
+        SnapshotDumpDirectories.deleteAllForReset(config, DUMPS, inMemory);
+        purgedAccounts.clear();
+    }
+
+    @Override
+    public synchronized void afterReset() {
+        resetting = false;
     }
 
     /**
-     * Reset empties the stores before it calls {@link #clear()}, so no snapshot is left to name a
-     * dump. Every dump lives under this one directory, copies included.
+     * Deletes the account's workgroups with their containers, proxies and ports, and the dumps of its snapshots. The
+     * monitor lets a create, a restore or a copy in progress end first. A workgroup whose runtime could not be stopped
+     * stays on record with its port and fails the purge, which then runs again.
      */
-    private void deleteDumpTree() {
-        Path root = MemoryRunDirectory.existing(Paths.get(config.storage().persistentPath()), inMemory)
-                .map(directory -> directory.resolve(DUMPS)).orElse(null);
-        if (root == null || !Files.isDirectory(root)) {
+    @Override
+    public synchronized void purgeAccount(String accountId) {
+        purgedAccounts.add(accountId);
+        List<Runnable> owned = new ArrayList<>(workgroupPurges(accountId::equals));
+        owned.add(() -> runtime.stopAll(accountId));
+        owned.add(() -> SnapshotDumpDirectories.deleteOfAccount(config, DUMPS, inMemory, accountId));
+        AccountPurgeable.purgeEach(owned, Runnable::run);
+    }
+
+    private List<Runnable> workgroupPurges(Predicate<String> ofAccount) {
+        return workgroups.scanAllAccountEntries(key -> true).stream()
+                .filter(entry -> ofAccount.test(entry.accountId()))
+                .<Runnable>map(entry -> () -> purge(entry.accountId(), entry.key())).toList();
+    }
+
+    private void purge(String accountId, String key) {
+        // Gone when the scan listed it twice, for its copy from before records named their account.
+        Workgroup workgroup = AccountAwareStorageBackend.readInAccount(workgroups, accountId, key).orElse(null);
+        if (workgroup == null) {
             return;
         }
-        try (Stream<Path> paths = Files.walk(root)) {
-            for (Path path : paths.sorted(Comparator.reverseOrder()).toList()) {
-                Files.deleteIfExists(path);
-            }
-        } catch (IOException e) {
-            LOG.warnv(e, "Could not delete the snapshot dump directory {0} while clearing state", root);
+        String region = regionOf(key);
+        if (resetting) {
+            runtime.stopForReset(accountId, region, workgroup.getWorkgroupName());
+            unregisterAudit(accountId, region, workgroup.getWorkgroupName());
+        } else {
+            stopRuntime(accountId, region, workgroup.getWorkgroupName());
         }
+        // Off the record before its port is free, so that a purge that runs again frees no port that is taken anew.
+        AccountAwareStorageBackend.deleteInRecordAccount(workgroups, accountId, key);
+        endpoints.release(workgroup.getEndpoint());
     }
 
     private static void requireSnapshotName(String snapshotName) {

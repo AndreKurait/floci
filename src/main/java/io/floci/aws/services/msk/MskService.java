@@ -1,21 +1,27 @@
 package io.floci.aws.services.msk;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.ContainerTeardowns;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.StripedLocks;
+import io.floci.aws.core.common.dns.DnsAnswer;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
-import io.floci.aws.services.iam.IamService;
+import io.floci.aws.core.storage.TagCommits;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
+import io.floci.aws.services.iam.StoredPolicyPrincipals;
 import io.floci.aws.services.msk.model.BrokerNodeGroupInfo;
+import io.floci.aws.services.msk.model.ClusterSettings;
 import io.floci.aws.services.msk.model.ClusterState;
 import io.floci.aws.services.msk.model.ConfigurationInfo;
 import io.floci.aws.services.msk.model.ConfigurationRevision;
@@ -23,11 +29,13 @@ import io.floci.aws.services.msk.model.ConfigurationRevisionDetail;
 import io.floci.aws.services.msk.model.ConfigurationState;
 import io.floci.aws.services.msk.model.CreateClusterRequest;
 import io.floci.aws.services.msk.model.CreateClusterV2Request;
+import io.floci.aws.services.msk.model.EncryptionAtRest;
 import io.floci.aws.services.msk.model.EncryptionInTransit;
 import io.floci.aws.services.msk.model.EncryptionInfo;
 import io.floci.aws.services.msk.model.MskCluster;
 import io.floci.aws.services.msk.model.MskClusterPolicy;
 import io.floci.aws.services.msk.model.MskConfiguration;
+import io.floci.core.docker.ContainerTeardown;
 import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.StorageBackend;
 import jakarta.annotation.PostConstruct;
@@ -40,9 +48,9 @@ import tools.jackson.core.type.TypeReference;
 import java.security.SecureRandom;
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -54,9 +62,10 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.function.UnaryOperator;
 
 @ApplicationScoped
-public class MskService implements ResourceProvider, Resettable {
+public class MskService implements ResourceProvider, Resettable, ContainerTeardown, AccountPurgeable {
 
     private static final Logger LOG = Logger.getLogger(MskService.class);
     private static final String DEFAULT_KAFKA_VERSION = "3.6.0";
@@ -65,6 +74,8 @@ public class MskService implements ResourceProvider, Resettable {
     private static final String PROVISIONED_CLUSTER_TYPE = "PROVISIONED";
     private static final String SERVERLESS_CLUSTER_TYPE = "SERVERLESS";
     private static final int MAX_PAGE = 100;
+    /** After the bridges that reach the brokers, and before their network is removed ({@code BackendNetworks}). */
+    private static final int TEARDOWN_ORDER = 50;
     private static final int MAX_CLUSTER_NAME_LENGTH = 64;
     // Floor only, deliberately no ceiling. The SDK/CLI reference carries an __integerMin1Max15
     // shape for numberOfBrokerNodes, but the REST API reference documents no minimum or maximum
@@ -90,27 +101,32 @@ public class MskService implements ResourceProvider, Resettable {
     private final RegionResolver regionResolver;
     private final RedpandaManager redpandaManager;
     private final MskBrokerAddresses brokerAddresses;
+    private final MskClusterKeys clusterKeys;
     private final ScheduledExecutorService poller = Executors.newSingleThreadScheduledExecutor();
     private final Object configurationUpdateLock = new Object();
+    /**
+     * The lock of every write of a stored cluster: its tag writes, its delete and each store of its state
+     * ({@link #putCluster}). A leaf, only the cluster store is touched while it is held, so it takes no part in a
+     * deadlock: a holder of one of {@link #clusterLocks} takes it, never the other way around. The configuration lock
+     * is taken after it in a tag write and never together with it.
+     */
+    private final Object clusterWrites = new Object();
     /** Clusters whose broker the startup restore has not started yet, by ARN: the readiness poller leaves them alone. */
     private final Set<String> restoringClusters = ConcurrentHashMap.newKeySet();
     /** Orders the restore's start of a cluster's broker with DeleteCluster, a reset and shutdown. */
     private final StripedLocks clusterLocks = new StripedLocks(256);
     private volatile boolean shuttingDown;
-    // Keeps the principals a cluster policy names by unique id; none outside a running emulator.
-    private IamService iamService;
+    private StoredPolicyPrincipals policyPrincipals = StoredPolicyPrincipals.NONE;
+
+    @Inject
+    void policyPrincipals(StoredPolicyPrincipals policyPrincipals) {
+        this.policyPrincipals = policyPrincipals;
+    }
 
     @Inject
     public MskService(StorageFactory storageFactory, EmulatorConfig config,
                       RegionResolver regionResolver, RedpandaManager redpandaManager,
-                      MskBrokerAddresses brokerAddresses, IamService iamService) {
-        this(storageFactory, config, regionResolver, redpandaManager, brokerAddresses);
-        this.iamService = iamService;
-    }
-
-    public MskService(StorageFactory storageFactory, EmulatorConfig config,
-                      RegionResolver regionResolver, RedpandaManager redpandaManager,
-                      MskBrokerAddresses brokerAddresses) {
+                      MskBrokerAddresses brokerAddresses, MskClusterKeys clusterKeys) {
         this.storage = storageFactory.create("msk", "msk-clusters.json", new TypeReference<Map<String, MskCluster>>() {});
         this.configurationStorage = storageFactory.create("msk", "msk-configurations.json",
                 new TypeReference<Map<String, MskConfiguration>>() {});
@@ -120,11 +136,44 @@ public class MskService implements ResourceProvider, Resettable {
         this.regionResolver = regionResolver;
         this.redpandaManager = redpandaManager;
         this.brokerAddresses = brokerAddresses;
+        this.clusterKeys = clusterKeys;
+        registerLegacyOwners();
+    }
+
+    /**
+     * A cluster saved before accounts goes to the account its ARN names, and to no other. The configuration store
+     * did not exist then.
+     */
+    private void registerLegacyOwners() {
+        AccountAwareStorageBackend.registerLegacyOwner(storage,
+                cluster -> AwsArnUtils.accountOrDefault(cluster.getClusterArn(), null));
     }
 
     @PostConstruct
     public void init() {
         startReadinessPoller();
+    }
+
+    /** Has a restore still running start none of the brokers it has left, as Floci is about to stop them. */
+    @Override
+    public void beginShutdown() {
+        shuttingDown = true;
+    }
+
+    /**
+     * Stops every cluster's broker, once its relays and the Kafka REST bridges are gone and while its network is still
+     * to be removed, which a broker left on it would keep. {@link #beforeReset} and {@link #shutdown} stop again
+     * whatever a cluster created since started.
+     */
+    @Override
+    public void stopManagedContainers() {
+        restoringClusters.clear();
+        stopClusterContainers();
+    }
+
+    @Override
+    public int teardownOrder() {
+        return TEARDOWN_ORDER;
     }
 
     @PreDestroy
@@ -142,12 +191,36 @@ public class MskService implements ResourceProvider, Resettable {
     public void beforeReset() {
         // A restore still running starts none of the brokers it has left: their clusters are about to go.
         restoringClusters.clear();
-        stopClusterContainers();
+        if (!config.services().msk().mock()) {
+            allClusters().forEach(this::stopClusterContainers);
+        }
     }
 
     /** Nothing beyond the clusters' storage, which the reset wipes. */
     @Override
     public void clear() {
+    }
+
+    /** Removes the relays, the brokers and the volumes of the account's clusters. */
+    @Override
+    public void purgeAccount(String accountId) {
+        if (config.services().msk().mock()) {
+            return;
+        }
+        List<String> clusterArns = allClusters().stream().map(MskCluster::getClusterArn)
+                .filter(clusterArn -> accountId.equals(AwsArnUtils.accountOrDefault(clusterArn, null))).toList();
+        AccountPurgeable.purgeEach(clusterArns, clusterArn -> {
+            synchronized (clusterLocks.lockFor(clusterArn)) {
+                // A restore still running does not start its broker again.
+                restoringClusters.remove(clusterArn);
+                storedCluster(clusterArn).ifPresent(cluster -> {
+                    brokerAddresses.discard(cluster);
+                    redpandaManager.purge(cluster);
+                });
+            }
+        });
+        // The relays Docker did not confirm removed as their clusters were discarded.
+        brokerAddresses.purgeAccount(accountId);
     }
 
     /**
@@ -230,9 +303,10 @@ public class MskService implements ResourceProvider, Resettable {
         }
     }
 
-    /** Removes the broker a failed restore had started, with the host port it held. */
+    /** Removes the broker a failed start left, its relays first, with the host port it held. */
     private void removeStartedBroker(MskCluster cluster, RuntimeException failure) {
         try {
+            brokerAddresses.discard(cluster);
             redpandaManager.stopContainer(cluster);
         } catch (RuntimeException e) {
             failure.addSuppressed(e);
@@ -262,17 +336,31 @@ public class MskService implements ResourceProvider, Resettable {
         return createCluster(request);
     }
 
+    /**
+     * As {@link #createCluster(CreateClusterRequest, Caller)}, with nobody to ask for a key's permissions: with IAM
+     * enforcement on, a request that names one is refused.
+     */
     public MskCluster createCluster(CreateClusterRequest request) {
+        return createCluster(request, null);
+    }
+
+    /** @param caller who sent the request, asked for the permissions on a key it names ({@link MskClusterKeys}) */
+    public MskCluster createCluster(CreateClusterRequest request, Caller caller) {
+        return createCluster("CreateCluster", request, caller);
+    }
+
+    private MskCluster createCluster(String operation, CreateClusterRequest request, Caller caller) {
         validateCreateRequest(request);
         String clusterName = request.getClusterName();
-        if (storage.scan(k -> true).stream().anyMatch(c -> isCurrentRegion(c)
-                && c.getClusterName().equals(clusterName))) {
-            throw new AwsException("ConflictException", "Cluster already exists: " + clusterName, 409);
-        }
+        requireNameIsFree(clusterName);
 
         String accountId = regionResolver.getAccountId();
         String clusterArn = AwsArnUtils.Arn.of("kafka", regionResolver.getRegion(), accountId,
-                "cluster/" + clusterName + "/" + UUID.randomUUID()).toString();
+                MskResourceType.CLUSTER.prefix() + clusterName + "/" + UUID.randomUUID()).toString();
+        String key = dataVolumeKey(request.getEncryptionInfo());
+        if (key != null) {
+            clusterKeys.requireUsable(operation, caller, key, clusterArn);
+        }
 
         String kafkaVersion = request.getKafkaVersion();
         String resolvedKafkaVersion = (kafkaVersion == null || kafkaVersion.isBlank()) ? DEFAULT_KAFKA_VERSION : kafkaVersion;
@@ -317,7 +405,19 @@ public class MskService implements ResourceProvider, Resettable {
         return cluster;
     }
 
+    /** The key a request has a cluster's data at rest encrypted with, or null where it names none. */
+    private static String dataVolumeKey(EncryptionInfo encryptionInfo) {
+        EncryptionAtRest atRest = encryptionInfo == null ? null : encryptionInfo.getEncryptionAtRest();
+        return atRest == null ? null : atRest.getDataVolumeKMSKeyId();
+    }
+
+    /** As {@link #createCluster(CreateClusterRequest)}. */
     public MskCluster createCluster(CreateClusterV2Request request) {
+        return createCluster(request, null);
+    }
+
+    /** @param caller who sent the request, asked for the permissions on a key it names ({@link MskClusterKeys}) */
+    public MskCluster createCluster(CreateClusterV2Request request, Caller caller) {
         // A CreateClusterV2 request carries exactly one of provisioned/serverless. A serverless
         // request used to be flattened into a provisioned cluster, which then reported itself as
         // provisioned and echoed broker metadata the caller never asked for.
@@ -352,7 +452,7 @@ public class MskService implements ResourceProvider, Resettable {
             merged.setStorageMode(request.getProvisioned().getStorageMode());
             merged.setRebalancing(request.getProvisioned().getRebalancing());
         }
-        return createCluster(merged);
+        return createCluster("CreateClusterV2", merged, caller);
     }
 
     /**
@@ -363,16 +463,38 @@ public class MskService implements ResourceProvider, Resettable {
      */
     private void startNewCluster(MskCluster cluster) {
         String clusterArn = cluster.getClusterArn();
-        if (config.services().msk().mock() || !redpandaManager.needsImagePull(cluster)) {
-            startBroker(cluster);
-            storage.put(clusterArn, cluster);
+        if (config.services().msk().mock()
+                || !(redpandaManager.needsImagePull(cluster) || brokerAddresses.needsImagePull(cluster))) {
+            // Stored before its broker and its relays start, which can take longer than a client waits: its retry
+            // finds the name taken.
+            restoringClusters.add(clusterArn);
+            try {
+                synchronized (clusterLocks.lockFor(clusterArn)) {
+                    storeNewCluster(cluster);
+                    try {
+                        startBroker(cluster);
+                    } catch (RuntimeException e) {
+                        undoCreate(cluster, e);
+                        throw e;
+                    }
+                    putCluster(cluster);
+                }
+            } finally {
+                restoringClusters.remove(clusterArn);
+            }
             return;
         }
         restoringClusters.add(clusterArn);
-        storage.put(clusterArn, cluster);
+        try {
+            storeNewCluster(cluster);
+        } catch (RuntimeException e) {
+            restoringClusters.remove(clusterArn);
+            throw e;
+        }
         CompletableFuture.runAsync(() -> {
             try {
                 redpandaManager.pullImages(cluster);
+                brokerAddresses.pullImage(cluster);
                 RequestScopes.runAs(cluster.getAccountId(), cluster.getResourceRegion(),
                         () -> restoreCluster(clusterArn));
             } catch (RuntimeException e) {
@@ -382,6 +504,37 @@ public class MskService implements ResourceProvider, Resettable {
                 restoringClusters.remove(clusterArn);
             }
         }, Thread::startVirtualThread);
+    }
+
+    /** Stores a cluster being created, unless another create took its name since its request was checked. */
+    private void storeNewCluster(MskCluster cluster) {
+        synchronized (clusterWrites) {
+            requireNameIsFree(cluster.getClusterName());
+            storage.put(cluster.getClusterArn(), cluster);
+        }
+    }
+
+    private void requireNameIsFree(String clusterName) {
+        if (storage.scan(k -> true).stream().anyMatch(c -> isCurrentRegion(c)
+                && c.getClusterName().equals(clusterName))) {
+            throw new AwsException("ConflictException", "Cluster already exists: " + clusterName, 409);
+        }
+    }
+
+    /**
+     * Leaves nothing of a cluster whose create fails: its relays, its broker, the volume made for it and its record.
+     * A stored cluster that does not start again keeps its volume, which holds its topics.
+     */
+    private void undoCreate(MskCluster cluster, RuntimeException failure) {
+        removeStartedBroker(cluster, failure);
+        try {
+            redpandaManager.removeClusterStorage(cluster);
+        } catch (RuntimeException e) {
+            failure.addSuppressed(e);
+        }
+        synchronized (clusterWrites) {
+            storage.delete(cluster.getClusterArn());
+        }
     }
 
     private void failCluster(String clusterArn) {
@@ -403,28 +556,59 @@ public class MskService implements ResourceProvider, Resettable {
                     + "until a daemon appears.", cluster.getClusterName());
             cluster.setState(ClusterState.ACTIVE);
             cluster.setBootstrapBrokers("localhost:9092");
-        } else if (MskBrokerAddresses.runsNodeExporter(cluster)) {
-            startOpenMonitoring(cluster);
+        } else {
+            if (MskBrokerAddresses.runsNodeExporter(cluster)) {
+                startNodeExporter(cluster);
+            }
+            serveInVpc(cluster);
+            if (redpandaManager.isOutOfReach(cluster)) {
+                throw new AwsException("InternalServerErrorException", "The brokers of MSK cluster "
+                        + cluster.getClusterName() + " are not served in its client subnets; Floci's log says why. To "
+                        + "reach them through the Docker host instead, set floci.services.msk.bootstrap-hostname, or "
+                        + "floci.services.msk.endpoints-in-vpc to false.", 500);
+            }
         }
     }
 
     /**
-     * Runs the node exporter the cluster's open monitoring asks for beside its broker and serves its brokers in their
-     * VPC, where a scraper reaches them by name. A failure leaves the cluster without it, logged: its broker serves
-     * Kafka all the same.
+     * Runs the node exporter the cluster's open monitoring asks for beside its broker. A failure leaves the cluster
+     * without it, logged: its broker serves Kafka all the same.
      */
-    private void startOpenMonitoring(MskCluster cluster) {
+    private void startNodeExporter(MskCluster cluster) {
         try {
             cluster.setNodeExporterContainerId(redpandaManager.startNodeExporter(cluster));
-            if (brokerAddresses.inVpc(cluster)) {
-                redpandaManager.siblingBroker(cluster).ifPresentOrElse(
-                        broker -> brokerAddresses.serve(cluster, broker.address()),
-                        () -> LOG.warnv("The brokers of MSK cluster {0} are not served in their VPC: its broker has "
-                                + "no address on Floci''s network", cluster.getClusterName()));
-            }
         } catch (RuntimeException e) {
             LOG.warnv(e, "MSK cluster {0} runs without its open monitoring node exporter",
                     cluster.getClusterName());
+        }
+    }
+
+    /**
+     * Serves the cluster's brokers in their VPC, where a client or a scraper reaches them by name, for as long as the
+     * broker container runs, and reports those names among its bootstrap brokers. A failure leaves the cluster to its
+     * other bootstrap brokers, if it has any, logged.
+     */
+    private void serveInVpc(MskCluster cluster) {
+        try {
+            if (!brokerAddresses.inVpc(cluster)) {
+                brokerAddresses.explainNotServed(cluster);
+                return;
+            }
+            Optional<RedpandaManager.SiblingBroker> broker = redpandaManager.siblingBroker(cluster);
+            if (broker.isEmpty()) {
+                LOG.warnv("The brokers of MSK cluster {0} are not served in their VPC: its broker has no address on "
+                        + "its network", cluster.getClusterName());
+                return;
+            }
+            brokerAddresses.serve(cluster, broker.get().relayTarget(),
+                    redpandaManager.brokerForIam(cluster, broker.get()).orElse(null));
+            redpandaManager.onBrokerExit(cluster, brokerAddresses::brokerExited);
+            redpandaManager.reportInVpc(cluster, brokerAddresses.bootstrap(cluster),
+                    brokerAddresses.iamBootstrap(cluster));
+        } catch (RuntimeException e) {
+            LOG.warnv(e, "The brokers of MSK cluster {0} are not served in their VPC", cluster.getClusterName());
+            // Relays already served would keep forwarding once the broker exits, with nothing watching for that.
+            brokerAddresses.discard(cluster);
         }
     }
 
@@ -542,14 +726,11 @@ public class MskService implements ResourceProvider, Resettable {
             throw badRequest("clusterName",
                     "clusterName must be between 1 and " + MAX_CLUSTER_NAME_LENGTH + " characters.");
         }
-        if (storage.scan(k -> true).stream().anyMatch(c -> isCurrentRegion(c)
-                && c.getClusterName().equals(clusterName))) {
-            throw new AwsException("ConflictException", "Cluster already exists: " + clusterName, 409);
-        }
+        requireNameIsFree(clusterName);
 
         String accountId = regionResolver.getAccountId();
         String clusterArn = AwsArnUtils.Arn.of("kafka", regionResolver.getRegion(), accountId,
-                "cluster/" + clusterName + "/" + UUID.randomUUID()).toString();
+                MskResourceType.CLUSTER.prefix() + clusterName + "/" + UUID.randomUUID()).toString();
 
         MskCluster cluster = new MskCluster(clusterArn, clusterName, DEFAULT_KAFKA_VERSION);
         cluster.setClusterType(SERVERLESS_CLUSTER_TYPE);
@@ -615,8 +796,42 @@ public class MskService implements ResourceProvider, Resettable {
                 redpandaManager.stopContainer(cluster);
                 redpandaManager.removeClusterStorage(cluster);
             }
-            storage.delete(clusterArn);
+            synchronized (clusterWrites) {
+                storage.delete(clusterArn);
+            }
             policyStorage.delete(clusterArn);
+            policyPrincipals.keep(clusterArn, null);
+        }
+    }
+
+    /**
+     * Gives a provisioned cluster {@code settings}. Its broker reads how clients authenticate as it starts, so it is
+     * stopped before they are stored, and starts with them on the volume it kept, with its topics: no client is taken
+     * by rules the cluster no longer has. The cluster is {@code REBOOTING_BROKER} until its broker answers, and
+     * {@code FAILED} when it does not start.
+     */
+    public void changeSettings(String clusterArn, ClusterSettings settings) {
+        validateCreateRequest(settings.asRequest(describeClusterV1(clusterArn).getClusterName()));
+        if (!restoringClusters.add(clusterArn)) {
+            throw badRequest("clusterArn", "The brokers of cluster " + clusterArn + " are starting.");
+        }
+        try {
+            synchronized (clusterLocks.lockFor(clusterArn)) {
+                MskCluster cluster = describeCluster(clusterArn);
+                if (!config.services().msk().mock()) {
+                    brokerAddresses.discard(cluster);
+                    redpandaManager.requireStopped(cluster);
+                }
+                settings.applyTo(cluster);
+                // "A successful operation will then generate a new version", says each update operation of a cluster.
+                cluster.setCurrentVersion("K" + UUID.randomUUID().toString().replace("-", "").substring(0, 13)
+                        .toUpperCase(Locale.ROOT));
+                cluster.setState(ClusterState.REBOOTING_BROKER);
+                putCluster(cluster);
+                restoreCluster(clusterArn);
+            }
+        } finally {
+            restoringClusters.remove(clusterArn);
         }
     }
 
@@ -643,42 +858,41 @@ public class MskService implements ResourceProvider, Resettable {
                 throw badRequest("currentVersion", "currentVersion is not the cluster policy's current version.");
             }
             String version = MskClusterPolicies.newVersion();
-            MskClusterPolicy stored = new MskClusterPolicy(policy, version);
-            stored.setPolicyPrincipalIds(iamService == null ? null : iamService.keptPolicyPrincipals(policy));
-            policyStorage.put(clusterArn, stored);
+            policyStorage.put(clusterArn, new MskClusterPolicy(policy, version));
+            policyPrincipals.keep(clusterArn, policy);
             return version;
         }
-    }
-
-    /** Package-private for tests: the IAM that keeps the principals a cluster policy names by unique id. */
-    void useIamService(IamService iamService) {
-        this.iamService = iamService;
-    }
-
-    /**
-     * The document of {@code policy} as it is shown and decided, by the ids it keeps: a role or user deleted since by
-     * its unique id, as the IAM User Guide says "the principal ID appears in resource-based policies".
-     */
-    public String policyAsKept(MskClusterPolicy policy) {
-        return iamService == null || policy.getPolicy() == null ? policy.getPolicy()
-                : iamService.resourcePolicyAsKept(policy.getPolicy(), policy.getPolicyPrincipalIds());
     }
 
     /** GetClusterPolicy: the cluster's policy and its version, or a NotFoundException when it has none. */
     public MskClusterPolicy getClusterPolicy(String clusterArn) {
         describeCluster(clusterArn);
-        return policyStorage.get(clusterArn).orElseThrow(() -> new AwsException("NotFoundException",
-                "Cluster policy not found: " + clusterArn, 404));
+        return policyStorage.get(clusterArn).map(stored -> shown(clusterArn, stored))
+                .orElseThrow(() -> new AwsException("NotFoundException",
+                        "Cluster policy not found: " + clusterArn, 404));
     }
 
     /**
-     * The policy of a cluster of {@code accountId}, as it is decided by the ids it keeps ({@link #policyAsKept}), for
-     * IAM policy evaluation of a caller of any account ({@link MskResourcePolicyProvider}).
+     * The policy of a cluster of {@code accountId}, for IAM policy evaluation of a caller of any account
+     * ({@link MskResourcePolicyProvider}).
      */
     public Optional<MskClusterPolicy> clusterPolicyForAccount(String accountId, String clusterArn) {
-        Optional<MskClusterPolicy> stored = policyStorage instanceof AccountAwareStorageBackend<MskClusterPolicy> aware
-                ? aware.getForAccount(accountId, clusterArn) : policyStorage.get(clusterArn);
-        return stored.map(policy -> new MskClusterPolicy(policyAsKept(policy), policy.getCurrentVersion()));
+        Optional<MskClusterPolicy> policy =
+                policyStorage instanceof AccountAwareStorageBackend<MskClusterPolicy> aware
+                        ? aware.getForAccount(accountId, clusterArn) : policyStorage.get(clusterArn);
+        return policy.map(stored -> shown(clusterArn, stored));
+    }
+
+    private MskClusterPolicy shown(String clusterArn, MskClusterPolicy stored) {
+        return new MskClusterPolicy(policyPrincipals.shown(clusterArn, stored.getPolicy()),
+                stored.getCurrentVersion());
+    }
+
+    /** Puts {@code policy} on a cluster in the place of the one it has, whatever its version. */
+    public void replaceClusterPolicy(String clusterArn, String policy) {
+        synchronized (clusterLocks.lockFor(clusterArn)) {
+            putClusterPolicy(clusterArn, getClusterPolicy(clusterArn).getCurrentVersion(), policy);
+        }
     }
 
     /** DeleteClusterPolicy: removes the cluster's policy, or a NotFoundException when it has none. */
@@ -686,6 +900,7 @@ public class MskService implements ResourceProvider, Resettable {
         synchronized (clusterLocks.lockFor(clusterArn)) {
             getClusterPolicy(clusterArn);
             policyStorage.delete(clusterArn);
+            policyPrincipals.keep(clusterArn, null);
         }
     }
 
@@ -716,14 +931,60 @@ public class MskService implements ResourceProvider, Resettable {
                              String address) {
     }
 
+    /**
+     * The addresses the cluster's clients connect to other than with IAM; null while only its IAM clients have one
+     * ({@link #getBootstrapBrokersSaslIam}). A cluster without either is refused, as MSK does for one whose brokers have
+     * not started, or did not start.
+     */
     public String getBootstrapBrokers(String clusterArn) {
         MskCluster cluster = describeCluster(clusterArn);
         String brokers = cluster.getBootstrapBrokers();
-        if (brokers == null || cluster.getState() == ClusterState.FAILED) {
+        if (cluster.getState() == ClusterState.FAILED
+                || brokers == null && cluster.getBootstrapBrokersSaslIam() == null) {
             throw new AwsException("BadRequestException",
                     "You can't get bootstrap broker nodes for a cluster in " + cluster.getState() + " state.", 400);
         }
         return brokers;
+    }
+
+    /** The names and port the cluster's IAM clients connect to in its VPC; null while they are not served there. */
+    public String getBootstrapBrokersSaslIam(String clusterArn) {
+        return describeCluster(clusterArn).getBootstrapBrokersSaslIam();
+    }
+
+    /** Whether the cluster's bootstrap brokers take only SASL/SCRAM clients ({@link RedpandaManager#requiresScram}). */
+    public boolean requiresScram(String clusterArn) {
+        return RedpandaManager.requiresScram(describeCluster(clusterArn));
+    }
+
+    /** Whether the cluster takes no client without credentials: only SASL/SCRAM ones, only IAM ones, or both. */
+    public boolean requiresCredentials(MskCluster cluster) {
+        return RedpandaManager.requiresScram(cluster) || RedpandaManager.requiresIam(cluster);
+    }
+
+    /** Whether the cluster turns SASL/SCRAM authentication on. */
+    public boolean takesScram(MskCluster cluster) {
+        return RedpandaManager.takesScram(cluster);
+    }
+
+    /** Whether the cluster turns IAM authentication on. */
+    public boolean takesIam(MskCluster cluster) {
+        return RedpandaManager.takesIam(cluster);
+    }
+
+    /**
+     * What a client in one VPC is answered for the DNS name of a broker or a cluster served in that VPC, as
+     * {@link MskDnsRecordSource} answers it for any client ({@link MskBrokerAddresses#answerInVpc}); empty for any
+     * other name, and for one of a cluster served in another VPC, account or Region.
+     */
+    public Optional<DnsAnswer> brokerNameInVpc(String name, int type, String accountId, String region,
+                                               String vpcId) {
+        return brokerAddresses.answerInVpc(name, type, accountId, region, vpcId);
+    }
+
+    /** The broker's listener for a container on the brokers' network ({@link RedpandaManager#internalBootstrap}). */
+    public Optional<String> internalBootstrap(MskCluster cluster) {
+        return redpandaManager.internalBootstrap(cluster);
     }
 
     public MskConfiguration createConfiguration(String name, String description,
@@ -749,7 +1010,7 @@ public class MskService implements ResourceProvider, Resettable {
 
         String accountId = regionResolver.getAccountId();
         String arn = AwsArnUtils.Arn.of("kafka", regionResolver.getRegion(), accountId,
-                "configuration/" + name + "/" + UUID.randomUUID()).toString();
+                MskResourceType.CONFIGURATION.prefix() + name + "/" + UUID.randomUUID()).toString();
 
         MskConfiguration configuration = new MskConfiguration(arn, name, description, kafkaVersions, serverProperties);
         configuration.setAccountId(accountId);
@@ -767,6 +1028,10 @@ public class MskService implements ResourceProvider, Resettable {
         return configurationStorage.get(arn).filter(this::isCurrentRegion)
                 .orElseThrow(() -> new AwsException("BadRequestException",
                         "Configuration ARN does not exist: " + arn, 400));
+    }
+
+    public boolean hasConfiguration(String arn) {
+        return configurationStorage.get(arn).filter(this::isCurrentRegion).isPresent();
     }
 
     public PaginatedResult<MskConfiguration> listConfigurations(Integer maxResults, String nextToken) {
@@ -820,6 +1085,14 @@ public class MskService implements ResourceProvider, Resettable {
             configurationStorage.put(arn, configuration);
             LOG.infov("Updated MSK configuration {0} to revision {1}", configuration.getName(), newRevisionNumber);
             return configuration;
+        }
+    }
+
+    /** Puts back a configuration as it was read before an update, without the revisions made since. */
+    public void restoreConfiguration(MskConfiguration held) {
+        synchronized (configurationUpdateLock) {
+            held.setTags(describeConfiguration(held.getArn()).getTags());
+            configurationStorage.put(held.getArn(), held);
         }
     }
 
@@ -891,56 +1164,39 @@ public class MskService implements ResourceProvider, Resettable {
     }
 
     public void tagResource(String arn, Map<String, String> tags) {
-        requireTaggable(arn);
-        MskCluster cluster = storage.get(arn).filter(this::isCurrentRegion).orElse(null);
-        if (cluster != null) {
-            cluster.setTags(merged(cluster.getTags(), tags));
-            storage.put(arn, cluster);
-            return;
-        }
-        MskConfiguration configuration = configurationStorage.get(arn).filter(this::isCurrentRegion).orElse(null);
-        if (configuration != null) {
-            configuration.setTags(merged(configuration.getTags(), tags));
-            configurationStorage.put(arn, configuration);
-            return;
-        }
-        throw taggedResourceNotFound(arn);
+        retag(arn, current -> TagCommits.with(current, tags));
     }
 
     public void untagResource(String arn, List<String> tagKeys) {
+        retag(arn, current -> TagCommits.without(current, tagKeys));
+    }
+
+    /**
+     * Gives the cluster or configuration the ARN names the tags {@code change} makes of its own, under the lock its
+     * other writers take (the cluster lock, or the configuration lock the revision writes hold), the resource read again
+     * under it. If the store refuses the write the resource is given its old tags back.
+     */
+    private void retag(String arn, UnaryOperator<Map<String, String>> change) {
         requireTaggable(arn);
-        MskCluster cluster = storage.get(arn).filter(this::isCurrentRegion).orElse(null);
-        if (cluster != null) {
-            cluster.setTags(without(cluster.getTags(), tagKeys));
-            storage.put(arn, cluster);
-            return;
+        synchronized (clusterWrites) {
+            MskCluster cluster = storage.get(arn).filter(this::isCurrentRegion).orElse(null);
+            if (cluster != null) {
+                Map<String, String> previous = cluster.getTags();
+                cluster.setTags(change.apply(previous));
+                TagCommits.put(storage, arn, cluster, previous, cluster::setTags);
+                return;
+            }
         }
-        MskConfiguration configuration = configurationStorage.get(arn).filter(this::isCurrentRegion).orElse(null);
-        if (configuration != null) {
-            configuration.setTags(without(configuration.getTags(), tagKeys));
-            configurationStorage.put(arn, configuration);
-            return;
+        synchronized (configurationUpdateLock) {
+            MskConfiguration configuration = configurationStorage.get(arn).filter(this::isCurrentRegion).orElse(null);
+            if (configuration != null) {
+                Map<String, String> previous = configuration.getTags();
+                configuration.setTags(change.apply(previous));
+                TagCommits.put(configurationStorage, arn, configuration, previous, configuration::setTags);
+                return;
+            }
         }
         throw taggedResourceNotFound(arn);
-    }
-
-    // Copies rather than mutating in place: a tag map that arrived through CreateCluster can be
-    // an immutable Map (Map.of, or whatever Jackson handed us), which putAll/remove would
-    // reject at runtime.
-    private Map<String, String> merged(Map<String, String> existing, Map<String, String> added) {
-        Map<String, String> result = new HashMap<>(existing != null ? existing : Map.of());
-        if (added != null) {
-            result.putAll(added);
-        }
-        return result;
-    }
-
-    private Map<String, String> without(Map<String, String> existing, List<String> tagKeys) {
-        Map<String, String> result = new HashMap<>(existing != null ? existing : Map.of());
-        if (tagKeys != null) {
-            tagKeys.forEach(result::remove);
-        }
-        return result;
     }
 
     /**
@@ -949,7 +1205,7 @@ public class MskService implements ResourceProvider, Resettable {
      */
     private void requireTaggable(String arn) {
         if (!config.services().msk().configurationTags() && AwsArnUtils.isArnFor(arn, "kafka")
-                && AwsArnUtils.parse(arn).resource().startsWith("configuration/")) {
+                && AwsArnUtils.parse(arn).resource().startsWith(MskResourceType.CONFIGURATION.prefix())) {
             throw new AwsException("BadRequestException", "Invalid input resource arn", 400);
         }
     }
@@ -980,9 +1236,10 @@ public class MskService implements ResourceProvider, Resettable {
             return;
         }
         synchronized (clusterLocks.lockFor(cluster.getClusterArn())) {
-            // Read again under the lock: the broker was asked outside it, and the cluster may be deleted since.
+            // Read again under the lock: the broker was asked outside it, and the cluster may be deleted since, or its
+            // broker stopped as Floci exits, which is no failure.
             MskCluster current = storedCluster(cluster.getClusterArn()).orElse(null);
-            if (current == null || !isStarting(current)) {
+            if (current == null || !isStarting(current) || shuttingDown) {
                 return;
             }
             if (ready) {
@@ -1003,16 +1260,20 @@ public class MskService implements ResourceProvider, Resettable {
 
     private void stopClusterContainers() {
         if (!config.services().msk().mock()) {
-            for (MskCluster cluster : allClusters()) {
-                // Read again under the lock: a restore may just have started this cluster's broker, and served it in
-                // its VPC after the teardown before this removed every relay.
-                synchronized (clusterLocks.lockFor(cluster.getClusterArn())) {
-                    storedCluster(cluster.getClusterArn()).ifPresent(stored -> {
-                        brokerAddresses.discard(stored);
-                        redpandaManager.stopContainer(stored);
-                    });
-                }
-            }
+            ContainerTeardowns.stopContainers(allClusters(), this::stopClusterContainers,
+                    "Could not stop every MSK cluster");
+            redpandaManager.removeHostRelaysNotRemoved();
+        }
+    }
+
+    private void stopClusterContainers(MskCluster cluster) {
+        // Read again under the lock: a restore may just have started this cluster's broker, and served it in its VPC
+        // after the teardown before this removed every relay.
+        synchronized (clusterLocks.lockFor(cluster.getClusterArn())) {
+            storedCluster(cluster.getClusterArn()).ifPresent(stored -> {
+                brokerAddresses.discard(stored);
+                redpandaManager.stopContainer(stored);
+            });
         }
     }
 
@@ -1031,10 +1292,12 @@ public class MskService implements ResourceProvider, Resettable {
     }
 
     private void putCluster(MskCluster cluster) {
-        if (cluster.getAccountId() != null && storage instanceof AccountAwareStorageBackend<MskCluster> aware) {
-            aware.putForAccount(cluster.getAccountId(), cluster.getClusterArn(), cluster);
-        } else {
-            storage.put(cluster.getClusterArn(), cluster);
+        synchronized (clusterWrites) {
+            if (cluster.getAccountId() != null && storage instanceof AccountAwareStorageBackend<MskCluster> aware) {
+                aware.putForAccount(cluster.getAccountId(), cluster.getClusterArn(), cluster);
+            } else {
+                storage.put(cluster.getClusterArn(), cluster);
+            }
         }
     }
 

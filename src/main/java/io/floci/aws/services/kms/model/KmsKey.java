@@ -38,18 +38,15 @@ public class KmsKey {
     // The waiting period of a multi-Region primary key in PendingReplicaDeletion, which has no deletion date yet.
     private Integer pendingDeletionWindowInDays;
     private String policy;
-    /**
-     * The unique id the key policy keeps each role or user it names by, by the ARN it names it with, as IAM reads them
-     * when the policy is saved. Left out of a stored record when empty.
-     */
-    @JsonInclude(JsonInclude.Include.NON_EMPTY)
+    /** The unique id of each role, user and role session the key's policy names, by the ARN it names it by. */
     private Map<String, String> policyPrincipalIds;
     private boolean keyRotationEnabled = false;
     // The automatic rotation period EnableKeyRotation set, and when rotation was enabled in epoch milliseconds. Both
     // are unset while rotation is off, and on an AWS managed key or a key stored before they were recorded.
     private Integer rotationPeriodInDays;
     private long rotationEnabledDate;
-    private Map<String, String> tags = new HashMap<>();
+    /** Replaced whole, never changed in place once stored, so a reader that took it sees one complete set of tags. */
+    private volatile Map<String, String> tags = new HashMap<>();
     private String privateKeyEncoded;
     private String publicKeyEncoded;
     private int onDemandRotationCount;
@@ -91,7 +88,7 @@ public class KmsKey {
         this.deletionDate = source.deletionDate;
         this.pendingDeletionWindowInDays = source.pendingDeletionWindowInDays;
         this.policy = source.policy;
-        this.policyPrincipalIds = source.policyPrincipalIds == null ? null : new HashMap<>(source.policyPrincipalIds);
+        this.policyPrincipalIds = source.policyPrincipalIds;
         this.keyRotationEnabled = source.keyRotationEnabled;
         this.rotationPeriodInDays = source.rotationPeriodInDays;
         this.rotationEnabledDate = source.rotationEnabledDate;
@@ -170,13 +167,14 @@ public class KmsKey {
         this.pendingDeletionWindowInDays = pendingDeletionWindowInDays;
     }
 
+    public String getPolicy() { return policy; }
+    public void setPolicy(String policy) { this.policy = policy; }
+
+    @JsonInclude(JsonInclude.Include.NON_NULL)
     public Map<String, String> getPolicyPrincipalIds() { return policyPrincipalIds; }
     public void setPolicyPrincipalIds(Map<String, String> policyPrincipalIds) {
         this.policyPrincipalIds = policyPrincipalIds;
     }
-
-    public String getPolicy() { return policy; }
-    public void setPolicy(String policy) { this.policy = policy; }
 
     public boolean isKeyRotationEnabled() { return keyRotationEnabled; }
     public void setKeyRotationEnabled(boolean keyRotationEnabled) { this.keyRotationEnabled = keyRotationEnabled; }

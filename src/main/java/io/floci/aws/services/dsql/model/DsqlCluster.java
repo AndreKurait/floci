@@ -28,16 +28,14 @@ public class DsqlCluster {
     private String clientToken;
     private String clientRequest;
     private String policy;
-    // The unique id the policy keeps each role or user it names by, by the ARN it names it with, as IAM reads them when
-    // the policy is saved. Left out of a stored record when empty.
-    @JsonInclude(JsonInclude.Include.NON_EMPTY)
-    private Map<String, String> policyPrincipalIds;
     private String policyVersion;
     private String witnessRegion;
     private List<String> linkedClusterArns;
     private boolean databaseReady;
     private String backendSecret;
     private List<String> pendingBackendRoles;
+    private List<String> metricGroups;
+    private int recoveryPeriodInDays;
 
     public String getIdentifier() { return identifier; }
     public void setIdentifier(String identifier) { this.identifier = identifier; }
@@ -65,11 +63,6 @@ public class DsqlCluster {
     public void setClientToken(String clientToken) { this.clientToken = clientToken; }
     public String getClientRequest() { return clientRequest; }
     public void setClientRequest(String clientRequest) { this.clientRequest = clientRequest; }
-    public Map<String, String> getPolicyPrincipalIds() { return policyPrincipalIds; }
-    public void setPolicyPrincipalIds(Map<String, String> policyPrincipalIds) {
-        this.policyPrincipalIds = policyPrincipalIds;
-    }
-
     public String getPolicy() { return policy; }
     public void setPolicy(String policy) { this.policy = policy; }
     public String getPolicyVersion() { return policyVersion; }
@@ -95,4 +88,10 @@ public class DsqlCluster {
     public void setPendingBackendRoles(List<String> pendingBackendRoles) {
         this.pendingBackendRoles = pendingBackendRoles;
     }
+    /** The metric groups the cluster reports, none when null or empty. */
+    public List<String> getMetricGroups() { return metricGroups; }
+    public void setMetricGroups(List<String> metricGroups) { this.metricGroups = metricGroups; }
+    /** How many days back the cluster can be restored, 0 for no recovery. */
+    public int getRecoveryPeriodInDays() { return recoveryPeriodInDays; }
+    public void setRecoveryPeriodInDays(int recoveryPeriodInDays) { this.recoveryPeriodInDays = recoveryPeriodInDays; }
 }

@@ -7,6 +7,7 @@ import io.floci.aws.core.common.AwsPartition;
 import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.CustomResourceLiveness;
 import io.floci.aws.core.common.EpochSeconds;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
@@ -15,39 +16,55 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.SignedMarkers;
 import io.floci.aws.core.common.SmithyValidationErrors;
+import io.floci.aws.core.common.docker.DockerCapacityExceededException;
 import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.core.storage.TagCommits;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.VpcDependencyProvider;
+import io.floci.aws.services.ec2.VpcEncryptionBlocker;
 import io.floci.aws.services.ec2.model.SecurityGroup;
 import io.floci.aws.services.ec2.model.Subnet;
+import io.floci.aws.services.ec2.model.VpcEncryptionExclusion;
 import io.floci.aws.services.ecr.EcrService;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
+import io.floci.aws.services.efs.EfsResourceType;
 import io.floci.aws.services.iam.AccessDeniedMessages.PolicyType;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.PolicyDocument;
-import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
+import io.floci.aws.services.iam.PolicyPrincipalIds;
 import io.floci.aws.services.iam.StoredPolicyForm;
+import io.floci.aws.services.lambda.DestinationConfigurationAccess.Setting;
+import io.floci.aws.services.lambda.EventSourceMappingKeyAuthorizer.Encryption;
+import io.floci.aws.services.lambda.EventSourceMappingKeyAuthorizer.FilterCriteriaError;
+import io.floci.aws.services.lambda.LambdaEnvironmentKeyAuthorizer.EnvironmentKeyAccess;
 import io.floci.aws.services.lambda.durable.DurableExecutionService;
 import io.floci.aws.services.lambda.durable.DurableWire;
 import io.floci.aws.services.lambda.durable.model.DurableErrorObject;
 import io.floci.aws.services.lambda.durable.model.DurableExecution;
 import io.floci.aws.services.lambda.durable.model.DurableExecutionStatus;
+import io.floci.aws.services.lambda.launcher.EnvironmentKeyRefusedException;
+import io.floci.aws.services.lambda.launcher.LambdaInitException;
 import io.floci.aws.services.lambda.model.EventSourceMapping;
 import io.floci.aws.services.lambda.model.FunctionEventInvokeConfig;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
+import io.floci.aws.services.lambda.model.KafkaEventSourceConfig;
 import io.floci.aws.services.lambda.model.LambdaAlias;
 import io.floci.aws.services.lambda.model.LambdaFileSystemConfig;
 import io.floci.aws.services.lambda.model.LambdaFunction;
 import io.floci.aws.services.lambda.model.LambdaUrlConfig;
+import io.floci.aws.services.lambda.model.MetricsConfig;
+import io.floci.aws.services.lambda.model.ProvisionedPollerConfig;
 import io.floci.aws.services.lambda.model.ResponseStreamListener;
 import io.floci.aws.services.lambda.model.ScalingConfig;
 import io.floci.aws.services.lambda.zip.CodeStore;
 import io.floci.aws.services.lambda.zip.DeploymentPackage;
+import io.floci.aws.services.lambda.zip.SharedPackages;
 import io.floci.aws.services.lambda.zip.ZipExtractor;
 import io.floci.aws.services.lambdaweb.LambdaWebService;
 import io.floci.aws.services.s3.S3Service;
@@ -81,6 +98,7 @@ import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -91,7 +109,6 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
@@ -100,9 +117,12 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * Business logic for Lambda function management and invocation.
@@ -112,8 +132,6 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
 
     private static final Logger LOG = Logger.getLogger(LambdaService.class);
     static final String RECURSIVE_LOOP_ALLOW = "Allow";
-    public static final String DEFAULT_RECURSIVE_LOOP = "Terminate";
-    private static final List<String> RECURSIVE_LOOP_VALUES = List.of(RECURSIVE_LOOP_ALLOW, DEFAULT_RECURSIVE_LOOP);
     public static final String DEFAULT_UPDATE_RUNTIME_ON = "Auto";
     static final String UPDATE_RUNTIME_ON_MANUAL = "Manual";
     private static final List<String> UPDATE_RUNTIME_ON_VALUES =
@@ -133,10 +151,12 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
      */
     private static final String QUALIFIER_PATTERN = "\\$(LATEST(\\.PUBLISHED)?)|[a-zA-Z0-9-_$]+";
     private static final Pattern QUALIFIER = Pattern.compile(QUALIFIER_PATTERN);
+    private static final List<String> INVOKE_LOG_TYPES = List.of("Tail", "None");
+    private static final List<String> INVOKE_INVOCATION_TYPES = List.of("DryRun", "RequestResponse", "Event");
     private static final Pattern EFS_ACCESS_POINT_ARN = Pattern.compile(
             "^arn:" + AwsArnUtils.PARTITION_REGEX + ":elasticfilesystem:(?:eusc-)?[a-z]{2}"
                     + "(?:(?:-gov)|(?:-iso[a-z]?))?-[a-z]+-\\d:"
-                    + "\\d{12}:access-point/fsap-[a-f0-9]{17}$");
+                    + "\\d{12}:" + EfsResourceType.ACCESS_POINT.prefix() + "fsap-[a-f0-9]{17}$");
     private static final Pattern FILE_SYSTEM_LOCAL_MOUNT_PATH = Pattern.compile("^/mnt/[A-Za-z0-9._-]+$");
     private static final Pattern LOG_GROUP_PATTERN = Pattern.compile("[.\\-_/#A-Za-z0-9]+");
     // The model's Topic shape: 1-249 characters, pattern [^.]([a-zA-Z0-9\-_.]+); Topics holds at most 1.
@@ -144,6 +164,11 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     private static final int MAX_TOPIC_LENGTH = 249;
     private static final int MAX_TOPICS = 1;
     private static final int MAX_SOURCE_ACCESS_CONFIGURATIONS = 23;
+    // In the order AWS's answer to another value lists them.
+    private static final List<String> SOURCE_ACCESS_TYPES = List.of("CLIENT_CERTIFICATE_TLS_AUTH",
+            "OAUTHBEARER_AUDIENCE", "OAUTHBEARER_SCOPE", "OAUTHBEARER_AUTH", "IAM_AUTH", "VPC_SUBNET",
+            "OAUTHBEARER_IDENTITY_POOL", "VPC_SECURITY_GROUP", "SERVER_ROOT_CA_CERTIFICATE", "IAM_OAUTHBEARER_AUTH",
+            "BASIC_AUTH", "SASL_SCRAM_512_AUTH", "VIRTUAL_HOST", "OAUTHBEARER_LOGICAL_CLUSTER", "SASL_SCRAM_256_AUTH");
     private static final int LIST_FUNCTIONS_PAGE_SIZE = 50;
     private static final int FUNCTION_URL_CONFIGS_PAGE_SIZE = 50;
     private static final int MAX_LIST_FUNCTIONS_ITEMS = 10_000;
@@ -156,34 +181,49 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     private static final Pattern S3_BUCKET_PATTERN = Pattern.compile("[0-9A-Za-z\\.\\-_]*(?<!\\.)");
     // Create/UpdateAlias FunctionVersion (VersionWithLatestPublished: 1-1024, pattern below) and Description (max 256).
     private static final Pattern ALIAS_FUNCTION_VERSION_PATTERN = Pattern.compile("(\\$LATEST(\\.PUBLISHED)?|[0-9]+)");
+    // Create/UpdateAlias RoutingConfig: AdditionalVersion, the key of AdditionalVersionWeights.
+    private static final Pattern ADDITIONAL_VERSION = Pattern.compile("[0-9]+");
     private static final int DEFAULT_SQS_BATCH_SIZE = 10;
     private static final int DEFAULT_STREAM_BATCH_SIZE = 100;
+    private static final int MAX_BATCH_SIZE = 10_000;
     // The model's own Role pattern, which AWS quotes verbatim in its validation message; it
     // already accepts every partition.
     private static final Pattern ROLE_ARN_PATTERN = Pattern.compile(
-            "^arn:(aws[a-zA-Z-]*)?:iam::\\d{12}:role/?[a-zA-Z_0-9+=,.@\\-_/]+$");
+            "^arn:(aws[a-zA-Z-]*)?:iam::\\d{12}:" + IamResourceType.ROLE.prefix() // partition-literal[arn-regex]: accepts every partition id (aws plus any suffix)
+                    + "?[a-zA-Z_0-9+=,.@\\-_/]+$");
     private static final Pattern HANDLER_PATTERN = Pattern.compile("^[^\\s]+$");
     private static final int MAX_HANDLER_LENGTH = 128;
     private static final Pattern TAG_KEY_PATTERN = Pattern.compile("([\\p{L}\\p{Z}\\p{N}_.:/=+\\-@]*)");
     private static final int MAX_TAG_KEY_LENGTH = 128;
     private static final Pattern KMS_KEY_ARN_PATTERN = Pattern.compile(
-            "^(arn:(aws[a-zA-Z-]*)?:[a-z0-9-.]+:.*)?$");
-    /** The DurableConfig member has its own pattern text, which AWS prints in the validation message. */
-    private static final Pattern DURABLE_KMS_KEY_ARN_PATTERN = Pattern.compile(
-            "(arn:(aws[a-zA-Z-]*)?:[a-z0-9-.]+:.*)|()");
+            "^(arn:(aws[a-zA-Z-]*)?:[a-z0-9-.]+:.*)?$"); // partition-literal[arn-regex]: accepts every partition id (aws plus any suffix)
+    /**
+     * The members of a DurableConfig and an event source mapping have their own pattern text, which AWS prints in the
+     * validation message.
+     */
+    private static final Pattern MODEL_KMS_KEY_ARN_PATTERN = Pattern.compile(
+            "(arn:(aws[a-zA-Z-]*)?:[a-z0-9-.]+:.*)|()"); // partition-literal[arn-regex]: accepts every partition id (aws plus any suffix)
     private static final int MAX_DURABLE_EXECUTION_TIMEOUT_SECONDS = 31622400;
     private static final int MAX_DURABLE_RETENTION_DAYS = 90;
     private static final int DEFAULT_DURABLE_RETENTION_DAYS = 14;
     private static final int MAX_FUNCTION_TIMEOUT_SECONDS = 900;
     private static final int SYNC_DURABLE_GRACE_SECONDS = 5;
+    private static final int SNAP_START_MAX_EPHEMERAL_STORAGE_MB = 512;
+    private static final Pattern SNAP_START_JAVA_RUNTIME = Pattern.compile("java(\\d+)(?:\\.al2023)?");
+    private static final Pattern SNAP_START_PYTHON_RUNTIME = Pattern.compile("python3\\.(\\d+)");
+    private static final Pattern SNAP_START_DOTNET_RUNTIME = Pattern.compile("dotnet(\\d+)");
+    /** A SnapStart init may run this long, or as long as the function's timeout when that is longer. */
+    private static final int SNAP_START_MIN_INIT_WAIT_SECONDS = 130;
+    private static final String STATE_PENDING = "Pending";
+    private static final String STATE_ACTIVE = "Active";
+    private static final String STATE_FAILED = "Failed";
     private static final Pattern DURABLE_EXECUTION_NAME_PATTERN = Pattern.compile("[a-zA-Z0-9-_]+");
     private static final Pattern LAYER_VERSION_ARN_PATTERN = Pattern.compile(
-            "^((arn:(aws[a-zA-Z-]*)?:lambda:(eusc-)?[a-z]{2}((-gov)|(-iso([a-z]?)))?-[a-z]+-\\d{1}:\\d{12}:layer:[a-zA-Z0-9-_]+:[0-9]+)"
-                    + "|(arn:[a-zA-Z0-9-]+:lambda:::awslayer:[a-zA-Z0-9-_]+))$");
+            "^" + LambdaArnUtils.LAYER_VERSION_ARN_PATTERN + "$");
     private static final Pattern ALIAS_NAME_PATTERN = Pattern.compile("^(?!^[0-9]+$)([a-zA-Z0-9-_]+)$");
     private static final Pattern FUNCTION_URL_QUALIFIER_PATTERN = Pattern.compile("^(?!^\\d+$)[0-9a-zA-Z-_]+$");
     private static final Pattern EVENT_SOURCE_ARN_PATTERN = Pattern.compile(
-            "^arn:(aws[a-zA-Z0-9-]*):([a-zA-Z0-9-])+:((eusc-)?[a-z]{2}((-gov)|(-iso([a-z]?)))?-[a-z]+-\\d{1})?:(\\d{12})?:(.*)$");
+            "^arn:(aws[a-zA-Z0-9-]*):([a-zA-Z0-9-])+:((eusc-)?[a-z]{2}((-gov)|(-iso([a-z]?)))?-[a-z]+-\\d{1})?:(\\d{12})?:(.*)$"); // partition-literal[arn-regex]: accepts every partition id (aws plus any suffix)
     private static final Pattern LIST_ESM_FUNCTION_NAME_PATTERN =
             LambdaArnUtils.NAMESPACED_FUNCTION_NAME_PATTERN;
     // AddPermission members: botocore's PrincipalOrgID, SourceOwner and EventSourceToken shapes.
@@ -215,6 +255,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     private static final List<String> INVOKE_MODE_VALUES = List.of("BUFFERED", "RESPONSE_STREAM");
     private static final List<String> FUNCTION_ARCHITECTURES = List.of("x86_64", "arm64");
     private static final List<String> FUNCTION_RESPONSE_TYPES = List.of("ReportBatchItemFailures");
+    private static final List<String> EVENT_SOURCE_MAPPING_METRICS = List.of("EventCount");
 
     /**
      * Structure members {@code UpdateFunctionConfiguration} accepts. Shape-checked before the
@@ -228,6 +269,9 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     private static final Executor REACTIVE_SYNC_THREADS =
             task -> Thread.ofVirtual().name("lambda-reactive-s3-sync").start(task);
 
+    private static final Executor SNAP_START_INIT_THREADS =
+            task -> Thread.ofVirtual().name("lambda-snapstart-init").start(task);
+
     private final LambdaFunctionStore functionStore;
     private final LambdaExecutorService executorService;
     private final LambdaConcurrencyLimiter concurrencyLimiter;
@@ -240,6 +284,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     private final LambdaAliasStore aliasStore;
     private final LambdaTargetResolver targetResolver;
     private final S3Service s3Service;
+    private final SharedPackages sharedPackages;
     private final SqsService sqsService;
     private final SqsEventSourcePoller poller;
     private final KinesisEventSourcePoller kinesisPoller;
@@ -255,12 +300,27 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     private final CustomResourceLiveness customResourceLiveness;
     private final DurableExecutionService durableExecutionService;
     private final ObjectMapper objectMapper;
+    /** Holds the principals resource policies name; null where nothing does, as in tests of the functions alone. */
+    private IamService iamService;
     // Floci's ECR, which an image function's tag is resolved to a digest through; null in a test without it.
     private final EcrService ecrService;
     // null in unit tests, which check no execution role
-    private final RoleResourceAccessAuthorizer roleAccess;
-    /** Keeps the principals a function's policy names by unique id; none outside a running emulator. */
-    private final IamService iamService;
+    private final EventSourceReadAccess readAccess;
+    // null in unit tests, which check no execution role's trust policy
+    private final LambdaExecutionRoleTrust executionRoleTrust;
+    /** Null where the service is built without IAM, as in unit tests. */
+    private final DestinationConfigurationAccess destinationAccess;
+    private final FunctionNetworkAccess networkAccess;
+    // null in unit tests, which check no key the variables of a function are kept under
+    private final LambdaEnvironmentKeyAuthorizer environmentKeys;
+    // null in unit tests, which read no code from S3
+    private final LambdaPackageAccess packageAccess;
+    // null in unit tests, where naming a key for filter criteria then fails
+    private final EventSourceMappingKeyAuthorizer filterKeys;
+    // null in unit tests, which map sources nothing holds; it decides no permission
+    private final EventSourceLookup sourceLookup;
+    // Held from the look for another mapping of the same source and function until the new one is stored.
+    private final Object mappingCreation = new Object();
     private Map<String, Integer> versionCounters = new ConcurrentHashMap<>();
     private Map<String, FunctionEventInvokeConfig> eventInvokeConfigs = new ConcurrentHashMap<>();
     private final Set<String> creatingFunctions = ConcurrentHashMap.newKeySet();
@@ -331,8 +391,14 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                   Ec2Service ec2Service,
                   EcrService ecrService) {
         this.ecrService = ecrService;
-        this.roleAccess = null;
-        this.iamService = null;
+        this.readAccess = null;
+        this.executionRoleTrust = null;
+        this.destinationAccess = null;
+        this.networkAccess = null;
+        this.environmentKeys = null;
+        this.packageAccess = null;
+        this.filterKeys = null;
+        this.sourceLookup = null;
         this.functionStore = functionStore;
         this.executorService = null;
         this.concurrencyLimiter = new LambdaConcurrencyLimiter();
@@ -345,6 +411,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         this.aliasStore = storageFactory != null ? new LambdaAliasStore(storageFactory) : null;
         this.targetResolver = new LambdaTargetResolver(functionStore, aliasStore);
         this.s3Service = null;
+        this.sharedPackages = new SharedPackages(null, codeStore);
         this.sqsService = null;
         this.poller = null;
         this.kinesisPoller = null;
@@ -471,11 +538,45 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                          ObjectMapper objectMapper,
                          LambdaCodeSigningConfigService codeSigningConfigService,
                          EcrService ecrService,
-                         RoleResourceAccessAuthorizer roleAccess) {
+                         EventSourceReadAccess readAccess) {
         this(functionStore, executorService, concurrencyLimiter, warmPool, codeStore, zipExtractor, config,
-                regionResolver, esmStore, aliasStore, targetResolver, s3Service, sqsService, poller, kinesisPoller,
-                dynamodbStreamsPoller, storageFactory, layerService, ec2Service, customResourceLiveness,
-                durableExecutionService, objectMapper, codeSigningConfigService, ecrService, roleAccess, null);
+                regionResolver, esmStore, aliasStore, targetResolver, s3Service, sqsService, poller,
+                kinesisPoller, dynamodbStreamsPoller, storageFactory, layerService, ec2Service,
+                customResourceLiveness, durableExecutionService, objectMapper, codeSigningConfigService, ecrService,
+                readAccess, null);
+    }
+
+    public LambdaService(LambdaFunctionStore functionStore,
+                         LambdaExecutorService executorService,
+                         LambdaConcurrencyLimiter concurrencyLimiter,
+                         WarmPool warmPool,
+                         CodeStore codeStore,
+                         ZipExtractor zipExtractor,
+                         EmulatorConfig config,
+                         RegionResolver regionResolver,
+                         EsmStore esmStore,
+                         LambdaAliasStore aliasStore,
+                         LambdaTargetResolver targetResolver,
+                         S3Service s3Service,
+                         SqsService sqsService,
+                         SqsEventSourcePoller poller,
+                         KinesisEventSourcePoller kinesisPoller,
+                         DynamoDbStreamsEventSourcePoller dynamodbStreamsPoller,
+                         StorageFactory storageFactory,
+                         LambdaLayerService layerService,
+                         Ec2Service ec2Service,
+                         CustomResourceLiveness customResourceLiveness,
+                         DurableExecutionService durableExecutionService,
+                         ObjectMapper objectMapper,
+                         LambdaCodeSigningConfigService codeSigningConfigService,
+                         EcrService ecrService,
+                         EventSourceReadAccess readAccess,
+                         LambdaExecutionRoleTrust executionRoleTrust) {
+        this(functionStore, executorService, concurrencyLimiter, warmPool, codeStore, zipExtractor, config,
+                regionResolver, esmStore, aliasStore, targetResolver, s3Service, sqsService, poller,
+                kinesisPoller, dynamodbStreamsPoller, storageFactory, layerService, ec2Service,
+                customResourceLiveness, durableExecutionService, objectMapper, codeSigningConfigService, ecrService,
+                readAccess, executionRoleTrust, null, null, null, null, null, null);
     }
 
     @Inject
@@ -503,10 +604,22 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                          ObjectMapper objectMapper,
                          LambdaCodeSigningConfigService codeSigningConfigService,
                          EcrService ecrService,
-                         RoleResourceAccessAuthorizer roleAccess,
-                         IamService iamService) {
-        this.iamService = iamService;
-        this.roleAccess = roleAccess;
+                         EventSourceReadAccess readAccess,
+                         LambdaExecutionRoleTrust executionRoleTrust,
+                         LambdaEnvironmentKeyAuthorizer environmentKeys,
+                         LambdaPackageAccess packageAccess,
+                         EventSourceMappingKeyAuthorizer filterKeys,
+                         EventSourceLookup sourceLookup,
+                         DestinationConfigurationAccess destinationAccess,
+                         FunctionNetworkAccess networkAccess) {
+        this.destinationAccess = destinationAccess;
+        this.networkAccess = networkAccess;
+        this.readAccess = readAccess;
+        this.executionRoleTrust = executionRoleTrust;
+        this.environmentKeys = environmentKeys;
+        this.packageAccess = packageAccess;
+        this.filterKeys = filterKeys;
+        this.sourceLookup = sourceLookup;
         this.ecrService = ecrService;
         this.customResourceLiveness = customResourceLiveness;
         this.durableExecutionService = durableExecutionService;
@@ -522,6 +635,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         this.aliasStore = aliasStore;
         this.targetResolver = targetResolver;
         this.s3Service = s3Service;
+        this.sharedPackages = new SharedPackages(s3Service, codeStore);
         this.sqsService = sqsService;
         this.poller = poller;
         this.kinesisPoller = kinesisPoller;
@@ -536,9 +650,10 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     // Real AWS validates a function's Layers eagerly at CreateFunction/UpdateFunctionConfiguration
     // time with InvalidParameterValueException, not lazily at invoke time - resolveLayerByArn's
     // caller in ContainerLauncher only logs a warning and silently launches without the layer's
-    // content mounted, which is correct AWS-parity behavior for a layer deleted *after* being
-    // attached (AWS doesn't re-validate on every invoke either), but was previously the only
-    // signal at all for a bad ARN, even a typo caught at attach time on real AWS.
+    // content mounted, which was previously the only signal at all for a bad ARN, even a typo
+    // caught at attach time on real AWS. A layer deleted *after* being attached stays with the
+    // functions that have it, and so does a layer another account shared with them when its owner
+    // deletes it or takes the permission back (LambdaLayerService#keepForHolders).
     //
     // An ARN naming another account or another partition is answered on the live service by the
     // layer's resource policy: a public layer resolves, and everything else is
@@ -546,22 +661,37 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     // and a cross-partition ARN return the same AccessDeniedException, so Floci returns that for
     // both rather than inventing a distinction the API does not make.
     //
-    // Floci cannot fetch real AWS content, so it cannot tell a public layer from a private one,
-    // and it does not yet resolve another account's layer its owner granted with
-    // AddLayerVersionPermission. Refusing is the faithful default: it is the answer AWS gives to
-    // every foreign ARN except a public or granted layer. floci.services.lambda
+    // Floci cannot fetch real AWS content, so it cannot tell a public layer from a private one.
+    // It does hold a layer another account of this Floci published and granted to the caller with
+    // AddLayerVersionPermission, and that resolves when the layer's policy allows the caller. Refusing
+    // is the faithful default for every other foreign ARN: it is the answer AWS gives to every
+    // foreign ARN except a public or granted layer. floci.services.lambda
     // .accept-external-layer-arns records a same-partition foreign ARN unresolved instead, which
     // is what a stack attaching Powertools or the AppConfig extension needs. Cross-partition
     // stays refused even then, because partitions are isolated and no policy can reach across
     // one, and because GetLayerVersionByArn already calls such an ARN invalid.
-    private void validateLayersResolvable(List<String> layerArns) {
+    //
+    // A version its owner took back or deleted but keeps for the functions of the caller's account is refused
+    // here whatever that flag says: those functions run with it, nothing new attaches it, and recorded
+    // unresolved it would be mounted into the new function at launch like into the ones that had it.
+    void validateLayersResolvable(List<String> layerArns) {
         if (layerArns == null || layerService == null) return;
         for (String arn : layerArns) {
             if (layerService.resolveLayerByArn(arn) != null) {
                 continue;
             }
             if (layerService.isForeignLayerArn(arn)) {
+                if (layerService.isSharedWithCaller(arn)) {
+                    LOG.debugv("Layer {0} is shared with the caller by its policy; recorded on the function", arn);
+                    continue;
+                }
+                if (!layerService.isForeignPartitionLayerArn(arn) && AwsManagedLayers.find(arn).isPresent()) {
+                    // A layer AWS publishes for every account: it resolves for any caller, as on the live service.
+                    LOG.debugv("Layer {0} is an AWS-managed layer; recorded on the function", arn);
+                    continue;
+                }
                 boolean acceptable = !layerService.isForeignPartitionLayerArn(arn)
+                        && !layerService.isKeptForCaller(arn)
                         && config != null
                         && config.services().lambda().acceptExternalLayerArns();
                 if (!acceptable) {
@@ -588,6 +718,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     void init() {
         initializeStorage();
         rehydrateConcurrency();
+        settlePendingVersions();
     }
 
     /**
@@ -661,10 +792,36 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         return Set.of(new SupportedResourceType("lambda:function", "lambda", true));
     }
 
+    /**
+     * Creates the function for another service that has checked its own caller for the customer managed key it names,
+     * or has none to check. With IAM enforcement on, its code cannot be an S3 object, which is read for a caller.
+     */
     public LambdaFunction createFunction(String region, Map<String, Object> request) {
+        return createFunction(region, request, EnvironmentKeyAccess.UNCHECKED, packageReads(null), false);
+    }
+
+    /**
+     * Creates the function for {@code caller}, which a customer managed key it names has to allow what Lambda asks of
+     * KMS ({@link LambdaEnvironmentKeyAuthorizer#access}), and which has to be allowed to read the S3 object it names
+     * as its code ({@link LambdaPackageAccess}).
+     */
+    public LambdaFunction createFunction(String region, Map<String, Object> request, Caller caller) {
+        return createFunction(region, request, environmentKeyAccess(caller), packageReads(caller), false);
+    }
+
+    /**
+     * As {@link #createFunction(String, Map, Caller)}, for a stack that goes back to a function it had: its image may
+     * be one of another Region's registry, which an earlier version took.
+     */
+    public LambdaFunction restoreFunction(String region, Map<String, Object> request, Caller caller) {
+        return createFunction(region, request, environmentKeyAccess(caller), packageReads(caller), true);
+    }
+
+    private LambdaFunction createFunction(String region, Map<String, Object> request, EnvironmentKeyAccess access,
+                                          LambdaPackageAccess.Reads reads, boolean restores) {
         Object codeSigningConfigValue = request.get("CodeSigningConfigArn");
         if (codeSigningConfigValue == null) {
-            return createFunctionInternal(region, request);
+            return createFunctionInternal(region, request, access, reads, restores);
         }
         if (codeSigningConfigService == null) {
             throw new IllegalStateException("Lambda code-signing configuration service is unavailable");
@@ -674,10 +831,12 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         // uses the same lock while checking attached functions, so a concurrent create cannot
         // validate a configuration and then leave a dangling attachment after deletion.
         return codeSigningConfigService.withConfigLock(codeSigningConfigArn,
-                () -> createFunctionInternal(region, request));
+                () -> createFunctionInternal(region, request, access, reads, restores));
     }
 
-    private LambdaFunction createFunctionInternal(String region, Map<String, Object> request) {
+    private LambdaFunction createFunctionInternal(String region, Map<String, Object> request,
+                                                  EnvironmentKeyAccess access, LambdaPackageAccess.Reads reads,
+                                                  boolean restores) {
         Map<String, Object> environment = structureMember(request, "Environment");
         Map<String, String> environmentVariables = environmentVariables(environment);
         Map<String, Object> ephemeralStorage = structureMember(request, "EphemeralStorage");
@@ -688,6 +847,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         Map<String, Object> loggingConfig = structureMember(request, "LoggingConfig");
         Map<String, Object> imageConfig = structureMember(request, "ImageConfig");
         Map<String, Object> durableConfig = structureMember(request, "DurableConfig");
+        Map<String, Object> tenancyConfig = structureMember(request, "TenancyConfig");
         Map<String, Object> code = structureMember(request, "Code");
 
         String functionName = (String) request.get("FunctionName");
@@ -746,11 +906,13 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         Map<String, String> tags = (Map<String, String>) request.get("Tags");
         validateTagKeys(tags);
         List<String> architectures = validateArchitectures(request.get("Architectures"));
+        requireAssumableRole(role, regionResolver.buildArn("lambda", region,
+                LambdaResourceType.FUNCTION.prefix() + functionName));
 
         LambdaFunction fn = new LambdaFunction();
         fn.setAccountId(regionResolver.getAccountId());
         fn.setFunctionName(functionName);
-        fn.setFunctionArn(regionResolver.buildArn("lambda", region, "function:" + functionName));
+        fn.setFunctionArn(regionResolver.buildArn("lambda", region, LambdaResourceType.FUNCTION.prefix() + functionName));
         fn.setRuntime(runtime);
         fn.setRole(role);
         fn.setHandler(handler);
@@ -760,7 +922,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         fn.setPackageType(packageType);
         fn.setState("Active");
         fn.setLastModified(System.currentTimeMillis());
-        fn.setRevisionId(UUID.randomUUID().toString());
+        fn.revise();
         fn.setCodeSigningConfigArn(codeSigningConfigArn);
 
         // Handle environment variables
@@ -789,6 +951,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         // DeadLetterConfig
         if (deadLetterConfig != null) {
             fn.setDeadLetterTargetArn((String) deadLetterConfig.get("TargetArn"));
+            requireAllowedTarget(Setting.DEAD_LETTER_CONFIG, role, fn.getDeadLetterTargetArn(), fn.getFunctionArn());
         }
 
         // Layers
@@ -803,14 +966,16 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         if (request.containsKey("KMSKeyArn")) {
             Object kmsKeyArn = request.get("KMSKeyArn");
             validatePattern(kmsKeyArn, "kmsKeyArn", KMS_KEY_ARN_PATTERN);
-            fn.setKmsKeyArn((String) kmsKeyArn);
+            fn.setKmsKeyArn(configurableKey(access, (String) kmsKeyArn, fn.getFunctionArn()));
         }
 
         if (vpcConfig != null) {
             fn.setVpcConfig(vpcConfig);
             fn.setVpcId(resolveVpcId(region, vpcConfig));
+            requireConnectableRole(role, fn.getFunctionArn(), vpcConfig);
         }
 
+        fn.setTenantIsolationMode(tenantIsolationMode(tenancyConfig));
         applySnapStart(fn, snapStart);
         applyDurableConfig(fn, durable);
         applyLoggingConfig(fn, loggingConfig);
@@ -818,6 +983,8 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         List<LambdaFileSystemConfig> fileSystemConfigs =
                 parseFileSystemConfigs(request.get("FileSystemConfigs"));
         validateFileSystemVpcConfig(fileSystemConfigs, fn.getVpcConfig());
+        requireSnapStartCompatible(fn, fn.getSnapStartApplyOn(), runtime, fn.getEphemeralStorageSize(),
+                fileSystemConfigs);
         fn.setFileSystemConfigs(fileSystemConfigs);
 
         // ImageConfig (PackageType=Image overrides)
@@ -842,12 +1009,13 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             if (functionStore.get(region, functionName).isPresent()) {
                 throw functionAlreadyExists(functionName);
             }
-            deployFunctionCode(fn, code, region);
-            saveHoldingSubnets(region, fn, vpcConfig != null);
+            deployFunctionCode(fn, code, region, reads, restores);
+            saveHoldingSubnets(region, fn, vpcConfig != null, true);
         } finally {
             creatingFunctions.remove(fn.getFunctionArn());
         }
         LOG.infov("Created Lambda function: {0} in region {1}", functionName, region);
+        warmPool.deployed(fn, null);
         if (Boolean.TRUE.equals(request.get("Publish"))) {
             return publishVersion(region, functionName, null);
         }
@@ -858,11 +1026,12 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         return new AwsException("ResourceConflictException", "Function already exist: " + functionName, 409);
     }
 
-    private void deployFunctionCode(LambdaFunction fn, Map<String, Object> code, String region) {
+    private void deployFunctionCode(LambdaFunction fn, Map<String, Object> code, String region,
+                                    LambdaPackageAccess.Reads reads, boolean restores) {
         if (code != null) {
             String imageUri = (String) code.get("ImageUri");
             if (imageUri != null) {
-                AwsException refusal = checkSourceImage(region, imageUri);
+                AwsException refusal = checkSourceImage(region, imageUri, restores);
                 if (refusal != null) {
                     throw refusal;
                 }
@@ -881,7 +1050,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                 if ("hot-reload".equals(s3Bucket)) {
                     applyHotReload(fn, s3Key);
                 } else {
-                    extractZipCodeFromS3(fn, s3Bucket, s3Key, ownerAccount(fn), region);
+                    extractZipCodeFromS3(fn, s3Bucket, s3Key, (String) code.get("S3ObjectVersion"), region, reads);
                 }
             }
         }
@@ -892,6 +1061,81 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         return functionStore.get(region, canonical)
                 .orElseThrow(() -> new AwsException("ResourceNotFoundException",
                         "Function not found: " + functionName, 404));
+    }
+
+    /**
+     * The VPC a function is stored in, for an IAM read of lambda:VpcIds on a request that names no VPC configuration:
+     * null when the function is in no VPC or is not there, which the handler then refuses for its own reason.
+     */
+    public String storedVpcId(String region, String functionName) {
+        try {
+            return getFunction(region, functionName).getVpcId();
+        } catch (AwsException expected) {
+            return null;
+        }
+    }
+
+    public String getFunctionRecursionConfig(String region, String functionName) {
+        String account = regionResolver.getAccountId();
+        String name = recursionFunctionName(region, account, functionName);
+        String arn = AwsArnUtils.Arn.of("lambda", region, account, LambdaResourceType.FUNCTION.prefix() + name).toString();
+        synchronized (lockForConcurrencyOp(arn)) {
+            return recursionFunction(account, region, name).getRecursiveLoop();
+        }
+    }
+
+    public String putFunctionRecursionConfig(String region, String functionName, String recursiveLoop) {
+        validateRecursiveLoop(recursiveLoop);
+        String account = regionResolver.getAccountId();
+        String name = recursionFunctionName(region, account, functionName);
+        String arn = AwsArnUtils.Arn.of("lambda", region, account, LambdaResourceType.FUNCTION.prefix() + name).toString();
+        synchronized (lockForConcurrencyOp(arn)) {
+            LambdaFunction function = recursionFunction(account, region, name);
+            String previous = function.getRecursiveLoop();
+            function.setRecursiveLoop(recursiveLoop);
+            try {
+                functionStore.saveForAccount(account, region, function);
+            } catch (RuntimeException e) {
+                function.setRecursiveLoop(previous);
+                throw e;
+            }
+            return recursiveLoop;
+        }
+    }
+
+    public static void validateRecursiveLoop(String recursiveLoop) {
+        if (recursiveLoop == null) {
+            throw SmithyValidationErrors.validationException(
+                    "Value null at 'recursiveLoop' failed to satisfy constraint: Member must not be null");
+        }
+        validateEnum(recursiveLoop, "recursiveLoop", List.of("Allow", "Terminate"));
+    }
+
+    private static void requireEnumMember(String value, String path, List<String> allowed) {
+        if (value == null) {
+            throw SmithyValidationErrors.validationException(SmithyValidationErrors.notNull(path));
+        }
+        if (!allowed.contains(value)) {
+            throw SmithyValidationErrors.validationException(SmithyValidationErrors.notInEnum(value, path, allowed));
+        }
+    }
+
+    private LambdaFunction recursionFunction(String account, String region, String name) {
+        return functionStore.getForAccount(account, region, name)
+                .orElseThrow(() -> new AwsException("ResourceNotFoundException",
+                        "Function not found: " + name, 404));
+    }
+
+    private String recursionFunctionName(String region, String account, String functionName) {
+        LambdaArnUtils.ResolvedFunctionRef reference =
+                LambdaArnUtils.resolveUnqualifiedFunctionName(functionName);
+        if ((reference.region() != null && !region.equals(reference.region()))
+                || (reference.account() != null && !account.equals(reference.account()))
+                || (AwsArnUtils.isArn(functionName) && !regionResolver.partitionForRegion(region)
+                        .equals(AwsArnUtils.parse(functionName).partition()))) {
+            throw new AwsException("ResourceNotFoundException", "Function not found: " + functionName, 404);
+        }
+        return reference.name();
     }
 
     /** Resolves the $LATEST record that owns the code-signing attachment. */
@@ -976,13 +1220,13 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     private LambdaFunction updateFunctionCodeSigningConfig(String region, String functionName,
                                                            String codeSigningConfigArn) {
         String name = codeSigningFunctionName(region, functionName);
-        String functionArn = regionResolver.buildArn("lambda", region, "function:" + name);
+        String functionArn = regionResolver.buildArn("lambda", region, LambdaResourceType.FUNCTION.prefix() + name);
         synchronized (lockForConcurrencyOp(functionArn)) {
             LambdaFunction function = getFunctionForCodeSigningConfig(region, functionName);
             function.setAccountId(regionResolver.getAccountId());
             function.setCodeSigningConfigArn(codeSigningConfigArn);
             function.setLastModified(System.currentTimeMillis());
-            function.setRevisionId(UUID.randomUUID().toString());
+            function.revise();
             // The account-aware lookup may have migrated a legacy record whose model predates
             // accountId. The lookup already proved ownership from the ARN, so keep the write in
             // the caller's partition instead of falling back to the default account.
@@ -1044,7 +1288,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
      * combination when they do not.
      */
     public LambdaFunction getFunction(String region, String functionName, String qualifier) {
-        LambdaArnUtils.ResolvedFunctionRef ref = LambdaArnUtils.resolve(functionName);
+        LambdaArnUtils.ResolvedFunctionRef ref = resolve(functionName);
         LambdaArnUtils.enforceRegion(region, ref);
         String effective = resolveQualifier(ref.qualifier(), qualifier);
         // A function an ARN names, full or partial, is read in the account it names, never as the caller's function
@@ -1079,13 +1323,30 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         return resolveQualifier(LambdaArnUtils.resolve(functionName).qualifier(), qualifier);
     }
 
+    /** {@link LambdaArnUtils#resolve}, for an ARN of its Region's partition as {@link #requireOwnPartition} asks. */
+    private LambdaArnUtils.ResolvedFunctionRef resolve(String reference) {
+        LambdaArnUtils.ResolvedFunctionRef ref = LambdaArnUtils.resolve(reference);
+        requireOwnPartition(reference);
+        return ref;
+    }
+
+    /**
+     * Refuses a function ARN whose partition is not its Region's, as one that names no function. {@link LambdaArnUtils}
+     * does so for the Regions AWS has; any other Region is in the deployment's own partition.
+     */
+    private void requireOwnPartition(String reference) {
+        if (AwsArnUtils.isArn(reference) && !regionResolver.inRegionPartition(AwsArnUtils.parse(reference))) {
+            throw new AwsException("ResourceNotFoundException", "Function not found: " + reference, 404);
+        }
+    }
+
     /**
      * Resolves a {@code FunctionName} path parameter (bare name, partial ARN,
      * or full ARN, with optional {@code :qualifier}) to its canonical short
      * name, enforcing a region match when the input is a full ARN.
      */
     String canonicalFunctionName(String region, String functionName) {
-        LambdaArnUtils.ResolvedFunctionRef ref = LambdaArnUtils.resolve(functionName);
+        LambdaArnUtils.ResolvedFunctionRef ref = resolve(functionName);
         LambdaArnUtils.enforceRegion(region, ref);
         return ref.name();
     }
@@ -1096,10 +1357,25 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
      * value, enforcing region match when the input is a full ARN.
      */
     LambdaArnUtils.ResolvedFunctionRef resolveWithRegion(String region, String functionName, String queryQualifier) {
+        requireOwnPartition(functionName);
         return LambdaArnUtils.resolveWithRegion(region, functionName, queryQualifier);
     }
 
     private record ResolvedFunctionTarget(String functionArn, String functionName, String role) {}
+
+    /**
+     * The function an event source mapping names as {@code reference}. One of another account is not found, never taken
+     * for the caller's function of that name: neither CreateEventSourceMapping nor UpdateEventSourceMapping is among
+     * the operations the developer guide says a function's policy can grant another account
+     * ({@code tools/aws/sources/lambda-cross-account-actions.json}).
+     */
+    private ResolvedFunctionTarget resolveMappedFunction(String region, String reference,
+                                                         LambdaArnUtils.ResolvedFunctionRef fnRef) {
+        if (fnRef.account() != null && !fnRef.account().equals(regionResolver.getAccountId())) {
+            throw new AwsException("ResourceNotFoundException", "Function not found: " + reference, 404);
+        }
+        return resolveFunctionTarget(region, fnRef);
+    }
 
     private ResolvedFunctionTarget resolveFunctionTarget(String region, LambdaArnUtils.ResolvedFunctionRef fnRef) {
         String name = fnRef.name();
@@ -1159,21 +1435,37 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                 + ("$LATEST".equals(version) ? "" : "%020d".formatted(Long.parseLong(version)));
     }
 
-    /** {@link #updateFunctionCode(String, String, Map, String)} of a function of the caller's own account. */
+    /** As {@link #createFunction(String, Map)}, for no caller: S3 code is refused with IAM enforcement on. */
     public LambdaFunction updateFunctionCode(String region, String functionName, Map<String, Object> request) {
-        return updateFunctionCode(region, functionName, request, regionResolver.getAccountId());
+        return updateFunctionCode(region, functionName, request, packageReads(null), false);
     }
 
     /**
-     * UpdateFunctionCode, reading the {@code S3Bucket} it names as {@code codeAccount}'s: the account of the request,
-     * which another account's function policy can let update that function, from a bucket that "can be in a different
-     * Amazon Web Services account".
+     * Updates the function for {@code caller}, which has to be allowed to read the S3 object the request names
+     * ({@link LambdaPackageAccess}). A function an ARN names in another account is updated there
+     * ({@link #inNamedAccount}), and the object read from the caller's.
      */
     public LambdaFunction updateFunctionCode(String region, String functionName, Map<String, Object> request,
-                                             String codeAccount) {
+                                             Caller caller) {
+        LambdaPackageAccess.Reads reads = packageReads(caller);
+        return inNamedAccount(region, functionName,
+                () -> updateFunctionCode(region, functionName, request, reads, false));
+    }
+
+    /**
+     * Puts the former image of a function back, for a stack that goes back. It may be one of another Region's
+     * registry, which an earlier version took.
+     */
+    public LambdaFunction restoreFunctionImage(String region, String functionName, String imageUri) {
+        return updateFunctionCode(region, functionName, Map.of("ImageUri", imageUri), packageReads(null), true);
+    }
+
+    private LambdaFunction updateFunctionCode(String region, String functionName, Map<String, Object> request,
+                                              LambdaPackageAccess.Reads reads, boolean restores) {
         // Read before the lookup: AWS refuses a DryRun that isn't a boolean ahead of an unknown function.
         booleanMember(request, "DryRun");
         LambdaFunction fn = getFunction(region, functionName);
+        requireUnpublished(functionName);
         // publishVersion copies roughly thirty fields off this same live object. Without the
         // updaters holding the lock it copies under, an update landing mid-copy yields a snapshot
         // that is part old code and part new configuration, carrying a sourceRevisionId that
@@ -1184,13 +1476,14 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         // A dry run changes nothing, so it resolves no digest, but AWS still validates its image.
         String imageUri = (String) request.get("ImageUri");
         // Thrown inside the lock after the revision check, so a stale RevisionId still wins over a bad image.
-        AwsException imageRefusal = imageUri != null ? checkSourceImage(region, imageUri) : null;
+        AwsException imageRefusal = imageUri != null
+                ? checkSourceImage(region, imageUri, restores || imageUri.equals(fn.getImageUri())) : null;
         String resolvedImageUri = imageUri != null && imageRefusal == null && !booleanMember(request, "DryRun")
                 ? resolveImageUri(imageUri) : null;
         synchronized (lockForConcurrencyOp(fn.getFunctionArn())) {
             // Read again under the lock: a DeleteFunction during the lookup must not be undone by saving the old object.
             return updateFunctionCodeLocked(region, getFunction(region, functionName), request, resolvedImageUri,
-                    codeAccount, imageRefusal);
+                    reads, imageRefusal);
         }
     }
 
@@ -1230,16 +1523,17 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
      * Judges an image function's source image the way AWS does: an image of another Region's registry is "not
      * valid", and one Floci's ECR holds nothing for (no repository, or no such tag or digest) "does not exist".
      * An image outside ECR, in another account's registry, built on the Docker daemon, or that Floci's ECR
-     * cannot be asked about (disabled, or no Docker) shows nothing and is let through. Returns the refusal to
-     * throw, or null; UpdateFunctionCode asks before its lock and throws it inside.
+     * cannot be asked about (disabled, or no Docker) shows nothing and is let through. A {@code former} image is one
+     * the function has or a stack goes back to: its Region is not judged, as an earlier version took any. Returns the
+     * refusal to throw, or null; UpdateFunctionCode asks before its lock and throws it inside.
      */
-    private AwsException checkSourceImage(String region, String imageUri) {
+    private AwsException checkSourceImage(String region, String imageUri, boolean former) {
         Optional<EcrRegistryManager.EcrImage> image = EcrRegistryManager.ecrImage(imageUri);
         if (image.isEmpty()) {
             return null;
         }
         EcrRegistryManager.EcrImage ref = image.get();
-        if (!region.equals(ref.region())) {
+        if (!former && !region.equals(ref.region())) {
             return new AwsException("InvalidParameterValueException",
                     "Source image " + imageUri + " is not valid. Provide a valid source image.", 400);
         }
@@ -1258,7 +1552,8 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
 
     private LambdaFunction updateFunctionCodeLocked(String region, LambdaFunction fn,
                                                     Map<String, Object> request, String resolvedImageUri,
-                                                    String codeAccount, AwsException imageRefusal) {
+                                                    LambdaPackageAccess.Reads reads,
+                                                    AwsException imageRefusal) {
         String functionName = fn.getFunctionName();
         List<String> architectures = validateArchitectures(request.get("Architectures"));
 
@@ -1266,7 +1561,8 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         String imageUri = (String) request.get("ImageUri");
         String s3Bucket = (String) request.get("S3Bucket");
         String s3Key = (String) request.get("S3Key");
-        validateS3CodeLocation(s3Bucket, s3Key);
+        String s3ObjectVersion = (String) request.get("S3ObjectVersion");
+        validateS3CodeLocation(s3Bucket, s3Key, s3ObjectVersion);
 
         requireMatchingRevisionId(fn, request);
         if (imageRefusal != null) {
@@ -1275,7 +1571,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         if (booleanMember(request, "DryRun")) {
             // A dry run changes nothing and publishes no version; AWS looks the function up first (measured in
             // us-east-1). The code it names must still be one the update could take, short of unpacking it.
-            checkCodeSource(zipFileBase64, s3Bucket, s3Key, codeAccount, region);
+            checkCodeSource(zipFileBase64, s3Bucket, s3Key, s3ObjectVersion, region, reads);
             return fn;
         }
 
@@ -1295,7 +1591,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             if ("hot-reload".equals(s3Bucket)) {
                 applyHotReload(fn, s3Key);
             } else {
-                extractZipCodeFromS3(fn, s3Bucket, s3Key, codeAccount, region);
+                extractZipCodeFromS3(fn, s3Bucket, s3Key, s3ObjectVersion, region, reads);
             }
         }
 
@@ -1304,7 +1600,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         }
 
         fn.setLastModified(System.currentTimeMillis());
-        fn.setRevisionId(UUID.randomUUID().toString());
+        fn.revise();
 
         // Drain warm containers — they have stale code mounted
         warmPool.drainEnvironment(fn);
@@ -1312,6 +1608,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
 
         functionStore.save(region, fn);
         LOG.infov("Updated code for function: {0}", functionName);
+        warmPool.deployed(fn, null);
         if (Boolean.TRUE.equals(request.get("Publish"))) {
             return publishVersion(region, functionName, null);
         }
@@ -1340,22 +1637,79 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     }
 
     /**
+     * Refuses an update that names a version or an alias. "You can't modify the code of a published version, only the
+     * unpublished version", so it would have to change {@code $LATEST}, which the caller did not name.
+     */
+    private static void requireUnpublished(String functionName) {
+        String qualifier = LambdaArnUtils.resolve(functionName).qualifier();
+        if (qualifier != null && !"$LATEST".equals(qualifier)) {
+            throw new AwsException("InvalidParameterValueException",
+                    "This API only supports unqualified ARN or $LATEST.", 400);
+        }
+    }
+
+    /**
      * RevisionId optimistic locking: rejects the request with 412 when it carries a RevisionId that
      * is not the function's current one. Callers hold the per-function lock and call this before
      * mutating {@code fn}.
      */
     private static void requireMatchingRevisionId(LambdaFunction fn, Map<String, Object> request) {
-        if (request.containsKey("RevisionId")) {
-            String incomingRevision = (String) request.get("RevisionId");
-            if (incomingRevision != null && !incomingRevision.equals(fn.getRevisionId())) {
-                throw new AwsException("PreconditionFailedException",
-                        "The Revision Id provided does not match the latest Revision Id. "
-                        + "Call the GetFunction/GetAlias API to retrieve the latest Revision Id", 412);
-            }
+        requireRevision((String) request.get("RevisionId"), fn.getRevisionId(), "GetFunction/GetAlias");
+    }
+
+    /** Refuses a change the caller made for the revision {@code given} once another one is the {@code latest}. */
+    private static void requireRevision(String given, String latest, String reader) {
+        if (given != null && !given.equals(latest)) {
+            throw new AwsException("PreconditionFailedException",
+                    "The Revision Id provided does not match the latest Revision Id. Call the " + reader
+                            + " API to retrieve the latest Revision Id", 412);
         }
     }
 
     public LambdaFunction updateFunctionConfiguration(String region, String functionName, Map<String, Object> request) {
+        return updateFunctionConfiguration(region, functionName, request, EnvironmentKeyAccess.UNCHECKED);
+    }
+
+    /**
+     * Updates the function on behalf of {@code caller}, which the customer managed key of the function, or the one
+     * the request sets, has to allow what Lambda asks of KMS. For a service of Floci that configures functions as a
+     * role it runs as.
+     */
+    public LambdaFunction updateFunctionConfiguration(String region, String functionName, Map<String, Object> request,
+                                                      Caller caller) {
+        return updateFunctionConfiguration(region, functionName, request, environmentKeyAccess(caller));
+    }
+
+    /**
+     * Puts the former configuration of a function back on behalf of {@code caller}, for a stack whose update failed.
+     * The role is not asked for the dead-letter target or the VPC again: the stack may not have put the role's policy
+     * back yet.
+     */
+    public LambdaFunction restoreFunctionConfiguration(String region, String functionName, Map<String, Object> request,
+                                                       Caller caller) {
+        return updateFunctionConfiguration(region, functionName, request, environmentKeyAccess(caller), true);
+    }
+
+    private EnvironmentKeyAccess environmentKeyAccess(Caller caller) {
+        return environmentKeys == null ? EnvironmentKeyAccess.UNCHECKED : environmentKeys.access(caller);
+    }
+
+    private LambdaPackageAccess.Reads packageReads(Caller caller) {
+        return packageAccess == null ? null : packageAccess.as(caller);
+    }
+
+    /**
+     * Updates the function for a caller that the customer managed key of the function, or the one the request sets,
+     * has to allow what Lambda asks of KMS ({@code access}, from {@link LambdaEnvironmentKeyAuthorizer#access}). The
+     * overload without one is for another service that has checked its own caller for the key, or has none to check.
+     */
+    public LambdaFunction updateFunctionConfiguration(String region, String functionName, Map<String, Object> request,
+                                                      EnvironmentKeyAccess access) {
+        return updateFunctionConfiguration(region, functionName, request, access, false);
+    }
+
+    private LambdaFunction updateFunctionConfiguration(String region, String functionName, Map<String, Object> request,
+                                                       EnvironmentKeyAccess access, boolean restores) {
         // Shape-checked ahead of the lookup, which is where #3051 put these: a malformed member on
         // a function that does not exist reports SerializationException, not 404. Splitting the
         // mutation into a locked body below must not move them behind the lookup, so they stay
@@ -1366,15 +1720,17 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         }
 
         LambdaFunction fn = getFunction(region, functionName);
+        requireUnpublished(functionName);
         // Same reason as updateFunctionCode: publishVersion's snapshot copy must not observe a
         // half-applied configuration change (issue #3007).
         synchronized (lockForConcurrencyOp(fn.getFunctionArn())) {
-            return updateFunctionConfigurationLocked(region, fn, request);
+            return updateFunctionConfigurationLocked(region, fn, request, access, restores);
         }
     }
 
     private LambdaFunction updateFunctionConfigurationLocked(String region, LambdaFunction fn,
-                                                             Map<String, Object> request) {
+                                                             Map<String, Object> request,
+                                                             EnvironmentKeyAccess access, boolean restores) {
         String functionName = fn.getFunctionName();
         List<String> architectures = validateArchitectures(request.get("Architectures"));
         Map<String, Object> environment = structureMember(request, "Environment");
@@ -1423,6 +1779,11 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         DurableConfigRequest durable = durableConfigRequest(durableConfig);
         if (request.containsKey("Role")) {
             validateRoleArn((String) request.get("Role"));
+            requireAssumableRole((String) request.get("Role"), fn.getFunctionArn());
+        }
+        String requestedRole = request.containsKey("Role") ? (String) request.get("Role") : fn.getRole();
+        if (!restores) {
+            requireAllowedTarget(Setting.DEAD_LETTER_CONFIG, requestedRole, deadLetterTargetArn, fn.getFunctionArn());
         }
         if (request.containsKey("Handler")) {
             validateHandler((String) request.get("Handler"));
@@ -1439,6 +1800,10 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             requestedVpcConfig = new HashMap<>(requestedVpcConfigUpdate);
             requestedVpcId = resolveVpcId(region, requestedVpcConfig);
         }
+        if (!restores && !(Objects.equals(requestedRole, fn.getRole()) && (requestedVpcConfigUpdate == null
+                || sameNetwork(requestedVpcConfig, fn.getVpcConfig())))) {
+            requireConnectableRole(requestedRole, fn.getFunctionArn(), requestedVpcConfig);
+        }
         List<LambdaFileSystemConfig> requestedFileSystemConfigs = fn.getFileSystemConfigs();
         if (request.containsKey("FileSystemConfigs")) {
             requestedFileSystemConfigs = parseFileSystemConfigs(request.get("FileSystemConfigs"));
@@ -1446,9 +1811,21 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         if (request.containsKey("VpcConfig") || request.containsKey("FileSystemConfigs")) {
             validateFileSystemVpcConfig(requestedFileSystemConfigs, requestedVpcConfig);
         }
+        if (request.containsKey("SnapStart") || request.containsKey("Runtime")
+                || request.containsKey("EphemeralStorage") || request.containsKey("FileSystemConfigs")) {
+            String requestedApplyOn = request.containsKey("SnapStart") && snapStart != null
+                    ? snapStartApplyOn(snapStart) : fn.getSnapStartApplyOn();
+            String requestedRuntime = request.containsKey("Runtime")
+                    ? (String) request.get("Runtime") : fn.getRuntime();
+            int requestedEphemeralStorage = request.containsKey("EphemeralStorage") && ephemeralStorage != null
+                    ? toInt(ephemeralStorage.get("Size"), 512) : fn.getEphemeralStorageSize();
+            requireSnapStartCompatible(fn, requestedApplyOn, requestedRuntime, requestedEphemeralStorage,
+                    requestedFileSystemConfigs);
+        }
 
         // Runs after request validation, like AWS, and before any field mutation
         requireMatchingRevisionId(fn, request);
+        String recordedKmsKey = authorizedEnvironmentKey(access, fn, request, kmsKeyArn, environment);
 
         if (request.containsKey("Description")) {
             fn.setDescription((String) request.get("Description"));
@@ -1497,12 +1874,14 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             }
         }
 
+        List<String> replacedLayers = List.of();
         if (request.containsKey("Layers")) {
+            replacedLayers = fn.getLayers() == null ? List.of() : fn.getLayers();
             fn.setLayers(layerList != null ? new ArrayList<>(layerList) : new ArrayList<>());
         }
 
         if (request.containsKey("KMSKeyArn")) {
-            fn.setKmsKeyArn(kmsKeyArn);
+            fn.setKmsKeyArn(recordedKmsKey);
         }
 
         if (request.containsKey("VpcConfig")) {
@@ -1548,16 +1927,69 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         }
 
         fn.setLastModified(System.currentTimeMillis());
-        fn.setRevisionId(UUID.randomUUID().toString());
+        fn.revise();
 
         // Drain warm containers so the next invocation picks up the new configuration
         warmPool.drainEnvironment(fn);
 
         saveHoldingSubnets(region, fn, requestedVpcConfigUpdate != null);
+        releaseLayers(fn, region, replacedLayers);
         // LastUpdateStatus reports the last update of either kind, so this one replaces a failed sync's.
         failedReactiveSyncs.remove(fn.getFunctionArn());
         LOG.infov("Updated configuration for function: {0}", functionName);
+        warmPool.deployed(fn, null);
         return fn;
+    }
+
+    /**
+     * The key to record for {@code requested} on the function {@code functionArn}: the key an alias names, once
+     * {@code access} allows it to be set, as Lambda "uses your permissions to create a grant on the key". An empty key
+     * is the default one, which needs no permission.
+     */
+    private String configurableKey(EnvironmentKeyAccess access, String requested, String functionArn) {
+        if (environmentKeys == null || requested == null || requested.isBlank()) {
+            return requested;
+        }
+        String key = environmentKeys.recordedKey(requested, functionArn);
+        access.requireConfigurable("CreateFunction", key, functionArn);
+        return key;
+    }
+
+    /**
+     * Checks {@code access} for what an update asks of the key of {@code fn}, and gives the key it records. A key the
+     * request sets is one to configure. Variables it sets under the key the function has are encrypted with it. A
+     * request that takes the function off its key, or onto another, without giving variables of its own leaves the
+     * ones it has to be read out of that key, as a caller allowed to decrypt them would. Nothing is asked of a function
+     * with no key of its own, nor of an update that sets neither.
+     */
+    private String authorizedEnvironmentKey(EnvironmentKeyAccess access, LambdaFunction fn,
+                                            Map<String, Object> request, String requestedKey,
+                                            Map<String, Object> environment) {
+        if (environmentKeys == null) {
+            return requestedKey;
+        }
+        String operation = "UpdateFunctionConfiguration";
+        String functionArn = fn.getFunctionArn();
+        String storedKey = fn.getKmsKeyArn();
+        boolean hasKey = storedKey != null && !storedKey.isBlank();
+        boolean setsKey = request.containsKey("KMSKeyArn");
+        boolean replacesVariables = environment != null && environment.containsKey("Variables");
+        boolean setsVariables = environment != null && environment.get("Variables") instanceof Map<?, ?> variables
+                && !variables.isEmpty();
+        String recorded = requestedKey;
+        if (setsKey && requestedKey != null && !requestedKey.isBlank()) {
+            recorded = environmentKeys.recordedKey(requestedKey, functionArn);
+            access.requireConfigurable(operation, recorded, functionArn);
+        } else if (hasKey && !setsKey && setsVariables) {
+            access.requireEncryptable(operation, storedKey, functionArn);
+        }
+        boolean changesKey = setsKey && !Objects.equals(recorded == null || recorded.isBlank() ? null : recorded,
+                hasKey ? storedKey : null);
+        boolean keepsVariables = fn.getEnvironment() != null && !fn.getEnvironment().isEmpty() && !replacesVariables;
+        if (hasKey && changesKey && keepsVariables) {
+            access.requireDecryptable(operation, storedKey, functionArn);
+        }
+        return recorded;
     }
 
     private static int validatedConfigurationInteger(Object value, String field, int minimum, int maximum) {
@@ -1640,12 +2072,14 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             if (version.isEmpty()) {
                 return false;
             }
-            warmPool.deleteProvisionedQualifier(fn, qualifier);
+            warmPool.deleteQualifier(fn, qualifier);
             warmPool.drainEnvironment(version.get());
             synchronized (lockForPolicyMutation(fn.getFunctionArn())) {
                 functionStore.deleteVersion(region, name, qualifier);
                 dropQualifierStatements(region, name, qualifier);
             }
+            warmPool.retireFunctionCode(List.of(version.get()));
+            releaseLayersOf(List.of(version.get()), region);
             reclaimVersionCodeDirectory(region, fn, qualifier, version.get());
             // The snapshot may still share $LATEST's code directory, so this only reclaims once no
             // remaining version references it.
@@ -1672,7 +2106,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         if (executorService != null) {
             executorService.dropPending(fn);
         }
-        warmPool.drainFunction(functionName);
+        warmPool.drainFunction(fn);
         // Take the same per-function lock used by Put/DeleteFunctionConcurrency
         // so a concurrent concurrency mutation cannot interleave with the
         // limiter reset and store delete and leave the two views out of sync.
@@ -1681,19 +2115,22 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         // object, letting a follow-up request allocate a fresh lock and run
         // in parallel — the very serialization this map exists to prevent.
         synchronized (lockForConcurrencyOp(arn)) {
-            warmPool.deleteProvisionedFunction(fn);
+            List<LambdaFunction> deletedVersions = functionStore.listVersions(region, functionName);
+            warmPool.deleteFunction(fn);
             if (concurrencyLimiter != null) {
                 concurrencyLimiter.reset(arn);
             }
             codeStore.delete(ownerAccount(fn), region, functionName);
             functionStore.delete(region, functionName);
+            warmPool.retireFunctionCode(deletedVersions);
+            releaseLayersOf(deletedVersions, region);
             // Again now the function is gone, for an Event invoke that read the count after the first call.
             if (executorService != null) {
                 executorService.dropPending(fn);
             }
             reclaimLegacyCodeDirectoryIfUnused(functionName);
-            // versionCounters keeps its entry: AWS never reuses a version number, even for a function
-            // deleted and created again, so an ARN ending in :1 cannot come to name other code.
+            // The version counter stays: "Lambda never reuses version numbers, even after you delete and recreate a
+            // function" (Lambda Developer Guide, "Creating function versions").
             failedReactiveSyncs.remove(arn);
             eventInvokeEntries(region, arn).forEach(entry -> eventInvokeConfigs.remove(entry.getKey()));
             if (aliasStore != null) {
@@ -1713,6 +2150,29 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         }
         LOG.infov("Deleted Lambda function: {0}", functionName);
         return fn.isDurable();
+    }
+
+    /** Lets go of the layers of {@code deleted}, a function's versions that are gone from the store. */
+    private void releaseLayersOf(List<LambdaFunction> deleted, String region) {
+        for (LambdaFunction version : deleted) {
+            if (version.getLayers() != null) {
+                releaseLayers(version, region, version.getLayers());
+            }
+        }
+    }
+
+    private void releaseLayers(LambdaFunction fn, String region, List<String> layers) {
+        if (layerService != null && !layers.isEmpty()) {
+            layerService.release(layers, ownerAccount(fn), region);
+        }
+    }
+
+    /**
+     * Whether a function that has been deleted still has network interfaces in its VPC. Its environments keep theirs
+     * while they answer the calls that were running, and until they have been stopped.
+     */
+    public boolean holdsNetworkInterfaces(LambdaFunction deleted) {
+        return warmPool.holdsNetworkInterfaces(deleted);
     }
 
     /**
@@ -1812,22 +2272,72 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     public InvokeResult invoke(String region, String functionName, String queryQualifier, byte[] payload,
                                InvocationType type, String clientContext, String durableExecutionName,
                                String traceHeader, boolean logTail) {
+        return invoke(region, functionName, queryQualifier, payload, type, clientContext, durableExecutionName,
+                traceHeader, logTail, null);
+    }
+
+    /** As above, for the tenant {@code tenantId}: a function with tenant isolation needs one, any other refuses it. */
+    public InvokeResult invoke(String region, String functionName, String queryQualifier, byte[] payload,
+                               InvocationType type, String clientContext, String durableExecutionName,
+                               String traceHeader, boolean logTail, String tenantId) {
         InvokeTarget target = resolveInvokeTarget(region, functionName, queryQualifier);
         LambdaFunction fn = target.function();
         String qualifier = target.qualifier();
+        LambdaTenancy.requireTenant(fn, tenantId);
+        requireDecryptableEnvironment(fn, type);
         reportCustomResourceLiveness(payload);
         InvokeResult durable = invokeIfDurable(fn, region, qualifier, durableExecutionName, payload, type,
-                traceHeader, logTail);
+                traceHeader, logTail, tenantId);
         if (durable != null) {
             return durable;
         }
-        InvokeResult result = logTail
+        InvokeResult result = tenantId != null
+                ? executorService.invoke(fn, payload, type,
+                        LambdaInvocationChain.currentDepth(), qualifier, clientContext, logTail, tenantId)
+                : logTail
                 ? executorService.invoke(fn, payload, type,
                         LambdaInvocationChain.currentDepth(), qualifier, clientContext, true)
                 : executorService.invoke(fn, payload, type,
                         LambdaInvocationChain.currentDepth(), qualifier, clientContext);
         result.setExecutedVersion(fn.getVersion());
         return result;
+    }
+
+    /**
+     * Invokes a function asynchronously, with the retries such an invocation gets, for a caller that waits for how it ends:
+     * the future gets the result of the last attempt. A durable function's execution has retries of its own, so it is waited
+     * for here.
+     */
+    public CompletableFuture<InvokeResult> invokeEvent(String region, String functionName, byte[] payload) {
+        InvokeTarget target = resolveInvokeTarget(region, functionName, null);
+        if (target.function().isDurable()) {
+            return CompletableFuture.completedFuture(
+                    invoke(region, functionName, payload, InvocationType.RequestResponse));
+        }
+        reportCustomResourceLiveness(payload);
+        return executorService.invokeEvent(target.function(), payload, target.qualifier());
+    }
+
+    /**
+     * An invocation that waits for the result is refused, with the 502 error of Invoke, when Lambda cannot decrypt the
+     * variables of a function that has a customer managed key. A DryRun runs nothing, and an Event is answered before
+     * the function starts.
+     */
+    private void requireDecryptableEnvironment(LambdaFunction fn, InvocationType type) {
+        if (type == InvocationType.RequestResponse) {
+            environmentRefusal(fn).ifPresent(error -> {
+                throw error;
+            });
+        }
+    }
+
+    /**
+     * The 502 error of Invoke for a function whose variables Lambda cannot decrypt, empty when it can. The executor asks
+     * it before every run it starts, so an Event, an event source mapping and a state machine's task are refused as
+     * an Invoke is.
+     */
+    Optional<AwsException> environmentRefusal(LambdaFunction fn) {
+        return environmentKeys == null ? Optional.empty() : environmentKeys.invocationRefusal(fn);
     }
 
     /** The function an Invoke runs, and the qualifier it was invoked through. */
@@ -1855,16 +2365,22 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
      * as it arrives. Every invocation type runs, as on {@code InvokeWithResponseStream}.
      */
     InvokeResult invokeStreaming(InvokeTarget target, String region, byte[] payload, String clientContext,
-                                 String traceHeader, boolean logTail, ResponseStreamListener listener) {
+                                 String traceHeader, boolean logTail, ResponseStreamListener listener,
+                                 String tenantId) {
         LambdaFunction fn = target.function();
+        LambdaTenancy.requireTenant(fn, tenantId);
+        requireDecryptableEnvironment(fn, InvocationType.RequestResponse);
         reportCustomResourceLiveness(payload);
         InvokeResult durable = invokeIfDurable(fn, region, target.qualifier(), null, payload,
-                InvocationType.RequestResponse, traceHeader, logTail);
+                InvocationType.RequestResponse, traceHeader, logTail, tenantId);
         if (durable != null) {
             return durable;
         }
-        InvokeResult result = executorService.invokeStreaming(fn, payload, LambdaInvocationChain.currentDepth(),
-                target.qualifier(), clientContext, logTail, listener);
+        InvokeResult result = tenantId == null
+                ? executorService.invokeStreaming(fn, payload, LambdaInvocationChain.currentDepth(),
+                        target.qualifier(), clientContext, logTail, listener)
+                : executorService.invokeStreaming(fn, payload, LambdaInvocationChain.currentDepth(),
+                        target.qualifier(), clientContext, logTail, listener, tenantId);
         result.setExecutedVersion(fn.getVersion());
         return result;
     }
@@ -1872,7 +2388,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     /** Null for a plain function, and for a DryRun, which only checks the qualifier. */
     private InvokeResult invokeIfDurable(LambdaFunction fn, String region, String qualifier,
                                          String durableExecutionName, byte[] payload, InvocationType type,
-                                         String traceHeader, boolean logTail) {
+                                         String traceHeader, boolean logTail, String tenantId) {
         if (!fn.isDurable()) {
             return null;
         }
@@ -1883,7 +2399,8 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         if (type == InvocationType.DryRun) {
             return null;
         }
-        InvokeResult result = invokeDurable(fn, region, durableExecutionName, payload, type, traceHeader, logTail);
+        InvokeResult result = invokeDurable(fn, region, durableExecutionName, payload, type, traceHeader, logTail,
+                tenantId);
         result.setExecutedVersion(fn.getVersion());
         return result;
     }
@@ -1893,7 +2410,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
      * limit. Event answers 202 as soon as the execution exists.
      */
     private InvokeResult invokeDurable(LambdaFunction fn, String region, String executionName, byte[] payload,
-                                       InvocationType type, String traceHeader, boolean logTail) {
+                                       InvocationType type, String traceHeader, boolean logTail, String tenantId) {
         boolean synchronous = type == InvocationType.RequestResponse;
         if (synchronous && fn.getDurableExecutionTimeout() > MAX_FUNCTION_TIMEOUT_SECONDS) {
             throw new AwsException("InvalidParameterValueException",
@@ -1908,7 +2425,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         String input = payload == null || payload.length == 0 ? "{}" : new String(payload, StandardCharsets.UTF_8);
         DurableExecution execution = durableExecutionService.start(new DurableExecutionService.StartRequest(
                 fn.getAccountId(), region, fn.getFunctionName(), fn.getVersion(), executionName, input, synchronous,
-                traceHeader, logTail));
+                traceHeader, logTail, tenantId));
         String requestId = UUID.randomUUID().toString();
         InvokeResult result;
         if (!synchronous) {
@@ -1966,8 +2483,16 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
 
     /** Service integrations use the target's region; direct Invoke requests must match their endpoint region. */
     public InvokeResult invokeTarget(String defaultRegion, String functionReference, byte[] payload, InvocationType type) {
-        LambdaArnUtils.ResolvedFunctionRef ref = LambdaArnUtils.resolve(functionReference);
+        LambdaArnUtils.ResolvedFunctionRef ref = resolve(functionReference);
         return invoke(ref.region() == null ? defaultRegion : ref.region(), functionReference, payload, type);
+    }
+
+    /** As above, for the tenant {@code tenantId} that the integration names. */
+    public InvokeResult invokeTarget(String defaultRegion, String functionReference, byte[] payload,
+                                     InvocationType type, String tenantId) {
+        LambdaArnUtils.ResolvedFunctionRef ref = resolve(functionReference);
+        return invoke(ref.region() == null ? defaultRegion : ref.region(), functionReference, null, payload, type, null,
+                null, null, false, tenantId);
     }
 
     /**
@@ -2005,10 +2530,13 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     private InvokeResult invokeArn(String functionArn, byte[] payload, InvocationType type, int chainDepth,
                                    ResponseStreamListener listener) {
         AwsArnUtils.Arn arn = AwsArnUtils.parse(functionArn);
-        LambdaArnUtils.ResolvedFunctionRef ref = LambdaArnUtils.resolve(functionArn);
+        LambdaArnUtils.ResolvedFunctionRef ref = resolve(functionArn);
         LambdaFunction fn = targetResolver.resolveInvokeTargetForAccount(
                 arn.accountId(), arn.region(), ref.name(), ref.qualifier());
-        InvokeResult durable = invokeIfDurable(fn, arn.region(), ref.qualifier(), null, payload, type, null, false);
+        requireDecryptableEnvironment(fn, type);
+        LambdaTenancy.requireTenant(fn, null);
+        InvokeResult durable = invokeIfDurable(fn, arn.region(), ref.qualifier(), null, payload, type, null, false,
+                null);
         if (durable != null) {
             return durable;
         }
@@ -2036,7 +2564,21 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
 
     // ──────────────────────────── Event Source Mapping (SQS) ────────────────────────────
 
+    /** The batch size a mapping gets when none is given: 10 for an SQS queue, 100 for every other source. */
+    public static int defaultEventSourceBatchSize(String eventSourceArn) {
+        return AwsArnUtils.isArnFor(eventSourceArn, "sqs") ? DEFAULT_SQS_BATCH_SIZE : DEFAULT_STREAM_BATCH_SIZE;
+    }
+
+    /** Creates the mapping for nobody known, whom a key of its filter criteria refuses with IAM enforcement on. */
     public EventSourceMapping createEventSourceMapping(String region, Map<String, Object> request) {
+        return createEventSourceMapping(region, request, null);
+    }
+
+    /**
+     * Creates the mapping for {@code caller}, whom the customer managed key it names for its filter criteria has to
+     * allow what Lambda asks of KMS ({@link EventSourceMappingKeyAuthorizer}).
+     */
+    public EventSourceMapping createEventSourceMapping(String region, Map<String, Object> request, Caller caller) {
         validateEventSourceMappingStructures(request);
 
         String functionName = (String) request.get("FunctionName");
@@ -2045,18 +2587,22 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         }
 
         // Resolve function — supports bare name, partial ARN, or full ARN
-        LambdaArnUtils.ResolvedFunctionRef fnRef = LambdaArnUtils.resolve(functionName);
+        LambdaArnUtils.ResolvedFunctionRef fnRef = resolve(functionName);
         String resolvedName = fnRef.name();
 
         boolean hasKafkaSource = request.containsKey("SelfManagedEventSource") && request.get("SelfManagedEventSource") != null;
         boolean hasTopics = request.containsKey("Topics") && request.get("Topics") != null;
         boolean hasEventSourceArn = request.containsKey("EventSourceArn") && request.get("EventSourceArn") != null;
-        boolean isSelfManagedKafka = hasKafkaSource || hasTopics;
+        boolean isManagedKafka = !hasKafkaSource && request.get("EventSourceArn") instanceof String arn
+                && AwsArnUtils.isArnFor(arn, "kafka");
+        boolean isSelfManagedKafka = hasKafkaSource || hasTopics && !isManagedKafka;
 
-        // The SourceAccessConfigurations cap applies to every source type, not only self-managed Kafka
-        if (request.get("SourceAccessConfigurations") instanceof List<?> accessToCap) {
-            validateMaxItems(accessToCap, "sourceAccessConfigurations", MAX_SOURCE_ACCESS_CONFIGURATIONS);
+        // The limits on SourceAccessConfigurations apply to every source type, not only self-managed Kafka
+        if (request.get("SourceAccessConfigurations") instanceof List<?> sourceAccess) {
+            validateSourceAccess(sourceAccess);
         }
+        List<String> requestedQueues = EventSourceMappingSettings.requestedQueues(request);
+        validateBatchSize(request);
 
         String eventSourceArn;
         String resolvedRegion;
@@ -2107,52 +2653,24 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             Map<String, Object> typedSource = (Map<String, Object>) rawSource;
             selfManagedEventSource = typedSource;
 
-            Object rawTopics = request.get("Topics");
-            if (!(rawTopics instanceof List<?> topicList) || topicList.isEmpty()) {
-                throw new AwsException("InvalidParameterValueException",
-                        "Topics must be a non-empty list of strings", 400);
-            }
-            validateTopicConstraints(topicList);
-            List<String> validatedTopics = new ArrayList<>();
-            for (Object item : topicList) {
-                if (!(item instanceof String s) || s.isBlank()) {
-                    throw new AwsException("InvalidParameterValueException",
-                            "Topics elements must be non-blank strings", 400);
-                }
-                validatedTopics.add(s);
-            }
-            topics = validatedTopics;
-
-            if (request.containsKey("SourceAccessConfigurations")) {
-                Object rawAccess = request.get("SourceAccessConfigurations");
-                if (rawAccess != null) {
-                    if (!(rawAccess instanceof List<?> accessList)) {
-                        throw new AwsException("InvalidParameterValueException",
-                                "SourceAccessConfigurations must be a list", 400);
-                    }
-                    List<Map<String, Object>> typedAccess = new ArrayList<>();
-                    for (Object item : accessList) {
-                        if (!(item instanceof Map<?, ?> m)) {
-                            throw new AwsException("InvalidParameterValueException",
-                                    "SourceAccessConfiguration entries must be JSON objects", 400);
-                        }
-                        @SuppressWarnings("unchecked")
-                        Map<String, Object> typedMap = (Map<String, Object>) m;
-                        typedAccess.add(typedMap);
-                    }
-                    sourceAccessConfigurations = typedAccess;
-                }
-            }
+            topics = requestedTopics(request);
+            sourceAccessConfigurations = requestedSourceAccess(request);
         } else {
             eventSourceArn = (String) request.get("EventSourceArn");
             if (eventSourceArn == null || eventSourceArn.isBlank()) {
-                throw new AwsException("InvalidParameterValueException", "EventSourceArn is required", 400);
+                throw new AwsException("InvalidParameterValueException", "Unrecognized event source.", 400);
             }
             validatePattern(eventSourceArn, "eventSourceArn", EVENT_SOURCE_ARN_PATTERN);
-            if (!AwsArnUtils.isArnFor(eventSourceArn, "sqs") && !AwsArnUtils.isArnFor(eventSourceArn, "kinesis")
-                    && !AwsArnUtils.isArnFor(eventSourceArn, "dynamodb")) {
-                throw new AwsException("InvalidParameterValueException",
-                        "Only SQS, Kinesis, and DynamoDB Streams event sources are supported.", 400);
+            EventSourceMappingSettings.requireKnownSource(eventSourceArn);
+            if (isManagedKafka) {
+                if (!hasTopics) {
+                    throw new AwsException("InvalidParameterValueException",
+                            "Topics is required for Amazon MSK event sources", 400);
+                }
+                topics = requestedTopics(request);
+            }
+            if (EventSourceMappingSettings.takesSourceAccess(eventSourceArn)) {
+                sourceAccessConfigurations = requestedSourceAccess(request);
             }
 
             // Extract region from the event source ARN (parts[3] for all supported ARN formats)
@@ -2163,48 +2681,74 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                 resolvedRegion = AwsArnUtils.regionOrDefault(eventSourceArn, region);
             }
 
-            // If the caller supplied a full function ARN, its region must agree
-            // with the region derived from the event source ARN. Otherwise we'd
-            // silently bind a different-region function of the same name.
-            if (fnRef.region() != null && !fnRef.region().equals(resolvedRegion)) {
+            // The function is the one the request names, in the request's region, and never one of the same name in
+            // the event source's region: a mapping is of the region it is made in, where the request was checked.
+            LambdaArnUtils.enforceRegion(region, fnRef);
+            if (!region.equals(resolvedRegion)) {
                 throw new AwsException("InvalidParameterValueException",
-                        "Function ARN region '" + fnRef.region() + "' does not match event source region '" + resolvedRegion + "'", 400);
+                        "Function ARN region '" + region + "' does not match event source region '" + resolvedRegion + "'", 400);
             }
         }
 
-        ResolvedFunctionTarget target = resolveFunctionTarget(resolvedRegion, fnRef);
+        ResolvedFunctionTarget target = resolveMappedFunction(resolvedRegion, functionName, fnRef);
 
-        // The model documents a per-source default: 10 for SQS, 100 for every other source type.
-        int defaultBatchSize = AwsArnUtils.isArnFor(eventSourceArn, "sqs")
-                ? DEFAULT_SQS_BATCH_SIZE : DEFAULT_STREAM_BATCH_SIZE;
         Integer requestedBatchSize = parseBatchSize("CreateEventSourceMapping", request);
-        int batchSize = requestedBatchSize != null ? requestedBatchSize : defaultBatchSize;
+        int batchSize = requestedBatchSize != null
+                ? requestedBatchSize : defaultEventSourceBatchSize(eventSourceArn);
         Integer maximumBatchingWindowInSeconds = parseMaximumBatchingWindow(request);
         boolean enabled = !Boolean.FALSE.equals(request.get("Enabled"));
 
         List<String> functionResponseTypes = parseFunctionResponseTypes(request);
 
         ScalingConfig scalingConfig = parseScalingConfig(request, eventSourceArn);
+        MetricsConfig metricsConfig = parseMetricsConfig(request);
+        ProvisionedPollerConfig provisionedPollers =
+                EventSourceMappingSettings.provisionedPollers(request, eventSourceArn);
+        EventSourceMappingSettings.requireOneWayToScale(scalingConfig, provisionedPollers);
+        String systemLogLevel = EventSourceMappingSettings.systemLogLevel(request, eventSourceArn);
+        KafkaEventSourceConfig kafkaConfig = KafkaEventSourceSettings.created(request, eventSourceArn);
+        KafkaEventSourceSettings.requireProvisionedForSchemas(kafkaConfig, provisionedPollers);
+        KafkaEventSourceSettings.requireSupportedInMode(request, kafkaConfig);
+        Map<String, String> documentDb = EventSourceMappingSettings.createdDocumentDb(request, eventSourceArn);
+        List<String> queues = EventSourceMappingSettings.queues(requestedQueues, eventSourceArn);
 
         Boolean bisectBatchOnFunctionError = request.get("BisectBatchOnFunctionError") instanceof Boolean b
                 ? b
                 : null;
 
-        Integer maximumRetryAttempts = parseMaximumRetryAttempts(request);
+        Integer maximumRetryAttempts =
+                KafkaEventSourceSettings.retryAttempts(parseMaximumRetryAttempts(request), kafkaConfig);
         Integer maximumRecordAgeInSeconds = parseMaximumRecordAgeInSeconds(request);
         Integer parallelizationFactor = parseParallelizationFactor(request, eventSourceArn);
+        Integer tumblingWindowInSeconds = parseTumblingWindow(request, eventSourceArn);
 
         EventSourceMapping.DestinationConfig destinationConfig = parseDestinationConfig(request);
 
         EventSourceMapping.FilterCriteria filterCriteria = parseFilterCriteria(request, objectMapper);
 
-        StartingPositionSpec startingPosition = parseStartingPosition(request, eventSourceArn, isSelfManagedKafka);
+        StartingPositionSpec startingPosition = parseStartingPosition(request, eventSourceArn);
 
         String queueUrl = AwsArnUtils.isArnFor(eventSourceArn, "sqs")
                 ? AwsArnUtils.arnToQueueUrl(eventSourceArn, config != null ? config.effectiveBaseUrl() : null)
                 : null;
-        if (queueUrl != null) {
-            requireQueueAccess(target.role(), eventSourceArn, resolvedRegion);
+        if (queueUrl != null && sourceLookup != null) {
+            sourceLookup.requireQueue(target.functionArn(), eventSourceArn, queueUrl);
+        }
+        if (eventSourceArn != null) {
+            List<String> secrets = secretsOf(sourceAccessConfigurations);
+            requireReadableSource(target, eventSourceArn, secrets);
+            if (sourceLookup != null) {
+                sourceLookup.requireSource(target.functionArn(), eventSourceArn, secrets);
+            }
+        }
+        if (destinationConfig != null) {
+            requireAllowedTarget(Setting.EVENT_SOURCE_MAPPING, target.role(),
+                    destinationConfig.getOnFailure().getDestination(), target.functionArn());
+        }
+        String filterKey = requestedFilterKey(request, target.functionArn());
+        if (filterKey != null) {
+            filterKeys.requireEncryptable(caller, "CreateEventSourceMapping",
+                    new Encryption(filterKey, target.functionArn(), eventSourceArn));
         }
 
         EventSourceMapping esm = new EventSourceMapping();
@@ -2220,13 +2764,21 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         esm.setEnabled(enabled);
         esm.setState(enabled ? "Enabled" : "Disabled");
         esm.setScalingConfig(scalingConfig);
+        esm.setMetricsConfig(metricsConfig);
+        esm.setProvisionedPollerConfig(provisionedPollers);
+        esm.setSystemLogLevel(systemLogLevel);
+        esm.setKafkaConfig(kafkaConfig);
+        esm.setDocumentDbConfig(documentDb);
+        esm.setQueues(queues);
         esm.setFunctionResponseTypes(functionResponseTypes);
         esm.setBisectBatchOnFunctionError(bisectBatchOnFunctionError);
         esm.setMaximumRetryAttempts(maximumRetryAttempts);
         esm.setMaximumRecordAgeInSeconds(maximumRecordAgeInSeconds);
         esm.setParallelizationFactor(parallelizationFactor);
+        esm.setTumblingWindowInSeconds(tumblingWindowInSeconds);
         esm.setDestinationConfig(destinationConfig);
         esm.setFilterCriteria(filterCriteria);
+        esm.setKmsKeyArn(filterKey);
         esm.setStartingPosition(startingPosition.position());
         esm.setStartingPositionTimestamp(startingPosition.timestampMillis());
         esm.setSelfManagedEventSource(selfManagedEventSource);
@@ -2238,7 +2790,11 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         if (AwsArnUtils.isArnFor(eventSourceArn, "dynamodb")) {
             dynamodbStreamsPoller.initializeStartingPosition(esm);
         }
-        esmStore.save(esm);
+        if (queueUrl != null || isSelfManagedKafka) {
+            saveUnlessMapped(esm);
+        } else {
+            esmStore.save(esm);
+        }
         if (enabled) {
             startPollingHelper(esm);
         }
@@ -2247,24 +2803,27 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     }
 
     /**
-     * With IAM enforcement on, refuses to map a queue to a function whose execution role may not read it, as Lambda
-     * refuses CreateEventSourceMapping, whether the mapping is enabled or not: the role is checked for each action the
-     * managed policy the Lambda developer guide names allows on a queue
-     * ({@link IamAuthorizedActions#eventSourceMappingRoleActions}). Measured in us-east-1 on 2026-12-20: Lambda asks
-     * for ReceiveMessage, then DeleteMessage, then GetQueueAttributes, the policy's order, and names the first one the
-     * role lacks.
+     * Stores the new mapping of a queue or of a self-managed Kafka topic unless the function has another of it, which
+     * AWS's evaluation suite records as refused (https://github.com/aws/aws-emulator-evaluation-suite). Two that are
+     * stored already stay.
      */
-    private void requireQueueAccess(String roleArn, String queueArn, String region) {
-        if (roleAccess == null || !config.services().iam().enforcementEnabled()) {
-            return;
-        }
-        String namespace = AwsArnUtils.parse(queueArn).service();
-        for (String action : IamAuthorizedActions.eventSourceMappingRoleActions(namespace)) {
-            if (roleAccess.resourceRefusal(roleArn, action, queueArn, region).isPresent()) {
-                throw new AwsException("InvalidParameterValueException",
-                        "The function execution role does not have permissions to call "
-                                + action.substring(namespace.length() + 1) + " on SQS", 400);
+    private void saveUnlessMapped(EventSourceMapping esm) {
+        boolean ofQueue = esm.getEventSourceArn() != null;
+        synchronized (mappingCreation) {
+            for (EventSourceMapping existing : esmStore.list()) {
+                if (esm.getFunctionArn().equals(existing.getFunctionArn())
+                        && (ofQueue ? esm.getEventSourceArn().equals(existing.getEventSourceArn())
+                                : KafkaEventSourceSettings.readTheSameTopics(esm, existing))) {
+                    String mapped = ofQueue
+                            ? "SQS arn (\" " + esm.getEventSourceArn() + " \") and function (\" "
+                                    + esm.getFunctionName() + " \")"
+                            : KafkaEventSourceSettings.describe(esm);
+                    throw new AwsException("ResourceConflictException", "An event source mapping with " + mapped
+                            + " already exists. Please update or delete the existing mapping with UUID "
+                            + existing.getUuid(), 409);
+                }
             }
+            esmStore.save(esm);
         }
     }
 
@@ -2565,7 +3124,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
      * requests that used to succeed. There is no update counterpart because AWS's
      * UpdateEventSourceMapping does not accept the field at all - it is replace-only.
      */
-    private StartingPositionSpec parseStartingPosition(Map<String, Object> request, String eventSourceArn, boolean isSelfManagedKafka) {
+    private StartingPositionSpec parseStartingPosition(Map<String, Object> request, String eventSourceArn) {
         Object raw = request.get("StartingPosition");
         if (raw == null) {
             return new StartingPositionSpec(null, null);
@@ -2581,18 +3140,20 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         if (!"AT_TIMESTAMP".equals(position)) {
             return new StartingPositionSpec(position, null);
         }
-        // AT_TIMESTAMP is supported for Amazon Kinesis and self-managed Apache Kafka event sources -
+        // AT_TIMESTAMP is supported for Amazon Kinesis, Apache Kafka and Amazon DocumentDB event sources -
         // DynamoDB Streams shard iterators have no timestamp form at all, so silently accepting it there
         // would promise a starting point that can never be honoured.
         boolean isKinesis = AwsArnUtils.isArnFor(eventSourceArn, "kinesis");
-        if (!isKinesis && !isSelfManagedKafka) {
+        if (!isKinesis && !EventSourceMappingSettings.isKafkaSource(eventSourceArn)
+                && !EventSourceMappingSettings.isDocumentDb(eventSourceArn)) {
             throw new AwsException("InvalidParameterValueException",
-                    "AT_TIMESTAMP is only supported for Amazon Kinesis and self-managed Apache Kafka event sources", 400);
+                    "AT_TIMESTAMP is only supported for Amazon Kinesis, Amazon MSK, self-managed Apache Kafka, and "
+                            + "Amazon DocumentDB event sources", 400);
         }
         Object rawTimestamp = request.get("StartingPositionTimestamp");
         if (rawTimestamp == null) {
-            throw new AwsException("InvalidParameterValueException",
-                    "StartingPositionTimestamp is required when StartingPosition is AT_TIMESTAMP", 400);
+            // As AWS's evaluation suite records it: https://github.com/aws/aws-emulator-evaluation-suite
+            throw new AwsException("InvalidParameterValueException", "Need to specify a timestamp", 400);
         }
         if (!(rawTimestamp instanceof Number timestamp)) {
             throw new AwsException("InvalidParameterValueException",
@@ -2630,6 +3191,33 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                     "ScalingConfig is only supported for Amazon SQS event source mappings", 400);
         }
         return new ScalingConfig(maximumConcurrency);
+    }
+
+    /**
+     * Parses {@code MetricsConfig} out of a create/update request. {@code Metrics} may only name
+     * {@code EventCount}. Returns {@code null} when no metric is asked for, which clears the setting.
+     */
+    private static MetricsConfig parseMetricsConfig(Map<String, Object> request) {
+        Map<String, Object> map = structureMember(request, "MetricsConfig");
+        if (map == null || map.get("Metrics") == null) {
+            return null;
+        }
+        if (!(map.get("Metrics") instanceof List<?> requested)) {
+            throw new AwsException("SerializationException", "MetricsConfig.Metrics must be a JSON array or null", 400);
+        }
+        List<String> metrics = new ArrayList<>();
+        for (Object metric : requested) {
+            if (!EVENT_SOURCE_MAPPING_METRICS.contains(metric)) {
+                throw SmithyValidationErrors.exception("InvalidParameterValueException",
+                        "Value '" + requested + "' at 'metricsConfig.metrics' "
+                                + "failed to satisfy constraint: Member must satisfy constraint: "
+                                + "[Member must satisfy enum value set: " + EVENT_SOURCE_MAPPING_METRICS + "]");
+            }
+            if (!metrics.contains((String) metric)) {
+                metrics.add((String) metric);
+            }
+        }
+        return metrics.isEmpty() ? null : new MetricsConfig(metrics);
     }
 
     /**
@@ -2672,7 +3260,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
      * range is checked on the value as sent, before it is narrowed, so a value beyond {@code long} cannot
      * wrap into range.
      */
-    private static Integer boundedInteger(Object raw, String member, int minimum, int maximum) {
+    static Integer boundedInteger(Object raw, String member, int minimum, int maximum) {
         return boundedInteger(raw, member, minimum, maximum, "between " + minimum + " and " + maximum);
     }
 
@@ -2710,6 +3298,20 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             throw new AwsException("InvalidParameterValueException",
                     "ParallelizationFactor is only supported for Amazon Kinesis and Amazon DynamoDB Streams event sources",
                     400);
+        }
+        return value;
+    }
+
+    /**
+     * Parses {@code TumblingWindowInSeconds}: an integer in [0, 900], accepted only on Kinesis and
+     * DynamoDB Streams sources. Returns {@code null} when the field is absent.
+     */
+    private Integer parseTumblingWindow(Map<String, Object> request, String eventSourceArn) {
+        Integer value = boundedInteger(request.get("TumblingWindowInSeconds"), "TumblingWindowInSeconds", 0, 900);
+        if (value != null && !isStreamSource(eventSourceArn)) {
+            throw new AwsException("InvalidParameterValueException",
+                    "TumblingWindowInSeconds is only supported for Amazon Kinesis and Amazon DynamoDB Streams event "
+                            + "sources", 400);
         }
         return value;
     }
@@ -2756,11 +3358,28 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
      * persisted before its region was recorded takes the region of its function ARN.
      */
     private boolean inRequestRegion(EventSourceMapping esm) {
+        return inRegion(esm, regionResolver.getRegion());
+    }
+
+    private static boolean inRegion(EventSourceMapping esm, String requested) {
         String region = esm.getRegion();
         if (region == null && esm.getFunctionArn() != null && AwsArnUtils.isArn(esm.getFunctionArn())) {
             region = AwsArnUtils.parse(esm.getFunctionArn()).region();
         }
-        return region == null || region.equals(regionResolver.getRegion());
+        return region == null || region.equals(requested);
+    }
+
+    /**
+     * The ARN of the function, or of its version or alias, that the event source mapping of ARN {@code arn} invokes,
+     * the mapping being the one a request in the account and Region the ARN names acts on. Empty for any other ARN, or
+     * a mapping that is not there.
+     */
+    public Optional<String> mappedFunctionArn(String arn) {
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+        String uuid = LambdaArnUtils.eventSourceMappingUuid(parsed);
+        return uuid == null || esmStore == null ? Optional.empty()
+                : esmStore.readForAccount(parsed.accountId(), uuid).filter(esm -> inRegion(esm, parsed.region()))
+                        .map(EventSourceMapping::getFunctionArn);
     }
 
     public List<EventSourceMapping> listEventSourceMappings(String functionArn) {
@@ -2770,6 +3389,9 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     public List<EventSourceMapping> listEventSourceMappings(String functionArn, String eventSourceArn) {
         validatePattern(functionArn, "functionName", LIST_ESM_FUNCTION_NAME_PATTERN);
         validatePattern(eventSourceArn, "eventSourceArn", EVENT_SOURCE_ARN_PATTERN);
+        if (eventSourceArn != null && !eventSourceArn.isBlank()) {
+            EventSourceMappingSettings.requireKnownSource(eventSourceArn);
+        }
         List<EventSourceMapping> mappings;
         if (functionArn != null && !functionArn.isBlank()) {
             // Accept bare name, partial ARN, or full ARN. The store matches
@@ -2801,11 +3423,29 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                 marker, eventSourceMappingMarkers, scope);
     }
 
+    /** Updates the mapping for nobody known, whom a key of its filter criteria refuses with IAM enforcement on. */
     public EventSourceMapping updateEventSourceMapping(String uuid, Map<String, Object> request) {
+        return updateEventSourceMapping(uuid, request, null);
+    }
+
+    /**
+     * Updates the mapping for {@code caller}, whom the customer managed keys its filter criteria are, or are to be,
+     * encrypted with have to allow what Lambda asks of KMS ({@link EventSourceMappingKeyAuthorizer}).
+     */
+    public EventSourceMapping updateEventSourceMapping(String uuid, Map<String, Object> request, Caller caller) {
         validateEventSourceMappingStructures(request);
+        validateBatchSize(request);
 
         EventSourceMapping esm = getEventSourceMapping(uuid);
+        // Another update must not put filter criteria under a key this one has been allowed to take away.
+        synchronized (esm) {
+            return updateEventSourceMappingLocked(esm, request, caller);
+        }
+    }
 
+    private EventSourceMapping updateEventSourceMappingLocked(EventSourceMapping esm, Map<String, Object> request,
+                                                              Caller caller) {
+        String uuid = esm.getUuid();
         boolean wasEnabled = esm.isEnabled();
 
         // The stored mapping is shared with the pollers, so every member is validated before any
@@ -2828,11 +3468,43 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                 m.setState(nowEnabled ? "Enabled" : "Disabled");
             });
         }
+        ScalingConfig scaling = esm.getScalingConfig();
         if (request.containsKey("ScalingConfig")) {
             // AWS: passing ScalingConfig resets it. An empty object or one
             // with MaximumConcurrency=null clears the cap.
             ScalingConfig scalingConfig = parseScalingConfig(request, esm.getEventSourceArn());
+            scaling = scalingConfig;
             changes.add(m -> m.setScalingConfig(scalingConfig));
+        }
+        ProvisionedPollerConfig provisioned = esm.getProvisionedPollerConfig();
+        if (request.get("ProvisionedPollerConfig") != null) {
+            ProvisionedPollerConfig provisionedPollers =
+                    EventSourceMappingSettings.provisionedPollers(request, esm.getEventSourceArn());
+            provisioned = provisionedPollers;
+            changes.add(m -> m.setProvisionedPollerConfig(provisionedPollers));
+        }
+        EventSourceMappingSettings.requireOneWayToScale(scaling, provisioned);
+        if (request.get("LoggingConfig") != null) {
+            String systemLogLevel = EventSourceMappingSettings.systemLogLevel(request, esm.getEventSourceArn());
+            changes.add(m -> m.setSystemLogLevel(systemLogLevel));
+        }
+        KafkaEventSourceConfig kafkaConfig = KafkaEventSourceSettings.updated(request, esm);
+        KafkaEventSourceSettings.requireProvisionedForSchemas(kafkaConfig, provisioned);
+        KafkaEventSourceSettings.requireSupportedInMode(request, kafkaConfig);
+        changes.add(m -> m.setKafkaConfig(kafkaConfig));
+        Map<String, String> documentDb = EventSourceMappingSettings.documentDb(request, esm.getEventSourceArn());
+        if (documentDb != null) {
+            changes.add(m -> m.setDocumentDbConfig(documentDb));
+        }
+        // UpdateEventSourceMapping has no Queues, but CloudFormation gives a change of it "No interruption", as of Topics.
+        List<String> queues = EventSourceMappingSettings.queues(
+                EventSourceMappingSettings.requestedQueues(request), esm.getEventSourceArn());
+        if (queues != null) {
+            changes.add(m -> m.setQueues(queues));
+        }
+        if (request.containsKey("MetricsConfig")) {
+            MetricsConfig metricsConfig = parseMetricsConfig(request);
+            changes.add(m -> m.setMetricsConfig(metricsConfig));
         }
 
         if (request.containsKey("BisectBatchOnFunctionError")) {
@@ -2841,7 +3513,8 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         }
 
         if (request.containsKey("MaximumRetryAttempts")) {
-            Integer maximumRetryAttempts = parseMaximumRetryAttempts(request);
+            Integer maximumRetryAttempts =
+                    KafkaEventSourceSettings.retryAttempts(parseMaximumRetryAttempts(request), kafkaConfig);
             changes.add(m -> m.setMaximumRetryAttempts(maximumRetryAttempts));
         }
         if (request.containsKey("MaximumRecordAgeInSeconds")) {
@@ -2853,16 +3526,21 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             Integer parallelizationFactor = parseParallelizationFactor(request, esm.getEventSourceArn());
             changes.add(m -> m.setParallelizationFactor(parallelizationFactor));
         }
+        if (request.get("TumblingWindowInSeconds") != null) {
+            // As above; 0 switches the windows off.
+            Integer tumblingWindow = parseTumblingWindow(request, esm.getEventSourceArn());
+            changes.add(m -> m.setTumblingWindowInSeconds(tumblingWindow));
+        }
 
         if (request.containsKey("DestinationConfig")) {
             EventSourceMapping.DestinationConfig destinationConfig = parseDestinationConfig(request);
             changes.add(m -> m.setDestinationConfig(destinationConfig));
         }
 
+        EventSourceMapping.FilterCriteria filterCriteria = parseFilterCriteria(request, objectMapper);
         if (request.containsKey("FilterCriteria")) {
             // AWS: passing FilterCriteria replaces the whole set; an empty object or an empty
             // Filters array clears all filters.
-            EventSourceMapping.FilterCriteria filterCriteria = parseFilterCriteria(request, objectMapper);
             changes.add(m -> m.setFilterCriteria(filterCriteria));
         }
 
@@ -2873,15 +3551,17 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             changes.add(m -> m.setFunctionResponseTypes(functionResponseTypes));
         }
 
+        String functionArn = esm.getFunctionArn();
         if (request.containsKey("FunctionName")) {
             String fnName = (String) request.get("FunctionName");
             if (fnName != null && !fnName.isBlank()) {
-                LambdaArnUtils.ResolvedFunctionRef fnRef = LambdaArnUtils.resolve(fnName);
+                LambdaArnUtils.ResolvedFunctionRef fnRef = resolve(fnName);
                 if (fnRef.region() != null && !fnRef.region().equals(esm.getRegion())) {
                     throw new AwsException("InvalidParameterValueException",
                             "Function ARN region '" + fnRef.region() + "' does not match event source region '" + esm.getRegion() + "'", 400);
                 }
-                ResolvedFunctionTarget target = resolveFunctionTarget(esm.getRegion(), fnRef);
+                ResolvedFunctionTarget target = resolveMappedFunction(esm.getRegion(), fnName, fnRef);
+                functionArn = target.functionArn();
                 changes.add(m -> {
                     m.setFunctionArn(target.functionArn());
                     m.setFunctionName(target.functionName());
@@ -2890,46 +3570,17 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         }
 
         if (request.containsKey("Topics")) {
-            Object rawTopics = request.get("Topics");
-            if (!(rawTopics instanceof List<?> topicList) || topicList.isEmpty()) {
-                throw new AwsException("InvalidParameterValueException",
-                        "Topics must be a non-empty list of strings", 400);
-            }
-            validateTopicConstraints(topicList);
-            List<String> validatedTopics = new ArrayList<>();
-            for (Object item : topicList) {
-                if (!(item instanceof String s) || s.isBlank()) {
-                    throw new AwsException("InvalidParameterValueException",
-                            "Topics elements must be non-blank strings", 400);
-                }
-                validatedTopics.add(s);
-            }
-            changes.add(m -> m.setTopics(validatedTopics));
+            List<String> topics = requestedTopics(request);
+            changes.add(m -> m.setTopics(topics));
         }
 
         if (request.containsKey("SourceAccessConfigurations")) {
-            Object rawAccess = request.get("SourceAccessConfigurations");
-            if (rawAccess != null) {
-                if (!(rawAccess instanceof List<?> accessList)) {
-                    throw new AwsException("InvalidParameterValueException",
-                            "SourceAccessConfigurations must be a list", 400);
-                }
-                validateMaxItems(accessList, "sourceAccessConfigurations", MAX_SOURCE_ACCESS_CONFIGURATIONS);
-                List<Map<String, Object>> typedAccess = new ArrayList<>();
-                for (Object item : accessList) {
-                    if (!(item instanceof Map<?, ?> m)) {
-                        throw new AwsException("InvalidParameterValueException",
-                                "SourceAccessConfiguration entries must be JSON objects", 400);
-                    }
-                    @SuppressWarnings("unchecked")
-                    Map<String, Object> typedMap = (Map<String, Object>) m;
-                    typedAccess.add(typedMap);
-                }
-                changes.add(m -> m.setSourceAccessConfigurations(typedAccess));
-            } else {
-                changes.add(m -> m.setSourceAccessConfigurations(null));
-            }
+            List<Map<String, Object>> sourceAccess = requestedSourceAccess(request);
+            changes.add(m -> m.setSourceAccessConfigurations(sourceAccess));
         }
+
+        String filterKey = authorizedFilterKey(esm, request, filterCriteria, functionArn, caller);
+        changes.add(m -> m.setKmsKeyArn(filterKey));
 
         changes.forEach(change -> change.accept(esm));
         esm.setLastModified(System.currentTimeMillis());
@@ -2944,6 +3595,120 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
 
         LOG.infov("Updated ESM {0}: batchSize={1} enabled={2}", uuid, esm.getBatchSize(), esm.isEnabled());
         return esm;
+    }
+
+    /**
+     * Gives a mapping the settings and the tags it had {@code before} a change, which leaves where it is in its source.
+     * {@code caller} has to be allowed what {@link #updateEventSourceMapping} asks for the key of the filter criteria
+     * where they, their key or the function are others now.
+     */
+    public void restoreEventSourceMapping(EventSourceMapping before, Caller caller) {
+        EventSourceMapping esm = getEventSourceMapping(before.getUuid());
+        synchronized (esm) {
+            if (!Encryption.of(esm).equals(Encryption.of(before)) || !objectMapper.valueToTree(esm.getFilterCriteria())
+                    .equals(objectMapper.valueToTree(before.getFilterCriteria()))) {
+                Map<String, Object> request = new HashMap<>();
+                request.put("KMSKeyArn", before.getKmsKeyArn() == null ? "" : before.getKmsKeyArn());
+                request.put("FilterCriteria", before.getFilterCriteria());
+                authorizedFilterKey(esm, request, before.getFilterCriteria(), before.getFunctionArn(), caller);
+            }
+            boolean wasEnabled = esm.isEnabled();
+            esm.setEnabled(before.isEnabled());
+            esm.setState(before.getState());
+            esm.setBatchSize(before.getBatchSize());
+            esm.setMaximumBatchingWindowInSeconds(before.getMaximumBatchingWindowInSeconds());
+            esm.setFunctionArn(before.getFunctionArn());
+            esm.setFunctionName(before.getFunctionName());
+            esm.setFunctionResponseTypes(before.getFunctionResponseTypes());
+            esm.setScalingConfig(before.getScalingConfig());
+            esm.setMetricsConfig(before.getMetricsConfig());
+            esm.setProvisionedPollerConfig(before.getProvisionedPollerConfig());
+            esm.setSystemLogLevel(before.getSystemLogLevel());
+            esm.setKafkaConfig(before.getKafkaConfig());
+            esm.setDocumentDbConfig(before.getDocumentDbConfig());
+            esm.setQueues(before.getQueues());
+            esm.setKmsKeyArn(before.getKmsKeyArn());
+            esm.setBisectBatchOnFunctionError(before.getBisectBatchOnFunctionError());
+            esm.setMaximumRetryAttempts(before.getMaximumRetryAttempts());
+            esm.setMaximumRecordAgeInSeconds(before.getMaximumRecordAgeInSeconds());
+            esm.setParallelizationFactor(before.getParallelizationFactor());
+            esm.setTumblingWindowInSeconds(before.getTumblingWindowInSeconds());
+            esm.setDestinationConfig(before.getDestinationConfig());
+            esm.setFilterCriteria(before.getFilterCriteria());
+            esm.setTopics(before.getTopics());
+            esm.setSourceAccessConfigurations(before.getSourceAccessConfigurations());
+            esm.setTags(before.getTags());
+            esm.setLastModified(System.currentTimeMillis());
+            esmStore.save(esm);
+            if (esm.isEnabled() && !wasEnabled) {
+                startPollingHelper(esm);
+            } else if (wasEnabled && !esm.isEnabled()) {
+                stopPollingHelper(esm);
+            }
+        }
+    }
+
+    /**
+     * The key the request names for the filter criteria, as the mapping to {@code functionArn} records it, null where
+     * it names none.
+     */
+    private String requestedFilterKey(Map<String, Object> request, String functionArn) {
+        String key = validatedOptionalString(request.get("KMSKeyArn"), "KMSKeyArn");
+        if (key == null || key.isEmpty()) {
+            return null;
+        }
+        validatePattern(key, "kMSKeyArn", MODEL_KMS_KEY_ARN_PATTERN);
+        if (!AwsArnUtils.isArnFor(key, "kms")) {
+            throw new AwsException("InvalidParameterValueException", "KMSKeyArn must be the ARN of an AWS KMS key", 400);
+        }
+        return filterKeys.recordedKey(key, functionArn);
+    }
+
+    /**
+     * The key of the filter criteria after an update, null for none, once {@code caller} is allowed what it takes: to
+     * encrypt with a key it names or puts criteria under, and to decrypt the criteria it leaves as they are where they
+     * leave their key, or go to another function, whose ARN they are encrypted with.
+     */
+    private String authorizedFilterKey(EventSourceMapping esm, Map<String, Object> request,
+                                       EventSourceMapping.FilterCriteria given, String functionArn, Caller caller) {
+        String operation = "UpdateEventSourceMapping";
+        Encryption before = Encryption.of(esm);
+        String requested = requestedFilterKey(request, functionArn);
+        String key = request.get("KMSKeyArn") == null ? before.key() : requested;
+        Encryption after = new Encryption(key, functionArn, esm.getEventSourceArn());
+        boolean moves = !request.containsKey("FilterCriteria") && hasFilters(esm.getFilterCriteria())
+                && !after.equals(before);
+        if (before.key() != null && moves) {
+            filterKeys.requireDecryptable(caller, operation, before);
+        }
+        if (key != null && (requested != null || moves || hasFilters(given))) {
+            filterKeys.requireEncryptable(caller, operation, after);
+        }
+        return key;
+    }
+
+    static boolean hasFilters(EventSourceMapping.FilterCriteria criteria) {
+        return criteria != null && !criteria.getFilters().isEmpty();
+    }
+
+    /** What the response of {@code operation} gives {@code caller} of the filter criteria of a mapping. */
+    FilterCriteriaView filterCriteriaFor(Caller caller, String operation, EventSourceMapping esm) {
+        EventSourceMapping.FilterCriteria criteria;
+        Encryption encryption;
+        synchronized (esm) {
+            criteria = esm.getFilterCriteria();
+            encryption = Encryption.of(esm);
+        }
+        if (encryption.key() == null || !hasFilters(criteria)) {
+            return new FilterCriteriaView(criteria, null);
+        }
+        return filterKeys.readRefusal(caller, operation, encryption)
+                .map(refusal -> new FilterCriteriaView(null, refusal))
+                .orElse(new FilterCriteriaView(criteria, null));
+    }
+
+    /** The filter criteria a response gives, or why it gives none. */
+    record FilterCriteriaView(EventSourceMapping.FilterCriteria criteria, FilterCriteriaError error) {
     }
 
     public void deleteEventSourceMapping(String uuid) {
@@ -2974,8 +3739,9 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
      * so existing state keeps its previous behaviour rather than deduplicating against a revision
      * nobody wrote down.
      */
-    private LambdaFunction latestPublishedFrom(String region, LambdaFunction fn, String description) {
-        String current = fn.getRevisionId();
+    private LambdaFunction latestPublishedFrom(String region, LambdaFunction fn, String description,
+                                               boolean anyDescription) {
+        String current = fn.writtenRevision();
         if (current == null) {
             return null;
         }
@@ -2988,14 +3754,14 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         // Description is supplied at publish time rather than carried on $LATEST, so a publish that
         // names a new one is a real publish even when nothing else moved. LambdaVersionIntegrationTest
         // asserts exactly that: two publishes differing only in Description produce versions 1 and 2.
-        String effective = description != null ? description : fn.getDescription();
+        // One that names none asks for no other description and gets the version with the one it has.
         // Only the most recent version counts. AWS compares against the last version, so a
         // description going A then B then A must publish again rather than matching the older A:
         // scanning every version would return version 1 and leave the caller with a version whose
         // place in the history is wrong.
         return newestVersion(region, fn.getFunctionName())
                 .filter(v -> current.equals(v.getSourceRevisionId()))
-                .filter(v -> Objects.equals(effective, v.getDescription()))
+                .filter(v -> anyDescription || description == null || description.equals(v.getDescription()))
                 .orElse(null);
     }
 
@@ -3007,7 +3773,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                 .max(Comparator.comparingLong(v -> Long.parseLong(v.getVersion())));
     }
 
-    /** Publishes an owned code snapshot; a failed copy must not reference mutable {@code $LATEST}. */
+    /** Publishes an owned code snapshot; a failed one must not reference mutable {@code $LATEST}. */
     private String versionCodePath(String region, LambdaFunction fn, String version) {
         String current = fn.getCodeLocalPath();
         if (current == null || fn.getHotReloadHostPath() != null) {
@@ -3078,14 +3844,43 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
      */
     public LambdaFunction publishVersion(String region, String functionName, String description,
                                          String expectedCodeSha256) {
-        LambdaFunction fn = getFunction(region, functionName);
-        functionName = fn.getFunctionName();
+        return publishVersion(region, functionName, description, expectedCodeSha256, null);
+    }
+
+    /** As {@link #publishVersion(String, String, String, String)}, only while {@code revisionId} is the latest. */
+    public LambdaFunction publishVersion(String region, String functionName, String description,
+                                         String expectedCodeSha256, String revisionId) {
+        return publishVersionOrLast(region, functionName, description, expectedCodeSha256, revisionId, false)
+                .version();
+    }
+
+    /** What PublishVersion gave: a version it {@code created}, or the last one, as nothing had changed since. */
+    public record PublishedVersion(LambdaFunction version, boolean created) {}
+
+    /** As {@link #publishVersion(String, String, String, String)}, for a caller that has to know which one it got. */
+    public PublishedVersion publishVersionOrLast(String region, String functionName, String description,
+                                                 String expectedCodeSha256) {
+        return publishVersionOrLast(region, functionName, description, expectedCodeSha256, null, false);
+    }
+
+    /** As {@link #publishVersionOrLast}, where another description alone gives the last version too. */
+    public PublishedVersion publishChangedVersionOrLast(String region, String functionName, String description,
+                                                        String expectedCodeSha256) {
+        return publishVersionOrLast(region, functionName, description, expectedCodeSha256, null, true);
+    }
+
+    private PublishedVersion publishVersionOrLast(String region, String functionName, String description,
+                                                  String expectedCodeSha256, String revisionId,
+                                                  boolean anyDescription) {
+        LambdaFunction observed = getFunction(region, functionName);
+        functionName = observed.getFunctionName();
         // Shares the per-function lock deleteFunction and extractZipCodeBytes take around their
         // own codeLocalPath-affecting work: without it, a version could be published in the
         // narrow window between reclaimLegacyCodeDirectoryIfUnused's check and its actual
         // delete, persisting a snapshot.codeLocalPath (below) that names a directory about to
         // be removed as unreferenced.
-        synchronized (lockForConcurrencyOp(fn.getFunctionArn())) {
+        synchronized (lockForConcurrencyOp(observed.getFunctionArn())) {
+            LambdaFunction fn = getFunction(region, functionName);
             // Inside the lock UpdateFunctionCode and UpdateFunctionConfiguration now take, so the
             // hash cannot be checked against one version of $LATEST and the snapshot then taken
             // from another. Checking it outside would let an overlapping deploy publish code the
@@ -3100,12 +3895,13 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                         "CodeSHA256 (" + expectedCodeSha256 + ") is different from current CodeSHA256 in $LATEST",
                         400);
             }
+            requireRevision(revisionId, fn.getRevisionId(), "GetFunction/GetAlias");
 
-            LambdaFunction unchanged = latestPublishedFrom(region, fn, description);
+            LambdaFunction unchanged = latestPublishedFrom(region, fn, description, anyDescription);
             if (unchanged != null) {
                 LOG.debugv("PublishVersion for {0} found nothing changed since version {1}; "
                         + "returning it rather than creating a duplicate", functionName, unchanged.getVersion());
-                return unchanged;
+                return new PublishedVersion(unchanged, false);
             }
             String counterKey = versionCounterKey(region, fn);
             String legacyCounterKey = legacyVersionCounterKey(region, functionName);
@@ -3131,6 +3927,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                     : new HashMap<>(fn.getVpcConfig()));
             snapshot.setVpcId(fn.getVpcId());
             snapshot.setSnapStartApplyOn(fn.getSnapStartApplyOn());
+            snapshot.setTenantIsolationMode(fn.getTenantIsolationMode());
             snapshot.setLogFormat(fn.getLogFormat());
             snapshot.setApplicationLogLevel(fn.getApplicationLogLevel());
             snapshot.setSystemLogLevel(fn.getSystemLogLevel());
@@ -3138,17 +3935,17 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             snapshot.setFileSystemConfigs(new ArrayList<>(fn.getFileSystemConfigs()));
             snapshot.setLastModified(System.currentTimeMillis());
             snapshot.setRevisionId(UUID.randomUUID().toString());
-            snapshot.setSourceRevisionId(fn.getRevisionId());
+            snapshot.setSourceRevisionId(fn.writtenRevision());
 
             // Everything that determines what actually runs. Without these the snapshot describes a
             // function with no code: a version-qualified invoke resolves to it, launches a container
             // with nothing in it, and hangs to the function timeout instead of failing (#1987). A
             // published version is an immutable snapshot of code plus configuration, so it carries the
             // code location for every package type, not only Zip.
-            // A version's own copy of the code, not a reference to $LATEST's directory. Sharing that
-            // directory meant a later UpdateFunctionCode rewrote what an already-published version
+            // A version's own path to the code, not a reference to $LATEST's. Sharing that path
+            // meant a later UpdateFunctionCode rewrote what an already-published version
             // ran, so the version advertised one CodeSha256 over a different build (issue #2958).
-            // Nothing to copy for image-backed or hot-reload functions, which keep the reference
+            // Nothing to do for image-backed or hot-reload functions, which keep the reference
             // they had: an image is already immutable by digest, and a hot-reload function's whole
             // point is that its bind-mounted directory tracks the developer's working tree.
             snapshot.setCodeLocalPath(versionCodePath(region, fn, String.valueOf(version)));
@@ -3175,14 +3972,162 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             snapshot.setUpdateRuntimeOn(fn.getUpdateRuntimeOn());
             snapshot.setRuntimeVersionArn(fn.getRuntimeVersionArn());
 
+            boolean initializesEnvironment = snapStartInitializesEnvironment(snapshot);
+            // Nobody waits for an environment that starts in the background, so its version is Active at once.
+            boolean inBackground = initializesEnvironment && warmPool.startsInBackground();
+            if (initializesEnvironment && !inBackground) {
+                snapshot.setState(STATE_PENDING);
+                snapshot.setStateReasonCode("Creating");
+                snapshot.setStateReason("The function is being created.");
+            }
             functionStore.save(region, snapshot);
             versionCounters.put(counterKey, version);
             if (migrateLegacyCounter) {
                 versionCounters.remove(legacyCounterKey);
             }
+            fn.revisePublished();
+            functionStore.save(region, fn);
             LOG.infov("Published version {0} for function {1}", version, functionName);
-            return snapshot;
+            if (initializesEnvironment) {
+                String lockKey = fn.getFunctionArn();
+                Runnable initialization = () -> initializeSnapStartVersion(region, snapshot, lockKey);
+                if (inBackground) {
+                    warmPool.inBackground(initialization, () -> functionStore.getForAccount(ownerAccount(snapshot), region,
+                            snapshot.getFunctionName(), snapshot.getVersion()).isEmpty());
+                } else {
+                    SNAP_START_INIT_THREADS.execute(initialization);
+                }
+            }
+            warmPool.deployed(snapshot, snapshot.getVersion());
+            return new PublishedVersion(snapshot, true);
         }
+    }
+
+    /**
+     * Whether publishing this version also starts its first execution environment: Lambda runs a
+     * SnapStart function's init once when it publishes the version, to take the snapshot. The
+     * ephemeral executor keeps no environment, and a hot-reload function runs from the developer's
+     * working tree, so neither has anything to start.
+     */
+    private boolean snapStartInitializesEnvironment(LambdaFunction version) {
+        return "PublishedVersions".equals(version.getSnapStartApplyOn())
+                && warmPool != null
+                && !version.isHotReload()
+                && config != null
+                && !config.services().lambda().ephemeral();
+    }
+
+    /**
+     * Runs the init of a freshly published SnapStart version and settles its state: Active when the
+     * init finished or when this emulator could not start an environment (the Docker budget for
+     * Lambda is full, Docker is unreachable), Failed when the function's own init failed or timed
+     * out. The environment stays idle in the warm pool for the version's first invocation. A version that is Active
+     * already, because its environment starts in the background, stays so.
+     */
+    private void initializeSnapStartVersion(String region, LambdaFunction version, String lockKey) {
+        String accountId = ownerAccount(version);
+        long timeoutMs = Math.max(SNAP_START_MIN_INIT_WAIT_SECONDS, version.getTimeout()) * 1000L;
+        boolean pending = STATE_PENDING.equals(version.getState());
+        String state = STATE_ACTIVE;
+        String reasonCode = null;
+        String reason = null;
+        try {
+            RequestScopes.callAsChecked(accountId, region, () -> pending
+                    ? warmPool.initializeEnvironment(version, timeoutMs)
+                    : warmPool.initializeInBackground(version, timeoutMs));
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            LOG.infov("Interrupted while initializing version {0} of function {1}",
+                    version.getVersion(), version.getFunctionName());
+        } catch (Exception e) {
+            LambdaInitException initFailure = causeOfType(e, LambdaInitException.class);
+            EnvironmentKeyRefusedException keyRefusal = EnvironmentKeyRefusedException.findIn(e);
+            if (DockerCapacityExceededException.findIn(e) != null) {
+                LOG.infov("Not keeping an environment for version {0} of function {1}: "
+                        + "the Docker budget for Lambda is full", version.getVersion(), version.getFunctionName());
+            } else if (keyRefusal != null) {
+                // The init code never ran: Lambda could not decrypt the variables. Calls are refused the same way
+                // until the key is usable again, and the first one then starts the environment.
+                LOG.infov("Not starting an environment for version {0} of function {1}: {2}",
+                        version.getVersion(), version.getFunctionName(), keyRefusal.getMessage());
+            } else if (e instanceof TimeoutException) {
+                state = STATE_FAILED;
+                reasonCode = "FunctionError.InitTimeout";
+                reason = "The function's init did not finish within " + timeoutMs / 1000 + " seconds.";
+            } else if (initFailure != null) {
+                state = STATE_FAILED;
+                reasonCode = "Runtime.InvalidEntrypoint".equals(initFailure.errorType())
+                        ? "FunctionError.InvalidEntryPoint" : "FunctionError";
+                reason = initFailure.getMessage();
+            } else if (e instanceof ExecutionException && e.getCause() != null) {
+                state = STATE_FAILED;
+                reasonCode = "FunctionError";
+                reason = "The function's init failed: " + e.getCause().getMessage();
+            } else {
+                LOG.warnv(e, "Could not start an environment for version {0} of function {1}",
+                        version.getVersion(), version.getFunctionName());
+            }
+        }
+        if (!pending && STATE_FAILED.equals(state)) {
+            LOG.warnv("The environment that started ahead for version {0} of function {1} did not initialize: {2}",
+                    version.getVersion(), version.getFunctionName(), reason);
+        }
+        if (!settleSnapStartVersion(lockKey, accountId, region, version, state, reasonCode, reason)) {
+            warmPool.drainEnvironment(version);
+        }
+    }
+
+    /**
+     * Moves a version out of Pending. False when it no longer exists, which tells the caller to
+     * stop the environment it started for a version that was deleted meanwhile.
+     */
+    private boolean settleSnapStartVersion(String lockKey, String accountId, String region, LambdaFunction version,
+                                           String state, String reasonCode, String reason) {
+        synchronized (lockForConcurrencyOp(lockKey)) {
+            Optional<LambdaFunction> stored = functionStore.getForAccount(
+                    accountId, region, version.getFunctionName(), version.getVersion());
+            if (stored.isEmpty()) {
+                return false;
+            }
+            LambdaFunction current = stored.get();
+            if (STATE_PENDING.equals(current.getState())) {
+                current.setState(state);
+                current.setStateReasonCode(reasonCode);
+                current.setStateReason(reason);
+                functionStore.saveForAccount(accountId, region, current);
+            }
+            return true;
+        }
+    }
+
+    /**
+     * A version still Pending after a restart lost the environment its init was starting, and nothing
+     * will finish that init, so it is Active: the first invocation starts an environment as usual.
+     */
+    void settlePendingVersions() {
+        for (LambdaFunction fn : functionStore.listAll()) {
+            if ("$LATEST".equals(fn.getVersion()) || !STATE_PENDING.equals(fn.getState())) {
+                continue;
+            }
+            try {
+                fn.setState(STATE_ACTIVE);
+                fn.setStateReasonCode(null);
+                fn.setStateReason(null);
+                functionStore.saveForAccount(ownerAccount(fn), AwsArnUtils.parse(fn.getFunctionArn()).region(), fn);
+            } catch (RuntimeException e) {
+                LOG.warnv(e, "Could not settle the state of version {0} of function {1}",
+                        fn.getVersion(), fn.getFunctionName());
+            }
+        }
+    }
+
+    private static <T extends Throwable> T causeOfType(Throwable error, Class<T> type) {
+        for (Throwable cause = error; cause != null; cause = cause.getCause()) {
+            if (type.isInstance(cause)) {
+                return type.cast(cause);
+            }
+        }
+        return null;
     }
 
     private static List<LambdaFileSystemConfig> parseFileSystemConfigs(Object value) {
@@ -3281,11 +4226,37 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                 .anyMatch(fn -> namesSubnet(fn, subnetId));
     }
 
+    /**
+     * Whether a function of another account, or a version of one, names the subnet: a subnet shared with that
+     * account through RAM holds the function's interface in the owner's subnet, so the owner's DeleteSubnet is
+     * refused while it exists, also after the share ended. Not a function of an account that holds a subnet of that
+     * id itself, whose function is in its own.
+     */
+    @Override
+    public boolean hasSubnetDependencyOfOtherAccounts(String region, String subnetId,
+                                                      Predicate<String> accountHoldsSubnet) {
+        String caller = regionResolver.getAccountId();
+        return functionStore.listAll().stream()
+                .filter(fn -> region.equals(AwsArnUtils.regionOrDefault(fn.getFunctionArn(), "")))
+                .filter(fn -> !caller.equals(ownerAccount(fn)) && !accountHoldsSubnet.test(ownerAccount(fn)))
+                .anyMatch(fn -> namesSubnet(fn, subnetId));
+    }
+
     /** Whether a function of the caller's account, or a version of one, is configured in the VPC. */
     @Override
     public boolean hasVpcDependency(String region, String vpcId) {
         return functionStore.listWithVersionsForAccount(regionResolver.getAccountId(), region).stream()
                 .anyMatch(fn -> vpcId.equals(fn.getVpcId()));
+    }
+
+    /** The functions of the caller's account that are configured in the VPC, or a version of which is. */
+    @Override
+    public List<VpcEncryptionBlocker> encryptionBlockers(String region, String vpcId) {
+        return functionStore.listWithVersionsForAccount(regionResolver.getAccountId(), region).stream()
+                .filter(fn -> vpcId.equals(fn.getVpcId())).map(LambdaFunction::getFunctionName).distinct()
+                .map(name -> new VpcEncryptionBlocker(name, "lambda-function", "Lambda function in the VPC",
+                        VpcEncryptionExclusion.LAMBDA))
+                .toList();
     }
 
     private static boolean namesSubnet(LambdaFunction fn, String subnetId) {
@@ -3302,14 +4273,26 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
      * @param vpcConfigSet whether this request set the function's VpcConfig
      */
     private void saveHoldingSubnets(String region, LambdaFunction fn, boolean vpcConfigSet) {
+        saveHoldingSubnets(region, fn, vpcConfigSet, false);
+    }
+
+    private void saveHoldingSubnets(String region, LambdaFunction fn, boolean vpcConfigSet, boolean creating) {
         Object subnets = fn.getVpcConfig() == null ? null : fn.getVpcConfig().get("SubnetIds");
         if (ec2Service != null && subnets instanceof List<?> list && !list.isEmpty()) {
             ec2Service.runWithSubnetReferencesHeld(region, () -> {
                 if (vpcConfigSet) {
                     fn.setVpcId(resolveVpcId(region, fn.getVpcConfig()));
                 }
-                functionStore.save(region, fn);
+                persistFunction(region, fn, creating);
             });
+        } else {
+            persistFunction(region, fn, creating);
+        }
+    }
+
+    private void persistFunction(String region, LambdaFunction fn, boolean creating) {
+        if (creating) {
+            functionStore.create(region, fn);
         } else {
             functionStore.save(region, fn);
         }
@@ -3327,23 +4310,30 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                     "VpcConfig requires both subnet IDs and security group IDs", 400);
         }
         if (ec2Service == null) {
-            return null;
+            throw new IllegalStateException("Lambda VPC configuration requires EC2");
         }
-        List<Subnet> subnets = ec2Service.describeSubnets(region, subnetIds, Map.of());
-        List<SecurityGroup> groups = ec2Service.describeSecurityGroups(region, groupIds, List.of(), Map.of());
-        Set<String> knownVpcIds = subnets.stream().map(Subnet::getVpcId).collect(Collectors.toSet());
-        groups.stream().map(SecurityGroup::getVpcId).forEach(knownVpcIds::add);
-        if (knownVpcIds.contains(null) || knownVpcIds.size() > 1) {
-            throw new AwsException("InvalidParameterValueException",
-                    "All known subnets and security groups in VpcConfig must belong to the same VPC", 400);
-        }
+        List<Subnet> subnets = ec2Service.describeSubnetsForNewResources(region, subnetIds);
         if (!Set.copyOf(subnetIds).equals(
-                subnets.stream().map(Subnet::getSubnetId).collect(Collectors.toSet()))
-                || !Set.copyOf(groupIds).equals(
-                groups.stream().map(SecurityGroup::getGroupId).collect(Collectors.toSet()))) {
-            return null;
+                subnets.stream().map(Subnet::getSubnetId).collect(Collectors.toSet()))) {
+            throw new AwsException("InvalidParameterValueException",
+                    "One or more subnet IDs in VpcConfig do not exist", 400);
         }
-        return knownVpcIds.stream().findFirst().orElse(null);
+        String vpcId = subnets.getFirst().getVpcId();
+        if (vpcId == null || subnets.stream().anyMatch(subnet -> !vpcId.equals(subnet.getVpcId()))) {
+            throw new AwsException("InvalidParameterValueException",
+                    "All subnets in VpcConfig must belong to the same VPC", 400);
+        }
+        List<SecurityGroup> groups = ec2Service.describeSecurityGroups(region, groupIds, List.of(), Map.of());
+        if (!Set.copyOf(groupIds).equals(
+                groups.stream().map(SecurityGroup::getGroupId).collect(Collectors.toSet()))) {
+            throw new AwsException("InvalidParameterValueException",
+                    "One or more security group IDs in VpcConfig do not exist", 400);
+        }
+        if (groups.stream().anyMatch(group -> !vpcId.equals(group.getVpcId()))) {
+            throw new AwsException("InvalidParameterValueException",
+                    "All subnets and security groups in VpcConfig must belong to the same VPC", 400);
+        }
+        return vpcId;
     }
 
     private static List<String> vpcResourceIds(Map<String, Object> vpcConfig, String member) {
@@ -3365,7 +4355,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         return ids;
     }
 
-    private static Map<String, Object> structureMember(Map<String, Object> request, String member) {
+    static Map<String, Object> structureMember(Map<String, Object> request, String member) {
         return structureValue(request.get(member), member);
     }
 
@@ -3454,6 +4444,12 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
 
     private static void validateEventSourceMappingStructures(Map<String, Object> request) {
         structureMember(request, "ScalingConfig");
+        structureMember(request, "MetricsConfig");
+        structureMember(request, "ProvisionedPollerConfig");
+        structureMember(request, "LoggingConfig");
+        structureMember(request, "AmazonManagedKafkaEventSourceConfig");
+        structureMember(request, "SelfManagedKafkaEventSourceConfig");
+        structureMember(request, "DocumentDBEventSourceConfig");
         Map<String, Object> destinationConfig = structureMember(request, "DestinationConfig");
         if (destinationConfig != null) {
             structureValue(destinationConfig.get("OnFailure"), "DestinationConfig.OnFailure");
@@ -3470,6 +4466,20 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         }
         throw new AwsException("SerializationException",
                 member + " must be a JSON object or null", 400);
+    }
+
+    /** The isolation mode of a TenancyConfig, null without one. It is set when the function is created, and stays. */
+    private static String tenantIsolationMode(Map<String, Object> tenancyConfig) {
+        if (tenancyConfig == null) {
+            return null;
+        }
+        Object mode = tenancyConfig.get("TenantIsolationMode");
+        if (mode == null) {
+            throw SmithyValidationErrors.validationException(
+                    SmithyValidationErrors.notNull("tenancyConfig.tenantIsolationMode"));
+        }
+        validateEnum(mode, "tenancyConfig.tenantIsolationMode", List.of(LambdaTenancy.PER_TENANT));
+        return mode.toString();
     }
 
     private static void validateSnapStart(Object value) {
@@ -3490,8 +4500,52 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             return;
         }
         validateSnapStart(value);
+        fn.setSnapStartApplyOn(snapStartApplyOn(snapStart));
+    }
+
+    private static String snapStartApplyOn(Map<?, ?> snapStart) {
         Object applyOn = snapStart.get("ApplyOn");
-        fn.setSnapStartApplyOn(applyOn instanceof String s && !s.isBlank() ? s : "None");
+        return applyOn instanceof String s && !s.isBlank() ? s : "None";
+    }
+
+    /**
+     * Refuses {@code SnapStart ApplyOn=PublishedVersions} on a function that cannot use it. The Lambda
+     * SnapStart guide supports it for Java 11 and later, Python 3.12 and later and .NET 8 and later
+     * (zip or container image), and says it does not support Amazon EFS or ephemeral storage above
+     * 512 MB. Provisioned concurrency is refused where it is configured, on the version or alias.
+     * A container image function has no runtime to check, so only the other two limits apply to it.
+     */
+    private static void requireSnapStartCompatible(LambdaFunction fn, String applyOn, String runtime,
+                                                   int ephemeralStorageMb,
+                                                   List<LambdaFileSystemConfig> fileSystemConfigs) {
+        if (!"PublishedVersions".equals(applyOn)) {
+            return;
+        }
+        LambdaTenancy.requireNoTenants(fn, "SnapStart");
+        if (runtime != null && !snapStartRuntime(runtime)) {
+            throw new AwsException("InvalidParameterValueException",
+                    "SnapStart is not supported for runtime " + runtime, 400);
+        }
+        if (fileSystemConfigs != null && !fileSystemConfigs.isEmpty()) {
+            throw new AwsException("InvalidParameterValueException",
+                    "SnapStart is not supported for functions that use Amazon EFS", 400);
+        }
+        if (ephemeralStorageMb > SNAP_START_MAX_EPHEMERAL_STORAGE_MB) {
+            throw new AwsException("InvalidParameterValueException",
+                    "SnapStart is not supported for functions with ephemeral storage larger than "
+                            + SNAP_START_MAX_EPHEMERAL_STORAGE_MB + " MB", 400);
+        }
+    }
+
+    private static boolean snapStartRuntime(String runtime) {
+        return runtimeVersionAtLeast(SNAP_START_JAVA_RUNTIME, runtime, 11)
+                || runtimeVersionAtLeast(SNAP_START_PYTHON_RUNTIME, runtime, 12)
+                || runtimeVersionAtLeast(SNAP_START_DOTNET_RUNTIME, runtime, 8);
+    }
+
+    private static boolean runtimeVersionAtLeast(Pattern pattern, String runtime, int minimum) {
+        Matcher matcher = pattern.matcher(runtime);
+        return matcher.matches() && Integer.parseInt(matcher.group(1)) >= minimum;
     }
 
     /** The members of a request's DurableConfig after type, range and pattern validation; each may be absent. */
@@ -3510,7 +4564,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         if (kmsKeyArn != null && !(kmsKeyArn instanceof String)) {
             throw new AwsException("SerializationException", "DurableConfig.KMSKeyArn must be a string", 400);
         }
-        validatePattern(kmsKeyArn, "durableConfig.kMSKeyArn", DURABLE_KMS_KEY_ARN_PATTERN);
+        validatePattern(kmsKeyArn, "durableConfig.kMSKeyArn", MODEL_KMS_KEY_ARN_PATTERN);
         return new DurableConfigRequest(executionTimeout, retentionPeriodInDays, (String) kmsKeyArn);
     }
 
@@ -3619,7 +4673,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     }
 
     /** Validates a request-supplied string against a botocore regex constraint, when present. */
-    private static void validatePattern(Object value, String field, Pattern pattern) {
+    static void validatePattern(Object value, String field, Pattern pattern) {
         if (!(value instanceof String s) || s.isEmpty()) {
             return;
         }
@@ -3642,7 +4696,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     }
 
     /** Enforces a shape's 1-character minimum: an empty string is rejected, and null too when the member is required. */
-    private static void validateNonEmpty(String value, String field, boolean required) {
+    static void validateNonEmpty(String value, String field, boolean required) {
         if ((value == null && required) || (value != null && value.isEmpty())) {
             throw SmithyValidationErrors.validationException(
                     "Value '" + (value == null ? "" : value) + "' at '" + field
@@ -3663,7 +4717,72 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         }
     }
 
-    private static void validateS3CodeLocation(String bucket, String key) {
+    private static List<String> requestedTopics(Map<String, Object> request) {
+        if (!(request.get("Topics") instanceof List<?> requested) || requested.isEmpty()) {
+            throw new AwsException("InvalidParameterValueException",
+                    "Topics must be a non-empty list of strings", 400);
+        }
+        validateTopicConstraints(requested);
+        List<String> topics = new ArrayList<>();
+        for (Object item : requested) {
+            if (!(item instanceof String topic) || topic.isBlank()) {
+                throw new AwsException("InvalidParameterValueException",
+                        "Topics elements must be non-blank strings", 400);
+            }
+            topics.add(topic);
+        }
+        return topics;
+    }
+
+    /** The {@code SourceAccessConfigurations} of a create or update request, or {@code null} when it has none. */
+    @SuppressWarnings("unchecked")
+    private static List<Map<String, Object>> requestedSourceAccess(Map<String, Object> request) {
+        Object requested = request.get("SourceAccessConfigurations");
+        if (requested == null) {
+            return null;
+        }
+        if (!(requested instanceof List<?> list)) {
+            throw new AwsException("InvalidParameterValueException",
+                    "SourceAccessConfigurations must be a list", 400);
+        }
+        validateSourceAccess(list);
+        List<Map<String, Object>> access = new ArrayList<>();
+        for (Object item : list) {
+            if (!(item instanceof Map<?, ?> entry)) {
+                throw new AwsException("InvalidParameterValueException",
+                        "SourceAccessConfiguration entries must be JSON objects", 400);
+            }
+            access.add((Map<String, Object>) entry);
+        }
+        return access;
+    }
+
+    /**
+     * The range every event source has. AWS's evaluation suite records the refusal, on create before the function is
+     * looked up (https://github.com/aws/aws-emulator-evaluation-suite).
+     */
+    private static void validateBatchSize(Map<String, Object> request) {
+        if (request.get("BatchSize") instanceof Number size) {
+            // The cast stays at the largest long for a number above it, where longValue() starts again from below.
+            String violation =
+                    SmithyValidationErrors.outOfRange("batchSize", (long) size.doubleValue(), 1, MAX_BATCH_SIZE);
+            if (violation != null) {
+                throw SmithyValidationErrors.validationException(violation);
+            }
+        }
+    }
+
+    private static void validateSourceAccess(List<?> access) {
+        validateMaxItems(access, "sourceAccessConfigurations", MAX_SOURCE_ACCESS_CONFIGURATIONS);
+        for (int i = 0; i < access.size(); i++) {
+            if (access.get(i) instanceof Map<?, ?> entry) {
+                validateEnum(entry.get("Type"), "sourceAccessConfigurations." + (i + 1) + ".member.type",
+                        SOURCE_ACCESS_TYPES);
+            }
+        }
+    }
+
+    private static void validateS3CodeLocation(String bucket, String key, String objectVersion) {
         if (bucket != null) {
             if (bucket.length() < 3) {
                 throw SmithyValidationErrors.validationException(
@@ -3676,6 +4795,10 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         if (key != null) {
             validateNonEmpty(key, "s3Key", false);
             validateMaxLength(key, "s3Key", 1024);
+        }
+        if (objectVersion != null) {
+            validateNonEmpty(objectVersion, "s3ObjectVersion", false);
+            validateMaxLength(objectVersion, "s3ObjectVersion", 1024);
         }
     }
 
@@ -3727,6 +4850,60 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                             + "satisfy constraint: Member must satisfy regular expression pattern: "
                             + "[.\\-_/#A-Za-z0-9]+ or member must have length less than or equal to 512");
         }
+    }
+
+    /**
+     * Under IAM enforcement, refuses an execution role Lambda could not assume for the function, as CreateFunction and
+     * UpdateFunctionConfiguration do ({@link LambdaExecutionRoleTrust}).
+     */
+    private void requireAssumableRole(String role, String functionArn) {
+        if (enforcesIam()) {
+            executionRoleTrust.requireAssumable(role, functionArn);
+        }
+    }
+
+    /** Under IAM enforcement, refuses to set a target the function's execution role may not send to. */
+    private void requireAllowedTarget(Setting setting, String role, String targetArn, String functionArn) {
+        if (enforcesIam()) {
+            destinationAccess.requireAllowed(setting, role, targetArn, functionArn);
+        }
+    }
+
+    /** Under IAM enforcement, refuses a VPC the function's execution role may not make network interfaces in. */
+    private void requireConnectableRole(String role, String functionArn, Map<String, Object> vpcConfig) {
+        if (enforcesIam()) {
+            networkAccess.requireConnectable(role, functionArn, vpcResourceIds(vpcConfig, "SubnetIds"),
+                    vpcResourceIds(vpcConfig, "SecurityGroupIds"));
+        }
+    }
+
+    /** Whether two VPC configurations have the same subnets and security groups, so the same network interfaces. */
+    private static boolean sameNetwork(Map<String, Object> one, Map<String, Object> other) {
+        return Stream.of("SubnetIds", "SecurityGroupIds").allMatch(member ->
+                Set.copyOf(vpcResourceIds(one, member)).equals(Set.copyOf(vpcResourceIds(other, member))));
+    }
+
+    /** Under IAM enforcement, refuses to map a source the function's execution role may not read or look up. */
+    private void requireReadableSource(ResolvedFunctionTarget target, String sourceArn, List<String> secrets) {
+        if (!enforcesIam()) {
+            return;
+        }
+        if (AwsArnUtils.isArnFor(sourceArn, "sqs") || isStreamSource(sourceArn)) {
+            readAccess.requireReadable(target.role(), target.functionArn(), sourceArn);
+        } else {
+            readAccess.requireLookup(target.role(), target.functionArn(), sourceArn, secrets);
+        }
+    }
+
+    /** The URI of each source access of a mapping, empty for one that has none. */
+    private static List<String> secretsOf(List<Map<String, Object>> sourceAccess) {
+        return sourceAccess == null ? List.of()
+                : sourceAccess.stream().map(access -> access.get("URI") instanceof String uri ? uri : "").toList();
+    }
+
+    /** Whether IAM enforcement is on; a service built without a configuration has none to turn it on with. */
+    private boolean enforcesIam() {
+        return config != null && config.services().iam().enforcementEnabled();
     }
 
     /**
@@ -3836,8 +5013,10 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         }
         LambdaFunction fn = getFunction(region, functionName); // throws 404 if not found
         synchronized (lockForConcurrencyOp(fn.getFunctionArn())) {
-            warmPool.deleteProvisionedQualifier(fn, version);
+            Optional<LambdaFunction> deletedVersion = functionStore.get(region, fn.getFunctionName(), version);
+            warmPool.deleteQualifier(fn, version);
             functionStore.deleteVersion(region, fn.getFunctionName(), version);
+            deletedVersion.ifPresent(snapshot -> warmPool.retireFunctionCode(List.of(snapshot)));
         }
         LOG.infov("Deleted version {0} of function {1}", version, fn.getFunctionName());
     }
@@ -3847,17 +5026,36 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     public LambdaAlias createAlias(String region, String functionName, String aliasName,
                                    String functionVersion, String description,
                                    Map<String, Double> routingConfig) {
+        return createAlias(region, functionName, aliasName, functionVersion, description, routingConfig, false);
+    }
+
+    /** Creates the alias a stack goes back to, also on a version that isn't there, which an earlier Floci took. */
+    public LambdaAlias recreateAlias(String region, String functionName, String aliasName,
+                                     String functionVersion, String description,
+                                     Map<String, Double> routingConfig) {
+        return createAlias(region, functionName, aliasName, functionVersion, description, routingConfig, true);
+    }
+
+    private LambdaAlias createAlias(String region, String functionName, String aliasName,
+                                    String functionVersion, String description,
+                                    Map<String, Double> routingConfig, boolean former) {
         validateAliasName(aliasName);
         validateAliasMembers(functionVersion, description);
         LambdaFunction fn = getFunction(region, functionName);
         functionName = fn.getFunctionName();
+        LambdaAlias alias = new LambdaAlias();
+        // Under the function's write lock, as the other alias writers are: the check that the name is free and the
+        // save are one step, and neither runs while a policy commit of the function is in flight. The function is
+        // read again there, as it may have been deleted meanwhile.
         synchronized (lockForConcurrencyOp(fn.getFunctionArn())) {
             fn = getFunction(region, functionName);
             if (aliasStore != null && aliasStore.get(region, functionName, aliasName).isPresent()) {
                 throw new AwsException("ResourceConflictException", "Alias already exists: " + aliasName, 409);
             }
-            validateWeightedAliasVersions(region, fn, functionVersion, routingConfig);
-            LambdaAlias alias = new LambdaAlias();
+            if (!former) {
+                requireVersionOfAlias(region, fn, functionVersion);
+                validateWeightedVersions(region, fn, functionVersion, routingConfig);
+            }
             alias.setName(aliasName);
             alias.setFunctionName(functionName);
             alias.setFunctionVersion(functionVersion != null ? functionVersion : "$LATEST");
@@ -3869,44 +5067,15 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             alias.setLastModifiedDate(now);
             alias.setRevisionId(UUID.randomUUID().toString());
             if (aliasStore != null) aliasStore.save(region, alias);
-            LOG.infov("Created alias {0} for function {1} in {2}", aliasName, functionName, region);
-            return alias;
         }
+        LOG.infov("Created alias {0} for function {1} in {2}", aliasName, functionName, region);
+        aliasDeployed(region, alias);
+        return alias;
     }
 
-    /** Weighted aliases can route only between two published versions with matching configurations. */
-    private void validateWeightedAliasVersions(String region, LambdaFunction fn, String primaryVersion,
-                                               Map<String, Double> routingConfig) {
-        if (routingConfig == null || routingConfig.isEmpty()) {
-            return;
-        }
-        if (routingConfig.size() != 1) {
-            throw new AwsException("InvalidParameterValueException",
-                    "A weighted alias can have only one additional version.", 400);
-        }
-        String additionalVersion = routingConfig.keySet().iterator().next();
-        if (Objects.equals(primaryVersion, additionalVersion)) {
-            throw new AwsException("InvalidParameterValueException",
-                    "The additional version must differ from the primary version.", 400);
-        }
-        LambdaFunction primary = weightedAliasVersion(region, fn, primaryVersion);
-        LambdaFunction additional = weightedAliasVersion(region, fn, additionalVersion);
-        if (!Objects.equals(primary.getRole(), additional.getRole())) {
-            throw new AwsException("InvalidParameterValueException",
-                    "Both versions of a weighted alias must have the same execution role.", 400);
-        }
-        if (!Objects.equals(nonBlank(primary.getDeadLetterTargetArn()), nonBlank(additional.getDeadLetterTargetArn()))) {
-            throw new AwsException("InvalidParameterValueException",
-                    "Both versions of a weighted alias must have the same dead-letter queue configuration.", 400);
-        }
-    }
-
-    private LambdaFunction weightedAliasVersion(String region, LambdaFunction fn, String version) {
-        if (version == null || !version.matches("[0-9]+")) {
-            throw new AwsException("InvalidParameterValueException",
-                    "Weighted aliases require published function versions.", 400);
-        }
-        return targetResolver.resolveReadTarget(region, fn.getFunctionName(), version);
+    private void aliasDeployed(String region, LambdaAlias alias) {
+        functionStore.get(region, alias.getFunctionName(), alias.getFunctionVersion())
+                .ifPresent(version -> warmPool.deployed(version, alias.getName()));
     }
 
     public LambdaAlias getAlias(String region, String functionName, String aliasName) {
@@ -3928,17 +5097,104 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     public LambdaAlias updateAlias(String region, String functionName, String aliasName,
                                    String functionVersion, String description,
                                    Map<String, Double> routingConfig) {
+        return updateAlias(region, functionName, aliasName, functionVersion, description, routingConfig, null);
+    }
+
+    /** As the method above, only while {@code revisionId} is the alias's latest revision. */
+    public LambdaAlias updateAlias(String region, String functionName, String aliasName,
+                                   String functionVersion, String description,
+                                   Map<String, Double> routingConfig, String revisionId) {
         return rewriteAlias(region, functionName, aliasName, functionVersion, description, (fn, alias) -> {
-            warmPool.validateProvisionedAliasUpdate(fn, aliasName, functionVersion);
-            if (functionVersion != null || routingConfig != null) {
-                validateWeightedAliasVersions(region, fn,
-                        functionVersion != null ? functionVersion : alias.getFunctionVersion(),
-                        routingConfig != null ? routingConfig : alias.getRoutingConfig());
+            requireRevision(revisionId, alias.getRevisionId(), "GetFunction/GetAlias");
+            // An alias that is on a version that isn't there can be given its other members.
+            if (functionVersion != null && !functionVersion.equals(alias.getFunctionVersion())) {
+                requireVersionOfAlias(region, fn, functionVersion);
             }
-            if (functionVersion != null) alias.setFunctionVersion(functionVersion);
-            if (description != null) alias.setDescription(description);
-            if (routingConfig != null) alias.setRoutingConfig(routingConfig.isEmpty() ? null : routingConfig);
+            warmPool.validateProvisionedAliasUpdate(fn, aliasName, functionVersion);
+            String version = functionVersion != null ? functionVersion : alias.getFunctionVersion();
+            Map<String, Double> weights = routingConfig == null ? alias.getRoutingConfig()
+                    : routingConfig.isEmpty() ? null : routingConfig;
+            // An alias stored before this check keeps taking updates that leave its versions as they are.
+            if (!Objects.equals(version, alias.getFunctionVersion())
+                    || !Objects.equals(weights, alias.getRoutingConfig())) {
+                validateWeightedVersions(region, fn, version, weights);
+            }
+            setAliasMembers(alias, functionVersion, description, routingConfig);
         });
+    }
+
+    /** Puts an alias a stack has changed back, as {@link #recreateAlias} creates one. */
+    public LambdaAlias restoreAlias(String region, String functionName, String aliasName,
+                                    String functionVersion, String description,
+                                    Map<String, Double> routingConfig) {
+        return rewriteAlias(region, functionName, aliasName, functionVersion, description,
+                (fn, alias) -> {
+                    warmPool.validateProvisionedAliasUpdate(fn, aliasName, functionVersion);
+                    setAliasMembers(alias, functionVersion, description, routingConfig);
+                });
+    }
+
+    private static void setAliasMembers(LambdaAlias alias, String functionVersion, String description,
+                                        Map<String, Double> routingConfig) {
+        if (functionVersion != null) alias.setFunctionVersion(functionVersion);
+        if (description != null) alias.setDescription(description);
+        if (routingConfig != null) alias.setRoutingConfig(routingConfig.isEmpty() ? null : routingConfig);
+    }
+
+    /** Refuses a published version the function doesn't have: the alias would lead nowhere. */
+    private void requireVersionOfAlias(String region, LambdaFunction fn, String version) {
+        if (version != null && !version.startsWith("$LATEST")
+                && functionStore.get(region, fn.getFunctionName(), version).isEmpty()) {
+            throw new AwsException("ResourceNotFoundException",
+                    "Function not found: " + fn.getFunctionArn() + ":" + version, 404);
+        }
+    }
+
+    /**
+     * Refuses the versions of a weighted alias that Lambda does not let it join: "Both versions must have the same
+     * execution role", "the same dead-letter queue configuration, or no dead-letter queue configuration", and "Both
+     * versions must be published. The alias cannot point to $LATEST." The weights name one version, and not the
+     * alias's own. An alias without weights points where it likes.
+     */
+    private void validateWeightedVersions(String region, LambdaFunction fn, String functionVersion,
+                                          Map<String, Double> weights) {
+        if (weights == null || weights.isEmpty()) {
+            return;
+        }
+        if (!weights.keySet().stream().allMatch(version -> ADDITIONAL_VERSION.matcher(version).matches())) {
+            throw SmithyValidationErrors.validationException(SmithyValidationErrors.Violations.QUOTED.mapKeys(
+                    "routingConfig.additionalVersionWeights", weights.toString(),
+                    SmithyValidationErrors.constraintSet(1, 1024, ADDITIONAL_VERSION.pattern(), null)));
+        }
+        if (weights.size() > 1) {
+            throw new AwsException("InvalidParameterValueException",
+                    "Number of items in AdditionalVersionWeights cannot be greater than 1", 400);
+        }
+        if (functionVersion == null || functionVersion.startsWith("$LATEST")) {
+            throw new AwsException("InvalidParameterValueException",
+                    "$LATEST is not supported for an alias pointing to more than 1 version", 400);
+        }
+        String additional = weights.keySet().iterator().next();
+        if (additional.equals(functionVersion)) {
+            throw new AwsException("InvalidParameterValueException", "Invalid function version " + additional
+                    + ". Function version " + additional + " is already included in routing configuration.", 400);
+        }
+        LambdaFunction primary = publishedVersion(region, fn, functionVersion);
+        LambdaFunction weighted = publishedVersion(region, fn, additional);
+        if (!Objects.equals(primary.getRole(), weighted.getRole())) {
+            throw new AwsException("InvalidParameterValueException",
+                    "Specified versions must be associated with the same execution role", 400);
+        }
+        if (!Objects.equals(nonBlank(primary.getDeadLetterTargetArn()), nonBlank(weighted.getDeadLetterTargetArn()))) {
+            throw new AwsException("InvalidParameterValueException",
+                    "Specified versions must be configured with the same DLQ target", 400);
+        }
+    }
+
+    private LambdaFunction publishedVersion(String region, LambdaFunction fn, String version) {
+        String arn = LambdaArnUtils.unqualifiedArn(fn.getFunctionArn()) + ":" + version;
+        return functionStore.get(region, fn.getFunctionName(), version)
+                .orElseThrow(() -> new AwsException("ResourceNotFoundException", "Function not found: " + arn, 404));
     }
 
     /**
@@ -3964,6 +5220,10 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             alias.setLastModifiedDate(System.currentTimeMillis() / 1000L);
             alias.setRevisionId(UUID.randomUUID().toString());
             if (aliasStore != null) aliasStore.save(region, alias);
+            warmPool.provisionedAliasUpdated();
+            if (functionVersion != null) {
+                aliasDeployed(region, alias);
+            }
             return alias;
         }
     }
@@ -3989,8 +5249,26 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         }
     }
 
+    /** Refuses what Invoke or InvokeWithResponseStream got outside AWS's model, every violation in one answer. */
+    static void validateInvokeArguments(String logType, String invocationType, String qualifier, String tenantId) {
+        List<String> violations = new ArrayList<>();
+        addEnumViolation(violations, logType, "logType", INVOKE_LOG_TYPES);
+        addEnumViolation(violations, invocationType, "invocationType", INVOKE_INVOCATION_TYPES);
+        violations.addAll(invokeQualifierViolations(qualifier));
+        violations.addAll(LambdaTenancy.violations(tenantId));
+        if (!violations.isEmpty()) {
+            throw SmithyValidationErrors.validationException(violations);
+        }
+    }
+
+    private static void addEnumViolation(List<String> violations, String value, String field, List<String> allowed) {
+        if (value != null && !allowed.contains(value)) {
+            violations.add(SmithyValidationErrors.notInEnum(value, field, allowed));
+        }
+    }
+
     /** The violations of Invoke's Qualifier as AWS lists them, the pattern before the length. */
-    static List<String> invokeQualifierViolations(String qualifier) {
+    private static List<String> invokeQualifierViolations(String qualifier) {
         List<String> violations = new ArrayList<>();
         if (qualifier == null) {
             return violations;
@@ -4011,40 +5289,38 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         LambdaFunction fn = getFunction(region, canonical);
         synchronized (lockForConcurrencyOp(fn.getFunctionArn())) {
             getAlias(region, canonical, aliasName); // verify it exists
-            warmPool.deleteProvisionedQualifier(fn, aliasName);
+            warmPool.deleteQualifier(fn, aliasName);
             // The alias's policy goes with it: a recreated alias starts without one (measured on AWS: D1).
             synchronized (lockForPolicyMutation(fn.getFunctionArn())) {
                 if (aliasStore != null) aliasStore.delete(region, canonical, aliasName);
                 dropQualifierStatements(region, canonical, aliasName);
             }
+            // Its asynchronous invoke settings go too, or an alias made later under the name would hold them.
+            eventInvokeConfigs.remove(eventInvokeKey(region, fn.getFunctionArn(), aliasName));
         }
         LOG.infov("Deleted alias {0} for function {1}", aliasName, canonical);
     }
 
     /**
-     * PutProvisionedConcurrencyConfig for a version or alias in the caller's account, whatever account an ARN in
-     * {@code functionName} gives: the pool is handed the name alone. A name ending in a version or alias that is not
-     * the {@code qualifier}'s is refused.
+     * PutProvisionedConcurrencyConfig for a version or alias in the caller's account. A name ending in one that is not
+     * the {@code qualifier}'s is refused, since the request was authorized for the one its name gives.
      */
     public ProvisionedConcurrencyPool.Status putProvisionedConcurrency(String region, String functionName,
                                                                        String qualifier, int executions) {
-        LambdaArnUtils.ResolvedFunctionRef ref = resolveWithRegion(region, functionName, qualifier);
-        return warmPool.putProvisioned(region, ref.name(), ref.qualifier(), executions,
+        return warmPool.putProvisioned(region, functionName, qualifier, executions,
                 regionResolver.getAccountId());
     }
 
-    /** GetProvisionedConcurrencyConfig for a version or alias in the caller's account, as for the put. */
+    /** GetProvisionedConcurrencyConfig for a version or alias in the caller's account. */
     public ProvisionedConcurrencyPool.Status getProvisionedConcurrency(String region, String functionName,
                                                                        String qualifier) {
-        LambdaArnUtils.ResolvedFunctionRef ref = resolveWithRegion(region, functionName, qualifier);
-        return warmPool.getProvisioned(region, ref.name(), ref.qualifier(),
+        return warmPool.getProvisioned(region, functionName, qualifier,
                 regionResolver.getAccountId());
     }
 
-    /** DeleteProvisionedConcurrencyConfig for a version or alias in the caller's account, as for the put. */
+    /** DeleteProvisionedConcurrencyConfig for a version or alias in the caller's account. */
     public void deleteProvisionedConcurrency(String region, String functionName, String qualifier) {
-        LambdaArnUtils.ResolvedFunctionRef ref = resolveWithRegion(region, functionName, qualifier);
-        warmPool.deleteProvisioned(region, ref.name(), ref.qualifier(),
+        warmPool.deleteProvisioned(region, functionName, qualifier,
                 regionResolver.getAccountId());
     }
 
@@ -4075,6 +5351,14 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         LambdaArnUtils.ResolvedFunctionRef ref = resolveWithRegion(region, functionName, qualifier);
         functionName = ref.name();
         qualifier = ref.qualifier();
+        String lockedName = functionName;
+        String lockedQualifier = qualifier;
+        return withFunctionWriteLock(region, lockedName,
+                () -> createFunctionUrlConfigLocked(region, lockedName, lockedQualifier, request));
+    }
+
+    private LambdaUrlConfig createFunctionUrlConfigLocked(String region, String functionName, String qualifier,
+                                                          Map<String, Object> request) {
         // AuthType is required, so a URL never takes an auth type its creator did not name, and an IAM condition on
         // lambda:FunctionUrlAuthType always sees the one the URL gets.
         Object authType = request.get("AuthType");
@@ -4084,6 +5368,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         validateEnum(authType, "authType", FUNCTION_URL_AUTH_TYPE_VALUES);
         Object invokeMode = request.get("InvokeMode");
         validateEnum(invokeMode, "invokeMode", INVOKE_MODE_VALUES);
+        LambdaTenancy.requireNoTenants(getFunction(region, functionName), "A function URL");
         LambdaUrlConfig urlConfig = new LambdaUrlConfig();
         urlConfig.setAuthType((String) authType);
         if (invokeMode != null) {
@@ -4197,11 +5482,38 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         return urlConfig;
     }
 
+    /**
+     * The auth type of the URL of the function, or of its alias, of ARN {@code arn}, the one a request in the account
+     * and Region the ARN names acts on. Empty for any other ARN, or where there is no such function, alias or URL.
+     */
+    public Optional<String> functionUrlAuthType(String arn) {
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+        String[] function = parsed.resource().split(":", -1);
+        if (function.length < 2 || function.length > 3 || !LambdaResourceType.FUNCTION.stem().equals(function[0])) {
+            return Optional.empty();
+        }
+        Optional<LambdaUrlConfig> url = function.length == 2 || "$LATEST".equals(function[2])
+                ? functionStore.readForAccount(parsed.accountId(), parsed.region(), function[1], "$LATEST")
+                        .map(LambdaFunction::getUrlConfig)
+                : aliasStore == null ? Optional.empty()
+                        : aliasStore.readForAccount(parsed.accountId(), parsed.region(), function[1], function[2])
+                                .map(LambdaAlias::getUrlConfig);
+        return url.map(LambdaUrlConfig::getAuthType);
+    }
+
     public LambdaUrlConfig updateFunctionUrlConfig(String region, String functionName, String qualifier, Map<String, Object> request) {
         validateFunctionUrlQualifier(qualifier);
         LambdaArnUtils.ResolvedFunctionRef ref = resolveWithRegion(region, functionName, qualifier);
         functionName = ref.name();
         qualifier = ref.qualifier();
+        String lockedName = functionName;
+        String lockedQualifier = qualifier;
+        return withFunctionWriteLock(region, lockedName,
+                () -> updateFunctionUrlConfigLocked(region, lockedName, lockedQualifier, request));
+    }
+
+    private LambdaUrlConfig updateFunctionUrlConfigLocked(String region, String functionName, String qualifier,
+                                                          Map<String, Object> request) {
         LambdaUrlConfig urlConfig = lookupFunctionUrlConfig(region, functionName, qualifier);
 
         // urlConfig is the live object nested in the stored function or alias, so both enums are
@@ -4237,7 +5549,8 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                 cors.setAllowMethods(toStringArray(corsMap.get("AllowMethods")));
                 cors.setAllowOrigins(toStringArray(corsMap.get("AllowOrigins")));
                 cors.setExposeHeaders(toStringArray(corsMap.get("ExposeHeaders")));
-                cors.setMaxAge(toInt(corsMap.get("MaxAge"), cors.getMaxAge()));
+                // A URL that had no CORS settings has no MaxAge yet; its create starts from 0, too.
+                cors.setMaxAge(toInt(corsMap.get("MaxAge"), cors.getMaxAge() == null ? 0 : cors.getMaxAge()));
                 urlConfig.setCors(cors);
             } else {
                 urlConfig.setCors(null);
@@ -4255,11 +5568,38 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         return urlConfig;
     }
 
+    /** Gives the URL of the function or alias of ARN {@code arn} the settings it had {@code before} an update. */
+    public void restoreFunctionUrlConfig(String region, String arn, LambdaUrlConfig before) {
+        LambdaArnUtils.ResolvedFunctionRef ref = resolveWithRegion(region, arn, null);
+        withFunctionWriteLock(region, ref.name(), () -> {
+            LambdaUrlConfig url = lookupFunctionUrlConfig(region, ref.name(), ref.qualifier());
+            url.setAuthType(before.getAuthType());
+            url.setInvokeMode(before.getInvokeMode());
+            url.setCors(before.getCors());
+            url.setLastModifiedTime(DateTimeFormatter.ISO_INSTANT.format(Instant.now()));
+            if (ref.qualifier() != null && !"$LATEST".equals(ref.qualifier())) {
+                aliasStore.save(region, getAlias(region, ref.name(), ref.qualifier()));
+            } else {
+                functionStore.save(region, getFunction(region, ref.name()));
+            }
+            return null;
+        });
+    }
+
     public void deleteFunctionUrlConfig(String region, String functionName, String qualifier) {
         validateFunctionUrlQualifier(qualifier);
         LambdaArnUtils.ResolvedFunctionRef ref = resolveWithRegion(region, functionName, qualifier);
         functionName = ref.name();
         qualifier = ref.qualifier();
+        String lockedName = functionName;
+        String lockedQualifier = qualifier;
+        withFunctionWriteLock(region, lockedName, () -> {
+            deleteFunctionUrlConfigLocked(region, lockedName, lockedQualifier);
+            return null;
+        });
+    }
+
+    private void deleteFunctionUrlConfigLocked(String region, String functionName, String qualifier) {
         if (qualifier != null && !qualifier.equals("$LATEST")) {
             LambdaAlias alias = getAlias(region, functionName, qualifier);
             if (alias.getUrlConfig() == null) {
@@ -4289,6 +5629,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         // sync, regardless of which call acquires the reservedLock first.
         synchronized (lockForConcurrencyOp(arn)) {
             warmPool.validateProvisionedReservation(fn, reservedConcurrentExecutions);
+            Integer previousFunctionReserved = fn.getReservedConcurrentExecutions();
             Integer previousReserved = null;
             boolean limiterUpdated = false;
             if (concurrencyLimiter != null) {
@@ -4300,6 +5641,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             try {
                 functionStore.save(region, fn);
             } catch (RuntimeException e) {
+                fn.setReservedConcurrentExecutions(previousFunctionReserved);
                 if (limiterUpdated) {
                     concurrencyLimiter.rollbackReservedIfExpected(
                             arn, reservedConcurrentExecutions, previousReserved);
@@ -4315,42 +5657,6 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         return fn.getReservedConcurrentExecutions();
     }
 
-    public static void validateRecursiveLoop(String recursiveLoop) {
-        requireEnumMember(recursiveLoop, "recursiveLoop", RECURSIVE_LOOP_VALUES);
-    }
-
-    private static void requireEnumMember(String value, String path, List<String> allowed) {
-        if (value == null) {
-            throw SmithyValidationErrors.validationException(SmithyValidationErrors.notNull(path));
-        }
-        if (!allowed.contains(value)) {
-            throw SmithyValidationErrors.validationException(SmithyValidationErrors.notInEnum(value, path, allowed));
-        }
-    }
-
-    /**
-     * Stores the function's {@code RecursiveLoop} setting. {@code Allow} lifts the bound
-     * {@link LambdaInvocationChain} puts on a chain of asynchronous invocations. The record is read
-     * again under the function's lock, so a save cannot bring back a function that a concurrent
-     * DeleteFunction removed.
-     */
-    public String putFunctionRecursionConfig(String region, String functionName, String recursiveLoop) {
-        validateRecursiveLoop(recursiveLoop);
-        LambdaFunction observed = getOwnFunction(region, functionName);
-        synchronized (lockForConcurrencyOp(observed.getFunctionArn())) {
-            LambdaFunction fn = getFunction(region, observed.getFunctionName());
-            fn.setRecursiveLoop(recursiveLoop);
-            functionStore.save(region, fn);
-        }
-        return recursiveLoop;
-    }
-
-    /** The function's {@code RecursiveLoop} setting, {@code Terminate} until one is put. */
-    public String getFunctionRecursionConfig(String region, String functionName) {
-        String recursiveLoop = getOwnFunction(region, functionName).getRecursiveLoop();
-        return recursiveLoop == null ? DEFAULT_RECURSIVE_LOOP : recursiveLoop;
-    }
-
     /**
      * Stores the runtime update mode of {@code $LATEST} or of the published version {@code qualifier} names.
      * Only {@code Manual} keeps a runtime version: AWS answers a null {@code RuntimeVersionArn} in the other
@@ -4360,7 +5666,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     public LambdaFunction putRuntimeManagementConfig(String region, String functionName, String qualifier,
                                                      String updateRuntimeOn, String runtimeVersionArn) {
         validateRuntimeManagementConfig(updateRuntimeOn, runtimeVersionArn);
-        LambdaFunction latest = getOwnFunction(region, functionName);
+        LambdaFunction latest = getFunctionForCodeSigningConfig(region, functionName);
         synchronized (lockForConcurrencyOp(latest.getFunctionArn())) {
             LambdaFunction target = runtimeManagementTarget(region, functionName, qualifier);
             target.setUpdateRuntimeOn(updateRuntimeOn);
@@ -4376,15 +5682,16 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     }
 
     private LambdaFunction runtimeManagementTarget(String region, String functionName, String qualifier) {
-        LambdaFunction latest = getOwnFunction(region, functionName);
-        String effective = resolveQualifier(LambdaArnUtils.resolve(functionName).qualifier(), qualifier);
+        LambdaFunction latest = getFunctionForCodeSigningConfig(region, functionName);
+        String effective = LambdaArnUtils.effectiveQualifier(
+                LambdaArnUtils.resolveNamespacedFunctionName(functionName).qualifier(), qualifier);
         if (effective == null || "$LATEST".equals(effective)) {
             return latest;
         }
         return targetResolver.resolveReadTarget(region, latest.getFunctionName(), effective);
     }
 
-    private static void validateRuntimeManagementConfig(String updateRuntimeOn, String runtimeVersionArn) {
+    public static void validateRuntimeManagementConfig(String updateRuntimeOn, String runtimeVersionArn) {
         requireEnumMember(updateRuntimeOn, "updateRuntimeOn", UPDATE_RUNTIME_ON_VALUES);
         if (runtimeVersionArn != null) {
             if (runtimeVersionArn.length() < RUNTIME_VERSION_ARN_MIN_LENGTH
@@ -4406,22 +5713,6 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     }
 
     /**
-     * The caller's function that {@code functionName} names. An ARN of another account or
-     * partition names no function of the caller's, even when the caller has one of that name.
-     */
-    private LambdaFunction getOwnFunction(String region, String functionName) {
-        LambdaArnUtils.ResolvedFunctionRef ref = LambdaArnUtils.resolve(functionName);
-        LambdaArnUtils.enforceRegion(region, ref);
-        boolean foreignAccount = ref.account() != null && !regionResolver.getAccountId().equals(ref.account());
-        boolean foreignPartition = AwsArnUtils.isArn(functionName)
-                && !regionResolver.partitionForRegion(region).equals(AwsArnUtils.parse(functionName).partition());
-        if (foreignAccount || foreignPartition) {
-            throw new AwsException("ResourceNotFoundException", "Function not found: " + functionName, 404);
-        }
-        return getFunction(region, ref.name());
-    }
-
-    /**
      * Aggregates the caller's stored {@code $LATEST} functions in a region: code-size usage,
      * function count, and the unreserved share of the configured concurrency limit.
      */
@@ -4438,7 +5729,8 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         int concurrencyLimit = config != null
                 ? config.services().lambda().regionConcurrencyLimit()
                 : 1000;
-        long unreserved = Math.max(0, concurrencyLimit - reserved);
+        long unreserved = concurrencyLimiter == null ? Math.max(0, concurrencyLimit - reserved)
+                : concurrencyLimiter.unreservedCapacity(regionResolver.getAccountId(), region);
         return new AccountSettings(totalCodeSize, functions.size(), concurrencyLimit, unreserved);
     }
 
@@ -4450,6 +5742,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         LambdaFunction fn = getFunction(region, functionName);
         String arn = fn.getFunctionArn();
         synchronized (lockForConcurrencyOp(arn)) {
+            Integer previousFunctionReserved = fn.getReservedConcurrentExecutions();
             Integer previousReserved = null;
             boolean limiterCleared = false;
             if (concurrencyLimiter != null) {
@@ -4460,6 +5753,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             try {
                 functionStore.save(region, fn);
             } catch (RuntimeException e) {
+                fn.setReservedConcurrentExecutions(previousFunctionReserved);
                 if (limiterCleared && previousReserved != null) {
                     concurrencyLimiter.rollbackReservedIfExpected(
                             arn, null, previousReserved);
@@ -4474,9 +5768,13 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         return functionStore.lockForConcurrencyOp(functionArn);
     }
 
-    /** Package-private so LambdaController can read ImageUri/ResolvedImageUri as a consistent pair. */
+    /** Package-private so tests can hold this lock halfway through an update. */
     Object lockForImageUriPair(String functionArn) {
         return functionStore.lockForImageUriPair(functionArn);
+    }
+
+    LambdaFunctionStore.DeployedImage deployedImage(LambdaFunction function) {
+        return functionStore.deployedImage(function);
     }
 
     public LambdaFunction getFunctionByUrlId(String urlId) {
@@ -4574,40 +5872,45 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     }
 
     private void extractZipCodePackage(LambdaFunction fn, DeploymentPackage zip, String region) {
-        Path codePath = codeStore.getCodePath(ownerAccount(fn), region, fn.getFunctionName());
-        try {
-            zip.extractTo(zipExtractor, codePath, configuredZipMaxEntries(),
+        // Closed before the function's lock is taken: other functions may wait for this package with theirs held.
+        try (zip) {
+            SharedPackages.Destination destination = destination(fn, region);
+            zip.deployTo(codeStore, destination.codePath(), zipExtractor, configuredZipMaxEntries(),
                     () -> storeDeploymentPackage(fn, zip, region));
-            // Publish the new code identity under the same per-function lock publishVersion holds.
-            // PublishVersion's CodeSha256 precondition is a check-then-act: it compares the hash and
-            // then snapshots the code. Mutating these fields without the lock lets an overlapping
-            // deploy move $LATEST between those two steps, so a version would carry code whose hash
-            // the caller never authorised even though the check passed. UpdateFunctionCode and reactive
-            // sync hold this monitor across extraction; a new function is saved after extraction.
-            String newSha256 = zip.sha256();
-            synchronized (lockForConcurrencyOp(fn.getFunctionArn())) {
-                fn.setCodeLocalPath(codePath.toAbsolutePath().normalize().toString());
-                fn.setHotReloadHostPath(null);
-                fn.setCodeSizeBytes(zip.size());
-                if (newSha256 != null) {
-                    fn.setCodeSha256(newSha256);
-                }
-            }
-
-            // Reclaim a directory left behind by a function created before account-scoping;
-            // codePath above is already the new location, so this is a no-op once migrated.
-            // Locked against publishVersion (see its own comment) so a version cannot be
-            // persisted, referencing this legacy path, in the window between the check below
-            // and the actual delete.
-            synchronized (lockForConcurrencyOp(fn.getFunctionArn())) {
-                reclaimLegacyCodeDirectoryIfUnused(fn.getFunctionName());
-            }
-        } catch (AwsException e) {
-            throw e;
+            sharedPackages.installed(zip, destination);
         } catch (IOException e) {
             throw new AwsException("InvalidParameterValueException",
                     "Failed to extract deployment package: " + e.getMessage(), 400);
         }
+        // Publish the new code identity under the same per-function lock publishVersion holds.
+        // PublishVersion's CodeSha256 precondition is a check-then-act: it compares the hash and
+        // then snapshots the code. Mutating these fields without the lock lets an overlapping
+        // deploy move $LATEST between those two steps, so a version would carry code whose hash
+        // the caller never authorised even though the check passed. UpdateFunctionCode and reactive
+        // sync hold this monitor across extraction; a new function is saved after extraction.
+        String newSha256 = zip.sha256();
+        synchronized (lockForConcurrencyOp(fn.getFunctionArn())) {
+            fn.setCodeLocalPath(destination(fn, region).codePath().toAbsolutePath().normalize().toString());
+            fn.setHotReloadHostPath(null);
+            fn.setCodeSizeBytes(zip.size());
+            if (newSha256 != null) {
+                fn.setCodeSha256(newSha256);
+            }
+        }
+
+        // Reclaim a directory left behind by a function created before account-scoping;
+        // the code path above is already the new location, so this is a no-op once migrated.
+        // Locked against publishVersion (see its own comment) so a version cannot be
+        // persisted, referencing this legacy path, in the window between the check below
+        // and the actual delete.
+        synchronized (lockForConcurrencyOp(fn.getFunctionArn())) {
+            reclaimLegacyCodeDirectoryIfUnused(fn.getFunctionName());
+        }
+    }
+
+    private SharedPackages.Destination destination(LambdaFunction fn, String region) {
+        return new SharedPackages.Destination(codeStore.getCodePath(ownerAccount(fn), region, fn.getFunctionName()),
+                tasksBucketName(region), codeObjectKey(fn));
     }
 
     private int configuredZipMaxEntries() {
@@ -4624,8 +5927,10 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     }
 
     private void storeDeploymentPackage(LambdaFunction fn, DeploymentPackage zip, String region) {
-        boolean stored = putTasksObjectQuietly(s3Service, region, codeObjectKey(fn), zip,
-                "deployment package for " + fn.getFunctionName());
+        // As the function's account, whose tasks bucket GetFunction reads: a reactive sync runs as the owner of the bucket
+        // the package comes from, which can be another account.
+        boolean stored = RequestScopes.callInAccount(ownerAccount(fn), region, () -> putTasksObjectQuietly(
+                s3Service, region, codeObjectKey(fn), zip, "deployment package for " + fn.getFunctionName()));
         if (!stored && requiresStoredTasksObject(config)) {
             throw new AwsException("ServiceException",
                     "Could not store the deployment package for '" + fn.getFunctionName()
@@ -4671,48 +5976,54 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                 && "kubernetes".equalsIgnoreCase(config.services().lambda().executor().trim());
     }
 
-    /** Deploys the object at {@code s3://s3Bucket/s3Key}, the bucket of that name of {@code codeAccount}. */
-    private void extractZipCodeFromS3(LambdaFunction fn, String s3Bucket, String s3Key, String codeAccount,
-                                      String region) {
-        DeploymentPackage zip = fetchCode(s3Bucket, s3Key, codeAccount, region,
-                () -> readS3Package(fn, s3Bucket, s3Key, region));
-        try (zip) {
-            extractZipCodePackage(fn, zip, region);
+    private void extractZipCodeFromS3(LambdaFunction fn, String s3Bucket, String s3Key, String s3ObjectVersion,
+                                      String region, LambdaPackageAccess.Reads reads) {
+        extractZipCodePackage(fn, readCode(reads, s3Bucket, s3Key, s3ObjectVersion, region,
+                object -> open(fn, object, region, null)), region);
+        // The reactive sync follows each upload to the key, which leaves the version a function names as it is. It reads
+        // the bucket in the account whose caller was checked for it.
+        boolean followed = s3ObjectVersion == null;
+        fn.setS3Bucket(followed ? s3Bucket : null);
+        fn.setS3Key(followed ? s3Key : null);
+        fn.setS3BucketAccountId(followed && !reads.account().equals(ownerAccount(fn)) ? reads.account() : null);
+    }
+
+    /** Reads the code a request names in S3 for its caller, refusing what the caller or nobody can read. */
+    private static <T> T readCode(LambdaPackageAccess.Reads reads, String s3Bucket, String s3Key,
+                                  String s3ObjectVersion, String region, LambdaPackageAccess.Reader<T> reader) {
+        if (reads == null) {
+            throw new AwsException("ServiceUnavailableException", "S3 service not available", 503);
         }
-        fn.setS3Bucket(s3Bucket);
-        fn.setS3Key(s3Key);
-        fn.setS3BucketAccountId(codeAccount.equals(ownerAccount(fn)) ? null : codeAccount);
+        return reads.read("code", s3Bucket, s3Key, s3ObjectVersion, region, reader);
     }
 
     /**
-     * Reads the code at {@code s3://s3Bucket/s3Key} with {@code read} in {@code codeAccount}, refusing it as
-     * {@code UpdateFunctionCode} does when S3 isn't available or the object can't be read.
+     * A link to the files that functions with the same package have, or the ZIP, staged beside the function's code. Null
+     * when it is the package with the SHA-256 {@code had}, which the function keeps.
      */
-    private <T> T fetchCode(String s3Bucket, String s3Key, String codeAccount, String region, Callable<T> read) {
-        if (s3Service == null) {
-            throw new AwsException("ServiceUnavailableException", "S3 service not available", 503);
-        }
-        try {
-            return isAnotherAccount(codeAccount) ? RequestScopes.callAsChecked(codeAccount, region, read) : read.call();
-        } catch (Exception e) {
-            throw new AwsException("InvalidParameterValueException",
-                    "Unable to fetch code from s3://" + s3Bucket + "/" + s3Key + ": " + e.getMessage(), 400);
-        }
-    }
-
-    /** Staged beside the function's code directory, where the extractor stages too. */
-    private DeploymentPackage readS3Package(LambdaFunction fn, String s3Bucket, String s3Key, String region)
+    private DeploymentPackage open(LambdaFunction fn, S3Service.ObjectRead object, String region, String had)
             throws IOException {
-        return DeploymentPackage.read(s3Service.openObject(s3Bucket, s3Key, null),
-                codeStore.getCodePath(ownerAccount(fn), region, fn.getFunctionName()).getParent());
+        DeploymentPackage opened = null;
+        try (object) {
+            SharedPackages.Destination destination = destination(fn, region);
+            opened = sharedPackages.open(SharedPackages.Source.of(ownerAccount(fn), object.object()), destination, had,
+                    () -> DeploymentPackage.read(object, destination.codePath().getParent()));
+            return opened;
+        } catch (IOException | RuntimeException e) {
+            // Closing the object failed: other functions may wait for the package nobody gets.
+            if (opened != null) {
+                opened.close();
+            }
+            throw e;
+        }
     }
 
     /**
      * The checks {@code UpdateFunctionCode} makes on the code it names before unpacking it: an inline ZIP's size,
      * a hot-reload path, and an S3 object that can be read.
      */
-    private void checkCodeSource(String zipFileBase64, String s3Bucket, String s3Key, String codeAccount,
-                                 String region) {
+    private void checkCodeSource(String zipFileBase64, String s3Bucket, String s3Key, String s3ObjectVersion,
+                                 String region, LambdaPackageAccess.Reads reads) {
         if (zipFileBase64 != null) {
             requireDirectUploadSize(zipFileBase64);
         }
@@ -4723,7 +6034,10 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             HotReloadPathPolicy.dockerHostPath(config, s3Key);
             return;
         }
-        fetchCode(s3Bucket, s3Key, codeAccount, region, () -> s3Service.headObject(s3Bucket, s3Key));
+        readCode(reads, s3Bucket, s3Key, s3ObjectVersion, region, object -> {
+            object.close();
+            return null;
+        });
     }
 
     private void applyHotReload(LambdaFunction fn, String hostPath) {
@@ -4774,13 +6088,15 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         validatePermissionConditions(request);
         LambdaArnUtils.ResolvedFunctionRef ref = resolveWithRegion(region, functionName, qualifier);
         LambdaFunction observed = getFunction(region, ref.name());
-        synchronized (lockForPolicyMutation(observed.getFunctionArn())) {
+        return withPolicyWriteLocks(observed.getFunctionArn(), () -> {
             LambdaFunction fn = getFunction(region, ref.name());
             String resourceArn = policyResourceArn(fn, ref.qualifier());
             String statementId = (String) request.get("StatementId");
             if (statementId == null || statementId.isBlank()) {
                 throw new AwsException("InvalidParameterValueException", "StatementId is required", 400);
             }
+            requireRevision((String) request.get("RevisionId"), policyRevision(policyOf(fn, ref.qualifier())),
+                    "GetPolicy");
             fn.getPolicies().stream()
                     .filter(s -> scopedTo(s, fn, ref.qualifier()))
                     .filter(s -> statementId.equals(s.get("Sid")))
@@ -4804,13 +6120,12 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                 statement.put("Condition", condition);
             }
 
-            bakeKeptPolicy(fn);
-            fn.getPolicies().add(statement);
-            keepPolicyPrincipals(fn, statement);
-            functionStore.save(region, fn);
+            List<Map<String, Object>> next = new ArrayList<>(fn.getPolicies());
+            next.add(statement);
+            commitPolicies(region, fn, next, List.of(statement));
             LOG.infov("Added permission {0} to function {1}", statementId, functionName);
             return statement;
-        }
+        });
     }
 
     /**
@@ -4848,7 +6163,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         }
         if (ACCOUNT_ID_PATTERN.matcher(principal).matches()) {
             String partition = regionResolver.partitionForRegion(region);
-            return Map.of("AWS", AwsArnUtils.Arn.global(partition, "iam", principal, "root").toString());
+            return Map.of("AWS", AwsArnUtils.Arn.global(partition, "iam", principal, IamResourceType.ROOT.prefix()).toString());
         }
         if (principal.contains(".")) {
             return Map.of("Service", principal);
@@ -4876,11 +6191,13 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         LambdaArnUtils.ResolvedFunctionRef ref = resolveWithRegion(region, functionName, qualifier);
         LambdaFunction observed = getFunction(region, ref.name());
         synchronized (lockForPolicyMutation(observed.getFunctionArn())) {
-            LambdaFunction fn = getFunction(region, ref.name());
-            List<Map<String, Object>> statements = statementsAsKept(fn, fn.getPolicies().stream()
-                    .filter(statement -> scopedTo(statement, fn, ref.qualifier()))
-                    .<Map<String, Object>>map(LinkedHashMap::new)
-                    .toList());
+            // Read in place: the lookup above has migrated any legacy record, and a save here would take the function's
+            // write lock while holding the policy lock, the order every writer avoids.
+            LambdaFunction fn = functionStore.getReadOnlyForAccount(regionResolver.getAccountId(), region,
+                            observed.getFunctionName(), "$LATEST")
+                    .orElseThrow(() -> new AwsException("ResourceNotFoundException",
+                            "Function not found: " + functionName, 404));
+            List<Map<String, Object>> statements = policyOf(fn, ref.qualifier());
             if (statements.isEmpty()) {
                 throw new AwsException("ResourceNotFoundException",
                         "The resource you requested does not exist.", 404);
@@ -4888,9 +6205,27 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             Map<String, Object> policy = new LinkedHashMap<>();
             policy.put("Version", "2012-10-17");
             policy.put("Id", "default");
-            policy.put("Statement", statements);
-            return Map.of("policy", policy, "revisionId", fn.getRevisionId());
+            policy.put("Statement", statements.stream().map(statement -> shownStatement(fn, statement)).toList());
+            // Of the statements as they are stored: a role deleted since changes what is shown and nothing here.
+            return Map.of("policy", policy, "revisionId", policyRevision(statements));
         }
+    }
+
+    /** The statements of the policy of {@code fn} or one of its qualifiers. Call it holding the policy lock. */
+    private static List<Map<String, Object>> policyOf(LambdaFunction fn, String qualifier) {
+        return fn.getPolicies().stream()
+                .filter(statement -> scopedTo(statement, fn, qualifier))
+                .<Map<String, Object>>map(LinkedHashMap::new)
+                .toList();
+    }
+
+    /**
+     * The revision of a policy, or null without one. It is made of the statements, so whoever changes them moves it,
+     * and no change of the function's code, configuration or another qualifier's policy does.
+     */
+    private String policyRevision(List<Map<String, Object>> statements) {
+        return statements.isEmpty() ? null : UUID.nameUUIDFromBytes(objectMapper.writer()
+                .with(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS).writeValueAsBytes(statements)).toString();
     }
 
     /**
@@ -4906,54 +6241,29 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             return List.of();
         }
         synchronized (lockForPolicyMutation(observed.get().getFunctionArn())) {
-            return functionStore.getForAccount(accountId, region, functionName)
-                    .map(fn -> statementsAsKept(fn, fn.getPolicies().stream()
-                            .<Map<String, Object>>map(LinkedHashMap::new)
-                            .toList()))
+            // Read in place, as getPolicy does: the lookup above has migrated any legacy record.
+            return functionStore.getReadOnlyForAccount(accountId, region, functionName, "$LATEST")
+                    .map(fn -> fn.getPolicies().stream()
+                            .map(statement -> shownStatement(fn, statement))
+                            .toList())
                     .orElse(List.of());
         }
     }
 
-    /**
-     * Keeps the role or user {@code statement}, one just added to the policy of {@code fn}, names by the unique id IAM
-     * holds it under, as the IAM User Guide says "the principal ID appears in resource-based policies" once one is
-     * deleted.
-     */
-    private void keepPolicyPrincipals(LambdaFunction fn, Map<String, Object> statement) {
-        if (iamService == null) {
-            return;
+    /** Runtime-management authorization must not migrate the function before IAM can deny the request. */
+    public List<Map<String, Object>> runtimeManagementPolicyStatements(
+            String accountId, String region, String functionName) {
+        Optional<LambdaFunction> observed = functionStore.getReadOnlyForAccount(accountId, region, functionName, "$LATEST");
+        if (observed.isEmpty()) {
+            return List.of();
         }
-        Map<String, String> kept = new HashMap<>(iamService.keptPolicyPrincipals(
-                objectMapper.writeValueAsString(Map.of(StoredPolicyForm.blockElement("statement"),
-                        List.of(statement)))));
-        if (fn.getPolicyPrincipalIds() != null) {
-            fn.getPolicyPrincipalIds().forEach(kept::putIfAbsent);
+        synchronized (lockForPolicyMutation(observed.get().getFunctionArn())) {
+            return functionStore.getReadOnlyForAccount(accountId, region, functionName, "$LATEST")
+                    .map(fn -> fn.getPolicies().stream()
+                            .map(statement -> shownStatement(fn, statement))
+                            .toList())
+                    .orElse(List.of());
         }
-        fn.setPolicyPrincipalIds(kept);
-    }
-
-    /**
-     * Writes the statements of the policy of {@code fn} as IAM shows them, before one is added or replaced, so a
-     * statement naming a principal deleted since names its id from then on, as AWS writes the stored policy.
-     */
-    private void bakeKeptPolicy(LambdaFunction fn) {
-        fn.setPolicies(new ArrayList<>(statementsAsKept(fn, fn.getPolicies())));
-    }
-
-    /** {@code statements}, of the policy of {@code fn}, as they are shown and decided, by the ids it keeps. */
-    private List<Map<String, Object>> statementsAsKept(LambdaFunction fn, List<Map<String, Object>> statements) {
-        Map<String, String> kept = fn.getPolicyPrincipalIds();
-        if (iamService == null || kept == null || kept.isEmpty() || statements.isEmpty()) {
-            return statements;
-        }
-        String statementElement = StoredPolicyForm.blockElement("statement");
-        String document = objectMapper.writeValueAsString(Map.of(statementElement, statements));
-        String shown = iamService.resourcePolicyAsKept(document, kept);
-        if (shown.equals(document)) {
-            return statements;
-        }
-        return objectMapper.readValue(shown, new TypeReference<Map<String, List<Map<String, Object>>>>() {
-        }).get(statementElement);
     }
 
     /**
@@ -4962,7 +6272,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
      * caller's account, which for another account's ARN is a different function or none.
      */
     public LambdaFunction getFunctionByArn(String functionArn) {
-        LambdaArnUtils.ResolvedFunctionRef ref = LambdaArnUtils.resolve(functionArn);
+        LambdaArnUtils.ResolvedFunctionRef ref = resolve(functionArn);
         if (ref.region() == null || ref.account() == null) {
             throw new AwsException("InvalidParameterValueException", "Not a function ARN: " + functionArn, 400);
         }
@@ -4979,7 +6289,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
      * checked the function's policy beside the caller's.
      */
     public <T> T inNamedAccount(String region, String functionName, Supplier<T> call) {
-        LambdaArnUtils.ResolvedFunctionRef ref = LambdaArnUtils.resolve(functionName);
+        LambdaArnUtils.ResolvedFunctionRef ref = resolve(functionName);
         LambdaArnUtils.enforceRegion(region, ref);
         return inAccount(ref.account(), region, call);
     }
@@ -4993,50 +6303,27 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     }
 
     /**
-     * {@link #inNamedAccount} for an operation on the whole function, whatever version or alias the name ends in: one
-     * ending in either is refused where its account is another's, for its request was authorized for that version or
-     * alias and the operation reaches past it. In the caller's account it acts on the function as before.
-     */
-    public <T> T inNamedAccountOfFunction(String region, String functionName, Supplier<T> call) {
-        LambdaArnUtils.ResolvedFunctionRef ref = LambdaArnUtils.resolve(functionName);
-        if (ref.qualifier() != null && isAnotherAccount(ref.account())) {
-            throw new AwsException("InvalidParameterValueException",
-                    "The function name of another account's function does not end in a version or alias here: "
-                            + functionName, 400);
-        }
-        return inNamedAccount(region, functionName, call);
-    }
-
-    /** {@link #inNamedAccountOfFunction} for a call that answers with nothing. */
-    public void runInNamedAccountOfFunction(String region, String functionName, Runnable call) {
-        inNamedAccountOfFunction(region, functionName, () -> {
-            call.run();
-            return null;
-        });
-    }
-
-    /**
      * {@link #inNamedAccount} for a call of Lambda's own tag API, whose {@code Resource} is an ARN of a function or of
      * something else: only a function's is acted on in the account it names. The tagging API, whose calls name
      * resources of the caller's account, does not come through here.
      */
     public <T> T inTaggedFunctionsAccount(String resourceArn, Supplier<T> call) {
-        if (!AwsArnUtils.isArnFor(resourceArn, "lambda", "function")) {
+        AwsArnUtils.Arn arn;
+        try {
+            arn = AwsArnUtils.parse(resourceArn);
+        } catch (IllegalArgumentException ignored) {
+            // Not a well-formed ARN: the call itself reports the error.
             return call.get();
         }
-        AwsArnUtils.Arn arn = AwsArnUtils.parse(resourceArn);
-        return inAccount(arn.accountId(), arn.region(), call);
+        boolean function = "lambda".equals(arn.service()) && arn.resource().startsWith("function:");
+        return function ? inAccount(arn.accountId(), arn.region(), call) : call.get();
     }
 
     private <T> T inAccount(String account, String region, Supplier<T> call) {
-        if (!isAnotherAccount(account)) {
+        if (account == null || account.isEmpty() || account.equals(regionResolver.getAccountId())) {
             return call.get();
         }
         return RequestScopes.callAs(account, region, call);
-    }
-
-    private boolean isAnotherAccount(String account) {
-        return account != null && !account.isEmpty() && !account.equals(regionResolver.getAccountId());
     }
 
     /**
@@ -5050,36 +6337,152 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
      */
     public void restorePermissionStatement(String region, String functionName, Map<String, Object> statement) {
         LambdaFunction observed = getFunction(region, functionName);
-        synchronized (lockForPolicyMutation(observed.getFunctionArn())) {
+        runWithPolicyWriteLocks(observed.getFunctionArn(), () -> {
             LambdaFunction fn = getFunction(region, functionName);
             String statementId = (String) statement.get("Sid");
-            bakeKeptPolicy(fn);
+            List<Map<String, Object>> next = new ArrayList<>(fn.getPolicies());
             if (statementId != null) {
-                fn.getPolicies().removeIf(existing -> statementId.equals(existing.get("Sid"))
-                        && scopedTo(existing, fn, null));
+                next.removeIf(existing -> statementId.equals(existing.get("Sid")) && scopedTo(existing, fn, null));
             }
-            fn.getPolicies().add(statement);
-            keepPolicyPrincipals(fn, statement);
-            functionStore.save(region, fn);
+            next.add(statement);
+            commitPolicies(region, fn, next, List.of(statement));
             LOG.infov("Restored permission {0} on function {1}", statementId, functionName);
-        }
+        });
     }
 
     public void removePermission(String region, String functionName, String qualifier, String statementId) {
+        removePermission(region, functionName, qualifier, statementId, null);
+    }
+
+    /** As the method above, only while {@code revisionId} is the policy's latest revision. */
+    public void removePermission(String region, String functionName, String qualifier, String statementId,
+                                 String revisionId) {
         LambdaArnUtils.ResolvedFunctionRef ref = resolveWithRegion(region, functionName, qualifier);
         LambdaFunction observed = getFunction(region, ref.name());
-        synchronized (lockForPolicyMutation(observed.getFunctionArn())) {
+        runWithPolicyWriteLocks(observed.getFunctionArn(), () -> {
             LambdaFunction fn = getFunction(region, ref.name());
-            boolean removed = fn.getPolicies()
-                    .removeIf(statement -> statementId.equals(statement.get("Sid"))
-                            && scopedTo(statement, fn, ref.qualifier()));
+            List<Map<String, Object>> next = new ArrayList<>(fn.getPolicies());
+            boolean removed = next.removeIf(statement -> statementId.equals(statement.get("Sid"))
+                    && scopedTo(statement, fn, ref.qualifier()));
             if (!removed) {
                 throw new AwsException("ResourceNotFoundException",
                         "Statement " + statementId + " not found in function " + functionName, 404);
             }
-            functionStore.save(region, fn);
+            requireRevision(revisionId, policyRevision(policyOf(fn, ref.qualifier())), "GetPolicy");
+            commitPolicies(region, fn, next, List.of());
             LOG.infov("Removed permission {0} from function {1}", statementId, functionName);
+        });
+    }
+
+    /**
+     * Publishes {@code next} as the function's whole statement list and stores the function. The list is never changed
+     * in place, and when the store refuses the write the list the store holds is put back, so the policy IAM evaluates
+     * is always one the store accepted. Call it holding {@link #lockForPolicyMutation}, which every reader of the list
+     * and every writer of it takes, so nothing reads or stores the new list while it is being committed. The statements
+     * {@code written} among them get the unique ids of the principals they name, and the others keep theirs.
+     */
+    private void commitPolicies(String region, LambdaFunction fn, List<Map<String, Object>> next,
+                                List<Map<String, Object>> written) {
+        List<Map<String, Object>> previous = fn.getPolicies();
+        Map<String, Map<String, String>> previousIds = fn.getPolicyPrincipalIds();
+        Map<String, Map<String, String>> ids = new HashMap<>();
+        for (Map<String, Object> statement : next) {
+            Map<String, String> kept = written.contains(statement)
+                    ? PolicyPrincipalIds.keptBy(iamService, documentOf(statement)) : principalIds(fn, statement);
+            if (kept != null) {
+                ids.computeIfAbsent(statementKey(statement), key -> new HashMap<>()).putAll(kept);
+            }
         }
+        fn.setPolicies(Collections.unmodifiableList(next));
+        fn.setPolicyPrincipalIds(ids.isEmpty() ? null : ids);
+        try {
+            functionStore.save(region, fn);
+        } catch (RuntimeException | Error failure) {
+            fn.setPolicies(previous);
+            fn.setPolicyPrincipalIds(previousIds);
+            throw failure;
+        }
+    }
+
+    @Inject
+    void policyPrincipals(IamService iamService) {
+        this.iamService = iamService;
+    }
+
+    /** What tells a statement from the others of its function: the function, version or alias it is of, and its Sid. */
+    private static String statementKey(Map<String, Object> statement) {
+        return statement.get("Resource") + " " + Objects.toString(statement.get("Sid"), "");
+    }
+
+    private static Map<String, String> principalIds(LambdaFunction fn, Map<String, Object> statement) {
+        Map<String, Map<String, String>> ids = fn.getPolicyPrincipalIds();
+        return ids == null ? null : ids.get(statementKey(statement));
+    }
+
+    private String documentOf(Map<String, Object> statement) {
+        return objectMapper.writeValueAsString(Map.of("Statement", statement));
+    }
+
+    /** A copy of a stored statement as it is shown and evaluated ({@link PolicyPrincipalIds#shownBy}). */
+    private Map<String, Object> shownStatement(LambdaFunction fn, Map<String, Object> statement) {
+        Map<String, String> ids = principalIds(fn, statement);
+        if (ids == null) {
+            return new LinkedHashMap<>(statement);
+        }
+        String policy = documentOf(statement);
+        String shown = PolicyPrincipalIds.shownBy(iamService, policy, ids);
+        return shown.equals(policy) ? new LinkedHashMap<>(statement)
+                : objectMapper.convertValue(objectMapper.readTree(shown).get("Statement"),
+                        new TypeReference<LinkedHashMap<String, Object>>() {});
+    }
+
+    /**
+     * Runs a change of a function's resource policy holding the function's write lock, {@link #lockForConcurrencyOp},
+     * and then its policy lock. Lock order, for every function writer: the write lock first, then the policy lock,
+     * never the other way. The policy lock is held only here and by the readers of the policy, so a reader never waits
+     * behind a slow code or configuration change; the write lock is what keeps every other writer of the same
+     * function, which saves the whole record, from storing a statement list the store has not yet accepted.
+     */
+    private <T> T withPolicyWriteLocks(String functionArn, Supplier<T> change) {
+        synchronized (lockForConcurrencyOp(functionArn)) {
+            synchronized (lockForPolicyMutation(functionArn)) {
+                return change.get();
+            }
+        }
+    }
+
+    private void runWithPolicyWriteLocks(String functionArn, Runnable change) {
+        withPolicyWriteLocks(functionArn, () -> {
+            change.run();
+            return null;
+        });
+    }
+
+    /**
+     * Runs {@code action} holding the write lock of the function {@code functionName} names in {@code region}, or
+     * without one when the function does not exist, where the action fails with its own not-found error.
+     */
+    private <T> T withFunctionWriteLock(String region, String functionName, Supplier<T> action) {
+        Optional<LambdaFunction> function = functionStore.get(region, functionName);
+        if (function.isEmpty()) {
+            return action.get();
+        }
+        synchronized (lockForConcurrencyOp(function.get().getFunctionArn())) {
+            return action.get();
+        }
+    }
+
+    /**
+     * The caller's function that {@code functionName} names. An ARN of another account or
+     * partition names no function of the caller's, even when the caller has one of that name.
+     */
+    private LambdaFunction getOwnFunction(String region, String functionName) {
+        LambdaArnUtils.ResolvedFunctionRef ref = resolve(functionName);
+        LambdaArnUtils.enforceRegion(region, ref);
+        if (ref.account() != null && !regionResolver.getAccountId().equals(ref.account())) {
+            throw new AwsException("ResourceNotFoundException", "Function not found: " + functionName, 404);
+        }
+        return getFunction(region, ref.name());
     }
 
     /**
@@ -5090,8 +6493,8 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
      * <p>TODO: only CloudFormation calls this and {@link #deleteResourcePolicy}. Lambda's
      * {@code PutResourcePolicy}, {@code GetResourcePolicy} and {@code DeleteResourcePolicy} routes
      * ({@code LambdaWebController}) serve web functions only. Serving these functions there also needs what
-     * AWS does and this does not: a policy {@code RevisionId} that advances on each write ({@link #addPermission}
-     * does not advance one either), 204 on deleting an absent policy (aws-emulator-evaluation-suite
+     * AWS does and this does not: a write for one {@code RevisionId} alone, as {@link #addPermission} has it,
+     * 204 on deleting an absent policy (aws-emulator-evaluation-suite
      * {@code check_resource_policy_lifecycle}, {@code check_resource_policy_revisionid_precondition}), and
      * {@code ValidationException} for an empty document ({@code check_put_resource_policy_empty_document_rejected}).
      * {@code LambdaWebService.validatePolicy} runs more of AWS's checks for web functions than
@@ -5118,7 +6521,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         List<Map<String, Object>> statements = parsePolicyStatements(policyDocument);
         LambdaArnUtils.ResolvedFunctionRef ref = resolveWithRegion(region, resourceArn, null);
         LambdaFunction observed = getOwnFunction(region, resourceArn);
-        synchronized (lockForPolicyMutation(observed.getFunctionArn())) {
+        return withPolicyWriteLocks(observed.getFunctionArn(), () -> {
             // A policy goes on a function, version or alias that exists (measured on AWS: C12a, C12b, C12c).
             // Deviation from AWS (docs/services/cloudformation.md): a missing alias or version answers AWS's code with Floci's
             // message.
@@ -5132,14 +6535,13 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             }
             String partition = regionResolver.partitionForRegion(region);
             statements.forEach(statement -> storeAsAwsReadsBack(statement, partition));
-            bakeKeptPolicy(fn);
-            fn.getPolicies().removeIf(existing -> scopedTo(existing, fn, ref.qualifier()));
-            fn.getPolicies().addAll(statements);
-            statements.forEach(statement -> keepPolicyPrincipals(fn, statement));
-            functionStore.save(region, fn);
+            List<Map<String, Object>> next = new ArrayList<>(fn.getPolicies());
+            next.removeIf(existing -> scopedTo(existing, fn, ref.qualifier()));
+            next.addAll(statements);
+            commitPolicies(region, fn, next, statements);
             LOG.infov("Put resource policy ({0} statements) on {1}", statements.size(), targetArn);
             return targetArn;
-        }
+        });
     }
 
     /**
@@ -5150,10 +6552,11 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         requireResourcePolicyArn(resourceArn);
         LambdaArnUtils.ResolvedFunctionRef ref = resolveWithRegion(region, resourceArn, null);
         LambdaFunction observed = getOwnFunction(region, resourceArn);
-        synchronized (lockForPolicyMutation(observed.getFunctionArn())) {
+        runWithPolicyWriteLocks(observed.getFunctionArn(), () -> {
             LambdaFunction fn = getFunction(region, ref.name());
             String targetArn = policyResourceArn(fn, ref.qualifier());
-            boolean removed = fn.getPolicies().removeIf(statement -> scopedTo(statement, fn, ref.qualifier()));
+            List<Map<String, Object>> next = new ArrayList<>(fn.getPolicies());
+            boolean removed = next.removeIf(statement -> scopedTo(statement, fn, ref.qualifier()));
             // Deviation from AWS (docs/services/cloudformation.md): a missing alias or version answers this message too.
             // AWS names the alias ("Cannot find alias arn: <arn>", aws-emulator-evaluation-suite
             // check_delete_resource_policy_arn_past_256_characters_reaches_alias_lookup_rejected).
@@ -5161,9 +6564,9 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                 throw new AwsException("ResourceNotFoundException",
                         "The resource you requested does not exist.", 404);
             }
-            functionStore.save(region, fn);
+            commitPolicies(region, fn, next, List.of());
             LOG.infov("Deleted resource policy on {0}", targetArn);
-        }
+        });
     }
 
     /**
@@ -5182,12 +6585,16 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     /**
      * Drops the statements scoped to a version or alias being deleted. They live in the function's
      * shared list, so without this a recreated alias of the same name would inherit them. The caller
-     * holds the function's policy lock, as every write to that list does.
+     * holds the function's write lock and then its policy lock, as every write to that list does.
      */
     private void dropQualifierStatements(String region, String functionName, String qualifier) {
         Optional<LambdaFunction> fn = functionStore.get(region, functionName);
-        if (fn.isPresent() && fn.get().getPolicies().removeIf(statement -> scopedTo(statement, fn.get(), qualifier))) {
-            functionStore.save(region, fn.get());
+        if (fn.isEmpty()) {
+            return;
+        }
+        List<Map<String, Object>> next = new ArrayList<>(fn.get().getPolicies());
+        if (next.removeIf(statement -> scopedTo(statement, fn.get(), qualifier))) {
+            commitPolicies(region, fn.get(), next, List.of());
         }
     }
 
@@ -5403,11 +6810,13 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             return;
         }
         TagTarget target = resolveTagTarget(functionArn);
-        LambdaFunction fn = getFunction(target.region, target.name);
-        synchronized (fn) {
-            fn.setTags(withTags(fn.getTags(), tags));
+        LambdaFunction observed = getFunction(target.region, target.name);
+        synchronized (lockForConcurrencyOp(observed.getFunctionArn())) {
+            LambdaFunction fn = getFunction(target.region, target.name);
+            Map<String, String> previous = fn.getTags();
+            fn.setTags(withTags(previous, tags));
+            TagCommits.commit(() -> functionStore.save(target.region, fn), previous, fn::setTags);
         }
-        functionStore.save(target.region, fn);
     }
 
     /**
@@ -5442,11 +6851,13 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             return;
         }
         TagTarget target = resolveTagTarget(functionArn);
-        LambdaFunction fn = getFunction(target.region, target.name);
-        synchronized (fn) {
-            fn.setTags(withoutTags(fn.getTags(), tagKeys));
+        LambdaFunction observed = getFunction(target.region, target.name);
+        synchronized (lockForConcurrencyOp(observed.getFunctionArn())) {
+            LambdaFunction fn = getFunction(target.region, target.name);
+            Map<String, String> previous = fn.getTags();
+            fn.setTags(withoutTags(previous, tagKeys));
+            TagCommits.commit(() -> functionStore.save(target.region, fn), previous, fn::setTags);
         }
-        functionStore.save(target.region, fn);
     }
 
     /**
@@ -5486,7 +6897,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                     .orElse(Map.of());
         }
         String[] function = parsed.resource().split(":", -1);
-        if (function.length < 2 || function.length > 3 || !"function".equals(function[0])
+        if (function.length < 2 || function.length > 3 || !LambdaResourceType.FUNCTION.stem().equals(function[0])
                 || parsed.resource().contains("/")) {
             return Map.of();
         }
@@ -5553,7 +6964,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             throw new AwsException("InvalidParameterValueException",
                     "Resource ARN must be a full Lambda function ARN: " + functionArn, 400);
         }
-        LambdaArnUtils.ResolvedFunctionRef ref = LambdaArnUtils.resolve(functionArn);
+        LambdaArnUtils.ResolvedFunctionRef ref = resolve(functionArn);
         if (ref.qualifier() != null) {
             throw new AwsException("InvalidParameterValueException",
                     "Tag operations require an unqualified function ARN: " + functionArn, 400);
@@ -5577,19 +6988,59 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
 
     public FunctionEventInvokeConfig putEventInvokeConfig(String region, String functionName,
                                                           String qualifier, Map<String, Object> request) {
+        return putEventInvokeConfig(region, functionName, qualifier, request, false);
+    }
+
+    /**
+     * Puts the former settings back for a stack whose update failed, where there are some. The role is not asked for
+     * their destinations again: the stack may not have put the role's policy back yet.
+     */
+    public FunctionEventInvokeConfig restoreEventInvokeConfig(String region, String functionName,
+                                                              String qualifier, Map<String, Object> request) {
+        return putEventInvokeConfig(region, functionName, qualifier, request, true);
+    }
+
+    private FunctionEventInvokeConfig putEventInvokeConfig(String region, String functionName, String qualifier,
+                                                           Map<String, Object> request, boolean restores) {
         LambdaFunction fn = getFunction(region, functionName);
         String named = namedQualifier(functionName, qualifier);
         // Under the lock DeleteFunction holds, and re-checked there: a write that read the function
         // before a delete must not store settings the delete has already swept.
         synchronized (lockForConcurrencyOp(fn.getFunctionArn())) {
             fn = getFunction(region, functionName);
+            String role = configuredTarget(region, fn, named).getRole();
             String key = eventInvokeKey(region, fn.getFunctionArn(), named);
+            if (restores) {
+                getEventInvokeConfig(region, functionName, qualifier);
+            }
             FunctionEventInvokeConfig cfg = new FunctionEventInvokeConfig();
             cfg.setFunctionArn(qualifiedArn(fn.getFunctionArn(), named));
             cfg.setLastModified(System.currentTimeMillis());
             applyEventInvokeRequest(cfg, request, true);
+            FunctionEventInvokeConfig.DestinationConfig destinations = cfg.getDestinationConfig();
+            if (destinations != null && !restores) {
+                requireAllowedDestination(role, destinations.getOnSuccess(), fn.getFunctionArn());
+                requireAllowedDestination(role, destinations.getOnFailure(), fn.getFunctionArn());
+            }
             eventInvokeConfigs.put(key, cfg);
             return cfg;
+        }
+    }
+
+    /**
+     * The version the settings are for. A version or alias the request names must exist: PutFunctionEventInvokeConfig
+     * lists ResourceNotFoundException for a resource that does not, so settings are never stored under a
+     * name before the alias is made (and then held by the alias made later).
+     */
+    private LambdaFunction configuredTarget(String region, LambdaFunction fn, String named) {
+        return named == null || named.startsWith("$LATEST") ? fn
+                : targetResolver.resolveReadTarget(region, fn.getFunctionName(), named);
+    }
+
+    private void requireAllowedDestination(String role, FunctionEventInvokeConfig.Destination destination,
+                                           String functionArn) {
+        if (destination != null) {
+            requireAllowedTarget(Setting.EVENT_INVOKE_CONFIG, role, destination.getDestination(), functionArn);
         }
     }
 
@@ -5842,15 +7293,21 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             LOG.infov("Reactive S3 Sync: updating function {0} from s3://{1}/{2}",
                     fn.getFunctionName(), bucketName, key);
             try {
-                try (DeploymentPackage zip = readS3Package(fn, bucketName, key, region)) {
+                // The upload has no caller of Lambda: the one who linked the function to the object was checked then.
+                String had = Files.isDirectory(destination(fn, region).codePath()) ? fn.getCodeSha256() : null;
+                DeploymentPackage zip = open(fn, s3Service.openObject(bucketName, key, null), region, had);
+                if (zip == null) {
+                    LOG.infov("Reactive S3 Sync: function {0} has this code already", fn.getFunctionName());
+                } else {
                     extractZipCodePackage(fn, zip, region);
-                }
-                fn.setLastModified(Instant.now().toEpochMilli());
-                fn.setRevisionId(UUID.randomUUID().toString());
-                functionStore.saveForAccount(ownerAccount(fn), region, fn);
+                    fn.setLastModified(Instant.now().toEpochMilli());
+                    fn.revise();
+                    functionStore.saveForAccount(ownerAccount(fn), region, fn);
 
-                // Push to warm workers
-                warmPool.pushCodeUpdate(fn);
+                    // Push to warm workers
+                    warmPool.pushCodeUpdate(fn);
+                    warmPool.deployed(fn, null);
+                }
                 failedReactiveSyncs.remove(fn.getFunctionArn());
             } catch (Exception e) {
                 LOG.warnv("Failed reactive sync for function {0}: {1}", fn.getFunctionName(), e.getMessage());

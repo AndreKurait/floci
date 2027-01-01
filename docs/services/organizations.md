@@ -102,6 +102,12 @@ call `LeaveOrganization`. An account in no organization gets
   not the error, so Floci answers as it does for a credential it does not recognize:
   `InvalidClientTokenId` or `UnrecognizedClientException`, `InvalidAccessKeyId` on S3 and
   `AuthFailure` on EC2.
+- A session of a closed account is refused from that moment wherever Floci accepts one without a
+  SigV4 request: the credential lookups behind EC2 instance, EKS and Lambda identity, the verifier
+  of issued sessions, CodeArtifact authorization tokens (by the account that owns the domain and by
+  the account of the caller they were issued to, including one got before the account closed) and
+  ECR registry tokens and pull grants. CodeArtifact drops those tokens when the account is
+  permanently closed.
 - The post-closure period lasts 90 days, as on AWS, or the number of days in
   `FLOCI_SERVICES_ORGANIZATIONS_POST_CLOSURE_PERIOD_DAYS`. Floci checks once a minute, so `0` ends
   the period at the next check. An account closed by a Floci version that did not record the time
@@ -118,6 +124,16 @@ call `LeaveOrganization`. An account in no organization gets
   tasks, and its SNS delivery retries and captured mobile pushes. EC2 gives it no default VPC again.
   The other accounts keep what they stored, across restarts too. AWS keeps the account's CloudTrail
   trails; Floci deletes them with the rest.
+- Floci also ends what the account still has running in these services:
+    - Aurora DSQL: the databases and roles of its clusters
+    - DMS: replication tasks
+    - EC2: instances, volume and snapshot data, captured images, NAT gateways and VPC networks
+    - ECR: the images its repositories hold in the registry
+    - ECS: tasks, service deployments and ECS Exec sessions
+    - EKS: clusters, with the instances and load balancers of EKS Auto Mode
+    - ElastiCache: cache nodes and serverless caches
+    - Elastic Load Balancing: listeners, health checks and load balancer nodes
+    - RDS: databases, DB proxies, snapshot exports and zero-ETL integrations
 - If a service cannot delete what it keeps outside its storage, Floci logs the failure, the account
   stays a closed member of its organization with its stored data, and the next check tries again.
 - Not deleted yet at that point: IAM Identity Center users and groups, and what the other services keep
@@ -210,16 +226,41 @@ names by its id alone is checked on the ARN its organization holds for it, such 
 `arn:aws:organizations::<management account>:account/o-<organization id>/<account id>`, which carries
 the organization's id beside the one the request gives: Floci finds it in the caller's organization,
 and a handshake where the caller sent it or receives it (the account it invites, any account for an
-invitation by email naming none, each member for one enabling all features). An organization's
+invitation by email naming none, each member for one enabling all features). `InviteAccountToOrganization`
+is checked on the account its `Target` names, and on `*` for an email address. An organization's
 resources belong to its management account, so a member's request on one is judged across accounts,
 the organization's resource policy (`PutResourcePolicy`) deciding beside the member's own policies.
 That policy gives only the actions the Organizations User Guide lists for a delegation policy, so a
-handshake's recipient accepts or declines it on its own policies alone, whatever the policy grants,
-while describing it, one of the listed actions, is judged across accounts like any other. `TagResource`, `UntagResource` and `ListTagsForResource`, and the calls naming a
-parent or a target by its id (`ListChildren`, `ListPoliciesForTarget`), are checked on `*`, and
-`AttachPolicy` and `DetachPolicy` on the policy alone, as the generated table reads them. An
+handshake's recipient accepts or declines it on its own policies alone, whatever the policy grants.
+The account an invitation names describes it on its own policies alone too, the root of that account
+allowed and an IAM identity by what it grants, as it is a party to the handshake beside the management
+account that sent it. The organization's resource policy is another account's policy there: its Allow for
+an IAM identity of the invited account grants nothing without the identity's own grant, and a Deny in it
+refuses the identity. So does a member account read its own effective policy (`DescribeEffectivePolicy`), and
+one registered as a delegated administrator of any service all of the organization's structure and
+policies, with
+[the read-only actions AWS lists for it](https://docs.aws.amazon.com/organizations/latest/userguide/orgs_integrate_delegated_admin.html).
+Any other account describing a handshake, a member of the organization included,
+is judged across accounts like any other request on the organization's resources, the resource policy
+deciding beside its own. A `ResourceId`, `TargetId`, `ParentId` or `ChildId`, which may be the id of any of
+them, is checked on the one it is: `TagResource` on the account, root, OU, policy or resource policy it tags,
+`AttachPolicy` and `DetachPolicy` on the root, OU or account beside the policy, `MoveAccount` on both parents
+beside the account, and `CreateOrganizationalUnit` on the parent beside the OU it makes. An
 `aws:ResourceTag` condition reads the tags Floci keeps on an account, root, OU, policy or resource
 policy.
+
+`organizations:PolicyType` is the type of the policy a request is on:
+
+| Request | Value |
+| --- | --- |
+| `CreatePolicy` | its `Type` |
+| `ListPolicies`, `ListPoliciesForTarget` | its `Filter` |
+| `EnablePolicyType`, `DisablePolicyType`, `DescribeEffectivePolicy`, `ListAccountsWithInvalidEffectivePolicy`, `ListEffectivePolicyValidationErrors` | its `PolicyType` |
+| `AttachPolicy`, `DetachPolicy`, `UpdatePolicy`, `DeletePolicy`, `DescribePolicy`, `ListTargetsForPolicy` | the type of the policy `PolicyId` names |
+| `TagResource`, `UntagResource`, `ListTagsForResource` | the type of the policy `ResourceId` names; none for an account, a root or an OU |
+
+A stack's `AWS::Organizations::Policy` is checked with it on the same requests. Floci does not serve the
+responsibility transfers `organizations:TransferType` and `organizations:TransferDirection` are of.
 
 ## Configuration
 

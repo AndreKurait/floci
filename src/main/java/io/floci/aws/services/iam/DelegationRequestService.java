@@ -1,11 +1,14 @@
 package io.floci.aws.services.iam;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountPurgeable;
+import io.floci.aws.core.common.AccountResolver;
 import io.floci.aws.core.common.AwsArnShapes;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegionFacts;
 import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.iam.model.DelegationPermission;
@@ -60,7 +63,8 @@ import java.util.concurrent.atomic.AtomicReference;
  * announces the expiry, which is why they are published in a finally rather than on the way out.
  */
 @ApplicationScoped
-public class DelegationRequestService implements DelegationRequestOwnership, Resettable {
+public class DelegationRequestService
+        implements DelegationRequestOwnership, Resettable, AccountPurgeable {
 
     /** {@code delegationRequestIdType}, and the "dr-" prefix the reference's own examples carry. */
     private static final String ID_PREFIX = "dr-";
@@ -76,17 +80,17 @@ public class DelegationRequestService implements DelegationRequestOwnership, Res
     private static final int ROOT_APPROVAL_DURATION_MAX = DelegationOwnerPermissions.table().rootApprovalMaximum();
 
     /**
-     * {@code summaryStateType}, of which {@code FAILED} is unreachable here: it reports a
-     * generation that ran and did not finish, and nothing is generated asynchronously.
+     * {@code summaryStateType}, of which {@code FAILED} and {@code NOT_SUPPORTED} are unreachable here: the first
+     * reports a generation that ran and did not finish, and nothing is generated asynchronously, and AWS answers an
+     * entity it does not summarize with an error.
      */
     private static final String SUMMARY_AVAILABLE = "AVAILABLE";
     private static final String SUMMARY_NOT_AVAILABLE = "NOT_AVAILABLE";
-    private static final String SUMMARY_NOT_SUPPORTED = "NOT_SUPPORTED";
     /** The length the model bounds {@code GetHumanReadableSummary}'s {@code SummaryContent} to. */
     private static final int SUMMARY_MAX_CONTENT =
             IamRequestShapes.outputMaximum("GetHumanReadableSummary", "SummaryContent");
     /** "At this time, the only supported entity type is delegation-request". */
-    private static final String SUMMARY_ENTITY_TYPE = "delegation-request";
+    private static final String SUMMARY_ENTITY_TYPE = IamResourceType.DELEGATION_REQUEST.stem();
 
     /** The service that registers one, which is the only service whose ARN names a request. */
     private static final String SUMMARY_ENTITY_SERVICE = "iam";
@@ -174,6 +178,13 @@ public class DelegationRequestService implements DelegationRequestOwnership, Res
      * {@link IamRequestShapes} ahead of this, which is the one way a request reaches it.
      */
     public Created create(String requestorAccountId, String region, NewRequest command) {
+        // AWS's evaluation suite records this one for a request whose every member fits the model.
+        String template = command.permissions().getPolicyTemplateArn();
+        if (template != null && AwsArnUtils.isArn(template)
+                && AccountResolver.isAccountId(AwsArnUtils.parse(template).accountId())) {
+            throw new AwsException("ValidationError",
+                    "Invalid ARN: account numbers are not acceptable for template ARNs!", 400);
+        }
         // After the declared constraints, because this one enforces a documented one:
         // notificationChannelType is looser than an ARN, while the member's own
         // documentation says "At this time, only SNS topic ARNs are accepted for notification".
@@ -242,7 +253,7 @@ public class DelegationRequestService implements DelegationRequestOwnership, Res
         try {
             synchronized (requestLock) {
                 Instant now = clock.instant();
-                DelegationRequest request = visible(callerAccountId, id, now, notices);
+                DelegationRequest request = visible(callerAccountId, id, now, notices, Missing.CHANGED);
                 requireState(request, DelegationRequestState.UNASSIGNED);
                 request.setOwnerAccountId(callerAccountId);
                 request.setOwnerId(callerArn);
@@ -259,7 +270,7 @@ public class DelegationRequestService implements DelegationRequestOwnership, Res
         try {
             synchronized (requestLock) {
                 Instant now = clock.instant();
-                DelegationRequest request = visible(callerAccountId, id, now, notices);
+                DelegationRequest request = visible(callerAccountId, id, now, notices, Missing.READ);
                 requireState(request, DelegationRequestState.ASSIGNED,
                         DelegationRequestState.PENDING_APPROVAL);
                 requireApproverMayHoldItThatLong(request, callerArn);
@@ -280,7 +291,7 @@ public class DelegationRequestService implements DelegationRequestOwnership, Res
         try {
             synchronized (requestLock) {
                 Instant now = clock.instant();
-                DelegationRequest request = visible(callerAccountId, id, now, notices);
+                DelegationRequest request = visible(callerAccountId, id, now, notices, Missing.CHANGED);
                 requireState(request, DelegationRequestState.ASSIGNED,
                         DelegationRequestState.PENDING_APPROVAL, DelegationRequestState.ACCEPTED);
                 request.setRejectionReason(notes);
@@ -301,7 +312,7 @@ public class DelegationRequestService implements DelegationRequestOwnership, Res
         try {
             synchronized (requestLock) {
                 Instant now = clock.instant();
-                DelegationRequest request = visible(callerAccountId, id, now, notices);
+                DelegationRequest request = visible(callerAccountId, id, now, notices, Missing.CHANGED);
                 requireState(request, DelegationRequestState.ASSIGNED,
                         DelegationRequestState.PENDING_APPROVAL);
                 request.setNotes(notes);
@@ -338,7 +349,7 @@ public class DelegationRequestService implements DelegationRequestOwnership, Res
         try {
             synchronized (requestLock) {
                 Instant now = clock.instant();
-                DelegationRequest request = visible(callerAccountId, id, now, notices);
+                DelegationRequest request = visible(callerAccountId, id, now, notices, Missing.CHANGED);
                 requireState(request, DelegationRequestState.ACCEPTED);
                 if (Boolean.TRUE.equals(request.getOnlySendByOwner())
                         && !request.getOwnerId().equals(callerArn)) {
@@ -371,10 +382,8 @@ public class DelegationRequestService implements DelegationRequestOwnership, Res
      * refusal rather than an expiry, and checking it after the window would answer every foreign
      * caller with whichever of the two happened to fail first.
      *
-     * <p>A token nothing matches is answered as an expired one. {@code GetDelegatedAccessToken}
-     * models three errors and none of them says "no such token", and from the caller's side the
-     * two situations are the same: the reference's own remedy, "Request a new token and retry the
-     * operation", is the answer to both.
+     * <p>A token nothing matches is a validation error, "Invalid trade-in token", as AWS is recorded answering one it
+     * gave nobody, an empty one included. An expired one is told so by the error the operation models for it.
      *
      * <p>No expiry pass is needed on the way in. {@code SessionDuration} tops out at twelve hours
      * and {@code FINALIZED} runs for a week, so the token's window always closes first and a
@@ -386,7 +395,7 @@ public class DelegationRequestService implements DelegationRequestOwnership, Res
                     .filter(candidate -> candidate.getExchangeToken() != null
                             && candidate.getExchangeToken().equals(token))
                     .findFirst()
-                    .orElseThrow(DelegationRequestService::expiredToken);
+                    .orElseThrow(() -> new AwsException("ValidationError", "Invalid trade-in token", 400));
             if (!request.getRequestorId().equals(callerAccountId)) {
                 throw new AwsException("AccessDenied", "The exchange token for delegation request "
                         + request.getDelegationRequestId() + " can only be redeemed by the account "
@@ -407,7 +416,7 @@ public class DelegationRequestService implements DelegationRequestOwnership, Res
         List<DelegationNotifier.Notice> notices = new ArrayList<>();
         try {
             synchronized (requestLock) {
-                return visible(callerAccountId, id, clock.instant(), notices);
+                return visible(callerAccountId, id, clock.instant(), notices, Missing.READ);
             }
         } finally {
             notifier.publish(notices);
@@ -424,6 +433,9 @@ public class DelegationRequestService implements DelegationRequestOwnership, Res
      * the notifications instead.
      */
     public List<DelegationRequest> list(String callerAccountId, String ownerId) {
+        if (ownerId != null && !callerAccountId.equals(AwsArnUtils.accountOrDefault(ownerId, null))) {
+            throw new AwsException("InvalidInput", "Owner ID does not match the caller", 400);
+        }
         Instant now = clock.instant();
         List<DelegationNotifier.Notice> notices = new ArrayList<>();
         try {
@@ -447,9 +459,10 @@ public class DelegationRequestService implements DelegationRequestOwnership, Res
      * human readable summary for that request", so the lookup is the same one and a request this
      * account cannot see is {@code NoSuchEntity} here too.
      *
-     * <p>The answers here that are chosen rather than read. An ARN naming any other entity type
-     * is {@code NOT_SUPPORTED}, which is the state the model publishes and the only thing a type
-     * AWS says it does not support can mean. A locale Floci does not write is
+     * <p>An ARN naming any other entity type is refused, "Invalid resource type in ARN", as AWS is recorded
+     * answering a role's and a policy's.
+     *
+     * <p>The answers here that are chosen rather than read. A locale Floci does not write is
      * {@code NOT_AVAILABLE} with no content, because "summary content is non-empty only if the
      * SummaryState is AVAILABLE" and answering English text under another locale would be a claim
      * the response itself contradicts. And a request id inside a well-formed ARN that no id could
@@ -465,17 +478,14 @@ public class DelegationRequestService implements DelegationRequestOwnership, Res
     public Summary summarize(String callerAccountId, String entityArn, String locale) {
         String answeredLocale = locale == null ? SUMMARY_LOCALE : locale;
         String id = summarizedRequestId(entityArn);
-        if (id == null) {
-            return new Summary(null, answeredLocale, SUMMARY_NOT_SUPPORTED);
-        }
         if (!namesARequest(id)) {
-            throw new AwsException("NoSuchEntity", "The delegation request named by " + entityArn
-                    + " cannot be found.", 404);
+            throw Missing.READ.of(id);
         }
         List<DelegationNotifier.Notice> notices = new ArrayList<>();
         try {
             synchronized (requestLock) {
-                DelegationRequest request = visible(callerAccountId, id, clock.instant(), notices);
+                DelegationRequest request =
+                        visible(callerAccountId, id, clock.instant(), notices, Missing.READ);
                 if (!writtenIn(answeredLocale)) {
                     return new Summary(null, answeredLocale, SUMMARY_NOT_AVAILABLE);
                 }
@@ -602,20 +612,20 @@ public class DelegationRequestService implements DelegationRequestOwnership, Res
      * into the same answer.
      */
     private DelegationRequest visible(String callerAccountId, String id, Instant now,
-                                      List<DelegationNotifier.Notice> notices) {
+                                      List<DelegationNotifier.Notice> notices, Missing missing) {
         DelegationRequest request = requests.scanAllAccounts().stream()
                 .filter(candidate -> id.equals(candidate.getDelegationRequestId()))
                 .findFirst()
-                .orElseThrow(() -> noSuchRequest(id));
+                .orElseThrow(() -> missing.of(id));
         if (request.getOwnerAccountId() != null
                 && !request.getOwnerAccountId().equals(callerAccountId)) {
-            throw noSuchRequest(id);
+            throw missing.of(id);
         }
         return expireIfDue(request, now, notices);
     }
 
     /**
-     * The request id an entity ARN names, or null when the ARN names another type of entity.
+     * The request id an entity ARN names. An ARN that names another type of entity is refused.
      *
      * <p>A value that is not an ARN at all is the modeled {@code InvalidInput}: {@code arnType}
      * declares a length and no pattern, so this cannot be a constraint failure, and it is the
@@ -634,7 +644,7 @@ public class DelegationRequestService implements DelegationRequestOwnership, Res
         return AwsArnUtils.resourceIfArnFor(entityArn, SUMMARY_ENTITY_SERVICE)
                 .filter(resource -> resource.startsWith(SUMMARY_ENTITY_TYPE + "/"))
                 .map(resource -> resource.substring(SUMMARY_ENTITY_TYPE.length() + 1))
-                .orElse(null);
+                .orElseThrow(() -> new AwsException("ValidationError", "Invalid resource type in ARN", 400));
     }
 
     /**
@@ -759,6 +769,57 @@ public class DelegationRequestService implements DelegationRequestOwnership, Res
         ownedRequests.set(null);
     }
 
+    /**
+     * Drops every delegation request a closed account takes part in, and the view of who owns what
+     * that was built from them.
+     *
+     * <p>This deletes stored records, which the purge contract otherwise leaves to the storage
+     * purge that follows, for two reasons. The view of who owns what is read straight from the
+     * store and only a write bumps its version, so the storage purge deleting rows behind it would
+     * leave the view naming requests that no longer exist; and a request another account filed
+     * against the closed one is stored under that other account, where the storage purge never
+     * looks.
+     *
+     * <p>The requests the closed account filed are deleted, which also ends any exchange token the
+     * closed account was holding for redemption. A request another account filed that names the
+     * closed account as its owner account is the closed account's inbox: it is deleted too, and
+     * its exchange token goes with it, so an account opened later under the same id owns none of
+     * it, is not granted what the owner's policies grant on it and cannot read it. The partner who
+     * filed it is told it expired, the way a lapsed window is announced, because the request will
+     * not be there to read for itself: {@code GetDelegationRequest} hides a request aimed at an
+     * account from every other.
+     *
+     * <p>A purge that is run again finds nothing more to drop.
+     */
+    @Override
+    public void purgeAccount(String accountId) {
+        Instant now = clock.instant();
+        List<DelegationNotifier.Notice> notices = new ArrayList<>();
+        try {
+            synchronized (requestLock) {
+                for (DelegationRequest request : requests.scanAllAccounts()) {
+                    if (accountId.equals(request.getRequestorId())) {
+                        requests.deleteForAccount(accountId, request.getDelegationRequestId());
+                    } else if (accountId.equals(request.getOwnerAccountId())) {
+                        if (request.getState() != DelegationRequestState.EXPIRED) {
+                            request.setState(DelegationRequestState.EXPIRED);
+                            request.setUpdatedTime(now);
+                            request.setExpirationTime(null);
+                            request.setExchangeToken(null);
+                            notices.add(DelegationNotifier.Notice.stateChange(request));
+                        }
+                        requests.deleteForAccount(request.getRequestorId(),
+                                request.getDelegationRequestId());
+                    }
+                }
+                ownershipVersion.incrementAndGet();
+                ownedRequests.set(null);
+            }
+        } finally {
+            notifier.publish(notices);
+        }
+    }
+
     private void put(DelegationRequest request) {
         requests.putForAccount(request.getRequestorId(), request.getDelegationRequestId(), request);
         // Every stored change makes a view of who owns what stale, and saying so here is the whole
@@ -767,9 +828,20 @@ public class DelegationRequestService implements DelegationRequestOwnership, Res
     }
 
 
-    private static AwsException noSuchRequest(String id) {
-        return new AwsException("NoSuchEntity",
-                "The delegation request with id " + id + " cannot be found.", 404);
+    /** How AWS spells a request that is not there: an operation that reads or accepts one differs from the others. */
+    private enum Missing {
+        READ("DelegationRequest"),
+        CHANGED("Delegation request");
+
+        private final String subject;
+
+        Missing(String subject) {
+            this.subject = subject;
+        }
+
+        AwsException of(String id) {
+            return new AwsException("NoSuchEntity", subject + " not found: " + id, 404);
+        }
     }
 
     private String newId() {

@@ -1,6 +1,5 @@
 package io.floci.aws.services.signer.model;
 
-import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 import tools.jackson.databind.JsonNode;
 
@@ -27,10 +26,6 @@ public class SigningProfile {
         private String principal;
         private String statementId;
         private String profileVersion;
-        // The unique id the permission keeps its principal by, a role or user, as IAM reads it when the permission is
-        // added. Left out of a stored record when none.
-        @JsonInclude(JsonInclude.Include.NON_NULL)
-        private String principalId;
 
         public ProfilePermission() {
         }
@@ -73,14 +68,6 @@ public class SigningProfile {
         public void setProfileVersion(String profileVersion) {
             this.profileVersion = profileVersion;
         }
-
-        public String getPrincipalId() {
-            return principalId;
-        }
-
-        public void setPrincipalId(String principalId) {
-            this.principalId = principalId;
-        }
     }
 
     private String profileName;
@@ -104,6 +91,41 @@ public class SigningProfile {
     private String revokedBy;
     private String revisionId;
     private List<ProfilePermission> permissions = new ArrayList<>();
+
+    /**
+     * A copy a caller can change and then store, so a store that refuses the write leaves this one as it was: every
+     * field is carried over, the maps and the permission list as new ones holding new permissions.
+     */
+    public SigningProfile copy() {
+        SigningProfile copy = new SigningProfile();
+        copy.profileName = profileName;
+        copy.profileVersion = profileVersion;
+        copy.profileVersionArn = profileVersionArn;
+        copy.arn = arn;
+        copy.platformId = platformId;
+        copy.platformDisplayName = platformDisplayName;
+        copy.signingMaterialCertificateArn = signingMaterialCertificateArn;
+        copy.signatureValidityPeriodType = signatureValidityPeriodType;
+        copy.signatureValidityPeriodValue = signatureValidityPeriodValue;
+        copy.overrides = overrides;
+        copy.signingParameters = signingParameters == null ? null : new LinkedHashMap<>(signingParameters);
+        copy.tags = tags == null ? null : new LinkedHashMap<>(tags);
+        copy.status = status;
+        copy.statusReason = statusReason;
+        copy.revocationEffectiveFrom = revocationEffectiveFrom;
+        copy.revokedVersions = revokedVersions == null ? null : new LinkedHashMap<>(revokedVersions);
+        copy.revokedAt = revokedAt;
+        copy.revokedBy = revokedBy;
+        copy.revisionId = revisionId;
+        copy.permissions = new ArrayList<>();
+        if (permissions != null) {
+            for (ProfilePermission permission : permissions) {
+                copy.permissions.add(new ProfilePermission(permission.getAction(), permission.getPrincipal(),
+                        permission.getStatementId(), permission.getProfileVersion()));
+            }
+        }
+        return copy;
+    }
 
     public String getProfileName() {
         return profileName;

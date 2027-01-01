@@ -17,7 +17,7 @@ import io.floci.aws.services.codebuild.model.ProjectSource;
 import io.floci.aws.services.codebuild.model.ReportGroup;
 import io.floci.aws.services.codebuild.model.SourceCredential;
 import io.floci.aws.services.codebuild.model.Webhook;
-import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.StoredPolicyPrincipals;
 import io.floci.core.storage.StorageBackedMap;
 import io.floci.core.storage.StorageBackend;
 import jakarta.annotation.PostConstruct;
@@ -68,10 +68,6 @@ public class CodeBuildService {
     // key: region -> arn of a project or report group -> resource policy
     private Map<String, Map<String, String>> resourcePolicies = new ConcurrentHashMap<>();
     private StorageBackend<String, Map<String, String>> resourcePolicyStorage;
-    // key: region -> arn of a project or report group -> the unique id its policy keeps each role or user it names by,
-    // by the ARN it names it with, as IAM reads them when the policy is saved
-    private Map<String, Map<String, Map<String, String>>> resourcePolicyPrincipals = new ConcurrentHashMap<>();
-    private StorageBackend<String, Map<String, Map<String, String>>> resourcePolicyPrincipalStorage;
     /** Held while a webhook or a policy is changed, and while the project or report group it belongs to is deleted. */
     private final Object ownedLock = new Object();
     // key: account:region -> buildId -> build (transient: builds are runtime state)
@@ -86,20 +82,18 @@ public class CodeBuildService {
     private final CodeBuildRunner runner;
     private final EmulatorConfig config;
     private final StorageFactory storageFactory;
-    /** Keeps the principals a resource policy names by unique id; none outside a running emulator. */
-    private final IamService iamService;
-
-    public CodeBuildService(CodeBuildRunner runner, EmulatorConfig config, StorageFactory storageFactory) {
-        this(runner, config, storageFactory, null);
-    }
+    private StoredPolicyPrincipals policyPrincipals = StoredPolicyPrincipals.NONE;
 
     @Inject
-    public CodeBuildService(CodeBuildRunner runner, EmulatorConfig config, StorageFactory storageFactory,
-                            IamService iamService) {
+    public CodeBuildService(CodeBuildRunner runner, EmulatorConfig config, StorageFactory storageFactory) {
         this.runner = runner;
         this.config = config;
         this.storageFactory = storageFactory;
-        this.iamService = iamService;
+    }
+
+    @Inject
+    void policyPrincipals(StoredPolicyPrincipals policyPrincipals) {
+        this.policyPrincipals = policyPrincipals;
     }
 
     @PostConstruct
@@ -123,16 +117,11 @@ public class CodeBuildService {
         this.resourcePolicyStorage = storageFactory.create("codebuild", "codebuild-resource-policies.json",
                 new TypeReference<Map<String, Map<String, String>>>() {});
         this.resourcePolicies = new StorageBackedMap<>(resourcePolicyStorage);
-        this.resourcePolicyPrincipalStorage = storageFactory.create("codebuild",
-                "codebuild-resource-policy-principals.json",
-                new TypeReference<Map<String, Map<String, Map<String, String>>>>() {});
-        this.resourcePolicyPrincipals = new StorageBackedMap<>(resourcePolicyPrincipalStorage);
         normalizeRegionMaps(projects);
         normalizeRegionMaps(reportGroups);
         normalizeRegionMaps(sourceCredentials);
         normalizeRegionMaps(webhookSecrets);
         normalizeRegionMaps(resourcePolicies);
-        normalizeRegionMaps(resourcePolicyPrincipals);
     }
 
     private <V> Map<String, V> storageBacked(String fileName, TypeReference<Map<String, V>> typeReference) {
@@ -169,13 +158,13 @@ public class CodeBuildService {
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
         String resource = parsed.resource();
         List<Map<String, String>> tags = null;
-        if (resource.startsWith("project/")) {
+        if (resource.startsWith(CodeBuildResourceType.PROJECT.prefix())) {
             tags = inRegion(projectStorage, projects, parsed.accountId(), parsed.region())
-                    .map(byName -> byName.get(resource.substring("project/".length())))
+                    .map(byName -> byName.get(resource.substring(CodeBuildResourceType.PROJECT.prefix().length())))
                     .filter(project -> arn.equals(project.getArn()))
                     .map(Project::getTags)
                     .orElse(null);
-        } else if (resource.startsWith("report-group/")) {
+        } else if (resource.startsWith(CodeBuildResourceType.REPORT_GROUP.prefix())) {
             tags = inRegion(reportGroupStorage, reportGroups, parsed.accountId(), parsed.region())
                     .map(byArn -> byArn.get(arn))
                     .map(ReportGroup::getTags)
@@ -235,12 +224,12 @@ public class CodeBuildService {
                                  Map<String, Object> logsConfig,
                                  Map<String, Object> vpcConfig,
                                  Integer concurrentBuildLimit) {
+        validateProjectName(name);
         Map<String, Project> store = projectsFor(region);
         if (store.containsKey(name)) {
             throw new AwsException("ResourceAlreadyExistsException",
                     "Project already exists: " + name, 400);
         }
-        validateProjectName(name);
         if (source == null || source.getType() == null) {
             throw new AwsException("InvalidInputException", "source.type is required", 400);
         }
@@ -257,7 +246,7 @@ public class CodeBuildService {
         double now = EpochSeconds.fromInstant(Instant.now());
         Project project = new Project();
         project.setName(name);
-        project.setArn(AwsArnUtils.Arn.of("codebuild", region, account, "project/" + name).toString());
+        project.setArn(AwsArnUtils.Arn.of("codebuild", region, account, CodeBuildResourceType.PROJECT.prefix() + name).toString());
         project.setDescription(description);
         project.setSource(source);
         project.setSecondarySources(secondarySources);
@@ -295,6 +284,7 @@ public class CodeBuildService {
                                  Map<String, Object> logsConfig,
                                  Map<String, Object> vpcConfig,
                                  Integer concurrentBuildLimit) {
+        requireIdentifier(name, "Project name");
         Map<String, Project> store = projectsFor(region);
         Project project = store.get(name);
         if (project == null) {
@@ -322,6 +312,34 @@ public class CodeBuildService {
         return project;
     }
 
+    /**
+     * Puts back {@code former}, a project before an update, unless another was made under its name since. A webhook
+     * that is back after a delete has another secret, as its own went with it.
+     */
+    public void restoreProject(String region, Project former) {
+        String name = former.getName();
+        synchronized (ownedLock) {
+            projectsFor(region).compute(name, (ignored, now) -> {
+                if (now == null) {
+                    throw new AwsException("ResourceNotFoundException", "Project not found: " + name, 400);
+                }
+                if (!Objects.equals(now.getCreated(), former.getCreated())) {
+                    throw new AwsException("InvalidInputException", "Project " + name
+                            + " was deleted and made again since, so it is left as it is", 400);
+                }
+                former.setLastModified(EpochSeconds.fromInstant(Instant.now()));
+                return former;
+            });
+            if (former.getWebhook() == null) {
+                forget(webhookSecrets, region, name);
+            } else if (former.getWebhook().lastModifiedSecret() != null
+                    && !webhookSecrets.getOrDefault(region, Map.of()).containsKey(name)) {
+                remember(webhookSecrets, region, name, WebhookToken.randomHex());
+            }
+            persistRegion(projects, region);
+        }
+    }
+
     public void deleteProject(String region, String name) {
         synchronized (ownedLock) {
             Project project = projectsFor(region).remove(name);
@@ -330,8 +348,7 @@ public class CodeBuildService {
             }
             persistRegion(projects, region);
             forget(webhookSecrets, region, name);
-            forget(resourcePolicies, region, project.getArn());
-            forget(resourcePolicyPrincipals, region, project.getArn());
+            forgetPolicy(region, project.getArn());
         }
     }
 
@@ -515,12 +532,7 @@ public class CodeBuildService {
         synchronized (ownedLock) {
             requireStored(region, arn);
             remember(resourcePolicies, region, arn, policy);
-            Map<String, String> kept = iamService == null ? Map.of() : iamService.keptPolicyPrincipals(policy);
-            if (kept.isEmpty()) {
-                forget(resourcePolicyPrincipals, region, arn);
-            } else {
-                remember(resourcePolicyPrincipals, region, arn, kept);
-            }
+            policyPrincipals.keep(arn, policy);
         }
     }
 
@@ -530,32 +542,26 @@ public class CodeBuildService {
         if (policy == null) {
             throw new AwsException("ResourceNotFoundException", "Resource ARN resource policy does not exist", 400);
         }
-        return policyAsKept(policy, resourcePolicyPrincipals.getOrDefault(region, Map.of()).get(arn));
-    }
-
-    /**
-     * {@code policy} as it is shown and decided, by the ids it keeps: a role or user deleted since by its unique id, as
-     * the IAM User Guide says "the principal ID appears in resource-based policies".
-     */
-    private String policyAsKept(String policy, Map<String, String> kept) {
-        return iamService == null || policy == null ? policy : iamService.resourcePolicyAsKept(policy, kept);
+        return policyPrincipals.shown(arn, policy);
     }
 
     public void deleteResourcePolicy(String region, String arn) {
         synchronized (ownedLock) {
             requireStored(region, arn);
-            forget(resourcePolicies, region, arn);
-            forget(resourcePolicyPrincipals, region, arn);
+            forgetPolicy(region, arn);
         }
     }
 
     /** The policy stored on {@code arn} in the account and Region it names, read in place. */
     Optional<String> storedResourcePolicy(String arn) {
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
-        Map<String, String> kept = inRegion(resourcePolicyPrincipalStorage, resourcePolicyPrincipals,
-                parsed.accountId(), parsed.region()).map(byArn -> byArn.get(arn)).orElse(null);
         return inRegion(resourcePolicyStorage, resourcePolicies, parsed.accountId(), parsed.region())
-                .map(byArn -> byArn.get(arn)).map(policy -> policyAsKept(policy, kept));
+                .map(byArn -> policyPrincipals.shown(arn, byArn.get(arn)));
+    }
+
+    private void forgetPolicy(String region, String arn) {
+        forget(resourcePolicies, region, arn);
+        policyPrincipals.keep(arn, null);
     }
 
     private void requireStored(String region, String arn) {
@@ -572,13 +578,13 @@ public class CodeBuildService {
         }
     }
 
-    private <V> void remember(Map<String, Map<String, V>> resources, String region, String key, V value) {
+    private void remember(Map<String, Map<String, String>> resources, String region, String key, String value) {
         resources.computeIfAbsent(region, r -> new ConcurrentHashMap<>()).put(key, value);
         persistRegion(resources, region);
     }
 
-    private <V> void forget(Map<String, Map<String, V>> resources, String region, String key) {
-        Map<String, V> byKey = resources.get(region);
+    private void forget(Map<String, Map<String, String>> resources, String region, String key) {
+        Map<String, String> byKey = resources.get(region);
         if (byKey != null && byKey.remove(key) != null) {
             persistRegion(resources, region);
         }
@@ -632,7 +638,7 @@ public class CodeBuildService {
                                          Map<String, Object> exportConfig,
                                          List<Map<String, String>> tags) {
         Map<String, ReportGroup> store = reportGroupsFor(region);
-        String arn = AwsArnUtils.Arn.of("codebuild", region, account, "report-group/" + name).toString();
+        String arn = AwsArnUtils.Arn.of("codebuild", region, account, CodeBuildResourceType.REPORT_GROUP.prefix() + name).toString();
         if (store.containsKey(arn)) {
             throw new AwsException("ResourceAlreadyExistsException",
                     "Report group already exists: " + name, 400);
@@ -663,6 +669,7 @@ public class CodeBuildService {
     public ReportGroup updateReportGroup(String region, String arn,
                                           Map<String, Object> exportConfig,
                                           List<Map<String, String>> tags) {
+        requireMember(arn, "arn");
         Map<String, ReportGroup> store = reportGroupsFor(region);
         ReportGroup rg = store.get(arn);
         if (rg == null) {
@@ -681,8 +688,7 @@ public class CodeBuildService {
                 throw new AwsException("ResourceNotFoundException", "Report group not found: " + arn, 400);
             }
             persistRegion(reportGroups, region);
-            forget(resourcePolicies, region, arn);
-            forget(resourcePolicyPrincipals, region, arn);
+            forgetPolicy(region, arn);
         }
     }
 
@@ -792,6 +798,9 @@ public class CodeBuildService {
     public SourceCredential importSourceCredentials(String region, String account,
                                                      String token, String serverType, String authType,
                                                      Boolean shouldOverwrite) {
+        requireMember(token, "token");
+        requireMember(serverType, "serverType");
+        requireMember(authType, "authType");
         Map<String, SourceCredential> store = sourceCredentialsFor(region);
         // One credential per serverType+authType combo — overwrite existing by default
         String key = serverType + "/" + authType;
@@ -803,7 +812,7 @@ public class CodeBuildService {
                     "Source credentials already exist for " + serverType + "/" + authType, 400);
         }
 
-        String arn = AwsArnUtils.Arn.of("codebuild", region, account, "token/" + serverType.toLowerCase() + "-" + UUID.randomUUID()).toString();
+        String arn = AwsArnUtils.Arn.of("codebuild", region, account, CodeBuildResourceType.TOKEN.resource(serverType.toLowerCase() + "-" + UUID.randomUUID())).toString();
         if (existing != null) {
             arn = existing.getArn();
             store.remove(existing.getArn());
@@ -880,6 +889,22 @@ public class CodeBuildService {
         }
     }
 
+    /** CodeBuild refuses a name or ID left out and an empty one each in words of its own. */
+    private static void requireIdentifier(String value, String what) {
+        if (value == null) {
+            throw new AwsException("InvalidInputException", what + " or ARN is required", 400);
+        }
+        if (value.isEmpty()) {
+            throw new AwsException("InvalidInputException", what + " cannot be empty", 400);
+        }
+    }
+
+    private static void requireMember(String value, String member) {
+        if (value == null || value.isEmpty()) {
+            throw new AwsException("InvalidInputException", member + " is required", 400);
+        }
+    }
+
     // ---- Builds ----
 
     public Build startBuild(String region, String account, String projectName,
@@ -891,19 +916,44 @@ public class CodeBuildService {
                             String imageOverride,
                             String computeTypeOverride) {
         return startBuild(region, account, projectName, buildspecOverride, environmentOverride, artifactsOverride,
-                sourceVersion, timeoutOverride, imageOverride, computeTypeOverride, BuildTrigger.USER);
+                sourceVersion, timeoutOverride, imageOverride, computeTypeOverride, null, null, null);
+    }
+
+    /**
+     * Starts a build of {@code projectName}. {@code serviceRoleOverride}, an ARN, and {@code encryptionKeyOverride}
+     * replace the project's service role and key for this build alone, the role the build's calls are decided as and
+     * the key its artifacts are encrypted under, and {@code logsConfigOverride} its {@code logsConfig}; a null one
+     * leaves the project's.
+     */
+    public Build startBuild(String region, String account, String projectName,
+                            String buildspecOverride,
+                            ProjectEnvironment environmentOverride,
+                            ProjectArtifacts artifactsOverride,
+                            String sourceVersion,
+                            Integer timeoutOverride,
+                            String imageOverride,
+                            String computeTypeOverride,
+                            String serviceRoleOverride,
+                            String encryptionKeyOverride,
+                            Map<String, Object> logsConfigOverride) {
+        return startBuild(region, account, projectName, buildspecOverride, environmentOverride, artifactsOverride,
+                sourceVersion, timeoutOverride, imageOverride, computeTypeOverride, serviceRoleOverride,
+                encryptionKeyOverride, logsConfigOverride, BuildTrigger.USER);
     }
 
     /** Starts the build of a webhook event, of the version of the source the event names. */
     Build startWebhookBuild(String region, String account, String projectName, String sourceVersion,
                             BuildTrigger trigger) {
-        return startBuild(region, account, projectName, null, null, null, sourceVersion, null, null, null, trigger);
+        return startBuild(region, account, projectName, null, null, null, sourceVersion, null, null, null, null, null,
+                null, trigger);
     }
 
     private Build startBuild(String region, String account, String projectName, String buildspecOverride,
                              ProjectEnvironment environmentOverride, ProjectArtifacts artifactsOverride,
                              String sourceVersion, Integer timeoutOverride, String imageOverride,
-                             String computeTypeOverride, BuildTrigger trigger) {
+                             String computeTypeOverride, String serviceRoleOverride, String encryptionKeyOverride,
+                             Map<String, Object> logsConfigOverride, BuildTrigger trigger) {
+        requireIdentifier(projectName, "Project name");
         Project project = projectsFor(region).get(projectName);
         if (project == null) {
             throw new AwsException("ResourceNotFoundException", "Project not found: " + projectName, 400);
@@ -922,7 +972,7 @@ public class CodeBuildService {
         }
 
         String buildId = projectName + ":" + buildNumber;
-        String arn = AwsArnUtils.Arn.of("codebuild", region, account, "build/" + buildId).toString();
+        String arn = AwsArnUtils.Arn.of("codebuild", region, account, CodeBuildResourceType.BUILD.resource(buildId)).toString();
 
         Build build = new Build();
         build.setId(buildId);
@@ -941,8 +991,11 @@ public class CodeBuildService {
         build.setArtifacts(artifactsOverride != null ? artifactsOverride : project.getArtifacts());
         build.setTimeoutInMinutes(timeoutOverride != null ? timeoutOverride : project.getTimeoutInMinutes());
         build.setQueuedTimeoutInMinutes(project.getQueuedTimeoutInMinutes());
-        build.setEncryptionKey(project.getEncryptionKey());
+        build.setEncryptionKey(encryptionKeyOverride != null ? encryptionKeyOverride : project.getEncryptionKey());
         build.setVpcConfig(project.getVpcConfig());
+        build.setServiceRole(serviceRoleOverride != null ? serviceRoleOverride : project.getServiceRole());
+        build.setLogs(BuildLogDestination.settings(logsConfigOverride != null ? logsConfigOverride
+                : project.getLogsConfig()));
 
         build.setEnvironment(env);
 
@@ -952,7 +1005,7 @@ public class CodeBuildService {
         if (buildspecOverride != null && !buildspecOverride.isBlank()) {
             buildspecOverridesFor(account, region).put(buildId, buildspecOverride);
         }
-        Build responseBuild = copyBuild(build);
+        Build responseBuild = build.snapshot();
 
         runner.startBuild(region, build, project, buildspecOverride);
 
@@ -1022,12 +1075,13 @@ public class CodeBuildService {
         }
     }
 
+    /** A copy of the build as it is now, so to follow a build is to ask again. */
     public Build getBuild(String region, String account, String buildId) {
         Build build = buildsFor(account, region).get(buildId);
         if (build == null) {
             throw new AwsException("ResourceNotFoundException", "Build not found: " + buildId, 400);
         }
-        return build;
+        return build.snapshot();
     }
 
     public List<Build> batchGetBuilds(String region, String account, List<String> buildIds) {
@@ -1035,6 +1089,7 @@ public class CodeBuildService {
         return buildIds.stream()
                 .map(store::get)
                 .filter(b -> b != null)
+                .map(Build::snapshot)
                 .collect(Collectors.toList());
     }
 
@@ -1156,7 +1211,8 @@ public class CodeBuildService {
         Map<String, Build> store = buildsFor(account, region);
         List<String> deleted = new ArrayList<>();
         List<String> running = new ArrayList<>();
-        String prefix = AwsArnUtils.Arn.of("codebuild", region, account, "build/").toString();
+        String prefix = AwsArnUtils.Arn.of("codebuild", region, account, CodeBuildResourceType.BUILD.prefix())
+                .toString();
         for (String given : ids) {
             if (AwsArnUtils.isArnFor(given, "codebuild", "build") && !given.startsWith(prefix)) {
                 throw new AwsException("InvalidInputException",
@@ -1186,40 +1242,19 @@ public class CodeBuildService {
         runner.stopBuild(build.getArn());
     }
 
+    /**
+     * Starts a build with the settings of {@code buildId}, its service role and encryption key included: a build
+     * StartBuild gave a narrower role than the project's is retried with that role, not the project's.
+     */
     public Build retryBuild(String region, String account, String buildId) {
+        requireIdentifier(buildId, "Build ID");
         Build original = getBuild(region, account, buildId);
         String buildspecOverride = buildspecOverridesFor(account, region).get(original.getId());
         return startBuild(region, account, original.getProjectName(),
                 buildspecOverride, original.getEnvironment(), original.getArtifacts(),
                 original.getSourceVersion(), original.getTimeoutInMinutes(), null, null,
+                original.getServiceRole(), original.getEncryptionKey(), original.getLogs(),
                 new BuildTrigger(BuildTrigger.USER.initiator(), original.getResolvedSourceVersion(),
                         original.getWebhookVariables()));
-    }
-
-    private Build copyBuild(Build source) {
-        Build copy = new Build();
-        copy.setId(source.getId());
-        copy.setArn(source.getArn());
-        copy.setBuildNumber(source.getBuildNumber());
-        copy.setBuildStatus(source.getBuildStatus());
-        copy.setBuildComplete(source.getBuildComplete());
-        copy.setCurrentPhase(source.getCurrentPhase());
-        copy.setProjectName(source.getProjectName());
-        copy.setInitiator(source.getInitiator());
-        copy.setStartTime(source.getStartTime());
-        copy.setEndTime(source.getEndTime());
-        copy.setSource(source.getSource());
-        copy.setArtifacts(source.getArtifacts());
-        copy.setEnvironment(source.getEnvironment());
-        copy.setLogs(source.getLogs());
-        copy.setPhases(source.getPhases() != null ? new ArrayList<>(source.getPhases()) : null);
-        copy.setTimeoutInMinutes(source.getTimeoutInMinutes());
-        copy.setQueuedTimeoutInMinutes(source.getQueuedTimeoutInMinutes());
-        copy.setEncryptionKey(source.getEncryptionKey());
-        copy.setVpcConfig(source.getVpcConfig());
-        copy.setSourceVersion(source.getSourceVersion());
-        copy.setResolvedSourceVersion(source.getResolvedSourceVersion());
-        copy.setWebhookVariables(source.getWebhookVariables());
-        return copy;
     }
 }

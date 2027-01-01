@@ -24,8 +24,12 @@ public class Secret {
     private Instant createdDate;
     private Instant lastChangedDate;
     private Instant lastAccessedDate;
+    /** The end of the recovery window DeleteSecret answered, or null for a secret that isn't deleted. */
     private Instant deletedDate;
-    private List<Tag> tags;
+    /** When the last DeleteSecret came; null as well for a secret deleted before this was kept. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private Instant deletionRequestedDate;
+    private volatile List<Tag> tags;
     private Map<String, SecretVersion> versions;
     private String currentVersionId;
     private String rotationLambdaArn;
@@ -35,14 +39,17 @@ public class Secret {
     private String targetAttachmentOwner;
     /** The AWS service that owns this secret and rotates it itself, such as {@code rds}. */
     private String owningService;
-    /** Resource-based policy JSON attached via PutResourcePolicy, or null when none is attached. */
-    private String resourcePolicy;
     /**
-     * The unique id the resource policy keeps each role or user it names by, by the ARN it names it with, as IAM reads
-     * them when the policy is saved. Left out of a stored record when empty.
+     * The {@code Type} of a managed external secret, which names the partner that holds it; null for any other, which
+     * is then stored as it was before there was a type.
      */
-    @JsonInclude(JsonInclude.Include.NON_EMPTY)
-    private Map<String, String> resourcePolicyPrincipalIds;
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String type;
+    /** Resource-based policy JSON attached via PutResourcePolicy, or null when none is attached. */
+    private volatile String resourcePolicy;
+    /** The unique id of each role, user and role session the policy names, by the ARN it names it by. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private volatile Map<String, String> policyPrincipalIds;
     /** Replicas of this secret in other regions. Only a primary carries these. */
     private List<ReplicaStatus> replicationStatus;
     /**
@@ -152,7 +159,7 @@ public class Secret {
         }
     }
 
-    /** True once rotation has been configured at least once, even if it was later cancelled. */
+    /** True once rotation has been configured or cancelled at least once, from when on RotationEnabled is reported. */
     public boolean isRotationConfigured() {
         return rotationConfigured;
     }
@@ -191,6 +198,14 @@ public class Secret {
 
     public void setDeletedDate(Instant deletedDate) {
         this.deletedDate = deletedDate;
+    }
+
+    public Instant getDeletionRequestedDate() {
+        return deletionRequestedDate;
+    }
+
+    public void setDeletionRequestedDate(Instant deletionRequestedDate) {
+        this.deletionRequestedDate = deletionRequestedDate;
     }
 
     public List<Tag> getTags() {
@@ -274,20 +289,28 @@ public class Secret {
         this.owningService = owningService;
     }
 
+    public String getType() {
+        return type;
+    }
+
+    public void setType(String type) {
+        this.type = type;
+    }
+
     public String getResourcePolicy() {
         return resourcePolicy;
     }
 
-    public Map<String, String> getResourcePolicyPrincipalIds() {
-        return resourcePolicyPrincipalIds;
-    }
-
-    public void setResourcePolicyPrincipalIds(Map<String, String> resourcePolicyPrincipalIds) {
-        this.resourcePolicyPrincipalIds = resourcePolicyPrincipalIds;
-    }
-
     public void setResourcePolicy(String resourcePolicy) {
         this.resourcePolicy = resourcePolicy;
+    }
+
+    public Map<String, String> getPolicyPrincipalIds() {
+        return policyPrincipalIds;
+    }
+
+    public void setPolicyPrincipalIds(Map<String, String> policyPrincipalIds) {
+        this.policyPrincipalIds = policyPrincipalIds;
     }
 
     public List<ReplicaStatus> getReplicationStatus() {

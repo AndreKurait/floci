@@ -1,6 +1,7 @@
 package io.floci.aws.services.dynamodb;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.config.KeyedSetting;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
@@ -23,6 +24,7 @@ import tools.jackson.databind.node.ObjectNode;
 import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
+import java.time.DateTimeException;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
@@ -32,11 +34,14 @@ import java.util.Base64;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BiFunction;
 import java.util.function.LongPredicate;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 @ApplicationScoped
 public class DynamoDbStreamService {
@@ -53,6 +58,9 @@ public class DynamoDbStreamService {
     static final Duration RETENTION = Duration.ofHours(24);
     /** The most shards one DescribeStream page lists, AWS's upper limit. */
     static final int MAX_SHARDS_PER_PAGE = 100;
+    static final int MAX_STREAMS_PER_PAGE = 100;
+    static final int MAX_RECORDS_PER_PAGE = 1000;
+    private static final Pattern STREAM_RESOURCE = Pattern.compile("table/([^/]+)/stream/.+");
     private static final String ZERO_SEQUENCE_NUMBER = "000000000000000000000";
     private static final Duration TIMESTAMP_FUTURE_TOLERANCE = Duration.ofSeconds(1);
 
@@ -61,11 +69,11 @@ public class DynamoDbStreamService {
 
     /**
      * How the native engine shapes its streams: the open shards each has, how long a shard stays open before a child
-     * takes its keys (null for good), whether iterators expire and records age out as on AWS, and how many records a
-     * stream keeps.
+     * takes its keys (null for good), whether iterators expire and records age out as on AWS, how many records a
+     * stream keeps, and the labels chosen for the first streams of single tables, by {@code ACCOUNT/REGION/TABLE}.
      */
     record Settings(int shardCount, Duration shardRollover, boolean iteratorExpiry, boolean retention,
-                    int maxRecords) {
+                    int maxRecords, Map<String, String> labels) {
 
         static final Settings DEFAULTS = new Settings(1, null, false, false);
 
@@ -82,13 +90,15 @@ public class DynamoDbStreamService {
         }
 
         Settings(int shardCount, Duration shardRollover, boolean iteratorExpiry, boolean retention) {
-            this(shardCount, shardRollover, iteratorExpiry, retention, MAX_RECORDS);
+            this(shardCount, shardRollover, iteratorExpiry, retention, MAX_RECORDS, Map.of());
         }
 
         static Settings from(EmulatorConfig.DynamoDbServiceConfig config) {
             long rollover = config.streamShardRolloverSeconds();
             return new Settings(config.streamShardCount(), rollover > 0 ? Duration.ofSeconds(rollover) : null,
-                    config.streamIteratorExpiryEnabled(), config.streamRetentionEnabled(), config.streamMaxRecords());
+                    config.streamIteratorExpiryEnabled(), config.streamRetentionEnabled(), config.streamMaxRecords(),
+                    KeyedSetting.parse("floci.services.dynamodb.stream-labels", "ACCOUNT/REGION/TABLE",
+                            config.streamLabels().orElse(List.of())));
         }
     }
 
@@ -97,6 +107,8 @@ public class DynamoDbStreamService {
                             String endingSequenceNumber) {}
 
     record ShardsPage(List<ShardDescription> shards, String lastEvaluatedShardId) {}
+
+    record StreamsPage(List<StreamDescription> streams, String lastEvaluatedStreamArn) {}
 
     record GetRecordsResult(List<DynamoDbStreamRecord> records, String nextShardIterator) {}
 
@@ -144,9 +156,10 @@ public class DynamoDbStreamService {
         if (tableStore == null) {
             return;
         }
-        // No request scope at startup, so keys() would only see the default account's tables.
+        // No request scope at startup, so keys() would only see the default account's tables. Reading them leaves
+        // the entries from before accounts where they are: DynamoDbService gives each to the account its ARN names.
         if (tableStore instanceof AccountAwareStorageBackend<TableDefinition> aware) {
-            aware.scanAllAccountsRaw().values().forEach(this::loadPersistedStream);
+            aware.scanAllAccountsWithRawKeys().values().forEach(this::loadPersistedStream);
             return;
         }
         for (String tableKey : tableStore.keys()) {
@@ -196,10 +209,14 @@ public class DynamoDbStreamService {
         if (streamArn == null) {
             // Without a stream, or with all of them expired, there is none to come after: the history is not searched.
             now = existing == null ? now : afterEveryStreamOf(tableArn, now);
-            label = STREAM_LABEL_FORMAT.format(now);
-            streamArn = tableArn + "/stream/" + label;
+            AwsArnUtils.Arn arn = AwsArnUtils.parse(tableArn);
+            // Only the table's first stream: AWS never gives a stream enabled again the label of the one before.
+            String chosen = table.getStreamArn() != null ? null
+                    : settings.labels().get(String.join("/", arn.accountId(), arn.region(), tableName));
+            label = chosen != null ? chosen : STREAM_LABEL_FORMAT.format(now);
+            streamArn = tableArn + DynamoDbResourceType.STREAM.nestedPrefix() + label;
         } else {
-            label = streamArn.split("/stream/", 2)[1];
+            label = streamArn.split(DynamoDbResourceType.STREAM.nestedPrefix(), 2)[1];
         }
 
         StreamDescription sd = new StreamDescription();
@@ -229,16 +246,26 @@ public class DynamoDbStreamService {
 
     /**
      * {@code now}, or the first millisecond after the table's newest stream when that is later: two streams can start
-     * within one millisecond, and a clock can step back. Streams are listed newest first by the label this becomes.
+     * within one millisecond, and a clock can step back. Streams are listed newest first by the label this becomes. A
+     * label chosen for the first stream ({@link Settings#labels}) that is not a time has none to come after.
      */
     private Instant afterEveryStreamOf(String tableArn, Instant now) {
-        String prefix = tableArn + "/stream/";
+        String prefix = tableArn + DynamoDbResourceType.STREAM.nestedPrefix();
         return history.keySet().stream()
                 .filter(streamArn -> streamArn.startsWith(prefix))
+                .flatMap(streamArn -> timeOf(streamArn.substring(prefix.length())).stream())
                 .max(Comparator.naturalOrder())
-                .map(newest -> STREAM_LABEL_FORMAT.parse(newest.substring(prefix.length()), Instant::from).plusMillis(1))
+                .map(newest -> newest.plusMillis(1))
                 .filter(next -> next.isAfter(now))
                 .orElse(now);
+    }
+
+    private static Optional<Instant> timeOf(String label) {
+        try {
+            return Optional.of(STREAM_LABEL_FORMAT.parse(label, Instant::from));
+        } catch (DateTimeException notATime) {
+            return Optional.empty();
+        }
     }
 
     /**
@@ -470,6 +497,34 @@ public class DynamoDbStreamService {
         return result;
     }
 
+    /**
+     * A page of {@link #listStreams(String, String, String)} after the stream {@code exclusiveStartStreamArn}, which
+     * need not be there any more. A full page names its last stream, also where no further one follows.
+     */
+    StreamsPage listStreams(String tableNameFilter, String exclusiveStartStreamArn, Integer limit, String accountId,
+                            String region) {
+        requirePositiveLimit(limit);
+        if (tableNameFilter != null && exclusiveStartStreamArn != null
+                && !tableNameFilter.equals(tableOf(exclusiveStartStreamArn))) {
+            throw invalidParameter("ExclusiveStartStreamArn provided is invalid: " + exclusiveStartStreamArn);
+        }
+        int pageSize = limit == null ? MAX_STREAMS_PER_PAGE : Math.min(limit, MAX_STREAMS_PER_PAGE);
+        List<StreamDescription> page = listStreams(tableNameFilter, accountId, region).stream()
+                .filter(sd -> exclusiveStartStreamArn == null
+                        || sd.getStreamArn().compareTo(exclusiveStartStreamArn) < 0)
+                .limit(pageSize).toList();
+        return new StreamsPage(page, page.size() == pageSize ? page.getLast().getStreamArn() : null);
+    }
+
+    /** The name of the table whose stream {@code streamArn} names, or null when it is no stream's ARN. */
+    static String tableOf(String streamArn) {
+        if (!AwsArnUtils.isArn(streamArn)) {
+            return null;
+        }
+        Matcher stream = STREAM_RESOURCE.matcher(AwsArnUtils.parse(streamArn).resource());
+        return stream.matches() ? stream.group(1) : null;
+    }
+
     /** The stream {@code streamArn} names, a table's earlier streams and a deleted table's included, or null. */
     StreamDescription findStream(String streamArn) {
         dropExpiredStreams();
@@ -486,13 +541,16 @@ public class DynamoDbStreamService {
 
     /** The stream's shards after {@code exclusiveStartShardId}, in shard ID order, a page of at most {@code limit}. */
     ShardsPage describeShards(String streamArn, String exclusiveStartShardId, Integer limit) {
+        requirePositiveLimit(limit);
         describeStream(streamArn);
+        if (limit != null && limit > MAX_SHARDS_PER_PAGE) {
+            throw invalidParameter("Limit cannot be greater than the maximum: " + MAX_SHARDS_PER_PAGE);
+        }
         StreamState state = states.get(streamArn);
         if (state == null) {
             return new ShardsPage(List.of(), null);
         }
-        requirePositiveLimit(limit);
-        int pageSize = limit == null ? MAX_SHARDS_PER_PAGE : Math.min(limit, MAX_SHARDS_PER_PAGE);
+        int pageSize = limit == null ? MAX_SHARDS_PER_PAGE : limit;
         List<ShardDescription> page = new ArrayList<>();
         boolean more = false;
         synchronized (state) {
@@ -646,6 +704,9 @@ public class DynamoDbStreamService {
     GetRecordsResult getRecords(String shardIterator, Integer limit) {
         requirePositiveLimit(limit);
         IteratorToken iterator = decodeIterator(shardIterator);
+        if (limit != null && limit > MAX_RECORDS_PER_PAGE) {
+            throw invalidParameter("Limit should be less than or equal to " + MAX_RECORDS_PER_PAGE);
+        }
         Instant now = clock.instant();
         if (settings.iteratorExpiry() && now.isAfter(iterator.issuedAt().plus(ITERATOR_LIFETIME))) {
             throw new AwsException("ExpiredIteratorException", "The provided iterator exceeds the maximum age allowed.",
@@ -819,6 +880,11 @@ public class DynamoDbStreamService {
         }
     }
 
+    /** How DescribeStream and GetShardIterator answer an ARN that is not a stream's. */
+    static AwsException invalidStreamArn() {
+        return new AwsException("ValidationException", "Invalid StreamArn", 400);
+    }
+
     /** How DescribeStream answers a stream it does not know. */
     static AwsException streamNotFound(String streamArn) {
         return new AwsException("ResourceNotFoundException",
@@ -844,7 +910,7 @@ public class DynamoDbStreamService {
     }
 
     private static AwsException invalidIterator() {
-        return new AwsException("ValidationException", "Invalid shard iterator", 400);
+        return new AwsException("ValidationException", "Invalid ShardIterator", 400);
     }
 
     /** A stream's shards, oldest first, and the records they keep. Guarded by its own monitor. */

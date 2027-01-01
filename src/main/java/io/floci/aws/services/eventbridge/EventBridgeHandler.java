@@ -7,6 +7,7 @@ import io.floci.aws.core.common.AwsJsonTimestamp;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
+import io.floci.aws.services.eventbridge.EventBridgeKeyAccess.KeyUse;
 import io.floci.aws.services.eventbridge.model.ApiDestination;
 import io.floci.aws.services.eventbridge.model.Archive;
 import io.floci.aws.services.eventbridge.model.ArchiveState;
@@ -24,6 +25,7 @@ import io.floci.aws.services.eventbridge.model.Rule;
 import io.floci.aws.services.eventbridge.model.RuleState;
 import io.floci.aws.services.eventbridge.model.SqsParameters;
 import io.floci.aws.services.eventbridge.model.Target;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
@@ -37,7 +39,10 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
 
 /**
  * EventBridge JSON handler. Not a JAX-RS resource; dispatched from {@link AwsJson11Controller}.
@@ -46,66 +51,79 @@ import java.util.Map;
 public class EventBridgeHandler {
 
     private static final Logger LOG = Logger.getLogger(EventBridgeHandler.class);
+    private static final String BUS_NAME = "EventBusName";
+
+    /**
+     * The operations the Amazon EventBridge User Guide says need {@code kms:Decrypt} on the customer managed key of the
+     * event bus they act on; the generated IAM table ({@link EventBusKeyAuthorizer}) gives each its request.
+     */
+    private static final Set<String> BUS_KEY_OPERATIONS = Set.of("DescribeRule", "DisableRule", "EnableRule", "ListRules",
+            "ListTargetsByRule", "PutRule", "ListRuleNamesByTarget", "PutTargets");
+
+    /**
+     * The operations whose EventBridge API reference takes an event bus by its name or its ARN
+     * ({@code EventBusNameOrArn}), with the member giving it. PutEvents, whose entries each name one, is read by
+     * {@link EventBridgeService#putEventsFromRequest}.
+     */
+    private static final Map<String, String> BUS_MEMBERS = Map.ofEntries(Map.entry("DescribeEventBus", "Name"),
+            Map.entry("DeleteRule", BUS_NAME), Map.entry("DescribeRule", BUS_NAME),
+            Map.entry("DisableRule", BUS_NAME), Map.entry("EnableRule", BUS_NAME),
+            Map.entry("ListRuleNamesByTarget", BUS_NAME), Map.entry("ListRules", BUS_NAME),
+            Map.entry("ListTargetsByRule", BUS_NAME), Map.entry("PutRule", BUS_NAME),
+            Map.entry("PutTargets", BUS_NAME), Map.entry("RemoveTargets", BUS_NAME));
+
+    /** Those of them that name the rule they act on in {@code Rule}; the others name it in {@code Name}. */
+    private static final Set<String> OF_A_RULE = Set.of("ListTargetsByRule", "PutTargets", "RemoveTargets");
+
+    /** Those of them that act in the caller's own account alone ({@link EventBusKeyAuthorizer#notAcrossAccounts}). */
+    private static final Set<String> OWN_ACCOUNT_OPERATIONS = Set.of("ListRules", "ListRuleNamesByTarget");
 
     private final EventBridgeService eventBridgeService;
+    private final EventBusKeyAuthorizer busKeys;
+    private final EventBridgeKeyAccess givenKeys;
     private final ObjectMapper objectMapper;
 
     @Inject
-    public EventBridgeHandler(EventBridgeService eventBridgeService, ObjectMapper objectMapper) {
+    public EventBridgeHandler(EventBridgeService eventBridgeService, EventBusKeyAuthorizer busKeys,
+                              EventBridgeKeyAccess givenKeys, ObjectMapper objectMapper) {
         this.eventBridgeService = eventBridgeService;
+        this.busKeys = Objects.requireNonNull(busKeys, "busKeys");
+        this.givenKeys = Objects.requireNonNull(givenKeys, "givenKeys");
         this.objectMapper = objectMapper;
     }
 
+    /**
+     * Handles a request that carries no credentials of its own, for a caller inside Floci that makes only unchecked
+     * operations and for a test: with IAM enforcement on, the key check of an operation on an encrypted event bus or
+     * one that gives a key refuses it, as it does any request that names no caller.
+     */
     public Response handle(String action, JsonNode request, String region) {
+        return handle(action, request, region, Caller.signer(null));
+    }
+
+    /**
+     * @param caller who the request is made as, which EventBridge checks on the customer managed KMS key of the event
+     *               bus {@code DescribeRule}, {@code DisableRule}, {@code EnableRule}, {@code ListRules},
+     *               {@code ListTargetsByRule}, {@code PutRule}, {@code ListRuleNamesByTarget} and {@code PutTargets} act
+     *               on, and on the one an event bus, an archive or a connection is given
+     */
+    public Response handle(String action, JsonNode request, String region, Caller caller) {
         LOG.debugv("EventBridge action: {0}", action);
 
         try {
-            return switch (action) {
-                case "CreateEventBus" -> handleCreateEventBus(request, region);
-                case "DeleteEventBus" -> handleDeleteEventBus(request, region);
-                case "DescribeEventBus" -> handleDescribeEventBus(request, region);
-                case "UpdateEventBus" -> handleUpdateEventBus(request, region);
-                case "ListEventBuses" -> handleListEventBuses(request, region);
-                case "PutRule" -> handlePutRule(request, region);
-                case "DeleteRule" -> handleDeleteRule(request, region);
-                case "DescribeRule" -> handleDescribeRule(request, region);
-                case "ListRules" -> handleListRules(request, region);
-                case "EnableRule" -> handleEnableRule(request, region);
-                case "DisableRule" -> handleDisableRule(request, region);
-                case "PutTargets" -> handlePutTargets(request, region);
-                case "RemoveTargets" -> handleRemoveTargets(request, region);
-                case "ListTargetsByRule" -> handleListTargetsByRule(request, region);
-                case "ListRuleNamesByTarget" -> handleListRuleNamesByTarget(request, region);
-                case "PutEvents" -> handlePutEvents(request, region);
-                case "TestEventPattern" -> handleTestEventPattern(request);
-                case "ListTagsForResource" -> handleListTagsForResource(request, region);
-                case "TagResource" -> handleTagResource(request, region);
-                case "UntagResource" -> handleUntagResource(request, region);
-                case "PutPermission" -> handlePutPermission(request, region);
-                case "RemovePermission" -> handleRemovePermission(request, region);
-                case "CreateArchive" -> handleCreateArchive(request, region);
-                case "DescribeArchive" -> handleDescribeArchive(request, region);
-                case "UpdateArchive" -> handleUpdateArchive(request, region);
-                case "DeleteArchive" -> handleDeleteArchive(request, region);
-                case "ListArchives" -> handleListArchives(request, region);
-                case "CreateConnection" -> handleCreateConnection(request, region);
-                case "DescribeConnection" -> handleDescribeConnection(request, region);
-                case "UpdateConnection" -> handleUpdateConnection(request, region);
-                case "DeleteConnection" -> handleDeleteConnection(request, region);
-                case "ListConnections" -> handleListConnections(request, region);
-                case "CreateApiDestination" -> handleCreateApiDestination(request, region);
-                case "DescribeApiDestination" -> handleDescribeApiDestination(request, region);
-                case "UpdateApiDestination" -> handleUpdateApiDestination(request, region);
-                case "DeleteApiDestination" -> handleDeleteApiDestination(request, region);
-                case "ListApiDestinations" -> handleListApiDestinations(request, region);
-                case "StartReplay" -> handleStartReplay(request, region);
-                case "DescribeReplay" -> handleDescribeReplay(request, region);
-                case "CancelReplay" -> handleCancelReplay(request, region);
-                case "ListReplays" -> handleListReplays(request, region);
-                default -> Response.status(400)
-                        .entity(new AwsErrorResponse("UnsupportedOperation", "Operation " + action + " is not supported."))
-                        .build();
-            };
+            String busMember = BUS_MEMBERS.get(action);
+            String busName = busMember == null ? null : JsonNodes.asText(request.path(busMember), null);
+            // A plain name is a bus of the account and Region the request runs in.
+            EventBusReference bus = EventBridgeService.isBusArn(busName)
+                    ? eventBridgeService.busNamedBy(busName, region) : null;
+            if (bus != null && bus.inAnotherAccount()) {
+                requireActsAcrossAccounts(caller, action, request, busName);
+            }
+            if (BUS_KEY_OPERATIONS.contains(action)) {
+                busKeys.require(caller, action, busName, region);
+            }
+            return bus == null ? respond(action, request, region, null, caller)
+                    : bus.call(() -> respond(action, request, bus.region(), bus.callerAccountId(), caller));
         } catch (AwsException e) {
             return Response.status(e.getHttpStatus())
                     .entity(new AwsErrorResponse(e.getErrorCode(), e.getMessage()))
@@ -118,13 +136,87 @@ public class EventBridgeHandler {
         }
     }
 
-    private Response handleCreateEventBus(JsonNode request, String region) {
+    /**
+     * Refuses {@code action} on another account's event bus where AWS has it act in the caller's own account alone, and
+     * for a rule named outside the characters a rule's name takes: a slash in it would read as another bus's rule in
+     * the ARN that bus's policy was asked for.
+     */
+    private void requireActsAcrossAccounts(Caller caller, String action, JsonNode request, String busArn) {
+        if (OWN_ACCOUNT_OPERATIONS.contains(action)) {
+            throw busKeys.notAcrossAccounts(caller, action, busArn);
+        }
+        if (!"DescribeEventBus".equals(action)) {
+            String member = OF_A_RULE.contains(action) ? "Rule" : "Name";
+            EventBridgeService.validateRuleName(member.toLowerCase(Locale.ROOT),
+                    JsonNodes.asText(request.path(member), null));
+        }
+    }
+
+    /**
+     * @param callerAccount the account of a caller whose request acts on a bus it names by ARN, or null for a request
+     *                      that runs in its caller's own account
+     */
+    private Response respond(String action, JsonNode request, String region, String callerAccount, Caller caller) {
+        EventBridgeRequestShapes.check(action, request, (member, name) -> eventBridgeService.isStored(member, name,
+                JsonNodes.asText(request.path("Rule"), null), JsonNodes.asText(request.path("EventBusName"), null),
+                region));
+        return switch (action) {
+            case "CreateEventBus" -> handleCreateEventBus(request, region, givenKeys.ofEventBus(caller, action));
+            case "DeleteEventBus" -> handleDeleteEventBus(request, region);
+            case "DescribeEventBus" -> handleDescribeEventBus(request, region);
+            case "UpdateEventBus" -> handleUpdateEventBus(request, region, givenKeys.ofEventBus(caller, action));
+            case "ListEventBuses" -> handleListEventBuses(request, region);
+            case "PutRule" -> handlePutRule(request, region, callerAccount);
+            case "DeleteRule" -> handleDeleteRule(request, region);
+            case "DescribeRule" -> handleDescribeRule(request, region);
+            case "ListRules" -> handleListRules(request, region);
+            case "EnableRule" -> handleEnableRule(request, region);
+            case "DisableRule" -> handleDisableRule(request, region);
+            case "PutTargets" -> handlePutTargets(request, region, callerAccount);
+            case "RemoveTargets" -> handleRemoveTargets(request, region);
+            case "ListTargetsByRule" -> handleListTargetsByRule(request, region);
+            case "ListRuleNamesByTarget" -> handleListRuleNamesByTarget(request, region);
+            case "PutEvents" -> handlePutEvents(request, region);
+            case "TestEventPattern" -> handleTestEventPattern(request);
+            case "ListTagsForResource" -> handleListTagsForResource(request, region);
+            case "TagResource" -> handleTagResource(request, region);
+            case "UntagResource" -> handleUntagResource(request, region);
+            case "PutPermission" -> handlePutPermission(request, region);
+            case "RemovePermission" -> handleRemovePermission(request, region);
+            case "CreateArchive" -> handleCreateArchive(request, region, givenKeys.ofArchive(caller, action));
+            case "DescribeArchive" -> handleDescribeArchive(request, region);
+            case "UpdateArchive" -> handleUpdateArchive(request, region, givenKeys.ofArchive(caller, action));
+            case "DeleteArchive" -> handleDeleteArchive(request, region);
+            case "ListArchives" -> handleListArchives(request, region);
+            case "CreateConnection" ->
+                    handleCreateConnection(request, region, givenKeys.ofConnection(caller, action));
+            case "DescribeConnection" -> handleDescribeConnection(request, region);
+            case "UpdateConnection" ->
+                    handleUpdateConnection(request, region, givenKeys.ofConnection(caller, action));
+            case "DeleteConnection" -> handleDeleteConnection(request, region);
+            case "ListConnections" -> handleListConnections(request, region);
+            case "CreateApiDestination" -> handleCreateApiDestination(request, region);
+            case "DescribeApiDestination" -> handleDescribeApiDestination(request, region);
+            case "UpdateApiDestination" -> handleUpdateApiDestination(request, region);
+            case "DeleteApiDestination" -> handleDeleteApiDestination(request, region);
+            case "ListApiDestinations" -> handleListApiDestinations(request, region);
+            case "StartReplay" -> handleStartReplay(request, region);
+            case "DescribeReplay" -> handleDescribeReplay(request, region);
+            case "CancelReplay" -> handleCancelReplay(request, region);
+            case "ListReplays" -> handleListReplays(request, region);
+            default -> Response.status(400)
+                    .entity(new AwsErrorResponse("UnsupportedOperation", "Operation " + action + " is not supported."))
+                    .build();
+        };
+    }
+
+    private Response handleCreateEventBus(JsonNode request, String region, KeyUse keyUse) {
         String name = JsonNodes.asText(request.path("Name"), null);
         String eventSourceName = JsonNodes.asText(request.path("EventSourceName"), null);
         String description = JsonNodes.asText(request.path("Description"), null);
         String kmsKey = JsonNodes.asText(request.path("KmsKeyIdentifier"), null);
         Map<String, String> tags = parseTagsArray(request.path("Tags"));
-        EventBus bus = eventBridgeService.createEventBus(name, eventSourceName, description, kmsKey,
+        EventBus bus = eventBridgeService.createEventBus(name, eventSourceName, description, kmsKey, keyUse,
                 configJson(request.path("DeadLetterConfig")), configJson(request.path("LogConfig")), tags, region);
         // CreateEventBus answers with the bus's ARN and the configuration it was given.
         ObjectNode configuration = buildBusNode(bus);
@@ -147,13 +239,13 @@ public class EventBridgeHandler {
         return Response.ok(buildBusNode(bus)).build();
     }
 
-    private Response handleUpdateEventBus(JsonNode request, String region) {
+    private Response handleUpdateEventBus(JsonNode request, String region, KeyUse keyUse) {
         String name = JsonNodes.asText(request.path("Name"), null);
         String description = JsonNodes.asText(request.path("Description"), null);
         String kmsKey = JsonNodes.asText(request.path("KmsKeyIdentifier"), null);
         // Empty {} is treated as "no change", matching how omitted/null inputs flow.
         // Only a populated object triggers a write to the bus's nested config field.
-        EventBus bus = eventBridgeService.updateEventBus(name, description, kmsKey,
+        EventBus bus = eventBridgeService.updateEventBus(name, description, kmsKey, keyUse,
                 configJson(request.path("DeadLetterConfig")), configJson(request.path("LogConfig")), region);
         return Response.ok(buildBusNode(bus)).build();
     }
@@ -179,7 +271,7 @@ public class EventBridgeHandler {
         return Response.ok(response).build();
     }
 
-    private Response handlePutRule(JsonNode request, String region) {
+    private Response handlePutRule(JsonNode request, String region, String creatorAccount) {
         String name = JsonNodes.asText(request.path("Name"), null);
         String busName = JsonNodes.asText(request.path("EventBusName"), null);
         String eventPattern = JsonNodes.asText(request.path("EventPattern"), null);
@@ -189,7 +281,7 @@ public class EventBridgeHandler {
         String roleArn = JsonNodes.asText(request.path("RoleArn"), null);
         Map<String, String> tags = parseTagsArray(request.path("Tags"));
         Rule rule = eventBridgeService.putRule(name, busName, eventPattern, scheduleExpression,
-                state, description, roleArn, tags, region);
+                state, description, roleArn, tags, region, creatorAccount);
         ObjectNode response = objectMapper.createObjectNode();
         response.put("RuleArn", rule.getArn());
         return Response.ok(response).build();
@@ -206,7 +298,8 @@ public class EventBridgeHandler {
         String name = JsonNodes.asText(request.path("Name"), null);
         String busName = JsonNodes.asText(request.path("EventBusName"), null);
         Rule rule = eventBridgeService.describeRule(name, busName, region);
-        return Response.ok(buildRuleNode(rule)).build();
+        // ListRules answers without it.
+        return Response.ok(buildRuleNode(rule).put("CreatedBy", EventBridgeService.creatorOf(rule))).build();
     }
 
     private Response handleListRules(JsonNode request, String region) {
@@ -226,23 +319,8 @@ public class EventBridgeHandler {
         return Response.ok(response).build();
     }
 
-    /**
-     * Reads an integer {@code Limit} without coercion: a string, boolean or fractional value is
-     * a SerializationException, and an integral value wider than an int fails the range check
-     * instead of being truncated into it.
-     */
     private static Integer readLimit(JsonNode limit) {
-        if (limit.isMissingNode() || limit.isNull()) {
-            return null;
-        }
-        if (!limit.isIntegralNumber()) {
-            throw new AwsException("SerializationException",
-                    "'" + JsonNodes.asText(limit) + "' can not be converted to Integer", 400);
-        }
-        if (!JsonNodes.canConvertToInt(limit)) {
-            throw EventBridgeService.limitOutOfRange(JsonNodes.asText(limit), limit.bigIntegerValue().signum() < 0);
-        }
-        return JsonNodes.intValue(limit);
+        return limit.isMissingNode() || limit.isNull() ? null : Integer.valueOf(JsonNodes.intValue(limit));
     }
 
     private Response handleEnableRule(JsonNode request, String region) {
@@ -259,7 +337,7 @@ public class EventBridgeHandler {
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
-    private Response handlePutTargets(JsonNode request, String region) {
+    private Response handlePutTargets(JsonNode request, String region, String callerAccount) {
         String ruleName = JsonNodes.asText(request.path("Rule"), null);
         String busName = JsonNodes.asText(request.path("EventBusName"), null);
         List<Target> targets = new ArrayList<>();
@@ -323,7 +401,7 @@ public class EventBridgeHandler {
                 targets.add(target);
             }
         }
-        int failed = eventBridgeService.putTargets(ruleName, busName, targets, region);
+        int failed = eventBridgeService.putTargets(ruleName, busName, targets, region, callerAccount);
         ObjectNode response = objectMapper.createObjectNode();
         response.put("FailedEntryCount", failed);
         response.putArray("FailedEntries");
@@ -352,9 +430,9 @@ public class EventBridgeHandler {
     }
 
     private Response handleListRuleNamesByTarget(JsonNode request, String region) {
-        String targetArn = targetLookupString(request, "TargetArn");
-        String busName = targetLookupString(request, "EventBusName");
-        String nextToken = targetLookupString(request, "NextToken");
+        String targetArn = JsonNodes.asText(request.path("TargetArn"), null);
+        String busName = JsonNodes.asText(request.path("EventBusName"), null);
+        String nextToken = JsonNodes.asText(request.path("NextToken"), null);
         PaginatedResult<String> page = eventBridgeService.listRuleNamesByTarget(
                 targetArn, busName, readLimit(request.path("Limit")), nextToken, region);
         ObjectNode response = objectMapper.createObjectNode();
@@ -364,17 +442,6 @@ public class EventBridgeHandler {
             response.put("NextToken", page.nextToken());
         }
         return Response.ok(response).build();
-    }
-
-    private static String targetLookupString(JsonNode request, String field) {
-        JsonNode value = request.path(field);
-        if (value.isMissingNode() || value.isNull()) {
-            return null;
-        }
-        if (!value.isString()) {
-            throw new AwsException("SerializationException", field + " must be a string.", 400);
-        }
-        return value.stringValue(null);
     }
 
     private Response handleListTargetsByRule(JsonNode request, String region) {
@@ -469,7 +536,7 @@ public class EventBridgeHandler {
                 entries.add(entry);
             }
         }
-        EventBridgeService.PutEventsResult result = eventBridgeService.putEventsFromRequest(entries, region);
+        EventBridgeService.PutEventsResult result = eventBridgeService.putEventsOfCaller(entries, region);
         ObjectNode response = objectMapper.createObjectNode();
         response.put("FailedEntryCount", result.failedCount());
         ArrayNode resultEntries = response.putArray("Entries");
@@ -534,9 +601,15 @@ public class EventBridgeHandler {
         String principal = JsonNodes.asText(request.path("Principal"), null);
         String statementId = JsonNodes.asText(request.path("StatementId"), null);
         String policy = JsonNodes.asText(request.path("Policy"), null);
-        JsonNode conditionNode = request.path("Condition");
-        String conditionJson = conditionNode.isMissingNode() || conditionNode.isNull()
-                ? null : conditionNode.toString();
+        JsonNode condition = request.path("Condition");
+        String conditionJson = null;
+        if (condition.isObject()) {
+            // The statement holds it as IAM does: {"StringEquals": {"aws:PrincipalOrgID": "o-..."}}.
+            ObjectNode block = objectMapper.createObjectNode();
+            block.putObject(JsonNodes.asText(condition.path("Type"), "")).set(
+                    JsonNodes.asText(condition.path("Key"), ""), condition.path("Value"));
+            conditionJson = block.toString();
+        }
         eventBridgeService.putPermission(busName, action, principal, statementId,
                 conditionJson, policy, region);
         return Response.ok(objectMapper.createObjectNode()).build();
@@ -552,7 +625,7 @@ public class EventBridgeHandler {
 
     // ──────────────────────────── Archives ────────────────────────────
 
-    private Response handleCreateArchive(JsonNode request, String region) {
+    private Response handleCreateArchive(JsonNode request, String region, KeyUse keyUse) {
         // AWS refuses a tag list on an archive, as it does the tag operations, and creates nothing; an empty list is accepted.
         JsonNode tags = request.path("Tags");
         if (tags.isArray() && !tags.isEmpty()) {
@@ -562,9 +635,10 @@ public class EventBridgeHandler {
         String eventSourceArn = JsonNodes.asText(request.path("EventSourceArn"), null);
         String description = JsonNodes.asText(request.path("Description"), null);
         String eventPattern = JsonNodes.asText(request.path("EventPattern"), null);
+        String kmsKeyIdentifier = JsonNodes.asText(request.path("KmsKeyIdentifier"), null);
         int retentionDays = JsonNodes.asInt(request.path("RetentionDays"), 0);
-        Archive archive = eventBridgeService.createArchive(
-                archiveName, eventSourceArn, description, eventPattern, retentionDays, region);
+        Archive archive = eventBridgeService.createArchive(archiveName, eventSourceArn, description, eventPattern,
+                retentionDays, kmsKeyIdentifier, keyUse, region);
         ObjectNode response = objectMapper.createObjectNode();
         response.put("ArchiveArn", archive.getArchiveArn());
         response.put("State", archive.getState().name());
@@ -578,14 +652,15 @@ public class EventBridgeHandler {
         return Response.ok(buildArchiveNode(archive, true)).build();
     }
 
-    private Response handleUpdateArchive(JsonNode request, String region) {
+    private Response handleUpdateArchive(JsonNode request, String region, KeyUse keyUse) {
         String archiveName = JsonNodes.asText(request.path("ArchiveName"), null);
         String description = JsonNodes.asText(request.path("Description"), null);
         String eventPattern = JsonNodes.asText(request.path("EventPattern"), null);
+        String kmsKeyIdentifier = JsonNodes.asText(request.path("KmsKeyIdentifier"), null);
         Integer retentionDays = request.hasNonNull("RetentionDays")
                 ? JsonNodes.asInt(request.get("RetentionDays"), 0) : null;
         Archive archive = eventBridgeService.updateArchive(
-                archiveName, description, eventPattern, retentionDays, region);
+                archiveName, description, eventPattern, kmsKeyIdentifier, keyUse, retentionDays, region);
         ObjectNode response = objectMapper.createObjectNode();
         response.put("ArchiveArn", archive.getArchiveArn());
         response.put("State", archive.getState().name());
@@ -619,7 +694,7 @@ public class EventBridgeHandler {
 
     // ──────────────────────────── Connections ────────────────────────────
 
-    private Response handleCreateConnection(JsonNode request, String region) {
+    private Response handleCreateConnection(JsonNode request, String region, KeyUse keyUse) {
         Connection connection = eventBridgeService.createConnection(
                 JsonNodes.asText(request.path("Name"), null),
                 JsonNodes.asText(request.path("Description"), null),
@@ -627,7 +702,7 @@ public class EventBridgeHandler {
                 objectAsJson(request.path("AuthParameters")),
                 objectAsJson(request.path("InvocationConnectivityParameters")),
                 JsonNodes.asText(request.path("KmsKeyIdentifier"), null),
-                region);
+                keyUse, region);
         ObjectNode response = objectMapper.createObjectNode();
         response.put("ConnectionArn", connection.getConnectionArn());
         response.put("ConnectionState", connection.getConnectionState().name());
@@ -642,7 +717,7 @@ public class EventBridgeHandler {
         return Response.ok(buildConnectionNode(connection, true)).build();
     }
 
-    private Response handleUpdateConnection(JsonNode request, String region) {
+    private Response handleUpdateConnection(JsonNode request, String region, KeyUse keyUse) {
         Connection connection = eventBridgeService.updateConnection(
                 JsonNodes.asText(request.path("Name"), null),
                 JsonNodes.asText(request.path("Description"), null),
@@ -650,7 +725,7 @@ public class EventBridgeHandler {
                 objectAsJson(request.path("AuthParameters")),
                 objectAsJson(request.path("InvocationConnectivityParameters")),
                 JsonNodes.asText(request.path("KmsKeyIdentifier"), null),
-                region);
+                keyUse, region);
         ObjectNode response = objectMapper.createObjectNode();
         response.put("ConnectionArn", connection.getConnectionArn());
         response.put("ConnectionState", connection.getConnectionState().name());
@@ -746,10 +821,7 @@ public class EventBridgeHandler {
         String namePrefix = JsonNodes.asText(request.path("NamePrefix"), null);
         String connectionArn = JsonNodes.asText(request.path("ConnectionArn"), null);
         String nextToken = JsonNodes.asText(request.path("NextToken"), null);
-        int limit = request.hasNonNull("Limit") ? JsonNodes.asInt(request.path("Limit"), 0) : 100;
-        if (limit < 1 || limit > 100) {
-            throw new AwsException("ValidationException", "Limit must be between 1 and 100.", 400);
-        }
+        int limit = JsonNodes.asInt(request.path("Limit"), 100);
         // The list is sorted by name, so NextToken is simply the name of the last item on the previous page
         List<ApiDestination> destinations = eventBridgeService.listApiDestinations(namePrefix, connectionArn, region)
                 .stream()
@@ -798,9 +870,11 @@ public class EventBridgeHandler {
         Instant eventStartTime = parseTimestamp(request.path("EventStartTime"));
         Instant eventEndTime = parseTimestamp(request.path("EventEndTime"));
         String destinationArn = JsonNodes.asText(request.path("Destination").path("Arn"), null);
+        List<String> filterArns = new ArrayList<>();
+        request.path("Destination").path("FilterArns").forEach(arn -> filterArns.add(JsonNodes.asText(arn)));
         Replay replay = eventBridgeService.startReplay(
                 replayName, description, eventSourceArn,
-                eventStartTime, eventEndTime, destinationArn, region);
+                eventStartTime, eventEndTime, destinationArn, filterArns, region);
         ObjectNode response = objectMapper.createObjectNode();
         response.put("ReplayArn", replay.getReplayArn());
         response.put("State", replay.getState().name());
@@ -857,7 +931,7 @@ public class EventBridgeHandler {
             node.put("CreationTime", bus.getCreatedTime().getEpochSecond());
         }
         if (bus.getPolicy() != null) {
-            node.put("Policy", eventBridgeService.policyAsKept(bus));
+            node.put("Policy", eventBridgeService.policyOf(bus));
         }
         if (bus.getKmsKeyIdentifier() != null) {
             node.put("KmsKeyIdentifier", bus.getKmsKeyIdentifier());
@@ -919,16 +993,10 @@ public class EventBridgeHandler {
         };
     }
 
-    private Map<String, String> parseTagsArray(JsonNode tagsNode) {
+    private static Map<String, String> parseTagsArray(JsonNode tagsNode) {
         Map<String, String> tags = new HashMap<>();
-        if (tagsNode != null && tagsNode.isArray()) {
-            for (JsonNode tag : tagsNode) {
-                String key = JsonNodes.asText(tag.path("Key"), null);
-                String value = JsonNodes.asText(tag.path("Value"), null);
-                if (key != null) {
-                    tags.put(key, value);
-                }
-            }
+        for (JsonNode tag : tagsNode) {
+            tags.put(JsonNodes.asText(tag.path("Key"), null), JsonNodes.asText(tag.path("Value"), null));
         }
         return tags;
     }
@@ -951,6 +1019,9 @@ public class EventBridgeHandler {
             }
             if (archive.getEventPattern() != null) {
                 node.put("EventPattern", archive.getEventPattern());
+            }
+            if (archive.getKmsKeyIdentifier() != null) {
+                node.put("KmsKeyIdentifier", archive.getKmsKeyIdentifier());
             }
             if (archive.getStateReason() != null) {
                 node.put("StateReason", archive.getStateReason());
@@ -1080,6 +1151,9 @@ public class EventBridgeHandler {
             if (replay.getDestinationArn() != null) {
                 ObjectNode dest = node.putObject("Destination");
                 dest.put("Arn", replay.getDestinationArn());
+                if (replay.getFilterArns() != null) {
+                    replay.getFilterArns().forEach(dest.putArray("FilterArns")::add);
+                }
             }
         }
         return node;

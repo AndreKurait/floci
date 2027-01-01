@@ -1,7 +1,9 @@
 package io.floci.aws.services.dsql;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.StsResourceType;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.PublicAccessConditions;
 import io.floci.aws.services.iam.PublicAccessTrustedKeys;
@@ -51,9 +53,12 @@ final class DsqlClusterPolicies {
     static final String PUBLIC = "Aurora DSQL can't apply the policy because it grants public access. Modify the"
             + " policy to restrict access and try again.";
 
-    private static final Pattern IAM_ARN = Pattern.compile("arn:[^:]+:iam::\\d{12}:(root|role/.+|user/.+)");
+    private static final Pattern IAM_ARN = Pattern.compile("arn:[^:]+:iam::\\d{12}:(" + IamResourceType.ROOT.prefix() + "|" // partition-literal[arn-regex]: accepts any partition id
+                    + IamResourceType.ROLE.prefix() + ".+|"
+                    + IamResourceType.USER.prefix() + ".+)");
     /** A role session, which has no record to look up. */
-    private static final Pattern SESSION_ARN = Pattern.compile("arn:[^:]+:sts::\\d{12}:assumed-role/.+");
+    private static final Pattern SESSION_ARN = Pattern.compile("arn:[^:]+:sts::\\d{12}:" // partition-literal[arn-regex]: accepts any partition id
+                    + StsResourceType.ASSUMED_ROLE.prefix() + ".+");
     /** Jackson's default pretty printer, with the line feed AWS writes on any platform. */
     private static final DefaultPrettyPrinter PRETTY =
             new DefaultPrettyPrinter().withObjectIndenter(new DefaultIndenter("  ", "\n"));
@@ -99,22 +104,7 @@ final class DsqlClusterPolicies {
         for (JsonNode statement : each) {
             keptStatements.add(statement(mapper, statement, partition, principalExists));
         }
-        return written(mapper, StoredPolicyForm.document(mapper, version, id, keptStatements));
-    }
-
-    /**
-     * A kept policy, its principals shown by the ids IAM keeps them by once it holds them no more, written again in
-     * the form DSQL keeps a policy in.
-     */
-    static String written(ObjectMapper mapper, String keptPolicy) {
-        try {
-            return written(mapper, mapper.readTree(keptPolicy));
-        } catch (JacksonException e) {
-            throw new IllegalStateException("A kept policy is read as JSON", e);
-        }
-    }
-
-    private static String written(ObjectMapper mapper, JsonNode kept) {
+        ObjectNode kept = StoredPolicyForm.document(mapper, version, id, keptStatements);
         try {
             return mapper.writer().with(PRETTY).writeValueAsString(kept);
         } catch (JacksonException e) {
@@ -257,7 +247,7 @@ final class DsqlClusterPolicies {
             case "StringLike" -> values.stream().allMatch(value -> key.holdsArn()
                     ? PublicAccessConditions.isFixedAccountArn(value)
                     : PublicAccessConditions.isFixedValue(value));
-            case "ArnEquals", "ArnLike" -> values.stream().allMatch(value -> value.split(":", 6).length < 6
+            case "ArnEquals", "ArnLike" -> values.stream().allMatch(value -> value.split(":", 6).length < 6 // partition-literal[arn-split]: a condition value may be a pattern, not an ARN
                     || PublicAccessConditions.isFixedAccountArn(value));
             case "Bool" -> key.holdsBoolean() && values.stream().allMatch("true"::equalsIgnoreCase);
             default -> false;

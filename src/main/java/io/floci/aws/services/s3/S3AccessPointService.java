@@ -43,7 +43,8 @@ public class S3AccessPointService implements Resettable, AccountPurgeable {
     private static final Pattern ACCESS_POINT_NAME = Pattern.compile("[a-z0-9](?:[a-z0-9-]{1,48}[a-z0-9])");
     private static final int MAX_LIST_RESULTS = 1000;
     private static final int MAX_DNS_LABEL_LENGTH = 63;
-    private static final String ALIAS_SUFFIX = "-s3alias";
+    /** Reserved for access point aliases: neither a bucket nor an access point is named with it. */
+    static final String ALIAS_SUFFIX = "-s3alias";
     private static final String EXT_ALIAS_SUFFIX = "-ext-s3alias";
     private static final int ALIAS_HASH_LENGTH = 12;
 
@@ -292,17 +293,15 @@ public class S3AccessPointService implements Resettable, AccountPurgeable {
         return findByArn(arn).orElseThrow(S3AccessPointService::noSuchAccessPoint);
     }
 
-    public boolean hasAccessPointsForBucket(String bucketAccountId, String bucketName) {
-        if (bucketName == null || bucketName.isBlank()) {
-            return false;
-        }
-        for (S3AccessPoint ap : accessPointStore.scanAllAccounts()) {
-            if (bucketName.equals(ap.getBucket())
-                    && (bucketAccountId == null || bucketAccountId.equals(ap.getBucketAccountId()))) {
-                return true;
-            }
-        }
-        return false;
+    /**
+     * Whether an access point of the bucket's own account keeps the bucket {@code bucketName} of
+     * {@code bucketAccountId} from being deleted: "You can delete buckets only if they don't have any S3 Access Points
+     * [...] attached within the same account".
+     */
+    public boolean hasSameAccountAccessPoints(String bucketAccountId, String bucketName) {
+        return accessPointStore.scanForAccount(bucketAccountId, key -> true).stream()
+                .anyMatch(ap -> bucketName.equals(ap.getBucket())
+                        && bucketAccountId.equals(ap.getBucketAccountId()));
     }
 
     /** The tags of the access point the ARN {@code arn} names; none for an ARN naming no stored access point. */
@@ -332,7 +331,7 @@ public class S3AccessPointService implements Resettable, AccountPurgeable {
     /**
      * PutAccessPointPolicy: refuses a policy as S3 Control answered the policies AWS's evaluation suite recorded, an
      * empty one as one that is not JSON ({@link S3BucketPolicyValidator#validateAccessPointPolicy}). Keeps, beside
-     * the policy, the unique id of each role or user it names, as a bucket policy does ({@link S3PolicyPrincipalIds}):
+     * the policy, the unique id of each role or user it names, as a bucket policy does ({@link PolicyPrincipalIds}):
      * the IAM User Guide says "the principal ID appears in resource-based policies", and the S3 User Guide names "S3
      * resource-based policies (bucket policies and access point policies)".
      */
@@ -375,7 +374,7 @@ public class S3AccessPointService implements Resettable, AccountPurgeable {
     /**
      * The policy of {@code accessPoint} as it is shown and evaluated: a role or user it names written as the ARN IAM
      * holds the unique id it was kept by under now, and as that id when IAM holds it no more
-     * ({@link S3PolicyPrincipalIds#shown}); as put without S3.
+     * ({@link PolicyPrincipalIds#shown}); as put without S3.
      */
     String shownPolicy(S3AccessPoint accessPoint) {
         return PolicyPrincipalIds.shown(accessPoint.getPolicy(), accessPoint.getPolicyPrincipalIds(),

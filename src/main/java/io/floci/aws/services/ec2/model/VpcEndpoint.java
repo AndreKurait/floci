@@ -1,12 +1,13 @@
 package io.floci.aws.services.ec2.model;
 
+import com.fasterxml.jackson.annotation.JsonAlias;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -35,15 +36,23 @@ public class VpcEndpoint {
      * The addresses the caller pinned per subnet through {@code SubnetConfiguration}. AWS assigns
      * each one to the endpoint's network interface in that subnet, so this is read back from the
      * interfaces rather than from the endpoint. A subnet with no entry keeps the address floci
-     * synthesizes for it.
+     * chose for it, see {@link #getInterfaceAddresses}.
      */
     private List<VpcEndpointSubnetConfiguration> subnetConfigurations = new ArrayList<>();
+    private Map<String, String> interfaceAddresses = new HashMap<>();
+    /**
+     * What the caller named at create or modify, kept to be read back: Floci reaches no service
+     * through them and builds no private hosted zones from the DNS options.
+     */
+    private VpcEndpointDnsOptions dnsOptions;
+    private String serviceRegion;
+    private String resourceConfigurationArn;
+    private String serviceNetworkArn;
     private List<Tag> tags = new ArrayList<>();
-    // The CreateVpcEndpoint ClientToken and the request it came with, kept so a retry can be told
-    // from a reuse with other parameters. The tags are the request's, not the endpoint's current ones.
+    /** The token of the request that made the endpoint, with its parameters and tags, for a request that repeats it. */
     private String clientToken;
-    private List<String> requestParameters = new ArrayList<>();
-    private Map<String, String> requestTags = new LinkedHashMap<>();
+    private List<String> creationParameters = new ArrayList<>();
+    private Map<String, String> creationTags = new HashMap<>();
 
     public VpcEndpoint() {}
 
@@ -61,6 +70,9 @@ public class VpcEndpoint {
 
     public String getState() { return state; }
     public void setState(String state) { this.state = state; }
+
+    /** Whether the service takes its traffic: it is {@code available}, or {@code pending} while its network is made. */
+    public boolean accepted() { return "available".equals(state) || "pending".equals(state); }
 
     public String getIpAddressType() { return ipAddressType; }
     public void setIpAddressType(String ipAddressType) { this.ipAddressType = ipAddressType; }
@@ -96,15 +108,44 @@ public class VpcEndpoint {
         this.subnetConfigurations = subnetConfigurations;
     }
 
+    /**
+     * The IPv4 address of the endpoint's interface in each subnet, by the subnet's ID, chosen when the interface is
+     * made and kept as long as it lives. An endpoint an earlier version stored has none until it is modified.
+     */
+    public Map<String, String> getInterfaceAddresses() { return interfaceAddresses; }
+    public void setInterfaceAddresses(Map<String, String> interfaceAddresses) {
+        this.interfaceAddresses = interfaceAddresses != null ? interfaceAddresses : new HashMap<>();
+    }
+
+    public VpcEndpointDnsOptions getDnsOptions() { return dnsOptions; }
+    public void setDnsOptions(VpcEndpointDnsOptions dnsOptions) { this.dnsOptions = dnsOptions; }
+
+    public String getServiceRegion() { return serviceRegion; }
+    public void setServiceRegion(String serviceRegion) { this.serviceRegion = serviceRegion; }
+
+    public String getResourceConfigurationArn() { return resourceConfigurationArn; }
+    public void setResourceConfigurationArn(String resourceConfigurationArn) {
+        this.resourceConfigurationArn = resourceConfigurationArn;
+    }
+
+    public String getServiceNetworkArn() { return serviceNetworkArn; }
+    public void setServiceNetworkArn(String serviceNetworkArn) { this.serviceNetworkArn = serviceNetworkArn; }
+
     public List<Tag> getTags() { return tags; }
     public void setTags(List<Tag> tags) { this.tags = tags; }
 
     public String getClientToken() { return clientToken; }
     public void setClientToken(String clientToken) { this.clientToken = clientToken; }
 
-    public List<String> getRequestParameters() { return requestParameters; }
-    public void setRequestParameters(List<String> value) { requestParameters = new ArrayList<>(value); }
+    public List<String> getCreationParameters() { return creationParameters; }
+    @JsonAlias("requestParameters")
+    public void setCreationParameters(List<String> creationParameters) {
+        this.creationParameters = creationParameters != null ? creationParameters : new ArrayList<>();
+    }
 
-    public Map<String, String> getRequestTags() { return requestTags; }
-    public void setRequestTags(Map<String, String> requestTags) { this.requestTags = requestTags; }
+    public Map<String, String> getCreationTags() { return creationTags; }
+    @JsonAlias("requestTags")
+    public void setCreationTags(Map<String, String> creationTags) {
+        this.creationTags = creationTags != null ? creationTags : new HashMap<>();
+    }
 }

@@ -1,6 +1,7 @@
 package io.floci.aws.services.iam;
 
 import io.floci.aws.core.common.AccountResolver;
+import io.floci.aws.core.common.ArnResourcePrefix;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsNamespaces;
@@ -10,10 +11,12 @@ import io.floci.aws.core.common.AwsQueryResponse;
 import io.floci.aws.core.common.AwsServiceNamespaces;
 import io.floci.aws.core.common.IamGlobalConditionKeys;
 import io.floci.aws.core.common.IamGlobalConditionKeys.ValueSource;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.SignedMarkers;
 import io.floci.aws.core.common.XmlBuilder;
+import io.floci.aws.core.common.auth.SigV4Canonicalization;
 import io.floci.aws.services.iam.IamPolicyEvaluator.SimulatedResourcePolicy;
 import io.floci.aws.services.iam.model.AccessKey;
 import io.floci.aws.services.iam.model.AccessKeyLastUsed;
@@ -35,6 +38,7 @@ import io.floci.aws.services.iam.model.OutboundWebIdentityFederation;
 import io.floci.aws.services.iam.model.PolicyParameter;
 import io.floci.aws.services.iam.model.PolicySource;
 import io.floci.aws.services.iam.model.PolicyVersion;
+import io.floci.aws.services.iam.model.SAMLPrivateKey;
 import io.floci.aws.services.iam.model.SAMLProvider;
 import io.floci.aws.services.iam.model.ServerCertificate;
 import io.floci.aws.services.iam.model.ServiceLastAccessedEntity;
@@ -71,6 +75,7 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.function.BiConsumer;
 import java.util.function.Function;
+import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
 /**
@@ -82,8 +87,12 @@ import java.util.stream.Stream;
 public class IamQueryHandler {
 
     private static final Logger LOG = Logger.getLogger(IamQueryHandler.class);
+    private static final Map<String, IamResourceType> NAMED = Map.of("UserName", IamResourceType.USER,
+            "GroupName", IamResourceType.GROUP, "RoleName", IamResourceType.ROLE,
+            "InstanceProfileName", IamResourceType.INSTANCE_PROFILE);
 
-    /** {@code arnType} on {@code PolicySourceArn} and {@code TemplateArn}: 20 to 2048, no pattern. */
+    /** {@code role-template/{servicePrincipal}/{templateName}:{majorVersion}}, the version without leading zeros. */
+    private static final Pattern ROLE_TEMPLATE = Pattern.compile("role-template/[^/:]+/[^/:]+:[1-9][0-9]*");
 
     private final IamService iamService;
     private final IamPolicyEvaluator policyEvaluator;
@@ -138,11 +147,34 @@ public class IamQueryHandler {
         return response;
     }
 
-    private Response dispatch(String action, MultivaluedMap<String, String> params, String authorization) {
+    /**
+     * The request with each user, group, role, instance profile and policy it names spelled as it is stored, which is
+     * how the enforcement check reads them too ({@link IamStoredResourceArns}). A create keeps the name it asks for.
+     */
+    private MultivaluedMap<String, String> withStoredNames(String action, MultivaluedMap<String, String> params) {
+        if (Set.of("CreateUser", "CreateGroup", "CreateRole", "CreateInstanceProfile").contains(action)) {
+            return params;
+        }
+        MultivaluedMap<String, String> named = new MultivaluedHashMap<>(params);
+        NAMED.forEach((parameter, type) -> {
+            String name = params.getFirst(parameter);
+            if (name != null) {
+                iamService.storedName(type, name).ifPresent(stored -> named.putSingle(parameter, stored));
+            }
+        });
+        String arn = params.getFirst("PolicyArn");
+        if (arn != null && !action.startsWith("Attach") && !action.startsWith("Detach")) {
+            iamService.storedPolicyArn(arn).ifPresent(stored -> named.putSingle("PolicyArn", stored));
+        }
+        return named;
+    }
+
+    private Response dispatch(String action, MultivaluedMap<String, String> request, String authorization) {
         try {
-            IamArnShapes.checkPolicySourceArn(action, params);
-            IamRequestShapes.check(action, params);
-            IamArnShapes.checkPolicyArn(action, params);
+            IamArnShapes.checkPolicySourceArn(action, request);
+            IamRequestShapes.check(action, request);
+            IamArnShapes.checkArns(action, request);
+            MultivaluedMap<String, String> params = withStoredNames(action, request);
             return switch (action) {
             // Users
             case "CreateUser" -> handleCreateUser(params);
@@ -187,14 +219,14 @@ public class IamQueryHandler {
             case "ListMFADeviceTags" -> handleListMFADeviceTags(params);
 
             // Identity providers & server certificates
-            case "ListSAMLProviders" -> handleListSAMLProviders(authorization);
-            case "CreateSAMLProvider" -> handleCreateSAMLProvider(params, authorization);
-            case "GetSAMLProvider" -> handleGetSAMLProvider(params, authorization);
-            case "UpdateSAMLProvider" -> handleUpdateSAMLProvider(params, authorization);
-            case "DeleteSAMLProvider" -> handleDeleteSAMLProvider(params, authorization);
-            case "TagSAMLProvider" -> handleTagSAMLProvider(params, authorization);
-            case "UntagSAMLProvider" -> handleUntagSAMLProvider(params, authorization);
-            case "ListSAMLProviderTags" -> handleListSAMLProviderTags(params, authorization);
+            case "ListSAMLProviders" -> handleListSAMLProviders();
+            case "CreateSAMLProvider" -> handleCreateSAMLProvider(params);
+            case "GetSAMLProvider" -> handleGetSAMLProvider(params);
+            case "UpdateSAMLProvider" -> handleUpdateSAMLProvider(params);
+            case "DeleteSAMLProvider" -> handleDeleteSAMLProvider(params);
+            case "TagSAMLProvider" -> handleTagSAMLProvider(params);
+            case "UntagSAMLProvider" -> handleUntagSAMLProvider(params);
+            case "ListSAMLProviderTags" -> handleListSAMLProviderTags(params);
             case "ListOpenIDConnectProviders" -> handleListOpenIDConnectProviders(params);
             case "CreateOpenIDConnectProvider" -> handleCreateOpenIDConnectProvider(params);
             case "GetOpenIDConnectProvider" -> handleGetOpenIDConnectProvider(params);
@@ -325,7 +357,7 @@ public class IamQueryHandler {
             case "DeleteAccessKey" -> handleDeleteAccessKey(params, authorization);
             case "ListAccessKeys" -> handleListAccessKeys(params, authorization);
             case "UpdateAccessKey" -> handleUpdateAccessKey(params, authorization);
-            case "GetAccessKeyLastUsed" -> handleGetAccessKeyLastUsed(params);
+            case "GetAccessKeyLastUsed" -> handleGetAccessKeyLastUsed(params, authorization);
 
             case "ListOrganizationsFeatures" -> handleListOrganizationsFeatures(params);
             case "EnableOrganizationsRootCredentialsManagement" -> handleEnableOrganizationsRootCredentialsManagement(params);
@@ -355,15 +387,15 @@ public class IamQueryHandler {
             case "GetContextKeysForPrincipalPolicy" -> handleGetContextKeysForPrincipalPolicy(params);
 
             // Last-Accessed Reporting (Access Advisor)
-            case "GenerateServiceLastAccessedDetails" -> handleGenerateServiceLastAccessedDetails(params, authorization);
-            case "GetServiceLastAccessedDetails" -> handleGetServiceLastAccessedDetails(params, authorization);
+            case "GenerateServiceLastAccessedDetails" -> handleGenerateServiceLastAccessedDetails(params);
+            case "GetServiceLastAccessedDetails" -> handleGetServiceLastAccessedDetails(params);
             case "GetServiceLastAccessedDetailsWithEntities" ->
-                    handleGetServiceLastAccessedDetailsWithEntities(params, authorization);
+                    handleGetServiceLastAccessedDetailsWithEntities(params);
             case "GenerateOrganizationsAccessReport" ->
-                    handleGenerateOrganizationsAccessReport(params, authorization);
+                    handleGenerateOrganizationsAccessReport(params);
             case "GetOrganizationsAccessReport" ->
-                    handleGetOrganizationsAccessReport(params, authorization);
-            case "ListPoliciesGrantingServiceAccess" -> handleListPoliciesGrantingServiceAccess(params, authorization);
+                    handleGetOrganizationsAccessReport(params);
+            case "ListPoliciesGrantingServiceAccess" -> handleListPoliciesGrantingServiceAccess(params);
 
             // Delegation requests
             case "CreateDelegationRequest" -> handleCreateDelegationRequest(params);
@@ -569,18 +601,10 @@ public class IamQueryHandler {
     }
 
     /**
-     * {@code GetMFADevice} reads a FIDO security key, and no IAM operation creates one, so
-     * {@code NoSuchEntity} is the only answer it can give. The reference says of
-     * {@code SerialNumber} that "For this API, we only accept FIDO security key ARNs", and the
-     * page models that 404 and {@code ServiceFailure} and nothing else, so there is no other
-     * refusal to prefer for a serial naming nothing.
-     *
-     * <p>A virtual device's serial is refused the same way, deliberately.
-     * {@code CreateVirtualMFADevice} is the only operation here that mints a device and it mints
-     * one under {@code mfa/}, which is not a FIDO key, so answering with it would hand back a
-     * device AWS would not return for the same request. Reading one is still better than refusing
-     * the action outright, which is what this answered before: a 404 the SDK models beats an
-     * {@code UnsupportedOperation} it does not.
+     * {@code GetMFADevice} reads a FIDO security key, and no IAM operation creates one, so every serial is
+     * refused. The reference says of {@code SerialNumber} that "For this API, we only accept FIDO security key
+     * ARNs", and AWS is recorded answering the same {@code ValidationError} for a virtual device's serial and for
+     * the ARN of a security key that is not there.
      *
      * <p>The declared shapes are read first, by {@link IamRequestShapes} ahead of this, as the
      * validation ahead of the operation does. A {@code UserName} the request carries is a value
@@ -594,8 +618,10 @@ public class IamQueryHandler {
         if (userName != null) {
             iamService.getUser(userName);
         }
-        throw new AwsException("NoSuchEntity",
-                "The MFA device with serial number " + serialNumber + " cannot be found.", 404);
+        throw new AwsException("ValidationError",
+                "The MFA device serial number sent in the request is invalid or not supported by this API. Currently, "
+                        + "only hardware FIDO security keys are supported. Please use the compatible device or API.",
+                400);
     }
 
     private Response handleCreateLoginProfile(MultivaluedMap<String, String> params, String authorization) {
@@ -607,7 +633,8 @@ public class IamQueryHandler {
             throw IamValidationErrors.notNull("password");
         }
         boolean passwordResetRequired = getBooleanParam(params, "PasswordResetRequired", false);
-        LoginProfile profile = iamService.createLoginProfile(userName, password, passwordResetRequired);
+        LoginProfile profile = iamService.createLoginProfile(userName, password, passwordResetRequired,
+                getOptionalIntParam(params, "MaxSigninSessionDuration"));
         String result = new XmlBuilder().start("LoginProfile").raw(loginProfileXml(profile)).end("LoginProfile").build();
         return Response.ok(AwsQueryResponse.envelope("CreateLoginProfile", AwsNamespaces.IAM, result)).build();
     }
@@ -623,7 +650,9 @@ public class IamQueryHandler {
         String userName = getParam(params, "UserName");
         String password = getParam(params, "Password");
         Boolean passwordResetRequired = getOptionalBooleanParam(params, "PasswordResetRequired");
-        iamService.updateLoginProfile(userName, password, passwordResetRequired);
+        iamService.updateLoginProfile(userName, password, passwordResetRequired,
+                getOptionalIntParam(params, "MaxSigninSessionDuration"),
+                getBooleanParam(params, "ResetMaxSigninSessionDuration", false));
         return Response.ok(AwsQueryResponse.envelopeNoResult("UpdateLoginProfile", AwsNamespaces.IAM)).build();
     }
 
@@ -705,33 +734,43 @@ public class IamQueryHandler {
     }
 
     private String loginProfileXml(LoginProfile profile) {
-        return new XmlBuilder()
+        XmlBuilder xml = new XmlBuilder()
                 .elem("PasswordResetRequired", profile.isPasswordResetRequired())
                 .elem("UserName", profile.getUserName())
-                .elem("CreateDate", isoDate(profile.getCreateDate()))
-                .build();
+                .elem("CreateDate", isoDate(profile.getCreateDate()));
+        if (profile.getMaxSigninSessionDuration() != null) {
+            xml.elem("MaxSigninSessionDuration", (long) profile.getMaxSigninSessionDuration());
+        }
+        return xml.build();
     }
 
-    private Response handleListSAMLProviders(String authorization) {
+    private Response handleListSAMLProviders() {
         XmlBuilder xml = new XmlBuilder().start("SAMLProviderList");
-        for (SAMLProvider provider : samlProviderService.list(accountResolver.resolve(authorization))) {
-            xml.start("member").elem("Arn", provider.getArn()).end("member");
+        for (SAMLProvider provider : samlProviderService.list(regionResolver.getAccountId())) {
+            xml.start("member").elem("Arn", provider.getArn())
+                    .elem("ValidUntil", isoDate(samlValidUntil(provider)))
+                    .elem("CreateDate", isoDate(provider.getCreateDate()))
+                    .elem("IsTrustedIdentityPropagationEnabled", propagates(provider.getContextProvider(),
+                            provider.getIdentityCenterInstanceArn()))
+                    .end("member");
         }
         xml.end("SAMLProviderList");
         return Response.ok(AwsQueryResponse.envelope("ListSAMLProviders", AwsNamespaces.IAM, xml.build())).build();
     }
 
-    private Response handleCreateSAMLProvider(MultivaluedMap<String, String> params, String authorization) {
+    private Response handleCreateSAMLProvider(MultivaluedMap<String, String> params) {
         SAMLProvider provider = samlProviderService.create(regionResolver.getPartition(),
-                accountResolver.resolve(authorization), getParam(params, "Name"),
-                getParam(params, "SAMLMetadataDocument"), extractTags(params, false));
+                regionResolver.getAccountId(), getParam(params, "Name"),
+                getParam(params, "SAMLMetadataDocument"), extractTags(params, false), extractContextProvider(params),
+                getParam(params, "IdentityCenterInstanceArn"), new SAMLProviderService.EncryptionChange(
+                        getParam(params, "AssertionEncryptionMode"), getParam(params, "AddPrivateKey"), null));
         return Response.ok(AwsQueryResponse.envelope("CreateSAMLProvider", AwsNamespaces.IAM,
                 new XmlBuilder().elem("SAMLProviderArn", provider.getArn())
                         .raw(tagsElement(new TreeMap<>(provider.getTags()))).build())).build();
     }
 
-    private Response handleGetSAMLProvider(MultivaluedMap<String, String> params, String authorization) {
-        String accountId = accountResolver.resolve(authorization);
+    private Response handleGetSAMLProvider(MultivaluedMap<String, String> params) {
+        String accountId = regionResolver.getAccountId();
         SAMLProvider provider = samlProviderService.getForAccount(accountId, getParam(params, "SAMLProviderArn"));
         // AWS returns the document as uploaded. Providers stored before it was kept fall back to
         // a minimal document rebuilt from the entity ID and certificate.
@@ -739,40 +778,72 @@ public class IamQueryHandler {
                 : "<md:EntityDescriptor xmlns:md=\"urn:oasis:names:tc:SAML:2.0:metadata\" entityID=\""
                 + provider.getEntityId() + "\"><md:KeyDescriptor use=\"signing\"><ds:KeyInfo xmlns:ds=\"http://www.w3.org/2000/09/xmldsig#\"><ds:X509Data><ds:X509Certificate>"
                 + provider.getCertificate() + "</ds:X509Certificate></ds:X509Data></ds:KeyInfo></md:KeyDescriptor></md:EntityDescriptor>";
-        return Response.ok(AwsQueryResponse.envelope("GetSAMLProvider", AwsNamespaces.IAM,
-                new XmlBuilder().elem("SAMLProviderArn", provider.getArn()).elem("CreateDate", isoDate(provider.getCreateDate()))
-                        .elem("ValidUntil", isoDate(provider.getCreateDate().plusSeconds(31536000))).elem("SAMLMetadataDocument", metadata)
-                        .raw(tagsElement(new TreeMap<>(provider.getTags()))).build())).build();
+        XmlBuilder xml = new XmlBuilder().elem("SAMLProviderArn", provider.getArn())
+                        .elem("SAMLProviderUUID", provider.getUuid()).elem("CreateDate", isoDate(provider.getCreateDate()))
+                        .elem("ValidUntil", isoDate(samlValidUntil(provider))).elem("SAMLMetadataDocument", metadata)
+                        .raw(samlKeyHashes(provider))
+                        .elem("AssertionEncryptionMode", provider.requiresEncryption() ? "Required" : "Allowed")
+                        .raw(samlPrivateKeys(provider))
+                        .raw(tagList(new TreeMap<>(provider.getTags())));
+        putPropagation(xml, provider.getContextProvider(), provider.getIdentityCenterInstanceArn(), accountId);
+        return Response.ok(AwsQueryResponse.envelope("GetSAMLProvider", AwsNamespaces.IAM, xml.build())).build();
     }
 
-    private Response handleUpdateSAMLProvider(MultivaluedMap<String, String> params, String authorization) {
-        String accountId = accountResolver.resolve(authorization);
+    private static Instant samlValidUntil(SAMLProvider provider) {
+        return provider.getCreateDate().plusSeconds(31536000);
+    }
+
+    /** What a policy names the provider's issuer by: "check the SAMLKeyHashes response element". */
+    private static String samlKeyHashes(SAMLProvider provider) {
+        XmlBuilder xml = new XmlBuilder().start("SAMLKeyHashes").start("member")
+                .elem("IssuerURL", provider.getEntityId()).start("KeyHashes");
+        SAMLProviderService.keyHashes(provider).forEach(hash -> xml.elem("member", hash));
+        return xml.end("KeyHashes").end("member").end("SAMLKeyHashes").build();
+    }
+
+    /** The keys the provider's encrypted assertions are read with, by ID and time: IAM returns no private key. */
+    private String samlPrivateKeys(SAMLProvider provider) {
+        XmlBuilder xml = new XmlBuilder().start("PrivateKeyList");
+        for (SAMLPrivateKey key : provider.getPrivateKeys()) {
+            xml.start("member").elem("KeyId", key.getKeyId()).elem("Timestamp", isoDate(key.getTimestamp()))
+                    .end("member");
+        }
+        return xml.end("PrivateKeyList").build();
+    }
+
+    private Response handleUpdateSAMLProvider(MultivaluedMap<String, String> params) {
+        String accountId = regionResolver.getAccountId();
         SAMLProvider provider = samlProviderService.update(accountId,
-                getParam(params, "SAMLProviderArn"), getParam(params, "SAMLMetadataDocument"));
+                getParam(params, "SAMLProviderArn"), getParam(params, "SAMLMetadataDocument"),
+                extractContextProvider(params), getParam(params, "IdentityCenterInstanceArn"),
+                getBooleanParam(params, "RemoveContextProvider", false),
+                getBooleanParam(params, "RemoveIdentityCenterInstance", false),
+                new SAMLProviderService.EncryptionChange(getParam(params, "AssertionEncryptionMode"),
+                        getParam(params, "AddPrivateKey"), getParam(params, "RemovePrivateKey")));
         return Response.ok(AwsQueryResponse.envelope("UpdateSAMLProvider", AwsNamespaces.IAM,
                 new XmlBuilder().elem("SAMLProviderArn", provider.getArn()).build())).build();
     }
 
-    private Response handleDeleteSAMLProvider(MultivaluedMap<String, String> params, String authorization) {
-        String accountId = accountResolver.resolve(authorization);
+    private Response handleDeleteSAMLProvider(MultivaluedMap<String, String> params) {
+        String accountId = regionResolver.getAccountId();
         samlProviderService.delete(accountId, getParam(params, "SAMLProviderArn"));
         return Response.ok(AwsQueryResponse.envelopeNoResult("DeleteSAMLProvider", AwsNamespaces.IAM)).build();
     }
 
-    private Response handleTagSAMLProvider(MultivaluedMap<String, String> params, String authorization) {
-        String accountId = accountResolver.resolve(authorization);
+    private Response handleTagSAMLProvider(MultivaluedMap<String, String> params) {
+        String accountId = regionResolver.getAccountId();
         samlProviderService.tag(accountId, getParam(params, "SAMLProviderArn"), extractTags(params, false));
         return Response.ok(AwsQueryResponse.envelopeNoResult("TagSAMLProvider", AwsNamespaces.IAM)).build();
     }
 
-    private Response handleUntagSAMLProvider(MultivaluedMap<String, String> params, String authorization) {
-        String accountId = accountResolver.resolve(authorization);
+    private Response handleUntagSAMLProvider(MultivaluedMap<String, String> params) {
+        String accountId = regionResolver.getAccountId();
         samlProviderService.untag(accountId, getParam(params, "SAMLProviderArn"), getMemberList(params, "TagKeys"));
         return Response.ok(AwsQueryResponse.envelopeNoResult("UntagSAMLProvider", AwsNamespaces.IAM)).build();
     }
 
-    private Response handleListSAMLProviderTags(MultivaluedMap<String, String> params, String authorization) {
-        String accountId = accountResolver.resolve(authorization);
+    private Response handleListSAMLProviderTags(MultivaluedMap<String, String> params) {
+        String accountId = regionResolver.getAccountId();
         return pagedTags("ListSAMLProviderTags",
                 samlProviderService.listTags(accountId, getParam(params, "SAMLProviderArn")), params);
     }
@@ -782,7 +853,10 @@ public class IamQueryHandler {
     private Response handleListOpenIDConnectProviders(MultivaluedMap<String, String> params) {
         XmlBuilder xml = new XmlBuilder().start("OpenIDConnectProviderList");
         for (OpenIDConnectProvider provider : iamService.listOpenIDConnectProviders()) {
-            xml.start("member").elem("Arn", provider.getArn()).end("member");
+            xml.start("member").elem("Arn", provider.getArn())
+                    .elem("IsTrustedIdentityPropagationEnabled", propagates(provider.getContextProvider(),
+                            provider.getIdentityCenterInstanceArn()))
+                    .end("member");
         }
         xml.end("OpenIDConnectProviderList");
         return Response.ok(AwsQueryResponse.envelope("ListOpenIDConnectProviders", AwsNamespaces.IAM, xml.build())).build();
@@ -818,11 +892,26 @@ public class IamQueryHandler {
             xml.elem("member", thumbprint);
         }
         xml.end("ThumbprintList")
-                .elem("CreateDate", isoDate(provider.getCreateDate()));
-        if (!provider.getTags().isEmpty()) {
-            xml.start("Tags").raw(tagsXml(provider.getTags())).end("Tags");
-        }
-        ContextProvider contextProvider = provider.getContextProvider();
+                .elem("CreateDate", isoDate(provider.getCreateDate()))
+                .raw(tagList(provider.getTags()));
+        putPropagation(xml, provider.getContextProvider(), provider.getIdentityCenterInstanceArn(),
+                regionResolver.getAccountId());
+        return Response.ok(AwsQueryResponse.envelope("GetOpenIDConnectProvider", AwsNamespaces.IAM, xml.build()))
+                .build();
+    }
+
+    /**
+     * Whether a provider's entry in its list says that trusted identity propagation is on. The model has it true
+     * "when an IAM Identity Center instance is associated with the provider", and AWS's evaluation suite records it
+     * true for a provider with a context provider alone.
+     */
+    private static boolean propagates(ContextProvider contextProvider, String identityCenterInstanceArn) {
+        return contextProvider != null || identityCenterInstanceArn != null;
+    }
+
+    /** The trusted identity propagation of an OIDC or SAML provider of {@code accountId}, where it has any. */
+    private void putPropagation(XmlBuilder xml, ContextProvider contextProvider, String identityCenterInstanceArn,
+                                String accountId) {
         if (contextProvider != null) {
             xml.start("ContextProvider");
             List<ContextProviderKeyDefinition> keyDefinitions = contextProvider.getKeyDefinitionList();
@@ -841,13 +930,11 @@ public class IamQueryHandler {
                     .elem("SubjectTypeSourceKey", contextProvider.getSubjectTypeSourceKey())
                     .end("ContextProvider");
         }
-        String identityCenterInstanceArn = provider.getIdentityCenterInstanceArn();
         if (identityCenterInstanceArn != null) {
             xml.elem("IdentityCenterInstanceArn", identityCenterInstanceArn);
-            ssoAdminService.resolveIdentityStoreArn(regionResolver.getAccountId(), identityCenterInstanceArn)
+            ssoAdminService.resolveIdentityStoreArn(accountId, identityCenterInstanceArn)
                     .ifPresent(identityStoreArn -> xml.elem("IdentityStoreArn", identityStoreArn));
         }
-        return Response.ok(AwsQueryResponse.envelope("GetOpenIDConnectProvider", AwsNamespaces.IAM, xml.build())).build();
     }
 
     private Response handleUpdateOpenIDConnectProvider(MultivaluedMap<String, String> params) {
@@ -862,8 +949,7 @@ public class IamQueryHandler {
     }
 
     private ContextProvider extractContextProvider(MultivaluedMap<String, String> params) {
-        boolean present = params.keySet().stream().anyMatch(key -> key.startsWith("ContextProvider."));
-        if (!present) {
+        if (!IdentityProviderConditionKeys.givesContextProvider(params.keySet())) {
             return null;
         }
         String subjectSourceKey = getParam(params, "ContextProvider.SubjectSourceKey");
@@ -948,7 +1034,7 @@ public class IamQueryHandler {
         if (certificate.getCertificateChain() != null) {
             xml.elem("CertificateChain", certificate.getCertificateChain());
         }
-        xml.raw(tagsElement(new TreeMap<>(certificate.getTags()))).end("ServerCertificate");
+        xml.raw(tagList(new TreeMap<>(certificate.getTags()))).end("ServerCertificate");
         return Response.ok(AwsQueryResponse.envelope("GetServerCertificate", AwsNamespaces.IAM, xml.build())).build();
     }
 
@@ -1268,8 +1354,9 @@ public class IamQueryHandler {
         AccountPasswordPolicy policy = iamService.getAccountPasswordPolicy()
                 .orElse(null);
         if (policy == null) {
-            return AwsQueryResponse.error("NoSuchEntity",
-                    "The account policy with name PasswordPolicy cannot be found.", AwsNamespaces.IAM, 404);
+            // Another sentence than the delete's: AWS names the policy here by the account it would be of.
+            return AwsQueryResponse.error("NoSuchEntity", "The Password Policy with domain name "
+                    + regionResolver.getAccountId() + " cannot be found.", AwsNamespaces.IAM, 404);
         }
         return Response.ok(AwsQueryResponse.envelope(
                 "GetAccountPasswordPolicy", AwsNamespaces.IAM, passwordPolicyXml(policy))).build();
@@ -1457,17 +1544,19 @@ public class IamQueryHandler {
         // are created or managed through temporary access". It is a cap the customer registered
         // rather than a choice of the caller, so it is the role's boundary wherever the request
         // restricts one, and what the call asked for applies only when it does not.
-        String boundary = iamService.delegatedRoleBoundaryArn(requestContext.getAccessKeyId())
-                .orElseGet(() -> getParam(params, "PermissionsBoundary"));
-        IamRole role = iamService.createRole(roleName, path, trustPolicy, description, maxSession, tags,
-                boundary);
-        String result = new XmlBuilder().start("Role").raw(roleXml(role, true)).end("Role").build();
+        String boundary = delegatedCap().orElseGet(() -> getParam(params, "PermissionsBoundary"));
+        Integer maxSigninSession = getOptionalIntParam(params, "MaxSigninSessionDuration");
+        IamRole role = iamService.createRole(roleName, path, trustPolicy, description, maxSession,
+                maxSigninSession, tags, boundary);
+        String result = new XmlBuilder().start("Role").raw(roleXml(role, true, trustPolicy)).end("Role").build();
         return Response.ok(AwsQueryResponse.envelope("CreateRole", AwsNamespaces.IAM, result)).build();
     }
 
     private Response handleGetRole(MultivaluedMap<String, String> params) {
         IamRole role = iamService.getValidatedRole(getParam(params, "RoleName"));
-        String result = new XmlBuilder().start("Role").raw(roleXml(role, true)).end("Role").build();
+        // The use of a role is not recorded. AWS answers a role that was never used with the empty element.
+        String result = new XmlBuilder().start("Role").raw(roleXml(role, true))
+                .start("RoleLastUsed").end("RoleLastUsed").end("Role").build();
         return Response.ok(AwsQueryResponse.envelope("GetRole", AwsNamespaces.IAM, result)).build();
     }
 
@@ -1481,7 +1570,8 @@ public class IamQueryHandler {
                 getParam(params, "AWSServiceName"),
                 getParam(params, "CustomSuffix"),
                 getParam(params, "Description"));
-        String result = new XmlBuilder().start("Role").raw(roleXml(role, true)).end("Role").build();
+        String result = new XmlBuilder().start("Role")
+                .raw(roleXml(role, true, role.getAssumeRolePolicyDocument())).end("Role").build();
         return Response.ok(AwsQueryResponse.envelope("CreateServiceLinkedRole", AwsNamespaces.IAM, result)).build();
     }
 
@@ -1505,8 +1595,10 @@ public class IamQueryHandler {
     private Response handleUpdateRole(MultivaluedMap<String, String> params) {
         iamService.updateRole(getParam(params, "RoleName"),
                 getParam(params, "Description"),
-                getIntParam(params, "MaxSessionDuration", 0));
-        return Response.ok(AwsQueryResponse.envelopeNoResult("UpdateRole", AwsNamespaces.IAM)).build();
+                getIntParam(params, "MaxSessionDuration", 0),
+                getOptionalIntParam(params, "MaxSigninSessionDuration"),
+                getBooleanParam(params, "ResetMaxSigninSessionDuration", false));
+        return Response.ok(AwsQueryResponse.envelopeEmptyResult("UpdateRole", AwsNamespaces.IAM)).build();
     }
 
     /**
@@ -1562,12 +1654,29 @@ public class IamQueryHandler {
      *
      * <p>{@code TemplateArn} is held to its declared length first, by {@link IamRequestShapes}
      * ahead of this, and {@code MinorVersion} is read as the integer it is declared to be, so a
-     * request malformed in either is the 400 ahead of the lookup rather than this 404.
+     * request malformed in either is the 400 ahead of the lookup rather than this 404. So is an ARN of another
+     * account than {@code aws} or of another form than a role template's.
      */
     private Response handleGetRoleTemplateVersion(MultivaluedMap<String, String> params) {
         String templateArn = requireParam(params, "TemplateArn");
         requireIntegerIfPresent(params, "MinorVersion");
-        throw noSuchRoleTemplate(templateArn);
+        requireRoleTemplateArn(templateArn);
+        throw new AwsException("NoSuchEntity", "Role Template " + templateArn + " cannot be found.", 404);
+    }
+
+    /** Refuses an ARN that is no role template's, which {@code AcquireRole} answers as a template that is not there. */
+    private static void requireRoleTemplateArn(String templateArn) {
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(templateArn);
+        String invalid = "The specified role template ARN is not valid. ";
+        if (!"aws".equals(arn.accountId())) { // partition-literal: the account field of what AWS publishes
+            throw new AwsException("ValidationError", invalid + "The ARN must use 'aws' as the account field (e.g., "
+                    + "arn:aws:iam::aws:role-template/...).", 400); // partition-literal: AWS's own example
+        }
+        if (!"iam".equals(arn.service()) || !ROLE_TEMPLATE.matcher(arn.resource()).matches()) {
+            throw new AwsException("ValidationError", invalid + "Expected format is: "
+                    + "arn:{partition}:iam::aws:role-template/{servicePrincipal}/{templateName}:{majorVersion} "
+                    + "(majorVersion must be a positive integer with no leading zeros).", 400);
+        }
     }
 
     /**
@@ -1586,12 +1695,7 @@ public class IamQueryHandler {
     private Response handleAcquireRole(MultivaluedMap<String, String> params) {
         String templateArn = requireParam(params, "TemplateArn");
         requireIntegerIfPresent(params, "TemplateMinorVersion");
-        throw noSuchRoleTemplate(templateArn);
-    }
-
-    private static AwsException noSuchRoleTemplate(String templateArn) {
-        return new AwsException("NoSuchEntity",
-                "The role template with ARN " + templateArn + " cannot be found.", 404);
+        throw new AwsException("NoSuchEntity", "Role template not found: " + templateArn, 404);
     }
 
     // =========================================================================
@@ -1606,14 +1710,16 @@ public class IamQueryHandler {
         Map<String, String> tags = extractTags(params, false);
         IamPolicy policy = iamService.createPolicy(policyName, path, description, document, tags);
         String result = new XmlBuilder().start("Policy")
-                .raw(policyXml(policy, true, iamService.permissionsBoundaryUsageCounts())).end("Policy").build();
+                .raw(policyXml(policy, true, iamService.permissionsBoundaryUsageCounts()))
+                .raw(tagsElement(policy.getTags())).end("Policy").build();
         return Response.ok(AwsQueryResponse.envelope("CreatePolicy", AwsNamespaces.IAM, result)).build();
     }
 
     private Response handleGetPolicy(MultivaluedMap<String, String> params) {
         IamPolicy policy = iamService.getPolicy(getParam(params, "PolicyArn"));
         String result = new XmlBuilder().start("Policy")
-                .raw(policyXml(policy, true, iamService.permissionsBoundaryUsageCounts())).end("Policy").build();
+                .raw(policyXml(policy, true, iamService.permissionsBoundaryUsageCounts()))
+                .raw(tagList(policy.getTags())).end("Policy").build();
         return Response.ok(AwsQueryResponse.envelope("GetPolicy", AwsNamespaces.IAM, result)).build();
     }
 
@@ -1681,9 +1787,12 @@ public class IamQueryHandler {
         return Response.ok(AwsQueryResponse.envelope("GetAccountSummary", AwsNamespaces.IAM, xml.build())).build();
     }
 
+    /** The account's properties. AWS answers role manager's switch as off in an account that never set it. */
     private Response handleGetAccountProperties(MultivaluedMap<String, String> params) {
+        Map<String, String> properties = new LinkedHashMap<>(iamService.getAccountProperties());
+        properties.putIfAbsent("RoleManager/Enabled", "false");
         XmlBuilder xml = new XmlBuilder().start("Properties");
-        for (Map.Entry<String, String> entry : iamService.getAccountProperties().entrySet()) {
+        for (Map.Entry<String, String> entry : properties.entrySet()) {
             xml.start("entry").elem("key", entry.getKey())
                     .elem("value", entry.getValue()).end("entry");
         }
@@ -1715,7 +1824,7 @@ public class IamQueryHandler {
             }
         }
         iamService.putAccountProperties(properties);
-        return Response.ok(AwsQueryResponse.envelopeNoResult("PutAccountProperties",
+        return Response.ok(AwsQueryResponse.envelopeEmptyResult("PutAccountProperties",
                 AwsNamespaces.IAM)).build();
     }
 
@@ -1847,11 +1956,11 @@ public class IamQueryHandler {
                 .elem("RoleId", r.getRoleId())
                 .elem("Arn", r.getArn())
                 .elem("CreateDate", isoDate(r.getCreateDate()))
-                .elem("AssumeRolePolicyDocument", iamService.shownTrustPolicy(r))
+                .elem("AssumeRolePolicyDocument", encoded(trustPolicy(r)))
                 .raw(tagsElement(r.getTags()))
                 .start("InstanceProfileList");
         for (InstanceProfile profile : iamService.listInstanceProfilesForRole(r.getRoleName())) {
-            xml.start("member").raw(instanceProfileXml(profile, true)).end("member");
+            xml.start("member").raw(instanceProfileXml(profile)).raw(tagsElement(profile.getTags())).end("member");
         }
         return xml.end("InstanceProfileList")
                 .raw(policyDetailListXml("RolePolicyList", r.getInlinePolicies()))
@@ -1880,7 +1989,7 @@ public class IamQueryHandler {
                 .elem("UpdateDate", isoDate(p.getUpdateDate()))
                 .start("PolicyVersionList");
         for (PolicyVersion version : p.getVersions().values()) {
-            xml.start("member").raw(policyVersionXml(version)).end("member");
+            xml.start("member").raw(policyVersionXml(version, true)).end("member");
         }
         return xml.end("PolicyVersionList").build();
     }
@@ -1890,7 +1999,7 @@ public class IamQueryHandler {
         for (Map.Entry<String, String> entry : inlinePolicies.entrySet()) {
             xml.start("member")
                .elem("PolicyName", entry.getKey())
-               .elem("PolicyDocument", entry.getValue())
+               .elem("PolicyDocument", encoded(entry.getValue()))
                .end("member");
         }
         return xml.end(wrapperName).build();
@@ -1923,14 +2032,16 @@ public class IamQueryHandler {
         String document = getParam(params, "PolicyDocument");
         boolean setAsDefault = "true".equalsIgnoreCase(getParam(params, "SetAsDefault"));
         PolicyVersion version = iamService.createPolicyVersion(policyArn, document, setAsDefault);
-        String result = new XmlBuilder().start("PolicyVersion").raw(policyVersionXml(version)).end("PolicyVersion").build();
+        String result = new XmlBuilder().start("PolicyVersion").raw(policyVersionXml(version, false))
+                .end("PolicyVersion").build();
         return Response.ok(AwsQueryResponse.envelope("CreatePolicyVersion", AwsNamespaces.IAM, result)).build();
     }
 
     private Response handleGetPolicyVersion(MultivaluedMap<String, String> params) {
         PolicyVersion version = iamService.getPolicyVersion(
                 getParam(params, "PolicyArn"), getParam(params, "VersionId"));
-        String result = new XmlBuilder().start("PolicyVersion").raw(policyVersionXml(version)).end("PolicyVersion").build();
+        String result = new XmlBuilder().start("PolicyVersion").raw(policyVersionXml(version, true))
+                .end("PolicyVersion").build();
         return Response.ok(AwsQueryResponse.envelope("GetPolicyVersion", AwsNamespaces.IAM, result)).build();
     }
 
@@ -1940,11 +2051,12 @@ public class IamQueryHandler {
     }
 
     private Response handleListPolicyVersions(MultivaluedMap<String, String> params) {
-        // Keyed by version number, so v10 sorts after v9 and a deleted version resumes in place.
-        Function<PolicyVersion, String> byNumber = v -> positionKey(Integer.parseInt(v.getVersionId().substring(1)));
+        // The newest first, keyed by version number, so v10 comes before v9 and a deleted version resumes in place.
+        Function<PolicyVersion, String> newestFirst =
+                v -> positionKey(Integer.MAX_VALUE - Integer.parseInt(v.getVersionId().substring(1)));
         return pagedList("ListPolicyVersions", iamService.listPolicyVersions(getParam(params, "PolicyArn")).stream()
-                        .sorted(Comparator.comparing(byNumber)).toList(),
-                byNumber, params, (xml, v) -> xml.start("member").raw(policyVersionXml(v)).end("member"));
+                        .sorted(Comparator.comparing(newestFirst)).toList(),
+                newestFirst, params, (xml, v) -> xml.start("member").raw(policyVersionXml(v, false)).end("member"));
     }
 
     private Response handleSetDefaultPolicyVersion(MultivaluedMap<String, String> params) {
@@ -2041,7 +2153,7 @@ public class IamQueryHandler {
         String result = new XmlBuilder()
                 .elem("UserName", getParam(params, "UserName"))
                 .elem("PolicyName", getParam(params, "PolicyName"))
-                .elem("PolicyDocument", document)
+                .elem("PolicyDocument", encoded(document))
                 .build();
         return Response.ok(AwsQueryResponse.envelope("GetUserPolicy", AwsNamespaces.IAM, result)).build();
     }
@@ -2071,7 +2183,7 @@ public class IamQueryHandler {
         String result = new XmlBuilder()
                 .elem("GroupName", getParam(params, "GroupName"))
                 .elem("PolicyName", getParam(params, "PolicyName"))
-                .elem("PolicyDocument", document)
+                .elem("PolicyDocument", encoded(document))
                 .build();
         return Response.ok(AwsQueryResponse.envelope("GetGroupPolicy", AwsNamespaces.IAM, result)).build();
     }
@@ -2101,7 +2213,7 @@ public class IamQueryHandler {
         String result = new XmlBuilder()
                 .elem("RoleName", getParam(params, "RoleName"))
                 .elem("PolicyName", getParam(params, "PolicyName"))
-                .elem("PolicyDocument", document)
+                .elem("PolicyDocument", encoded(document))
                 .build();
         return Response.ok(AwsQueryResponse.envelope("GetRolePolicy", AwsNamespaces.IAM, result)).build();
     }
@@ -2147,16 +2259,22 @@ public class IamQueryHandler {
         return Response.ok(AwsQueryResponse.envelopeNoResult("UpdateAccessKey", AwsNamespaces.IAM)).build();
     }
 
-    private Response handleGetAccessKeyLastUsed(MultivaluedMap<String, String> params) {
+    /**
+     * A key the calling account does not hold, whether deleted, another account's or never issued, is refused as a
+     * request the caller may not make, whatever its policies allow, as AWS answers it.
+     */
+    private Response handleGetAccessKeyLastUsed(MultivaluedMap<String, String> params, String authorization) {
+        String accessKeyId = requireParam(params, "AccessKeyId");
+        AccessKey key = iamService.findAccessKeyInThisAccount(accessKeyId)
+                .orElseThrow(() -> new AwsException("AccessDenied", "User: " + callerPrincipalArn(authorization)
+                        + " is not authorized to perform iam:GetAccessKeyLastUsed on resource: access key "
+                        + accessKeyId, 403));
         // A key never used is the IAM API's documented "never used" shape: ServiceName and
         // Region "N/A" and no LastUsedDate, "null" in AccessKeyLastUsed's words. UserName names
         // the key's owner; Terraform's aws_iam_access_key import reads it and fails on "empty
-        // response" without it. Its type is non-empty (length 1-128), so for a key the emulator
-        // does not hold the element is omitted rather than emitted empty.
-        XmlBuilder xml = new XmlBuilder();
-        Optional<AccessKey> key = iamService.findAccessKeyInThisAccount(getParam(params, "AccessKeyId"));
-        key.ifPresent(found -> xml.elem("UserName", found.getUserName()));
-        AccessKeyLastUsed used = key.map(AccessKey::getLastUsed).orElse(null);
+        // response" without it.
+        XmlBuilder xml = new XmlBuilder().elem("UserName", key.getUserName());
+        AccessKeyLastUsed used = key.getLastUsed();
         xml.start("AccessKeyLastUsed");
         if (used == null) {
             xml.elem("ServiceName", "N/A").elem("Region", "N/A");
@@ -2228,13 +2346,15 @@ public class IamQueryHandler {
             iamService.tagInstanceProfile(profile.getInstanceProfileName(), tags);
             profile = iamService.getInstanceProfile(profile.getInstanceProfileName());
         }
-        String result = new XmlBuilder().start("InstanceProfile").raw(instanceProfileXml(profile, true)).end("InstanceProfile").build();
+        String result = new XmlBuilder().start("InstanceProfile").raw(instanceProfileXml(profile))
+                .raw(tagsElement(profile.getTags())).end("InstanceProfile").build();
         return Response.ok(AwsQueryResponse.envelope("CreateInstanceProfile", AwsNamespaces.IAM, result)).build();
     }
 
     private Response handleGetInstanceProfile(MultivaluedMap<String, String> params) {
         InstanceProfile profile = iamService.getInstanceProfile(getParam(params, "InstanceProfileName"));
-        String result = new XmlBuilder().start("InstanceProfile").raw(instanceProfileXml(profile, true)).end("InstanceProfile").build();
+        String result = new XmlBuilder().start("InstanceProfile").raw(instanceProfileXml(profile))
+                .raw(tagList(profile.getTags())).end("InstanceProfile").build();
         return Response.ok(AwsQueryResponse.envelope("GetInstanceProfile", AwsNamespaces.IAM, result)).build();
     }
 
@@ -2247,7 +2367,7 @@ public class IamQueryHandler {
         // Documented listing subset: tags are omitted here, unlike GetInstanceProfile.
         return pagedList("ListInstanceProfiles", byProfileName(iamService.listInstanceProfiles(getParam(params, "PathPrefix"))),
                 InstanceProfile::getInstanceProfileName, params,
-                (xml, p) -> xml.start("member").raw(instanceProfileXml(p, false)).end("member"));
+                (xml, p) -> xml.start("member").raw(instanceProfileXml(p)).end("member"));
     }
 
     private Response handleAddRoleToInstanceProfile(MultivaluedMap<String, String> params) {
@@ -2263,7 +2383,7 @@ public class IamQueryHandler {
     private Response handleListInstanceProfilesForRole(MultivaluedMap<String, String> params) {
         return pagedList("ListInstanceProfilesForRole", byProfileName(iamService.listInstanceProfilesForRole(getParam(params, "RoleName"))),
                 InstanceProfile::getInstanceProfileName, params,
-                (xml, p) -> xml.start("member").raw(instanceProfileXml(p, true)).end("member"));
+                (xml, p) -> xml.start("member").raw(instanceProfileXml(p)).raw(tagsElement(p.getTags())).end("member"));
     }
 
     private static List<InstanceProfile> byProfileName(List<InstanceProfile> profiles) {
@@ -2290,14 +2410,42 @@ public class IamQueryHandler {
     private Response handlePutRolePermissionsBoundary(MultivaluedMap<String, String> params) {
         String roleName = requireParam(params, "RoleName");
         String boundaryArn = requireParam(params, "PermissionsBoundary");
+        refuseLiftingADelegatedCap(roleName);
         iamService.putRolePermissionsBoundary(roleName, boundaryArn);
         return Response.ok(AwsQueryResponse.envelope("PutRolePermissionsBoundary", AwsNamespaces.IAM, "")).build();
     }
 
     private Response handleDeleteRolePermissionsBoundary(MultivaluedMap<String, String> params) {
         String roleName = requireParam(params, "RoleName");
+        refuseLiftingADelegatedCap(roleName);
         iamService.deleteRolePermissionsBoundary(roleName);
         return Response.ok(AwsQueryResponse.envelope("DeleteRolePermissionsBoundary", AwsNamespaces.IAM, "")).build();
+    }
+
+    /**
+     * A delegation's cap stays on the role it capped. The guide says long-term permissions limit
+     * roles "that are created or managed through temporary access", and the boundary is registered
+     * out of band and immutable, so the credentials a delegation issued cannot replace or remove
+     * the boundary it gave a role: that would leave the role outside the cap by the same door it
+     * came through. No source gives a sentence for this refusal, so it is this emulator's own, and
+     * it reaches only a caller holding a delegated session whose registration the role carries.
+     */
+    private void refuseLiftingADelegatedCap(String roleName) {
+        String delegated = delegatedCap().orElse(null);
+        if (delegated == null) {
+            return;
+        }
+        String current = iamService.getValidatedRole(roleName).getPermissionsBoundaryArn();
+        if (delegated.equals(current)) {
+            throw new AwsException("AccessDenied", "The permissions boundary on role " + roleName
+                    + " was set by the delegation these credentials come from and cannot be changed"
+                    + " with them.", 403);
+        }
+    }
+
+    /** The boundary the delegation behind the caller's credentials registers. */
+    private Optional<String> delegatedCap() {
+        return iamService.delegatedRoleBoundaryArn(requestContext.getAccessKeyId());
     }
 
     /**
@@ -2308,27 +2456,19 @@ public class IamQueryHandler {
      */
     private Response handleSimulatePrincipalPolicy(MultivaluedMap<String, String> params) {
         String policySourceArn = getParam(params, "PolicySourceArn");
-        String suppliedCallerArn = getParam(params, "CallerArn");
         PolicyExclusions exclusions = PolicyExclusions.from(params);
         SuppliedPolicies inputDocuments = readablePolicyInputList(params);
         String inputBoundary = inputBoundaryDocument(params);
-        // Read for every source and applied to a user's only: the reference says simulation of
-        // resource-based policies "isn't supported for IAM roles" and names no error for one.
-        String suppliedResourcePolicy = readableSinglePolicyDocument(getParam(params, "ResourcePolicy"));
-        // SCPs enter a simulation only when the call asks for them, the way the console includes
-        // them only when "AWS Organizations SCPs" is ticked, so the levels the call handed in are
-        // the whole of the organization the simulation runs against. They are read where the other
-        // handed-in documents are, ahead of the lookup, so a principal that does not exist cannot
-        // answer for an input this operation refuses: that is the rule above, and these two inputs
-        // live under it as well.
+        String suppliedResourcePolicy = readableResourcePolicy(params);
+        // Read where the other handed-in documents are, ahead of the lookup, so a principal that
+        // does not exist cannot answer for an input this operation refuses.
         List<List<String>> scpLevels = organizationPolicyLevels(params);
         List<String> resourceArns = extractResourceArnsOrWildcard(params);
         SimulationScenarios.requireScenarioResources(params.getFirst("ResourceHandlingOption"),
                 resourceArns);
         CallerContext caller = withInputDocuments(
-                iamService.resolvePrincipalContext(policySourceArn, exclusions), inputDocuments, inputBoundary)
-                .withScpLevels(scpLevels);
-        List<String> actionNames = getMemberList(params, "ActionNames");
+                iamService.resolvePolicySource(policySourceArn, exclusions), inputDocuments, inputBoundary);
+        List<String> actionNames = simulatedActionNames(params);
         // Keyed without regard to case, as the evaluator compares condition key names: a value
         // the call supplied has to shadow a populated one however the call spelled the key.
         Map<String, List<String>> context = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
@@ -2355,26 +2495,59 @@ public class IamQueryHandler {
                     .ifPresent(organization -> organization.putOrganizationKeys(populated));
         }
         populated.forEach(context::putIfAbsent);
-        SimulatedResourcePolicy resourcePolicy = null;
-        if (suppliedResourcePolicy != null && userArn != null) {
-            // CallerArn simulates calling as that user with the source user's policies. It defaults
-            // to the source user. ResourceOwner supplies the owner when a resource ARN omits it,
-            // and defaults to the caller's account.
-            String callerArn = suppliedCallerArn == null ? userArn : suppliedCallerArn;
-            String callerAccount = AwsArnUtils.accountOrDefault(callerArn, sourceAccount);
-            String resourceOwner = getParam(params, "ResourceOwner");
-            String defaultOwnerAccount = AccountResolver.isAccountId(resourceOwner)
-                    ? resourceOwner : AwsArnUtils.accountOrDefault(resourceOwner, callerAccount);
-            resourcePolicy = new SimulatedResourcePolicy(suppliedResourcePolicy, callerArn, callerAccount,
-                    defaultOwnerAccount);
-        }
-        return simulationResults("SimulatePrincipalPolicy", params, caller,
+        // The guide has the simulator evaluate "any SCPs in scope", which for an attached policy are the
+        // ones the source's own account is under. Levels the call hands in stand for them.
+        List<List<String>> levels = scpLevels == null && sourceAccount != null
+                ? iamService.effectiveScpLevels(sourceAccount) : scpLevels;
+        // CallerArn simulates calling as that user with the source's policies, and defaults to the source. A group is
+        // no principal, so its simulation leaves the resource policy out unless the call names a caller.
+        String callerArn = Optional.ofNullable(getParam(params, "CallerArn")).orElseGet(() ->
+                IamArnShapes.policySourceType(policySourceArn) == IamResourceType.ROLE
+                        ? iamService.roleArn(policySourceArn).orElse(policySourceArn) : userArn);
+        SimulatedResourcePolicy resourcePolicy = callerArn == null ? null
+                : simulatedResourcePolicy(params, suppliedResourcePolicy, callerArn, sourceAccount, resourceArns);
+        return simulationResults("SimulatePrincipalPolicy", params, caller.withScpLevels(levels),
                 resourcePolicy, actionNames, resourceArns, context);
+    }
+
+    /**
+     * The resource policy a simulation evaluates for {@code callerArn}, or null when the call hands none in.
+     * {@code ResourceOwner} supplies the owner of a resource whose ARN omits it, and defaults to the caller's account.
+     * A resource policy is attached to a resource, so AWS refuses one beside {@code *}, which is also what a call
+     * without {@code ResourceArns} names.
+     */
+    private SimulatedResourcePolicy simulatedResourcePolicy(MultivaluedMap<String, String> params, String document,
+                                                            String callerArn, String defaultAccount,
+                                                            List<String> resourceArns) {
+        if (document == null) {
+            return null;
+        }
+        if (ALL_RESOURCES.equals(resourceArns)) {
+            throw IamArnShapes.anyEntity();
+        }
+        String callerAccount = AwsArnUtils.accountOrDefault(callerArn, defaultAccount);
+        String resourceOwner = getParam(params, "ResourceOwner");
+        String defaultOwnerAccount = AccountResolver.isAccountId(resourceOwner)
+                ? resourceOwner : AwsArnUtils.accountOrDefault(resourceOwner, callerAccount);
+        return new SimulatedResourcePolicy(document, callerArn, callerAccount, defaultOwnerAccount);
+    }
+
+    private String readableResourcePolicy(MultivaluedMap<String, String> params) {
+        String document = getParam(params, "ResourcePolicy");
+        if (document != null && !policyEvaluator.readsAsPolicyDocument(document)) {
+            throw new AwsException("InvalidInput", "Invalid Resource Policy.", 400);
+        }
+        return document;
     }
 
     private Response handleSimulateCustomPolicy(MultivaluedMap<String, String> params) {
         SuppliedPolicies policyInputList = readablePolicyInputList(params);
-        List<String> actionNames = getMemberList(params, "ActionNames");
+        // The reference requires a CallerArn beside a ResourcePolicy and supports no role's, and names no error
+        // for either: a resource policy without a user to evaluate it for is left out.
+        String callerArn = getParam(params, "CallerArn");
+        String resourcePolicy = callerArn != null && callerArn.contains(":" + IamResourceType.USER.prefix())
+                ? readableResourcePolicy(params) : null;
+        List<String> actionNames = simulatedActionNames(params);
         // Read before the scenario, as the principal simulation reads them, so a bad level and a
         // bad scenario are answered in the same order whichever operation was called.
         List<List<String>> scpLevels = organizationPolicyLevels(params);
@@ -2385,7 +2558,9 @@ public class IamQueryHandler {
         CallerContext caller = CallerContext.named(policyInputList.documents(), policyInputList.sources(),
                         inputBoundaryDocument(params))
                 .withScpLevels(scpLevels);
-        return simulationResults("SimulateCustomPolicy", params, caller, null, actionNames, resourceArns, context);
+        return simulationResults("SimulateCustomPolicy", params, caller,
+                simulatedResourcePolicy(params, resourcePolicy, callerArn, regionResolver.getAccountId(), resourceArns),
+                actionNames, resourceArns, context);
     }
 
     /**
@@ -2456,10 +2631,7 @@ public class IamQueryHandler {
      */
     private String inputBoundaryDocument(MultivaluedMap<String, String> params) {
         List<String> boundaryInputList = getMemberList(params, "PermissionsBoundaryPolicyInputList");
-        return readableSinglePolicyDocument(boundaryInputList.isEmpty() ? null : boundaryInputList.getFirst());
-    }
-
-    private String readableSinglePolicyDocument(String document) {
+        String document = boundaryInputList.isEmpty() ? null : boundaryInputList.getFirst();
         if (document != null && !policyEvaluator.readsAsPolicyDocument(document)) {
             throw new AwsException("InvalidInput", "Syntax errors in policy.", 400);
         }
@@ -2508,10 +2680,28 @@ public class IamQueryHandler {
     private record SuppliedPolicies(List<String> documents, List<PolicySource> sources) {
     }
 
+    /** The actions a simulation is asked about. AWS refuses one without a colon. */
+    private List<String> simulatedActionNames(MultivaluedMap<String, String> params) {
+        List<String> actionNames = getMemberList(params, "ActionNames");
+        if (actionNames.stream().anyMatch(name -> !name.contains(":"))) {
+            throw new AwsException("InvalidInput", "The action is invalid since it is missing names", 400);
+        }
+        return actionNames;
+    }
+
     private List<String> extractResourceArnsOrWildcard(MultivaluedMap<String, String> params) {
         List<String> resourceArns = getMemberList(params, "ResourceArns");
-        return resourceArns.isEmpty() ? List.of("*") : resourceArns;
+        for (String resourceArn : resourceArns) {
+            if (!resourceArn.equals("*") && !AwsArnUtils.isArn(resourceArn)) {
+                throw new AwsException("InvalidInput",
+                        "ResourceNames are not in a valid ARN format: " + resourceArn + ".", 400);
+            }
+        }
+        return resourceArns.isEmpty() ? ALL_RESOURCES : resourceArns;
     }
+
+    /** What a simulation evaluates when the call names no resource. */
+    private static final List<String> ALL_RESOURCES = List.of("*");
 
     /** One action a simulation was asked about, keyed by its position so a page resumes in request order. */
     private record SimulatedAction(String key, String name) {
@@ -2543,10 +2733,12 @@ public class IamQueryHandler {
      * <p>The top-level decision is the aggregate, "the most restrictive decision across all
      * resources (for example, if any resource produces {@code explicitDeny}, the top-level
      * decision is {@code explicitDeny})", so a call naming resources that answer differently is
-     * told the worst of them and reads the rest below. {@code EvalResourceName} names the action's
-     * own ARN template rather than a resource, which {@link SimulatedResourceTemplates} reads, and
-     * the resources the call named carry their ARNs under {@code ResourceSpecificResults}, where
-     * the reference sends a client that parsed them off the top-level result before.
+     * told the worst of them and reads the rest below. A resource of another service than the action's answers
+     * {@code implicitDeny} for itself and stays out of the aggregate unless the call names no other, as AWS's
+     * evaluation suite records it. {@code EvalResourceName} is the resource where
+     * the call named one, {@code *} where it named none, and the action's own ARN template, which
+     * {@link SimulatedResourceTemplates} reads, where it named several: AWS's evaluation suite records
+     * the three. The resources the call named carry their ARNs under {@code ResourceSpecificResults}.
      *
      * <p>A simulation that named no resource, or named {@code *}, carries no per-resource section:
      * the resource "is '*', either explicitly, or when the {@code ResourceArns} parameter blank" is
@@ -2572,13 +2764,20 @@ public class IamQueryHandler {
     private void evaluationResult(XmlBuilder xml, CallerContext caller, SimulatedResourcePolicy resourcePolicy,
                                   String actionName, List<String> resourceArns, Map<String, List<String>> context) {
         List<IamPolicyEvaluator.SimulationReport> reports = resourceArns.stream()
-                .map(resourceArn -> policyEvaluator.simulate(caller, resourcePolicy, actionName, resourceArn, context))
+                .map(resourceArn -> SimulatedResourceTemplates.takes(actionName, resourceArn)
+                        ? policyEvaluator.simulate(caller, resourcePolicy, actionName, resourceArn,
+                                resourceSimulationContext(context, resourceArn))
+                        : IamPolicyEvaluator.SimulationReport.NOT_EVALUATED)
                 .toList();
-        IamPolicyEvaluator.SimulationDecision decision = mostRestrictive(
-                reports.stream().map(IamPolicyEvaluator.SimulationReport::decision).toList());
+        List<IamPolicyEvaluator.SimulationDecision> evaluated = reports.stream()
+                .filter(report -> report != IamPolicyEvaluator.SimulationReport.NOT_EVALUATED)
+                .map(IamPolicyEvaluator.SimulationReport::decision).toList();
+        IamPolicyEvaluator.SimulationDecision decision = evaluated.isEmpty()
+                ? IamPolicyEvaluator.SimulationDecision.IMPLICIT_DENY : mostRestrictive(evaluated);
         xml.start("member")
                 .elem("EvalActionName", actionName)
-                .elem("EvalResourceName", SimulatedResourceTemplates.of(actionName))
+                .elem("EvalResourceName", resourceArns.size() == 1
+                        ? resourceArns.getFirst() : SimulatedResourceTemplates.of(actionName))
                 .elem("EvalDecision", decision.awsValue());
         matchedStatements(xml, reportedStatements(reports, decision));
         missingContextValues(xml, reportedMissingValues(reports));
@@ -2586,7 +2785,7 @@ public class IamQueryHandler {
                 aggregateFlag(reports, IamPolicyEvaluator.SimulationReport::allowedByOrganizations));
         decisionDetail(xml, "PermissionsBoundaryDecisionDetail", "AllowedByPermissionsBoundary",
                 aggregateFlag(reports, IamPolicyEvaluator.SimulationReport::allowedByPermissionsBoundary));
-        if (!List.of("*").equals(resourceArns)) {
+        if (!ALL_RESOURCES.equals(resourceArns)) {
             if (reports.stream().anyMatch(report -> !Boolean.FALSE.equals(report.allowedByOrganizations()))) {
                 evalDecisionDetails(xml, reportedDecisionDetails(reports));
             }
@@ -2596,8 +2795,13 @@ public class IamQueryHandler {
                 xml.start("member")
                         .elem("EvalResourceName", resourceArns.get(resource))
                         .elem("EvalResourceDecision", report.decision().awsValue());
-                matchedStatements(xml, report.matchedStatements());
-                missingContextValues(xml, report.missingContextValues());
+                // AWS leaves the two lists out of a resource's own result when they are empty, and not at the top.
+                if (!report.matchedStatements().isEmpty()) {
+                    matchedStatements(xml, report.matchedStatements());
+                }
+                if (!report.missingContextValues().isEmpty()) {
+                    missingContextValues(xml, report.missingContextValues());
+                }
                 decisionDetail(xml, "PermissionsBoundaryDecisionDetail", "AllowedByPermissionsBoundary",
                         report.allowedByPermissionsBoundary());
                 if (report.decisionDetails() != null) {
@@ -2608,6 +2812,20 @@ public class IamQueryHandler {
             xml.end("ResourceSpecificResults");
         }
         xml.end("member");
+    }
+
+    private static Map<String, List<String>> resourceSimulationContext(
+            Map<String, List<String>> context, String resourceArn) {
+        Map<String, List<String>> resourceContext = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+        context.forEach((key, values) -> {
+            // The ARN alias accepts overrides only in the lowercase aws: namespace.
+            if (!key.equalsIgnoreCase("aws:ARN") || key.startsWith("aws:")) {
+                resourceContext.put(key, values);
+            }
+        });
+        resourceContext.putIfAbsent("aws:ResourceArn", List.of(resourceArn));
+        resourceContext.putIfAbsent("aws:ARN", List.of(resourceArn));
+        return resourceContext;
     }
 
     private static Map<String, IamPolicyEvaluator.SimulationDecision> reportedDecisionDetails(
@@ -2694,8 +2912,7 @@ public class IamQueryHandler {
 
     /**
      * One statement per entry, each naming the policy it came from and where in that policy it
-     * sits. Both identifiers are optional, and a document nothing names carries neither: AWS's own
-     * example reports a supplied document as {@code PolicyInputList.1} with no type beside it.
+     * sits. Both identifiers are optional, and a document nothing names carries neither.
      */
     private static void matchedStatements(XmlBuilder xml,
                                           List<IamPolicyEvaluator.MatchedStatement> matched) {
@@ -2738,7 +2955,7 @@ public class IamQueryHandler {
      * The worst of the resources' decisions, which is the aggregate the top-level result reports:
      * an explicit deny on any resource is the published example, and an implicit deny on one
      * refuses the request as surely as it would alone, so only an action allowed on every resource
-     * the call named is allowed here.
+     * it can be on is allowed here.
      */
     private static IamPolicyEvaluator.SimulationDecision mostRestrictive(
             List<IamPolicyEvaluator.SimulationDecision> decisions) {
@@ -2782,9 +2999,8 @@ public class IamQueryHandler {
      * here rather than recomputed per read. The ARN is resolved first, because AWS answers
      * {@code NoSuchEntity} for one that names nothing.
      */
-    private Response handleGenerateServiceLastAccessedDetails(MultivaluedMap<String, String> params,
-                                                              String authorization) {
-        String accountId = accountResolver.resolve(authorization);
+    private Response handleGenerateServiceLastAccessedDetails(MultivaluedMap<String, String> params) {
+        String accountId = regionResolver.getAccountId();
         String arn = requireParam(params, "Arn");
         // The same rule as the readers below: the granularity is a declared enum, so it is read
         // before the ARN is resolved rather than inside the generate it is passed to.
@@ -2793,24 +3009,39 @@ public class IamQueryHandler {
         // Already sorted and expanded, including the wildcard and NotAction grants that name no
         // namespace of their own.
         List<String> granted = policyEvaluator.servicesGrantedBy(target.policyDocuments());
-        ServiceLastAccessedJob job = serviceLastAccessedService.generate(accountId, arn,
+        ServiceLastAccessedJob job = serviceLastAccessedService.generate(accountId, reportReader(), arn,
                 params.getFirst("Granularity"), granted, target.entities());
         return Response.ok(AwsQueryResponse.envelope("GenerateServiceLastAccessedDetails", AwsNamespaces.IAM,
                 new XmlBuilder().elem("JobId", job.getJobId()).build())).build();
     }
 
     /**
-     * AWS lists a service the entity could reach even when it was never used, leaving
-     * {@code LastAuthenticated} and {@code TotalAuthenticatedEntities} null in that case rather
-     * than omitting the service. Floci records no access, so every entry here is that "no attempt"
-     * shape, over the service list captured when the job ran.
+     * Who signs the request, as the one a report is generated for and read by: a user or, whatever its session, a role
+     * by its unique ID, and the account for its root user, whom a key IAM does not hold acts as.
      */
-    private Response handleGetServiceLastAccessedDetails(MultivaluedMap<String, String> params,
-                                                         String authorization) {
-        String jobId = validatedJobId(params);
+    private String reportReader() {
+        IamService.CallerArns caller = iamService.resolveCallerArns(requestContext.getAccessKeyId()).orElse(null);
+        if (caller == null) {
+            iamService.refuseEndedSession(requestContext.getAccessKeyId());
+            return regionResolver.getAccountId();
+        }
+        if (caller.userId() == null) {
+            return caller.principalArn();
+        }
+        return IamService.CallerArns.TYPE_ASSUMED_ROLE.equals(caller.principalType())
+                ? caller.userId().split(":", 2)[0] : caller.userId();
+    }
+
+    /**
+     * AWS lists a service the entity could reach even when it was never used, without {@code LastAuthenticated} and
+     * with no authenticated entities, as its evaluation suite records it. Floci records no access, so every entry
+     * here is that "no attempt" shape, over the service list captured when the job ran.
+     */
+    private Response handleGetServiceLastAccessedDetails(MultivaluedMap<String, String> params) {
+        String jobId = requireParam(params, "JobId");
         validatePagingInputs("GetServiceLastAccessedDetails", params);
         ServiceLastAccessedJob job = serviceLastAccessedService.get(
-                accountResolver.resolve(authorization), jobId);
+                regionResolver.getAccountId(), jobId, reportReader());
         Page<String> page = paginate("GetServiceLastAccessedDetails", job.getServiceNamespaces(), Function.identity(), params);
         XmlBuilder xml = new XmlBuilder()
                 .elem("JobStatus", "COMPLETED")
@@ -2824,6 +3055,7 @@ public class IamQueryHandler {
             xml.start("member")
                .elem("ServiceName", namespace)
                .elem("ServiceNamespace", namespace)
+               .elem("TotalAuthenticatedEntities", 0)
                .end("member");
         }
         xml.end("ServicesLastAccessed");
@@ -2842,10 +3074,9 @@ public class IamQueryHandler {
      * unreachable here: it reports concurrent generations for the account, and a Floci job is
      * complete the moment it is created, so two can never overlap.
      */
-    private Response handleGenerateOrganizationsAccessReport(MultivaluedMap<String, String> params,
-                                                             String authorization) {
+    private Response handleGenerateOrganizationsAccessReport(MultivaluedMap<String, String> params) {
         OrganizationsAccessReportJob job = organizationsAccessReportService.generate(
-                accountResolver.resolve(authorization), requireParam(params, "EntityPath"),
+                regionResolver.getAccountId(), requireParam(params, "EntityPath"),
                 params.getFirst("OrganizationsPolicyId"));
         return Response.ok(AwsQueryResponse.envelope("GenerateOrganizationsAccessReport",
                 AwsNamespaces.IAM,
@@ -2863,13 +3094,12 @@ public class IamQueryHandler {
      * path naming something outside the organization lands, the operation publishing no
      * synchronous error for one.
      */
-    private Response handleGetOrganizationsAccessReport(MultivaluedMap<String, String> params,
-                                                        String authorization) {
-        String jobId = validatedJobId(params);
+    private Response handleGetOrganizationsAccessReport(MultivaluedMap<String, String> params) {
+        String jobId = requireParam(params, "JobId");
         String sortKey = validatedSortKey(params);
         validatePagingInputs("GetOrganizationsAccessReport", params);
         OrganizationsAccessReportJob job = organizationsAccessReportService.get(
-                accountResolver.resolve(authorization), jobId);
+                regionResolver.getAccountId(), jobId);
         XmlBuilder xml = new XmlBuilder()
                 .elem("JobStatus", job.getJobStatus())
                 .elem("JobCreationDate", isoDate(job.getJobCreationDate()))
@@ -2905,23 +3135,14 @@ public class IamQueryHandler {
     }
 
     /**
-     * {@code JobId}, held to the fixed length {@code jobIDType} declares by {@link IamRequestShapes}
-     * ahead of this, before the job is looked up: a value that breaks a declared constraint is a
-     * bad request whether or not the job exists.
-     */
-    private String validatedJobId(MultivaluedMap<String, String> params) {
-        return requireParam(params, "JobId");
-    }
-
-    /**
-     * The paging members, read ahead of the lookup whose result they page, for the reason
-     * {@link #validatedJobId} is: the limit and the marker {@code action} issued, checked exactly
-     * as {@link #paginate} checks them when it runs over the list.
+     * The paging members, read ahead of the lookup whose result they page, as every other member of the request is:
+     * the limit and the marker {@code action} issued, checked exactly as {@link #paginate} checks them when it runs
+     * over the list.
      */
     private void validatePagingInputs(String action, MultivaluedMap<String, String> params) {
         IamPaginators.Paginator paginator = IamPaginators.of(action);
         limit(paginator, params, 0);
-        resumeIndex(List.of(), Function.identity(), params.getFirst(paginator.inputToken()),
+        resumeIndex(action, List.of(), Function.identity(), params.getFirst(paginator.inputToken()),
                 markerScope(action, paginator, params));
     }
 
@@ -2997,13 +3218,12 @@ public class IamQueryHandler {
      * or role report that entity itself. {@code LastAuthenticated} stays absent throughout, since
      * Floci records no access.
      */
-    private Response handleGetServiceLastAccessedDetailsWithEntities(MultivaluedMap<String, String> params,
-                                                                     String authorization) {
-        String jobId = validatedJobId(params);
+    private Response handleGetServiceLastAccessedDetailsWithEntities(MultivaluedMap<String, String> params) {
+        String jobId = requireParam(params, "JobId");
         String namespace = requireParam(params, "ServiceNamespace");
         validatePagingInputs("GetServiceLastAccessedDetailsWithEntities", params);
         ServiceLastAccessedJob job = serviceLastAccessedService.get(
-                accountResolver.resolve(authorization), jobId);
+                regionResolver.getAccountId(), jobId, reportReader());
         requireReadableNamespace(namespace, job);
         // The report named the services it covers, so an entity is only reported for one of those.
         List<ServiceLastAccessedEntity> reported = job.getServiceNamespaces().contains(namespace)
@@ -3035,9 +3255,8 @@ public class IamQueryHandler {
      * it purely over permissions-policy logic, so it is answered from the identity's policies as
      * they stand.
      */
-    private Response handleListPoliciesGrantingServiceAccess(MultivaluedMap<String, String> params,
-                                                             String authorization) {
-        String accountId = accountResolver.resolve(authorization);
+    private Response handleListPoliciesGrantingServiceAccess(MultivaluedMap<String, String> params) {
+        String accountId = regionResolver.getAccountId();
         String arn = requireParam(params, "Arn");
         // The vendored request shape carries the member now, so the declared constraints are read
         // ahead of this method: an absent list is the required member it declares, a list over 200
@@ -3298,14 +3517,17 @@ public class IamQueryHandler {
      * The caller's principal ARN, or the account-root stand-in when the access key maps to no IAM
      * user, which is the same synthesized principal {@code IamEnforcementFilter} uses. An owner has
      * to be an identity ARN, and the credentials a local caller signs with are usually not a
-     * stored user's.
+     * stored user's. A caller whose session has ended is refused.
      */
     private String callerPrincipalArn(String authorization) {
         String accessKeyId = accountResolver.extractAccessKeyId(authorization);
         return Optional.ofNullable(accessKeyId)
                 .flatMap(iamService::resolveCallerArns)
                 .map(IamService.CallerArns::callerArn)
-                .orElseGet(() -> regionResolver.buildGlobalArn("iam", "root"));
+                .orElseGet(() -> {
+                    iamService.refuseEndedSession(accessKeyId);
+                    return regionResolver.buildGlobalArn("iam", IamResourceType.ROOT.prefix());
+                });
     }
 
     /** An integer member on a delegation operation, refused with the code those operations model. */
@@ -3383,7 +3605,7 @@ public class IamQueryHandler {
         IamPaginators.Paginator paginator = IamPaginators.of(action);
         int limit = limit(paginator, params, items.size());
         String scope = markerScope(action, paginator, params);
-        int from = resumeIndex(items, keyOf, params.getFirst(paginator.inputToken()), scope);
+        int from = resumeIndex(action, items, keyOf, params.getFirst(paginator.inputToken()), scope);
         if (from >= items.size()) {
             return new Page<>(paginator, List.of(), false, null);
         }
@@ -3430,13 +3652,14 @@ public class IamQueryHandler {
      * whose key sorts after it, since every list whose items can be deleted is ordered by the key
      * its reader passes.
      */
-    private <T> int resumeIndex(List<T> items, Function<T, String> keyOf, String marker, String scope) {
+    private <T> int resumeIndex(String action, List<T> items, Function<T, String> keyOf, String marker,
+                                String scope) {
         if (marker == null || marker.isBlank()) {
             return 0;
         }
         String anchor = markers.cursorOf(scope, marker.trim());
         if (anchor == null) {
-            throw new AwsException("InvalidInput", "The marker " + marker + " is not valid.", 400);
+            throw invalidMarker(action);
         }
         for (int i = 0; i < items.size(); i++) {
             if (keyOf.apply(items.get(i)).equals(anchor)) {
@@ -3449,6 +3672,19 @@ public class IamQueryHandler {
             }
         }
         return items.size();
+    }
+
+    /**
+     * AWS's recorded answer to a marker it did not issue: one sentence under two codes, the lists of attached policies
+     * having the other one, and a sentence of its own for the delegation requests.
+     */
+    private static AwsException invalidMarker(String action) {
+        return switch (action) {
+            case "ListDelegationRequests" -> new AwsException("ValidationError", "Invalid pagination marker", 400);
+            case "ListAttachedGroupPolicies", "ListAttachedRolePolicies", "ListAttachedUserPolicies" ->
+                    new AwsException("InvalidInput", "Invalid Marker.", 400);
+            default -> new AwsException("ValidationError", "Invalid Marker.", 400);
+        };
     }
 
     /** The page's truncation flag and continuing marker, under the names the operation's response models. */
@@ -3558,10 +3794,9 @@ public class IamQueryHandler {
      */
     private AccessAdvisorTarget resolveAccessAdvisorTarget(String accountId, String arn) {
         IamArn parsed = requireIamArn(accountId, arn);
-        return switch (parsed.type()) {
-            case "user" -> {
-                IamUser user = requireMatchingArn(iamService.getUser(parsed.name()).getArn(), arn,
-                        iamService.getUser(parsed.name()));
+        return switch (ArnResourcePrefix.forStem(IamResourceType.values(), parsed.type())) {
+            case USER -> {
+                IamUser user = reported(iamService.findUser(parsed.name()), IamUser::getArn, arn);
                 // The report lists "every AWS service that the resource could access using
                 // permissions policies", so a permission applied to a user without being attached
                 // counts: a user with no policies of their own still reaches IAM while the
@@ -3573,14 +3808,12 @@ public class IamQueryHandler {
                 documents.addAll(iamService.implicitUserGrants(accountId, arn));
                 yield new AccessAdvisorTarget(documents, List.of(entityOf(user)));
             }
-            case "role" -> {
-                IamRole role = requireMatchingArn(iamService.getRole(parsed.name()).getArn(), arn,
-                        iamService.getRole(parsed.name()));
+            case ROLE -> {
+                IamRole role = reported(iamService.findRole(accountId, parsed.name()), IamRole::getArn, arn);
                 yield new AccessAdvisorTarget(identityPolicyDocuments(accountId, arn), List.of(entityOf(role)));
             }
-            case "group" -> {
-                IamGroup group = requireMatchingArn(iamService.getGroup(parsed.name()).getArn(), arn,
-                        iamService.getGroup(parsed.name()));
+            case GROUP -> {
+                IamGroup group = reported(iamService.findGroup(accountId, parsed.name()), IamGroup::getArn, arn);
                 List<ServiceLastAccessedEntity> members = new ArrayList<>();
                 for (String member : group.getUserNames()) {
                     // A looked-up-by-name member can be gone by now, since the membership list is a
@@ -3590,8 +3823,8 @@ public class IamQueryHandler {
                 }
                 yield new AccessAdvisorTarget(identityPolicyDocuments(accountId, arn), members);
             }
-            case "policy" -> {
-                IamPolicy policy = iamService.getPolicy(arn);
+            case POLICY -> {
+                IamPolicy policy = reported(iamService.findPolicy(arn), IamPolicy::getArn, arn);
                 IamService.PolicyEntities holders = iamService.listEntitiesForPolicy(arn);
                 // A user reached through an attached group could have used the policy exactly as a
                 // directly attached one could, so AWS reports it too. Keyed by ARN because a user
@@ -3615,8 +3848,7 @@ public class IamQueryHandler {
                 yield new AccessAdvisorTarget(List.of(defaultPolicyDocument(policy)),
                         List.copyOf(byArn.values()));
             }
-            default -> throw new AwsException("InvalidInput",
-                    "The ARN " + arn + " must identify an IAM user, group, role, or policy.", 400);
+            case null, default -> throw unsupportedEntity(arn);
         };
     }
 
@@ -3631,15 +3863,20 @@ public class IamQueryHandler {
     }
 
     /**
-     * Rejects an ARN whose path does not match the resolved entity's own. A name is unique within
-     * an account, so the lookup finds the right entity, but an ARN carrying the wrong path names
-     * nothing in AWS and must not resolve here either.
+     * The entity a report is asked for. A name is unique within an account, so the lookup finds the right entity,
+     * but an ARN carrying the wrong path names nothing in AWS and must not resolve here either.
      */
-    private <T> T requireMatchingArn(String resolvedArn, String requestedArn, T entity) {
-        if (!requestedArn.equals(resolvedArn)) {
-            throw new AwsException("NoSuchEntity", "The ARN " + requestedArn + " cannot be found.", 404);
-        }
-        return entity;
+    private static <T> T reported(Optional<T> found, Function<T, String> arnOf, String requestedArn) {
+        return found.filter(entity -> requestedArn.equals(arnOf.apply(entity)))
+                .orElseThrow(() -> noSuchArn(requestedArn));
+    }
+
+    private static AwsException noSuchArn(String arn) {
+        return new AwsException("NoSuchEntity", "ARN " + arn + " does not exist.", 404);
+    }
+
+    private static AwsException unsupportedEntity(String arn) {
+        return new AwsException("InvalidInput", "Invalid Entity Arn: " + arn + " is not supported.", 400);
     }
 
     /** An IAM ARN split into the parts needed to resolve it, with the account already checked. */
@@ -3666,16 +3903,15 @@ public class IamQueryHandler {
         boolean awsManaged = "aws".equals(parsed.accountId()); // partition-literal: managed-policy account
         if (!awsManaged && parsed.accountId() != null && !parsed.accountId().isEmpty()
                 && !parsed.accountId().equals(accountId)) {
-            throw new AwsException("NoSuchEntity", "The ARN " + arn + " cannot be found.", 404);
+            throw noSuchArn(arn);
         }
         String resource = parsed.resource();
-        if (awsManaged && !resource.startsWith("policy/")) {
+        if (awsManaged && !resource.startsWith(IamResourceType.POLICY.prefix())) {
             throw new AwsException("InvalidInput", "The ARN " + arn + " is not a valid IAM ARN.", 400);
         }
         int slash = resource.indexOf('/');
         if (slash < 0) {
-            throw new AwsException("InvalidInput",
-                    "The ARN " + arn + " must identify an IAM user, group, role, or policy.", 400);
+            throw unsupportedEntity(arn);
         }
         return new IamArn(resource.substring(0, slash), resource.substring(resource.lastIndexOf('/') + 1));
     }
@@ -3687,10 +3923,9 @@ public class IamQueryHandler {
      */
     private List<GrantingPolicy> policiesForIdentity(String accountId, String arn) {
         IamArn parsed = requireIamArn(accountId, arn);
-        return switch (parsed.type()) {
-            case "user" -> {
-                IamUser user = iamService.getUser(parsed.name());
-                requireMatchingArn(user.getArn(), arn, user);
+        return switch (ArnResourcePrefix.forStem(IamResourceType.values(), parsed.type())) {
+            case USER -> {
+                IamUser user = reported(iamService.findUser(parsed.name()), IamUser::getArn, arn);
                 List<GrantingPolicy> policies = new ArrayList<>();
                 collectUserPolicies(user.getUserName(), policies);
                 for (IamGroup group : iamService.listGroupsForUser(user.getUserName())) {
@@ -3698,16 +3933,14 @@ public class IamQueryHandler {
                 }
                 yield policies;
             }
-            case "group" -> {
-                IamGroup group = iamService.getGroup(parsed.name());
-                requireMatchingArn(group.getArn(), arn, group);
+            case GROUP -> {
+                IamGroup group = reported(iamService.findGroup(accountId, parsed.name()), IamGroup::getArn, arn);
                 List<GrantingPolicy> policies = new ArrayList<>();
                 collectGroupPolicies(group.getGroupName(), policies);
                 yield policies;
             }
-            case "role" -> {
-                IamRole role = iamService.getRole(parsed.name());
-                requireMatchingArn(role.getArn(), arn, role);
+            case ROLE -> {
+                IamRole role = reported(iamService.findRole(accountId, parsed.name()), IamRole::getArn, arn);
                 List<GrantingPolicy> policies = new ArrayList<>();
                 for (IamPolicy policy : iamService.listAttachedRolePolicies(role.getRoleName(), null)) {
                     policies.add(GrantingPolicy.managed(policy, defaultPolicyDocument(policy)));
@@ -3718,8 +3951,7 @@ public class IamQueryHandler {
                 }
                 yield policies;
             }
-            default -> throw new AwsException("InvalidInput",
-                    "The ARN " + arn + " must identify an IAM user, group, or role.", 400);
+            case null, default -> throw unsupportedEntity(arn);
         };
     }
 
@@ -3758,7 +3990,9 @@ public class IamQueryHandler {
 
     /** A managed policy grants through whichever version is current, so only that one is read. */
     private String defaultPolicyDocument(IamPolicy policy) {
-        return iamService.getPolicyVersion(policy.getArn(), policy.getDefaultVersionId()).getDocument();
+        String document = policy.getDefaultDocument();
+        return document != null ? document
+                : iamService.getPolicyVersion(policy.getArn(), policy.getDefaultVersionId()).getDocument();
     }
 
     private String contextKeyNamesXml(List<String> keys) {
@@ -3811,6 +4045,11 @@ public class IamQueryHandler {
      * instance profile are a subset too, as GetInstanceProfile's own example response shows.
      */
     private String roleXml(IamRole r, boolean detailed) {
+        return roleXml(r, detailed, trustPolicy(r));
+    }
+
+    /** As {@link #roleXml(IamRole, boolean)}, with the trust policy a create answers with: the one it was given. */
+    private String roleXml(IamRole r, boolean detailed, String trustPolicy) {
         return new XmlBuilder()
                 .elem("Path", r.getPath())
                 .elem("RoleName", r.getRoleName())
@@ -3818,7 +4057,10 @@ public class IamQueryHandler {
                 .elem("Arn", r.getArn())
                 .elem("CreateDate", isoDate(r.getCreateDate()))
                 .elem("MaxSessionDuration", (long) r.getMaxSessionDuration())
-                .elem("AssumeRolePolicyDocument", iamService.shownTrustPolicy(r))
+                .raw(r.getMaxSigninSessionDuration() == null ? ""
+                        : new XmlBuilder().elem("MaxSigninSessionDuration",
+                                (long) r.getMaxSigninSessionDuration()).build())
+                .elem("AssumeRolePolicyDocument", encoded(trustPolicy))
                 .elem("Description", r.getDescription())
                 .raw(detailed ? permissionsBoundaryXml(r.getPermissionsBoundaryArn()) : "")
                 .raw(detailed ? tagsElement(r.getTags()) : "")
@@ -3829,9 +4071,8 @@ public class IamQueryHandler {
      * {@code detailed} is per-operation, not per-policy: AWS's own {@code Policy} model documents
      * that {@code Description} "is included in the response to the GetPolicy operation. It is not
      * included in the response to the ListPolicies operation" — CreatePolicy documents neither
-     * inclusion nor exclusion, so it's treated the same as GetPolicy. ListPolicies excludes
-     * {@code Tags} on the same grounds ("this operation does not return tags"), so one flag
-     * governs both.
+     * inclusion nor exclusion, so it's treated the same as GetPolicy. The tags are the caller's
+     * to add, ListPolicies documenting that "this operation does not return tags".
      */
     private String policyXml(IamPolicy p, boolean detailed, Map<String, Integer> boundaryUsageCounts) {
         return new XmlBuilder()
@@ -3846,13 +4087,27 @@ public class IamQueryHandler {
                 .elem("CreateDate", isoDate(p.getCreateDate()))
                 .elem("UpdateDate", isoDate(p.getUpdateDate()))
                 .elem("Description", detailed ? p.getDescription() : null)
-                .raw(detailed ? tagsElement(p.getTags()) : "")
                 .build();
     }
 
-    private String policyVersionXml(PolicyVersion v) {
+    /** The trust policy of {@code r} as every read of the role gives it. */
+    private String trustPolicy(IamRole r) {
+        return TrustPolicyDocument.readBack(iamService.renderAssumeRolePolicy(r.getAssumeRolePolicyDocument()));
+    }
+
+    /** A policy document as IAM answers with one: "URL-encoded compliant with RFC 3986". */
+    private static String encoded(String document) {
+        return document == null ? null : SigV4Canonicalization.uriEncode(document);
+    }
+
+    /**
+     * {@code withDocument} is per-operation: AWS's {@code PolicyVersion} model documents that the document "is
+     * returned in the response to the GetPolicyVersion and GetAccountAuthorizationDetails operations. It is not
+     * returned in the response to the CreatePolicyVersion or ListPolicyVersions operations."
+     */
+    private String policyVersionXml(PolicyVersion v, boolean withDocument) {
         return new XmlBuilder()
-                .elem("Document", v.getDocument())
+                .elem("Document", withDocument ? encoded(v.getDocument()) : null)
                 .elem("VersionId", v.getVersionId())
                 .elem("IsDefaultVersion", v.isDefaultVersion())
                 .elem("CreateDate", isoDate(v.getCreateDate()))
@@ -3870,13 +4125,12 @@ public class IamQueryHandler {
         return xml.elem("CreateDate", isoDate(k.getCreateDate())).build();
     }
 
-    // detailed is per-operation, not per-profile, mirroring roleXml/userXml/policyXml:
-    // ListInstanceProfiles documents itself as a listing subset ("this operation does not
-    // return tags, even though they are an attribute of the returned object"), the same note
-    // ListRoles carries. GetInstanceProfile, CreateInstanceProfile, ListInstanceProfilesForRole
-    // and the InstanceProfileList embedded in GetAccountAuthorizationDetails's RoleDetail carry
-    // no such note, so they stay detailed.
-    private String instanceProfileXml(InstanceProfile p, boolean detailed) {
+    // Without the profile's tags, which are the caller's to add: ListInstanceProfiles documents
+    // itself as a listing subset ("this operation does not return tags, even though they are an
+    // attribute of the returned object"), the same note ListRoles carries. GetInstanceProfile,
+    // CreateInstanceProfile, ListInstanceProfilesForRole and the InstanceProfileList embedded in
+    // GetAccountAuthorizationDetails's RoleDetail carry no such note, so they give them.
+    private String instanceProfileXml(InstanceProfile p) {
         XmlBuilder xml = new XmlBuilder()
                 .elem("InstanceProfileName", p.getInstanceProfileName())
                 .elem("InstanceProfileId", p.getInstanceProfileId())
@@ -3890,8 +4144,7 @@ public class IamQueryHandler {
                 xml.start("member").raw(roleXml(role, false)).end("member");
             } catch (AwsException ignored) {}
         }
-        xml.end("Roles");
-        return xml.raw(detailed ? tagsElement(p.getTags()) : "").build();
+        return xml.end("Roles").build();
     }
 
     /**
@@ -3913,19 +4166,22 @@ public class IamQueryHandler {
     }
 
     /**
-     * Renders the {@code <Tags>} wrapper for a resource, or nothing when it has no tags.
+     * The tags of an entity whose answer leaves the element out where there are none, as AWS's do for a role.
      *
      * <p>The AWS SDKs and the Terraform provider read a role's, policy's or user's tags off the
-     * Get/Create response rather than by calling List*Tags, so omitting this element makes every
-     * tagged resource read back untagged and diff on every plan. Emitting nothing rather than an
-     * empty {@code <Tags/>} keeps an untagged resource from reading back as having an empty tag
-     * set, which would be a diff of its own.
+     * Get/Create response rather than by calling List*Tags, so omitting the element of a tagged
+     * resource would make it read back untagged and diff on every plan.
      */
     private String tagsElement(Map<String, String> tags) {
-        if (tags == null || tags.isEmpty()) {
-            return "";
-        }
-        return new XmlBuilder().start("Tags").raw(tagsXml(tags)).end("Tags").build();
+        return tags == null || tags.isEmpty() ? "" : tagList(tags);
+    }
+
+    /**
+     * The tags of an entity whose answer always has the element. AWS's recordings give it empty where there are
+     * none for GetPolicy, GetInstanceProfile, GetOpenIDConnectProvider, GetSAMLProvider and GetServerCertificate.
+     */
+    private String tagList(Map<String, String> tags) {
+        return new XmlBuilder().start("Tags").raw(tagsXml(tags == null ? Map.of() : tags)).end("Tags").build();
     }
 
     private String tagsXml(Map<String, String> tags) {
@@ -4017,6 +4273,24 @@ public class IamQueryHandler {
     }
 
     /**
+     * Holds a value to the type its entry declares. AWS's evaluation suite records the refusal for these four types;
+     * a value of another type, a list's among them, is left to the condition operators, as one without a type is.
+     */
+    private static void requireContextValue(String key, String type, String value) {
+        String expected = switch (type) {
+            case "date" -> IamPolicyEvaluator.readsAsDate(value) ? null : "DateTime format";
+            case "numeric" -> IamPolicyEvaluator.readsAsNumber(value) ? null : "numeric format";
+            case "ip" -> IamPolicyEvaluator.readsAsIpAddress(value) ? null : "IP address";
+            case "binary" -> IamPolicyEvaluator.readsAsBinary(value) ? null : "base-64 encoded binary format";
+            case null, default -> null;
+        };
+        if (expected != null) {
+            throw new AwsException("InvalidInput",
+                    "Invalid context value for key " + key + ": expected " + expected + ".", 400);
+        }
+    }
+
+    /**
      * Reads every {@code ContextEntries.member.N.ContextKeyValues.member.M}. AWS context keys
      * are set-typed, and the evaluator's set operators quantify over the whole set, so reading
      * only {@code member.1} silently dropped the values a ForAnyValue:/ForAllValues: condition
@@ -4034,6 +4308,8 @@ public class IamQueryHandler {
                 continue;
             }
             List<String> values = getMemberList(params, entry.prefix() + ".ContextKeyValues");
+            String type = params.getFirst(entry.prefix() + ".ContextKeyType");
+            values.forEach(value -> requireContextValue(name, type, value));
             if (!values.isEmpty()) {
                 context.put(name, values);
             }

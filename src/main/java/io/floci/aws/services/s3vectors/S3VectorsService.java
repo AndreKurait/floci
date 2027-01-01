@@ -6,12 +6,15 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonDocuments;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.ReservedTagKeys;
 import io.floci.aws.core.common.SignedMarkers;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.StoredResourceArns;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
-import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
+import io.floci.aws.services.iam.StoredPolicyPrincipals;
 import io.floci.aws.services.s3vectors.model.TextSearchConfiguration;
 import io.floci.aws.services.s3vectors.model.VectorBucket;
 import io.floci.aws.services.s3vectors.model.VectorBucketLogging;
@@ -61,9 +64,9 @@ public class S3VectorsService implements StoredResourceArns {
     private static final Logger LOG = Logger.getLogger(S3VectorsService.class);
     private static final Pattern TAG_CHARACTERS = Pattern.compile("[\\p{L}\\p{Z}\\p{N}_.:/=+\\-@]*");
     /** What a vector bucket's ARN resource starts with, its name following. */
-    private static final String BUCKET_RESOURCE = "bucket/";
+    private static final String BUCKET_RESOURCE = S3VectorsResourceType.BUCKET.prefix();
     /** What follows a bucket's ARN in the ARN of one of its indexes, the index's name following. */
-    static final String INDEX_SEGMENT = "/index/";
+    static final String INDEX_SEGMENT = S3VectorsResourceType.INDEX.prefix();
 
     static final String CLASSIC = "CLASSIC";
     static final String ENHANCED = "ENHANCED";
@@ -79,31 +82,30 @@ public class S3VectorsService implements StoredResourceArns {
 
     private final AccountAwareStorageBackend<VectorBucket> store;
     private final RegionResolver regionResolver;
+    private final S3VectorsKeyAuthorizer keyAuthorizer;
     private final Clock clock;
-    /** Keeps the principals a bucket policy names by unique id; none outside a running emulator. */
-    private final IamService iamService;
     private final SignedMarkers queryMarkers = new SignedMarkers(MAX_QUERY_TOKEN);
     // Bounded, stable monitors also serialize deletion and recreation of the same bucket.
     private final Object[] bucketLocks = new Object[256];
+    private StoredPolicyPrincipals policyPrincipals = StoredPolicyPrincipals.NONE;
 
     @Inject
-    public S3VectorsService(StorageFactory factory, RegionResolver regionResolver, IamService iamService) {
-        this(factory, regionResolver, Clock.systemUTC(), iamService);
+    public S3VectorsService(StorageFactory factory, RegionResolver regionResolver,
+                            S3VectorsKeyAuthorizer keyAuthorizer) {
+        this(factory, regionResolver, keyAuthorizer, Clock.systemUTC());
     }
 
-    public S3VectorsService(StorageFactory factory, RegionResolver regionResolver) {
-        this(factory, regionResolver, Clock.systemUTC());
+    @Inject
+    void policyPrincipals(StoredPolicyPrincipals policyPrincipals) {
+        this.policyPrincipals = policyPrincipals;
     }
 
-    S3VectorsService(StorageFactory factory, RegionResolver regionResolver, Clock clock) {
-        this(factory, regionResolver, clock, null);
-    }
-
-    S3VectorsService(StorageFactory factory, RegionResolver regionResolver, Clock clock, IamService iamService) {
-        this.iamService = iamService;
+    S3VectorsService(StorageFactory factory, RegionResolver regionResolver, S3VectorsKeyAuthorizer keyAuthorizer,
+                     Clock clock) {
         this.store = factory.create("s3vectors", "s3vectors.json",
                 new TypeReference<Map<String, VectorBucket>>() {});
         this.regionResolver = regionResolver;
+        this.keyAuthorizer = keyAuthorizer;
         this.clock = clock;
         for (int i = 0; i < bucketLocks.length; i++) {
             bucketLocks[i] = new Object();
@@ -128,12 +130,13 @@ public class S3VectorsService implements StoredResourceArns {
     }
 
     public VectorBucket createVectorBucket(String bucketName, Object encryptionConfiguration, String region) {
-        return createVectorBucket(bucketName, encryptionConfiguration, Map.of(), region);
+        return createVectorBucket(bucketName, encryptionConfiguration, Map.of(), region, null);
     }
 
+    /** @param caller who encrypts with the key the configuration names, checked for the permission on it */
     public VectorBucket createVectorBucket(String bucketName, Object encryptionConfiguration,
-                                          Map<String, String> tags, String region) {
-        requireValidName(bucketName, "vectorBucketName", "Invalid vector bucket name");
+                                           Map<String, String> tags, String region, Caller caller) {
+        requireValidName(bucketName, "CreateVectorBucket", "vectorBucketName", "Invalid vector bucket name");
         validateTags(tags);
         synchronized (lockFor(bucketName, region)) {
             String key = buildStorageKey(region, bucketName);
@@ -141,6 +144,8 @@ public class S3VectorsService implements StoredResourceArns {
                 throw new AwsException("ConflictException", BUCKET_EXISTS, 409);
             }
             String arn = buildBucketArn(region, bucketName);
+            S3VectorsKeyAuthorizer.keyOf(encryptionConfiguration).ifPresent(kmsKey ->
+                    keyAuthorizer.requireNamed("CreateVectorBucket", caller, kmsKey, arn));
             VectorBucket bucket = new VectorBucket(bucketName, arn,
                     encryptionConfiguration != null ? encryptionConfiguration : Map.of("sseType", "AES256"));
             bucket.setCreationTime(clock.instant());
@@ -252,12 +257,16 @@ public class S3VectorsService implements StoredResourceArns {
         }
     }
 
-    /** Sets where the bucket's server access logs go, or with null turns them off. */
+    /**
+     * Sets where the bucket's server access logs go, or with null turns them off. {@link S3VectorsLogging}, which every
+     * request goes through, checks the caller's permissions and the target first.
+     */
     public void putLogging(String bucketName, VectorBucketLogging logging, String region) {
         synchronized (lockFor(bucketName, region)) {
             VectorBucket bucket = getVectorBucket(bucketName, region);
             bucket.setLogging(logging);
             store.put(buildStorageKey(region, bucketName), bucket);
+            LOG.infov("Set logging of Vector Bucket: {0} in region {1}", bucketName, region);
         }
     }
 
@@ -346,8 +355,8 @@ public class S3VectorsService implements StoredResourceArns {
         synchronized (lockFor(target.bucketName(), target.region())) {
             VectorBucket bucket = getVectorBucket(target.bucketName(), target.region());
             bucket.setPolicy(policy);
-            bucket.setPolicyPrincipalIds(iamService == null ? null : iamService.keptPolicyPrincipals(policy));
             store.put(buildStorageKey(target.region(), target.bucketName()), bucket);
+            policyPrincipals.keep(bucket.getVectorBucketArn(), policy);
             LOG.infov("Put policy on Vector Bucket: {0} in region {1}", target.bucketName(), target.region());
         }
     }
@@ -360,8 +369,13 @@ public class S3VectorsService implements StoredResourceArns {
                 throw new AwsException("NotFoundException",
                         "The vector bucket policy for " + target.bucketName() + " does not exist.", 404);
             }
-            return policyAsKept(bucket);
+            return policyOf(bucket);
         }
+    }
+
+    /** The bucket's policy as it is shown and evaluated, null for none. */
+    public String policyOf(VectorBucket bucket) {
+        return policyPrincipals.shown(bucket.getVectorBucketArn(), bucket.getPolicy());
     }
 
     public void deleteVectorBucketPolicy(String bucketName, String bucketArn, String region) {
@@ -370,8 +384,8 @@ public class S3VectorsService implements StoredResourceArns {
             VectorBucket bucket = getVectorBucket(target.bucketName(), target.region());
             if (bucket.getPolicy() != null) {
                 bucket.setPolicy(null);
-                bucket.setPolicyPrincipalIds(null);
                 store.put(buildStorageKey(target.region(), target.bucketName()), bucket);
+                policyPrincipals.keep(bucket.getVectorBucketArn(), null);
             }
             LOG.infov("Deleted policy from Vector Bucket: {0} in region {1}", target.bucketName(), target.region());
         }
@@ -438,17 +452,10 @@ public class S3VectorsService implements StoredResourceArns {
     /**
      * Refuses, on create, a name S3 Vectors refuses (measured on AWS): one of fewer than 3 or more than 63 characters
      * with its length message, any other outside its naming rules with {@code invalidMessage}, "Invalid vector bucket
-     * name" or "Invalid index name". A name left out is taken as before.
+     * name" or "Invalid index name". A name left out is refused as the required member it is.
      */
-    private static void requireValidName(String name, String member, String invalidMessage) {
-        if (name == null) {
-            return;
-        }
-        if (!hasValidLength(name)) {
-            throw new AwsException("ValidationException", "1 validation error detected. Value with length "
-                    + name.length() + " at '/" + member
-                    + "' failed to satisfy constraint: Member must have length between 3 and 63, inclusive", 400);
-        }
+    private static void requireValidName(String name, String operation, String member, String invalidMessage) {
+        S3VectorsRequestShapes.checkName(operation, member, name);
         if (!followsNamingRules(name)) {
             throw new AwsException("ValidationException", invalidMessage, 400);
         }
@@ -517,8 +524,8 @@ public class S3VectorsService implements StoredResourceArns {
             AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
             String[] parts = parsed.resource().split("/", -1);
             if (!"s3vectors".equals(parsed.service()) || parts.length != (index ? 4 : 2)
-                    || !"bucket".equals(parts[0]) || parts[1].isBlank()
-                    || (index && (!"index".equals(parts[2]) || parts[3].isBlank()))) {
+                    || !S3VectorsResourceType.BUCKET.kind().equals(parts[0]) || parts[1].isBlank()
+                    || (index && (!S3VectorsResourceType.INDEX.kind().equals(parts[2]) || parts[3].isBlank()))) {
                 throw new AwsException(errorCode, "Invalid S3 Vectors ARN: " + arn, 400);
             }
             return parts;
@@ -544,14 +551,16 @@ public class S3VectorsService implements StoredResourceArns {
     public VectorIndex createIndex(String bucketName, String indexName, int dimension, String dataType,
                                    String distanceMetric, List<String> nonFilterableMetadataKeys, String region) {
         return createIndex(bucketName, indexName, dimension, dataType, distanceMetric,
-                nonFilterableMetadataKeys, List.of(), null, Map.of(), region);
+                nonFilterableMetadataKeys, List.of(), null, Map.of(), region, null);
     }
 
+    /** @param caller who encrypts with the key the configuration names, checked for the permissions on it */
     public VectorIndex createIndex(String bucketName, String indexName, int dimension, String dataType,
                                    String distanceMetric, List<String> nonFilterableMetadataKeys,
                                    List<TextSearchConfiguration> textSearchConfigurations,
-                                   Object encryptionConfiguration, Map<String, String> tags, String region) {
-        requireValidName(indexName, "indexName", "Invalid index name");
+                                   Object encryptionConfiguration, Map<String, String> tags, String region,
+                                   Caller caller) {
+        requireValidName(indexName, "CreateIndex", "indexName", "Invalid index name");
         validateTags(tags);
         if (dimension < 1 || dimension > 4096) {
             throw new AwsException("ValidationException", "Dimension must be between 1 and 4096.", 400);
@@ -577,11 +586,15 @@ public class S3VectorsService implements StoredResourceArns {
             }
 
             String arn = buildIndexArn(region, bucketName, indexName);
+            Object encryption = encryptionConfiguration != null ? encryptionConfiguration
+                    : bucket.getEncryptionConfiguration();
+            S3VectorsKeyAuthorizer.keyOf(encryptionConfiguration).ifPresent(key ->
+                    keyAuthorizer.requireNamed("CreateIndex", caller, key, arn));
+            S3VectorsKeyAuthorizer.keyOf(encryption).ifPresent(key -> keyAuthorizer.requireIndexable(key, arn));
             VectorIndex index = new VectorIndex(indexName, arn, bucketName, dimension, dataType, distanceMetric);
             index.setCreationTime(clock.instant());
             index.setNonFilterableMetadataKeys(List.copyOf(nonFilterableMetadataKeys));
-            index.setEncryptionConfiguration(encryptionConfiguration != null
-                    ? encryptionConfiguration : bucket.getEncryptionConfiguration());
+            index.setEncryptionConfiguration(encryption);
             index.setIndexMode(bucket.getDefaultIndexMode());
             if (!textSearchConfigurations.isEmpty()) {
                 requireTextSearchMode(index);
@@ -593,6 +606,11 @@ public class S3VectorsService implements StoredResourceArns {
             LOG.infov("Created Index: {0} in bucket {1}", indexName, bucketName);
             return index;
         }
+    }
+
+    /** Checks {@code caller} for {@code operation}, one on the vectors of {@code index}, on the index's key. */
+    private void requireKey(String operation, Caller caller, VectorIndex index) {
+        keyAuthorizer.requireUsable(operation, caller, index.getEncryptionConfiguration(), index.getIndexArn());
     }
 
     public VectorIndex getIndex(String bucketName, String indexName, String region) {
@@ -626,25 +644,6 @@ public class S3VectorsService implements StoredResourceArns {
         }
     }
 
-    public void replaceBucketTags(String bucketName, Map<String, String> tags, String region) {
-        validateTags(tags);
-        synchronized (lockFor(bucketName, region)) {
-            VectorBucket bucket = getVectorBucket(bucketName, region);
-            bucket.setTags(new ConcurrentHashMap<>(tags));
-            store.put(buildStorageKey(region, bucketName), bucket);
-        }
-    }
-
-    public void replaceIndexTags(String bucketName, String indexName, Map<String, String> tags, String region) {
-        validateTags(tags);
-        synchronized (lockFor(bucketName, region)) {
-            VectorBucket bucket = getVectorBucket(bucketName, region);
-            VectorIndex index = getIndex(bucket, indexName);
-            index.setTags(new ConcurrentHashMap<>(tags));
-            store.put(buildStorageKey(region, bucketName), bucket);
-        }
-    }
-
     @Override
     public String namespace() {
         return "s3vectors";
@@ -657,8 +656,9 @@ public class S3VectorsService implements StoredResourceArns {
     }
 
     /**
-     * The tags of the vector bucket or the index whose ARN is {@code arn}, in the request's account, where the handlers
-     * read: an ARN of another account names none, and an index's ARN names the index's own tags, not its bucket's.
+     * The tags of the vector bucket or the index whose ARN is {@code arn}, in the account the ARN names, whichever
+     * account the request is made in, so a Deny on the resource's tags holds for a request of another account too. An
+     * index's ARN names the index's own tags, not its bucket's.
      * The bucket is read in place under the Region the ARN names and its name, a bucket stored before storage was
      * account-aware included, and the bucket or the index matched on the whole ARN. Tags are only ever replaced by a
      * new map, so the read is of one whole set.
@@ -669,7 +669,7 @@ public class S3VectorsService implements StoredResourceArns {
             return Map.of();
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
-        if (!parsed.accountId().equals(store.accountId()) || !parsed.resource().startsWith(BUCKET_RESOURCE)) {
+        if (parsed.accountId().isBlank() || !parsed.resource().startsWith(BUCKET_RESOURCE)) {
             return Map.of();
         }
         String path = parsed.resource().substring(BUCKET_RESOURCE.length());
@@ -707,17 +707,7 @@ public class S3VectorsService implements StoredResourceArns {
                 .filter(held -> segment < 0 ? arn.equals(held.getVectorBucketArn())
                         : Optional.ofNullable(held.getIndexes().get(path.substring(segment + INDEX_SEGMENT.length())))
                                 .filter(index -> arn.equals(index.getIndexArn())).isPresent())
-                .filter(held -> held.getPolicy() != null)
-                .map(this::policyAsKept);
-    }
-
-    /**
-     * The policy of {@code bucket} as it is shown and decided, by the ids it keeps: a role or user deleted since by its
-     * unique id, as the IAM User Guide says "the principal ID appears in resource-based policies".
-     */
-    private String policyAsKept(VectorBucket bucket) {
-        return iamService == null ? bucket.getPolicy()
-                : iamService.resourcePolicyAsKept(bucket.getPolicy(), bucket.getPolicyPrincipalIds());
+                .map(this::policyOf);
     }
 
     public Map<String, String> listTagsForResource(String resourceArn, String region) {
@@ -768,7 +758,7 @@ public class S3VectorsService implements StoredResourceArns {
     }
 
     private void validateTagCount(Map<String, String> tags) {
-        String violation = SmithyValidationErrors.sizeOutOfRange("tags", tags.size(), 0, 50);
+        String violation = SmithyValidationErrors.sizeOutOfRange("tags", SystemTags.counted(tags), 0, 50);
         if (violation != null) {
             throw SmithyValidationErrors.validationException(violation);
         }
@@ -776,10 +766,26 @@ public class S3VectorsService implements StoredResourceArns {
 
     private void validateTagKey(String key, String path) {
         validateTagString(key, path, 1, 128);
-        if (key.regionMatches(true, 0, "aws:", 0, 4)) {
-            throw SmithyValidationErrors.validationException(SmithyValidationErrors.Violations.QUOTED
-                    .constraint(path, key, "Member must not start with aws:"));
+        reservedTagKeyViolation(key, path).ifPresent(violation -> {
+            throw SmithyValidationErrors.validationException(violation);
+        });
+    }
+
+    /**
+     * The refusal this service's own check gives a reserved tag key of an operation, for {@link ReservedTagKeys}: the
+     * Smithy violation at the path the operation names its keys by, {@code tagKeys} for an untag, {@code tags.key} else.
+     */
+    public static Optional<AwsException> reservedTagKeyRefusal(String operation, String key, String resourceType) {
+        String path = operation.endsWith(":UntagResource") ? "tagKeys" : "tags.key";
+        return reservedTagKeyViolation(key, path).map(SmithyValidationErrors::validationException);
+    }
+
+    private static Optional<String> reservedTagKeyViolation(String key, String path) {
+        if (!ReservedTagKeys.isReserved(key) || SystemTags.given(key)) {
+            return Optional.empty();
         }
+        return Optional.of(SmithyValidationErrors.Violations.QUOTED
+                .constraint(path, key, "Member must not start with aws:"));
     }
 
     private void validateTagString(String value, String path, int minLength, int maxLength) {
@@ -836,10 +842,12 @@ public class S3VectorsService implements StoredResourceArns {
 
     private record TaggedResource(String region, String bucketName, String indexName) {}
 
-    public void putVectors(String bucketName, String indexName, List<VectorData> vectors, String region) {
+    public void putVectors(String bucketName, String indexName, List<VectorData> vectors, String region,
+                           Caller caller) {
         synchronized (lockFor(bucketName, region)) {
             VectorBucket bucket = getVectorBucket(bucketName, region);
             VectorIndex index = getIndex(bucket, indexName);
+            requireKey("PutVectors", caller, index);
             boolean large = index.isLargeFilterableMetadata();
 
             for (VectorData v : vectors) {
@@ -900,8 +908,10 @@ public class S3VectorsService implements StoredResourceArns {
                         && text.getBytes(StandardCharsets.UTF_8).length > FILTERABLE_STRING_BYTES;
     }
 
-    public List<VectorData> getVectors(String bucketName, String indexName, List<String> keys, String region) {
+    public List<VectorData> getVectors(String bucketName, String indexName, List<String> keys, String region,
+                                       Caller caller) {
         VectorIndex index = getIndex(bucketName, indexName, region);
+        requireKey("GetVectors", caller, index);
         List<VectorData> result = new ArrayList<>();
         for (String key : keys) {
             VectorData v = index.getVectors().get(key);
@@ -918,9 +928,10 @@ public class S3VectorsService implements StoredResourceArns {
      * matching the ListVectors input contract.
      */
     public ListVectorsResult listVectors(String bucketName, String indexName, String indexArn,
-                                          Integer maxResults, String nextToken, String region) {
+                                         Integer maxResults, String nextToken, String region, Caller caller) {
         int limit = Pagination.validatePageSize(maxResults, 500, 1000, "ValidationException");
         VectorIndex index = resolveIndex(bucketName, indexName, indexArn, region);
+        requireKey("ListVectors", caller, index);
         String lastKey = decodeToken(nextToken);
 
         List<VectorData> allVectors = index.getVectors().values().stream()
@@ -1010,10 +1021,12 @@ public class S3VectorsService implements StoredResourceArns {
 
     public record ListVectorsResult(List<VectorData> vectors, String nextToken) {}
 
-    public void deleteVectors(String bucketName, String indexName, List<String> keys, String region) {
+    public void deleteVectors(String bucketName, String indexName, List<String> keys, String region,
+                              Caller caller) {
         synchronized (lockFor(bucketName, region)) {
             VectorBucket bucket = getVectorBucket(bucketName, region);
             VectorIndex index = getIndex(bucket, indexName);
+            requireKey("DeleteVectors", caller, index);
             for (String key : keys) {
                 index.getVectors().remove(key);
             }
@@ -1024,7 +1037,9 @@ public class S3VectorsService implements StoredResourceArns {
 
     /** The page of {@code query}'s results on the index that {@code nextToken} goes on with, or the first. */
     S3VectorsQuery.Page queryVectors(String bucketName, String indexName, VectorQuery query, String nextToken,
-                                     String region) {
-        return S3VectorsQuery.run(getIndex(bucketName, indexName, region), query, nextToken, queryMarkers);
+                                     String region, Caller caller) {
+        VectorIndex index = getIndex(bucketName, indexName, region);
+        requireKey("QueryVectors", caller, index);
+        return S3VectorsQuery.run(index, query, nextToken, queryMarkers);
     }
 }

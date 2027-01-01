@@ -1,5 +1,6 @@
 package io.floci.aws.services.rum;
 
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsJsonTimestamp;
 import io.floci.aws.core.common.JsonNodes;
@@ -7,7 +8,7 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
-import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.StoredPolicyPrincipals;
 import io.floci.aws.services.rum.model.AppMonitor;
 import io.floci.aws.services.rum.model.RumEvent;
 import io.floci.aws.services.rum.model.RumResourcePolicy;
@@ -27,6 +28,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 /** The events RUM app monitors collect, and the resource-based policies attached to the monitors. */
 @ApplicationScoped
@@ -52,16 +54,9 @@ public class RumDataService {
     private final RumMetricsService metrics;
     private final ObjectMapper objectMapper;
     private final Clock clock;
-    // Keeps the principals an app monitor policy names by unique id; none outside a running emulator.
-    private IamService iamService;
+    private StoredPolicyPrincipals policyPrincipals = StoredPolicyPrincipals.NONE;
 
     @Inject
-    public RumDataService(StorageFactory storageFactory, RumService monitors, RumMetricsService metrics,
-                          ObjectMapper objectMapper, Clock clock, IamService iamService) {
-        this(storageFactory, monitors, metrics, objectMapper, clock);
-        this.iamService = iamService;
-    }
-
     public RumDataService(StorageFactory storageFactory, RumService monitors, RumMetricsService metrics,
                           ObjectMapper objectMapper, Clock clock) {
         this.events = storageFactory.create("rum", "rum-events.json",
@@ -72,6 +67,11 @@ public class RumDataService {
         this.metrics = metrics;
         this.objectMapper = objectMapper;
         this.clock = clock;
+    }
+
+    @Inject
+    void policyPrincipals(StoredPolicyPrincipals policyPrincipals) {
+        this.policyPrincipals = policyPrincipals;
     }
 
     public synchronized void putRumEvents(String region, String monitorId, ObjectNode request) {
@@ -166,7 +166,7 @@ public class RumDataService {
     public synchronized RumResourcePolicy putResourcePolicy(String region, String name, ObjectNode request) {
         request.put("Name", name);
         RumRequestShapes.check("PutResourcePolicy", request);
-        String key = key(region, monitors.getAppMonitor(region, name));
+        AppMonitor monitor = monitors.getAppMonitor(region, name);
         String document = JsonNodes.asText(request.get("PolicyDocument"));
         if (document.getBytes(StandardCharsets.UTF_8).length > MAX_POLICY_BYTES) {
             throw new AwsException("PolicySizeLimitExceededException",
@@ -177,50 +177,76 @@ public class RumDataService {
                     "The policy document that you specified is not formatted correctly.", 400);
         }
         String revisionId = JsonNodes.asText(request.path("PolicyRevisionId"), null);
-        policies.get(key).ifPresent(current -> checkRevision(current, revisionId));
-        RumResourcePolicy policy = new RumResourcePolicy(document, revisionId,
-                iamService == null ? null : iamService.keptPolicyPrincipals(document));
-        policies.put(key, policy);
-        return asKept(policy);
+        policies.get(key(region, monitor)).ifPresent(current -> checkRevision(current, revisionId));
+        RumResourcePolicy policy = new RumResourcePolicy(document, revisionId);
+        store(region, monitor, policy);
+        return policy;
+    }
+
+    /** Gives the app monitor {@code policy}, or none where it is null. */
+    private void store(String region, AppMonitor monitor, RumResourcePolicy policy) {
+        if (policy == null) {
+            policies.delete(key(region, monitor));
+        } else {
+            policies.put(key(region, monitor), policy);
+        }
+        policyPrincipals.keep(monitors.arnOf(region, monitor), policy == null ? null : policy.document());
     }
 
     public RumResourcePolicy getResourcePolicy(String region, String name) {
-        return asKept(requirePolicy(region, monitors.getAppMonitor(region, name)));
-    }
-
-    /** Package-private for tests: the IAM that keeps the principals an app monitor policy names by unique id. */
-    void useIamService(IamService iamService) {
-        this.iamService = iamService;
-    }
-
-    /**
-     * {@code policy} as it is shown, by the ids it keeps: a role or user deleted since by its unique id, as the IAM
-     * User Guide says "the principal ID appears in resource-based policies".
-     */
-    private RumResourcePolicy asKept(RumResourcePolicy policy) {
-        return iamService == null ? policy : new RumResourcePolicy(
-                iamService.resourcePolicyAsKept(policy.document(), policy.principalIds()), policy.revisionId());
+        return requirePolicy(region, monitors.getAppMonitor(region, name));
     }
 
     public synchronized RumResourcePolicy deleteResourcePolicy(String region, String name, String revisionId) {
         AppMonitor monitor = monitors.getAppMonitor(region, name);
         RumResourcePolicy policy = requirePolicy(region, monitor);
         checkRevision(policy, revisionId);
-        policies.delete(key(region, monitor));
-        return asKept(policy);
+        store(region, monitor, null);
+        return policy;
+    }
+
+    /** The policy of the app monitor as it is shown, or null. */
+    public RumResourcePolicy heldResourcePolicy(String region, String name) {
+        return shownPolicy(region, monitors.getAppMonitor(region, name)).orElse(null);
+    }
+
+    private Optional<RumResourcePolicy> shownPolicy(String region, AppMonitor monitor) {
+        return policies.get(key(region, monitor)).map(policy -> new RumResourcePolicy(
+                policyPrincipals.shown(monitors.arnOf(region, monitor), policy.document()), policy.revisionId()));
+    }
+
+    /** The document of the policy the app monitor {@code arn} names has, in the ARN's account, as it is evaluated. */
+    Optional<String> storedResourcePolicy(String arn) {
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+        return monitors.findByArn(arn)
+                .flatMap(monitor -> AccountAwareStorageBackend.readInAccount(policies, parsed.accountId(),
+                        key(parsed.region(), monitor)))
+                .map(policy -> policyPrincipals.shown(arn, policy.document()));
+    }
+
+    /** Gives the app monitor {@code policy}, or none where it is null, whatever revision its own has: for an undo. */
+    public synchronized void replaceResourcePolicy(String region, String name, RumResourcePolicy policy) {
+        store(region, monitors.getAppMonitor(region, name), policy);
     }
 
     /** Deletes the app monitor with its events, its policy and its metrics destinations. */
     public synchronized void deleteAppMonitor(String region, String name) {
         AppMonitor monitor = monitors.getAppMonitor(region, name);
         monitors.deleteAppMonitor(region, name);
-        policies.delete(key(region, monitor));
+        store(region, monitor, null);
         metrics.deleteAll(region, monitor);
         RumKeys.deleteAll(events, region, monitor.getId());
     }
 
+    /** As {@link #deleteAppMonitor(String, String)}, while the monitor of that name is still the one of {@code id}. */
+    public synchronized void deleteAppMonitor(String region, String name, String id) {
+        if (id.equals(monitors.getAppMonitor(region, name).getId())) {
+            deleteAppMonitor(region, name);
+        }
+    }
+
     private RumResourcePolicy requirePolicy(String region, AppMonitor monitor) {
-        return policies.get(key(region, monitor)).orElseThrow(() -> new AwsException("PolicyNotFoundException",
+        return shownPolicy(region, monitor).orElseThrow(() -> new AwsException("PolicyNotFoundException",
                 "App monitor " + monitor.getName() + " has no resource policy.", 404));
     }
 

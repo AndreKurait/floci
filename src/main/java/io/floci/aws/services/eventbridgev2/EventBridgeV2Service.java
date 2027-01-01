@@ -1,9 +1,12 @@
 package io.floci.aws.services.eventbridgev2;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountPurgeable;
+import io.floci.aws.core.common.ArnResourcePrefix;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsJsonTimestamp;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
@@ -13,14 +16,18 @@ import io.floci.aws.core.common.RequestConstraintCheck;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.SdkActionCaller;
 import io.floci.aws.core.common.SmithyValidationErrors;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.core.storage.WriteProfile;
+import io.floci.aws.services.eventbridge.EventBridgeResourceType;
 import io.floci.aws.services.eventbridgev2.model.EventBusV2;
 import io.floci.aws.services.eventbridgev2.model.EventSourceV2;
 import io.floci.aws.services.eventbridgev2.model.RetainedEventV2;
 import io.floci.aws.services.eventbridgev2.model.SubscriberV2;
-import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
+import io.floci.aws.services.iam.StoredPolicyPrincipals;
+import io.floci.aws.services.lambda.LambdaResourceType;
 import io.floci.aws.services.stepfunctions.JsonataEvaluator;
 import io.floci.core.lifecycle.Resettable;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -58,6 +65,7 @@ import java.util.function.BiFunction;
 import java.util.function.BinaryOperator;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
 
@@ -67,7 +75,7 @@ import java.util.regex.Pattern;
  * accept events with {@code PutEvents} and deliver each to every running subscriber whose filters it matches.
  */
 @ApplicationScoped
-public class EventBridgeV2Service implements Resettable {
+public class EventBridgeV2Service implements Resettable, AccountPurgeable {
     static final String ACTIVE = "ACTIVE";
     static final String RUNNING = "RUNNING";
 
@@ -84,15 +92,17 @@ public class EventBridgeV2Service implements Resettable {
     private static final Pattern TAG_KEY = Pattern.compile("\\S([\\s\\S]*\\S)?");
     private static final Pattern TAG_VALUE = Pattern.compile("(\\S([\\s\\S]*\\S)?)?");
     private static final Pattern ROLE_ARN = Pattern.compile(
-            "arn:" + AwsArnUtils.PARTITION_REGEX + ":iam::\\d{12}:role/[\\w+=,.@/-]+");
+            "arn:" + AwsArnUtils.PARTITION_REGEX + ":iam::\\d{12}:"
+                    + IamResourceType.ROLE.prefix() + "[\\w+=,.@/-]+");
     private static final List<String> PARAMETER_BLOCKS = List.of("LambdaParameters", "SqsParameters", "SnsParameters",
             "KinesisParameters", "StepFunctionsParameters", "HttpParameters", "UniversalTargetParameters",
             "EventBusV2Parameters", "MskParameters");
     private static final Pattern EXPRESSION_PATTERN = Pattern.compile("\\{%[\\s\\S]+?%\\}(?![\\s\\S]).*");
-    private static final Pattern CLASSIC_EVENT_BUS_RESOURCE = Pattern.compile("event-bus/[^/]+");
-    private static final Pattern EVENT_BUS_RESOURCE = Pattern.compile("event-busv2/[^/]+/[^/]+");
+    private static final Pattern CLASSIC_EVENT_BUS_RESOURCE =
+            Pattern.compile(EventBridgeResourceType.EVENT_BUS.prefix() + "[^/]+");
+    private static final Pattern EVENT_BUS_RESOURCE = Pattern.compile(EventBridgeV2ResourceType.EVENT_BUS.prefix() + "[^/]+/[^/]+");
     private static final int MAX_BUS_METADATA_ENTRIES = 100;
-    private static final Pattern LAMBDA_FUNCTION_RESOURCE = Pattern.compile("function:[^:]+(:[^:]+)?");
+    private static final Pattern LAMBDA_FUNCTION_RESOURCE = Pattern.compile(LambdaResourceType.FUNCTION.prefix() + "[^:]+(:[^:]+)?");
     private static final String ID_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789";
     static final int ID_LENGTH = 25;
     private static final int MAX_TAGS = 200;
@@ -124,17 +134,9 @@ public class EventBridgeV2Service implements Resettable {
     private final Object invocationsLock = new Object();
     private final WebhookDeduplication serviceEventDeduplication;
     private final DeduplicationWindow<EventIds, PutEventsResult> putEventsDeduplication;
-    // Keeps the principals a bus policy names by unique id; none outside a running emulator.
-    private IamService iamService;
+    private StoredPolicyPrincipals policyPrincipals = StoredPolicyPrincipals.NONE;
 
     @Inject
-    public EventBridgeV2Service(StorageFactory storageFactory, RegionResolver regionResolver,
-                                EventBridgeV2Delivery delivery, EventBridgeV2EventSources eventSources,
-                                EmulatorConfig config, IamService iamService) {
-        this(storageFactory, regionResolver, delivery, eventSources, config);
-        this.iamService = iamService;
-    }
-
     public EventBridgeV2Service(StorageFactory storageFactory, RegionResolver regionResolver,
                                 EventBridgeV2Delivery delivery, EventBridgeV2EventSources eventSources,
                                 EmulatorConfig config) {
@@ -164,6 +166,11 @@ public class EventBridgeV2Service implements Resettable {
         this.putEventsDeduplication = new DeduplicationWindow<>(clock);
     }
 
+    @Inject
+    void policyPrincipals(StoredPolicyPrincipals policyPrincipals) {
+        this.policyPrincipals = policyPrincipals;
+    }
+
     /** Drops the deduplication keys past their window, which the buses and event sources hold. */
     public void forgetExpiredDeduplication() {
         putEventsDeduplication.forgetExpired();
@@ -180,9 +187,11 @@ public class EventBridgeV2Service implements Resettable {
 
     /**
      * Creates an event bus, {@code ACTIVE} at once. A retry with the {@code ClientToken} of an earlier create
-     * returns that bus when it repeats the request, and fails when it changes it.
+     * returns that bus when it repeats the request, and fails when it changes it. {@code checks} decides the caller's
+     * own permissions on the bus's key before the bus is stored.
      */
-    public synchronized EventBusV2 createEventBus(JsonNode request, String region) {
+    public synchronized EventBusV2 createEventBus(JsonNode request, String region,
+                                                  EventBusV2KeyAuthorizer.Checks checks) {
         String name = requireName(request);
         String description = optionalDescription(request);
         String kmsKeyIdentifier = optionalKmsKeyIdentifier(request);
@@ -192,6 +201,9 @@ public class EventBridgeV2Service implements Resettable {
         String createRequest = withoutClientToken(request);
         refuseReservedTagKeys(tags.keySet());
         eventSources.requireBusKey(kmsKeyIdentifier, region);
+        String busArn = regionResolver.buildArn("events", region,
+                EventBridgeV2ResourceType.EVENT_BUS.prefix() + name + "/" + newId());
+        checks.create(kmsKeyIdentifier, busArn);
 
         List<EventBusV2> inRegion = clientToken == null ? List.of() : buses.scan(key -> key.startsWith(region + "::"));
         requireTagLimitBeforeMismatch(inRegion, clientToken, EventBusV2::getClientToken, EventBusV2::getName, name,
@@ -206,12 +218,12 @@ public class EventBridgeV2Service implements Resettable {
         if (buses.get(key).isPresent()) {
             throw resourceAlreadyExists();
         }
-        requireStoredTagLimit(tags.size());
+        requireStoredTagLimit(SystemTags.counted(tags));
 
         Instant now = clock.instant();
         EventBusV2 bus = new EventBusV2();
         bus.setName(name);
-        bus.setArn(regionResolver.buildArn("events", region, "event-busv2/" + name + "/" + newId()));
+        bus.setArn(busArn);
         bus.setDescription(description);
         bus.setKmsKeyIdentifier(kmsKeyIdentifier);
         bus.setRetentionPeriodInDays(retentionPeriodInDays);
@@ -228,8 +240,10 @@ public class EventBridgeV2Service implements Resettable {
     /**
      * Sets a bus's description, KMS key, retention and tags to what the request gives, clearing those it leaves
      * out, as a CloudFormation update of the bus's template does. The name is the bus's identity and is not read.
+     * {@code checks} decides the caller's own permissions on the key the template sets, before anything is stored.
      */
-    public synchronized EventBusV2 replaceEventBusSettings(String eventBusArn, JsonNode request, String region) {
+    public synchronized EventBusV2 replaceEventBusSettings(String eventBusArn, JsonNode request, String region,
+                                                           EventBusV2KeyAuthorizer.Checks checks) {
         EventBusV2 bus = requireEventBus(eventBusArn, region);
         String description = optionalDescription(request);
         String kmsKeyIdentifier = optionalKmsKeyIdentifier(request);
@@ -237,7 +251,8 @@ public class EventBridgeV2Service implements Resettable {
         Map<String, String> tags = readTags(request.get("Tags"));
         refuseReservedTagKeys(tags.keySet());
         eventSources.requireBusKey(kmsKeyIdentifier, region);
-        requireStoredTagLimit(tags.size());
+        checks.update(bus.getKmsKeyIdentifier(), Objects.requireNonNullElse(kmsKeyIdentifier, ""), bus.getArn());
+        requireStoredTagLimit(SystemTags.counted(tags));
         bus.setDescription(description);
         bus.setKmsKeyIdentifier(kmsKeyIdentifier);
         bus.setRetentionPeriodInDays(retentionPeriodInDays);
@@ -268,7 +283,12 @@ public class EventBridgeV2Service implements Resettable {
         return requireEventBus(requireText(request, "EventBusArn"), region);
     }
 
-    public synchronized EventBusV2 updateEventBus(JsonNode request, String region) {
+    /**
+     * Updates the bus {@code EventBusArn} names. {@code checks} decides the caller's own permissions on the key the
+     * request sets, before anything is stored.
+     */
+    public synchronized EventBusV2 updateEventBus(JsonNode request, String region,
+                                                  EventBusV2KeyAuthorizer.Checks checks) {
         EventBridgeV2RequestShapes.check("UpdateEventBus", request);
         String eventBusArn = text(request, "EventBusArn");
         checkOwnBus(eventBusArn, region);
@@ -281,6 +301,9 @@ public class EventBridgeV2Service implements Resettable {
         JsonNode storage = request.get("StorageConfiguration");
         JsonNode retention = storage == null ? null : storage.get("RetentionPeriodInDays");
         eventSources.requireBusKey(kmsKeyIdentifier, region);
+        if (kmsKeyIdentifier != null) {
+            checks.update(bus.getKmsKeyIdentifier(), kmsKeyIdentifier, bus.getArn());
+        }
 
         EventBusV2 changed = copyOf(bus);
         boolean modified = false;
@@ -333,6 +356,7 @@ public class EventBridgeV2Service implements Resettable {
             subscribers.delete(subscriberKey(region, bus.getName(), orphan.getName()));
         }
         buses.delete(storageKey(region, bus.getName()));
+        policyPrincipals.keep(bus.getArn(), null);
         retained.forget(bus.getArn());
         deliveriesByBus.remove(bus.getArn());
         serviceEventDeduplication.forget(bus.getArn());
@@ -354,7 +378,7 @@ public class EventBridgeV2Service implements Resettable {
                 : buses.scan(key -> key.startsWith(region + "::")).stream()
                         .filter(bus -> namePrefix == null || bus.getName().startsWith(namePrefix))
                         .toList();
-        return page(listed, EventBusV2::getName, request, "event-busv2");
+        return page(listed, EventBusV2::getName, request, EventBridgeV2ResourceType.EVENT_BUS.stem());
     }
 
     // ──────────────────────────── Resource policies ────────────────────────────
@@ -375,9 +399,9 @@ public class EventBridgeV2Service implements Resettable {
         }
         EventBusV2 changed = copyOf(bus);
         changed.setPolicyDocument(kept);
-        changed.setPolicyPrincipalIds(iamService == null ? null : iamService.keptPolicyPrincipals(kept));
         changed.setPolicyRevisionId(UUID.randomUUID().toString());
         buses.put(storageKey(region, bus.getName()), changed);
+        policyPrincipals.keep(bus.getArn(), kept);
         return new BusPolicy(bus.getArn(), DEFAULT_POLICY, kept, changed.getPolicyRevisionId());
     }
 
@@ -389,7 +413,7 @@ public class EventBridgeV2Service implements Resettable {
             throw new AwsException("ResourceNotFoundException",
                     "No '" + policyName + "' resource policy is attached to this event bus", 404);
         }
-        return new BusPolicy(bus.getArn(), DEFAULT_POLICY, policyAsKept(bus), bus.getPolicyRevisionId());
+        return new BusPolicy(bus.getArn(), DEFAULT_POLICY, policyOf(bus), bus.getPolicyRevisionId());
     }
 
     public List<BusPolicy> listResourcePolicies(JsonNode request, String region) {
@@ -399,7 +423,7 @@ public class EventBridgeV2Service implements Resettable {
         if (bus.getPolicyDocument() == null) {
             return List.of();
         }
-        return List.of(new BusPolicy(bus.getArn(), DEFAULT_POLICY, policyAsKept(bus), bus.getPolicyRevisionId()));
+        return List.of(new BusPolicy(bus.getArn(), DEFAULT_POLICY, policyOf(bus), bus.getPolicyRevisionId()));
     }
 
     public synchronized String deleteResourcePolicy(JsonNode request, String region) {
@@ -423,9 +447,9 @@ public class EventBridgeV2Service implements Resettable {
         }
         EventBusV2 changed = copyOf(bus);
         changed.setPolicyDocument(null);
-        changed.setPolicyPrincipalIds(null);
         changed.setPolicyRevisionId(null);
         buses.put(storageKey(region, bus.getName()), changed);
+        policyPrincipals.keep(bus.getArn(), null);
         return bus.getPolicyRevisionId();
     }
 
@@ -435,22 +459,12 @@ public class EventBridgeV2Service implements Resettable {
             return Optional.empty();
         }
         AwsArnUtils.Arn arn = AwsArnUtils.parse(eventBusArn);
-        return findEventBus(eventBusArn, arn.region(), arn.accountId()).filter(bus -> bus.getPolicyDocument() != null)
-                .map(this::policyAsKept);
+        return findEventBus(eventBusArn, arn.region(), arn.accountId()).map(this::policyOf);
     }
 
-    /** Package-private for tests: the IAM that keeps the principals a bus policy names by unique id. */
-    void useIamService(IamService iamService) {
-        this.iamService = iamService;
-    }
-
-    /**
-     * The policy of {@code bus} as it is shown and decided, by the ids it keeps: a role or user deleted since by its
-     * unique id, as the IAM User Guide says "the principal ID appears in resource-based policies".
-     */
-    private String policyAsKept(EventBusV2 bus) {
-        return iamService == null || bus.getPolicyDocument() == null ? bus.getPolicyDocument()
-                : iamService.resourcePolicyAsKept(bus.getPolicyDocument(), bus.getPolicyPrincipalIds());
+    /** The bus's policy as it is shown and evaluated, null for none. */
+    private String policyOf(EventBusV2 bus) {
+        return policyPrincipals.shown(bus.getArn(), bus.getPolicyDocument());
     }
 
     private static String policyName(JsonNode request) {
@@ -491,10 +505,11 @@ public class EventBridgeV2Service implements Resettable {
     /**
      * Creates a subscriber on a bus of the caller's, delivering each event it accepts that matches every filter
      * to its target, an Amazon SQS queue of the caller's. A retry with the {@code ClientToken} of an earlier create
-     * returns that subscriber when it repeats the request, and fails when it changes it.
+     * returns that subscriber when it repeats the request, and fails when it changes it. {@code checks} decides the
+     * caller's bus key permission before the subscriber is stored.
      */
-    public SubscriberV2 createSubscriber(JsonNode request, String region) {
-        return started(storeSubscriber(request, region));
+    public SubscriberV2 createSubscriber(JsonNode request, String region, EventBusV2KeyAuthorizer.Checks checks) {
+        return started(storeSubscriber(request, region, checks));
     }
 
     private record StoredSubscriber(SubscriberV2 subscriber, OrderedQueue<BusDelivery> queued) {
@@ -507,7 +522,8 @@ public class EventBridgeV2Service implements Resettable {
         return stored.subscriber();
     }
 
-    private synchronized StoredSubscriber storeSubscriber(JsonNode request, String region) {
+    private synchronized StoredSubscriber storeSubscriber(JsonNode request, String region,
+                                                          EventBusV2KeyAuthorizer.Checks checks) {
         String name = requireName(request);
         String eventBusArn = requireText(request, "EventBusArn");
         Map<String, String> tags = readTags(request.get("Tags"));
@@ -527,6 +543,7 @@ public class EventBridgeV2Service implements Resettable {
             return new StoredSubscriber(retried.get(), null);
         }
         EventBusV2 bus = requireEventBus(eventBusArn, region);
+        checks.subscriber(bus.getKmsKeyIdentifier(), bus.getArn());
         String key = subscriberKey(region, bus.getName(), name);
         if (subscribers.get(key).isPresent()) {
             throw resourceAlreadyExists();
@@ -535,7 +552,7 @@ public class EventBridgeV2Service implements Resettable {
         Instant now = clock.instant();
         SubscriberV2 subscriber = new SubscriberV2();
         subscriber.setName(name);
-        subscriber.setArn(regionResolver.buildArn("events", region, "subscriber/" + name + "/" + newId()));
+        subscriber.setArn(regionResolver.buildArn("events", region, EventBridgeV2ResourceType.SUBSCRIBER.prefix() + name + "/" + newId()));
         subscriber.setEventBusArn(bus.getArn());
         subscriber.setType(optionalEnum(request, "Type", Set.of("FIFO", "UNORDERED"), "UNORDERED"));
         subscriber.setStartingPosition(optionalEnum(request, "StartingPosition", Set.of("LATEST", "POINT_IN_TIME"),
@@ -544,7 +561,7 @@ public class EventBridgeV2Service implements Resettable {
         applySettings(subscriber, request, filterConfiguration, region);
         requireFilters(filterConfiguration);
         requirePointInTime(request, subscriber, bus);
-        requireStoredTagLimit(tags.size());
+        requireStoredTagLimit(SystemTags.counted(tags));
         requireDeliverable(subscriber);
         subscriber.setCreationTime(now);
         subscriber.setLastModifiedTime(now);
@@ -567,15 +584,19 @@ public class EventBridgeV2Service implements Resettable {
      * Its name, bus, type and starting position are its identity and are not read. Its {@code ResumePosition} applies
      * only to an update that moves {@code State} from {@code STOPPED} to {@code RUNNING}, as the resource type says.
      */
-    public SubscriberV2 replaceSubscriberSettings(String subscriberArn, JsonNode request, String region) {
-        return started(replaceSettings(subscriberArn, request, region));
+    public SubscriberV2 replaceSubscriberSettings(String subscriberArn, JsonNode request, String region,
+                                                  EventBusV2KeyAuthorizer.Checks checks) {
+        return started(replaceSettings(subscriberArn, request, region, checks));
     }
 
-    private synchronized StoredSubscriber replaceSettings(String subscriberArn, JsonNode request, String region) {
+    private synchronized StoredSubscriber replaceSettings(String subscriberArn, JsonNode request, String region,
+                                                          EventBusV2KeyAuthorizer.Checks checks) {
         SubscriberV2 subscriber = requireSubscriber(subscriberArn, region);
+        EventBusV2 subscriberBus = requireEventBus(subscriber.getEventBusArn(), region);
+        checks.subscriber(subscriberBus.getKmsKeyIdentifier(), subscriberBus.getArn());
         Map<String, String> tags = readTags(request.get("Tags"));
         refuseReservedTagKeys(tags.keySet());
-        requireStoredTagLimit(tags.size());
+        requireStoredTagLimit(SystemTags.counted(tags));
         boolean resuming = !RUNNING.equals(subscriber.getState()) && !"STOPPED".equals(text(request, "State"));
         return changeSettings(subscriber, request, region, resuming ? text(request, "ResumePosition") : null);
     }
@@ -585,11 +606,12 @@ public class EventBridgeV2Service implements Resettable {
      * target stays the subscriber's own: the request's {@code InvokeConfiguration} carries the role and target
      * parameters but no {@code TargetArn}.
      */
-    public SubscriberV2 updateSubscriber(JsonNode request, String region) {
-        return started(storeUpdate(request, region));
+    public SubscriberV2 updateSubscriber(JsonNode request, String region, EventBusV2KeyAuthorizer.Checks checks) {
+        return started(storeUpdate(request, region, checks));
     }
 
-    private synchronized StoredSubscriber storeUpdate(JsonNode request, String region) {
+    private synchronized StoredSubscriber storeUpdate(JsonNode request, String region,
+                                                      EventBusV2KeyAuthorizer.Checks checks) {
         String resumePosition = text(request, "ResumePosition");
         List<String> resumePositions = List.of("LAST_PROCESSED", "LATEST");
         if (resumePosition != null && !resumePositions.contains(resumePosition)) {
@@ -597,6 +619,8 @@ public class EventBridgeV2Service implements Resettable {
                     SmithyValidationErrors.notInEnum(resumePosition, "resumePosition", resumePositions));
         }
         SubscriberV2 subscriber = requireSubscriber(requireText(request, "SubscriberArn"), region);
+        EventBusV2 subscriberBus = requireEventBus(subscriber.getEventBusArn(), region);
+        checks.subscriber(subscriberBus.getKmsKeyIdentifier(), subscriberBus.getArn());
         JsonNode invokeConfiguration = optionalStructure(request, "InvokeConfiguration");
         if (invokeConfiguration != null && invokeConfiguration.has("TargetArn")) {
             throw invalidInput("InvokeConfiguration.TargetArn cannot be updated.");
@@ -697,7 +721,7 @@ public class EventBridgeV2Service implements Resettable {
                 .toList();
         // A revoked subscriber of a deleted bus can share both names with one on the new bus of that name.
         return page(listed, subscriber -> busName(subscriber.getEventBusArn()) + "::" + subscriber.getName() + "::"
-                + subscriber.getArn(), request, "subscriber");
+                + subscriber.getArn(), request, EventBridgeV2ResourceType.SUBSCRIBER.stem());
     }
 
     /**
@@ -767,7 +791,7 @@ public class EventBridgeV2Service implements Resettable {
         List<String> keys = new ArrayList<>(tags.size());
         tags.propertyNames().iterator().forEachRemaining(keys::add);
         Taggable resource = findTaggable(request, region, keys, "tagged");
-        if (tags.size() > MAX_TAGS) {
+        if (SystemTags.counted(tags) > MAX_TAGS) {
             throw SmithyValidationErrors.exception("InvalidInputException", "Value '"
                     + RequestConstraintCheck.hashOrderedMapText(tags)
                     + "' at 'addedTags' failed to satisfy constraint: Member must have length less than or equal to "
@@ -775,7 +799,7 @@ public class EventBridgeV2Service implements Resettable {
         }
         Map<String, String> merged = new LinkedHashMap<>(resource.tags());
         tags.properties().forEach(tag -> merged.put(tag.getKey(), tag.getValue().stringValue(null)));
-        requireStoredTagLimit(merged.size());
+        requireStoredTagLimit(SystemTags.counted(merged));
         resource.store().accept(merged);
     }
 
@@ -822,7 +846,7 @@ public class EventBridgeV2Service implements Resettable {
     }
 
     static void refuseReservedTagKeys(Collection<String> keys) {
-        if (keys.stream().anyMatch(key -> key.toLowerCase(Locale.ROOT).startsWith("aws:"))) {
+        if (keys.stream().anyMatch(key -> key.toLowerCase(Locale.ROOT).startsWith("aws:") && !SystemTags.given(key))) {
             throw new AwsException("AccessDeniedException",
                     "Not authorized to set or remove tag keys with the reserved 'aws:' prefix", 403);
         }
@@ -850,48 +874,54 @@ public class EventBridgeV2Service implements Resettable {
         AwsArnUtils.Arn arn = AwsArnUtils.parse(resourceArn);
         String region = arn.region();
         String account = arn.accountId();
-        return switch (arn.resource().split("/")[0]) {
-            case "event-busv2" -> findEventBus(resourceArn, region, account).map(bus -> new Taggable(bus.getTags(),
+        return switch (ArnResourcePrefix.forStem(EventBridgeV2ResourceType.values(), arn.resource().split("/")[0])) {
+            case EVENT_BUS -> findEventBus(resourceArn, region, account).map(bus -> new Taggable(bus.getTags(),
                     false, tags -> {
                         EventBusV2 changed = copyOf(bus);
                         changed.setTags(tags);
                         buses.putForAccount(account, storageKey(region, bus.getName()), changed);
                     }));
-            case "subscriber" -> findSubscriber(resourceArn, region, account).map(subscriber -> new Taggable(
+            case SUBSCRIBER -> findSubscriber(resourceArn, region, account).map(subscriber -> new Taggable(
                     subscriber.getTags(), subscriber.isRevoked(), tags -> {
                         SubscriberV2 changed = copyOf(subscriber);
                         changed.setTags(tags);
                         subscribers.putForAccount(account, keyOf(subscriber, region, account), changed);
                     }));
-            case "event-sourcev2" -> eventSources.lookup(resourceArn, region, account).map(source -> new Taggable(
+            case EVENT_SOURCE -> eventSources.lookup(resourceArn, region, account).map(source -> new Taggable(
                     source.getTags(), source.isRevoked(), tags -> eventSources.storeTags(source, tags, region,
                     account)));
-            default -> Optional.empty();
+            case null, default -> Optional.empty();
         };
     }
 
     /** What AWS answers for an ARN {@link #taggable} finds nothing under, which depends on the resource kind. */
     private AwsException taggableNotFound(String arn, String region) {
-        return switch (AwsArnUtils.parse(arn).resource().split("/")[0]) {
-            case "event-busv2" -> buses.get(storageKey(region, busName(arn))).isPresent()
+        return switch (ArnResourcePrefix.forStem(
+                EventBridgeV2ResourceType.values(), AwsArnUtils.parse(arn).resource().split("/")[0])) {
+            case EVENT_BUS -> buses.get(storageKey(region, busName(arn))).isPresent()
                     ? EventBridgeV2EventSources.busNotFound(busName(arn)) : EventBridgeV2EventSources.busMissing();
-            case "subscriber" -> new AwsException("ResourceNotFoundException", "Subscriber not found: " + arn, 404);
-            default -> EventBridgeV2EventSources.notFound(arn);
+            case SUBSCRIBER -> new AwsException("ResourceNotFoundException", "Subscriber not found: " + arn, 404);
+            case null, default -> EventBridgeV2EventSources.notFound(arn);
         };
     }
 
     // ──────────────────────────── Event sources ────────────────────────────
 
-    public EventSourceV2 createEventSource(JsonNode request, String region) {
-        EventSourceV2 source = storeEventSource(request, region);
+    /** As the overload below, for a request that names no caller: refused wherever IAM enforcement checks one. */
+    EventSourceV2 createEventSource(JsonNode request, String region) {
+        return createEventSource(request, region, null);
+    }
+
+    public EventSourceV2 createEventSource(JsonNode request, String region, Caller caller) {
+        EventSourceV2 source = storeEventSource(request, region, caller);
         if (source.getWebhookHostId() != null) {
             eventSources.coverWebhookHosts(region);
         }
         return source;
     }
 
-    private synchronized EventSourceV2 storeEventSource(JsonNode request, String region) {
-        return eventSources.create(request, region, name -> buses.get(storageKey(region, name)));
+    private synchronized EventSourceV2 storeEventSource(JsonNode request, String region, Caller caller) {
+        return eventSources.create(request, region, caller, name -> buses.get(storageKey(region, name)));
     }
 
     public EventSourceV2 describeEventSource(JsonNode request, String region) {
@@ -910,12 +940,22 @@ public class EventBridgeV2Service implements Resettable {
         return source;
     }
 
-    public synchronized EventSourceV2 updateEventSource(JsonNode request, String region) {
-        return eventSources.update(request, region, name -> buses.get(storageKey(region, name)));
+    /** As {@link #createEventSource(JsonNode, String)}. */
+    EventSourceV2 updateEventSource(JsonNode request, String region) {
+        return updateEventSource(request, region, null);
     }
 
-    public synchronized String rotateWebhookCredentials(JsonNode request, String region) {
-        return eventSources.rotateCredentials(request, region);
+    public synchronized EventSourceV2 updateEventSource(JsonNode request, String region, Caller caller) {
+        return eventSources.update(request, region, caller, name -> buses.get(storageKey(region, name)));
+    }
+
+    /** As {@link #createEventSource(JsonNode, String)}. */
+    String rotateWebhookCredentials(JsonNode request, String region) {
+        return rotateWebhookCredentials(request, region, null);
+    }
+
+    public synchronized String rotateWebhookCredentials(JsonNode request, String region, Caller caller) {
+        return eventSources.rotateCredentials(request, region, caller);
     }
 
     public synchronized void deleteEventSource(JsonNode request, String region) {
@@ -938,7 +978,7 @@ public class EventBridgeV2Service implements Resettable {
         EventBridgeV2RequestShapes.check("RevokeResource", request);
         String arn = request.get("Arn").stringValue(null);
         eventSources.checkArn(arn, region, "Arn");
-        if (AwsArnUtils.parse(arn).resource().startsWith("subscriber/")) {
+        if (AwsArnUtils.parse(arn).resource().startsWith(EventBridgeV2ResourceType.SUBSCRIBER.prefix())) {
             revokeSubscriber(arn, region);
         } else {
             eventSources.revoke(arn, region);
@@ -973,7 +1013,6 @@ public class EventBridgeV2Service implements Resettable {
         copy.setCreateRequest(bus.getCreateRequest());
         copy.setSequenceNumber(bus.getSequenceNumber());
         copy.setPolicyDocument(bus.getPolicyDocument());
-        copy.setPolicyPrincipalIds(bus.getPolicyPrincipalIds());
         copy.setPolicyRevisionId(bus.getPolicyRevisionId());
         return copy;
     }
@@ -1025,7 +1064,7 @@ public class EventBridgeV2Service implements Resettable {
      * bus whose filters it matches. An entry without {@code Detail}, or with one that is not a JSON object, is
      * refused on its own.
      */
-    public List<PutEventsResult> putEvents(JsonNode request, String region) {
+    public List<PutEventsResult> putEvents(JsonNode request, String region, EventBusV2KeyAuthorizer.Checks checks) {
         JsonNode entries = request.path("Entries");
         for (JsonNode entry : entries) {
             if (entry.isObject() && entry.hasNonNull("Time") && !entry.get("Time").isNumber()) {
@@ -1035,6 +1074,7 @@ public class EventBridgeV2Service implements Resettable {
         EventBridgeV2RequestShapes.check("PutEvents", request);
         String eventBusArn = text(request, "EventBusArn");
         checkOwnBus(eventBusArn, region);
+        publishCheck(eventBusArn, region, checks);
         List<Instant> times = new ArrayList<>();
         for (JsonNode entry : entries) {
             times.add(AwsJsonTimestamp.epochSeconds(entry, "Time", "InvalidInputException"));
@@ -1060,17 +1100,22 @@ public class EventBridgeV2Service implements Resettable {
         return publish(eventBusArn, region, drafts);
     }
 
-    /** As {@link #putRawEvents(JsonNode, String, RawEvents.OpenFormat)}, for a request without a schema registry. */
-    public List<PutEventsResult> putRawEvents(JsonNode request, String region) {
+    /**
+     * As {@link #putRawEvents(JsonNode, String, RawEvents.OpenFormat, EventBusV2KeyAuthorizer.Checks)}, for a request
+     * without a schema registry.
+     */
+    public List<PutEventsResult> putRawEvents(JsonNode request, String region, EventBusV2KeyAuthorizer.Checks checks) {
         return putRawEvents(request, region, (registry, contentType, data) ->
-                RawEvents.Entry.refused("SchemaRegistryConfiguration is required for open-format events"));
+                RawEvents.Entry.refused("SchemaRegistryConfiguration is required for open-format events"), checks);
     }
 
     /** Publishes each entry's JSON or bytes as an event of its own shape. An invalid entry is refused on its own. */
-    public List<PutEventsResult> putRawEvents(JsonNode request, String region, RawEvents.OpenFormat openFormat) {
+    public List<PutEventsResult> putRawEvents(JsonNode request, String region, RawEvents.OpenFormat openFormat,
+                                              EventBusV2KeyAuthorizer.Checks checks) {
         EventBridgeV2RequestShapes.check("PutRawEvents", request);
         String eventBusArn = text(request, "EventBusArn");
         checkOwnBus(eventBusArn, region);
+        publishCheck(eventBusArn, region, checks);
         JsonNode entries = request.path("Entries");
         long rawSize = 0;
         for (JsonNode entry : entries) {
@@ -1179,6 +1224,11 @@ public class EventBridgeV2Service implements Resettable {
         return new EventIds(eventGroupId, deduplicationId);
     }
 
+    /** Checks the caller's KMS permission on the key of the bus a publish goes to, before any entry is accepted. */
+    private void publishCheck(String eventBusArn, String region, EventBusV2KeyAuthorizer.Checks checks) {
+        findEventBus(eventBusArn, region).ifPresent(bus -> checks.publish(bus.getKmsKeyIdentifier(), bus.getArn()));
+    }
+
     private void checkOwnBus(String eventBusArn, String region) {
         AwsArnUtils.Arn arn = AwsArnUtils.parse(eventBusArn);
         if (!arn.region().equals(region) || !regionResolver.partitionForRegion(region).equals(arn.partition())) {
@@ -1193,6 +1243,12 @@ public class EventBridgeV2Service implements Resettable {
     private List<PutEventsResult> publish(String eventBusArn, String region, List<Draft> drafts) {
         if (drafts.stream().allMatch(draft -> draft.refusal() != null)) {
             return drafts.stream().map(Draft::refusal).toList();
+        }
+        Optional<String> disabled = findEventBus(eventBusArn, region)
+                .flatMap(bus -> eventSources.disabledKeyMessage(bus.getKmsKeyIdentifier(), bus.getArn()));
+        if (disabled.isPresent()) {
+            return drafts.stream().map(draft -> draft.refusal() != null ? draft.refusal()
+                    : new PutEventsResult(null, null, null, "KMSEncryptionException", disabled.get())).toList();
         }
         List<PutEventsResult> results = new ArrayList<>();
         List<Map.Entry<SubscriberV2, PublishedEvent>> deliveries = new ArrayList<>();
@@ -1652,6 +1708,35 @@ public class EventBridgeV2Service implements Resettable {
         putEventsDeduplication.clear();
     }
 
+    /**
+     * Drops the account's deliveries that wait, those of its buses first: a delivery a bus already took hands its
+     * batches to the subscriber's queue, so that queue is closed after it. Closing it also ends the retries.
+     */
+    @Override
+    public void purgeAccount(String accountId) {
+        Predicate<String> ofAccount = arn -> accountId.equals(AwsArnUtils.accountOrDefault(arn, null));
+        deliveriesByBus.forEach((busArn, deliveries) -> {
+            if (ofAccount.test(busArn)) {
+                deliveries.clear();
+                // Waits for the delivery in progress.
+                deliveries.drain(dropped -> LOG.debugv("EventBridge V2 bus {0} dropped a delivery: the account is gone",
+                        busArn));
+            }
+        });
+        deliveriesByBus.keySet().removeIf(ofAccount);
+        synchronized (invocationsLock) {
+            invocationsBySubscriber.forEach((subscriberArn, invocations) -> {
+                if (ofAccount.test(subscriberArn)) {
+                    invocations.close();
+                }
+            });
+            invocationsBySubscriber.keySet().removeIf(ofAccount);
+        }
+        retained.purgeAccount(accountId);
+        serviceEventDeduplication.purgeAccount(accountId);
+        putEventsDeduplication.forgetScopes(ofAccount);
+    }
+
     // ──────────────────────────── Subscriber settings ────────────────────────────
 
     /** A subscriber's settings in the shape of the request that sets them, for an update to overlay. */
@@ -1773,7 +1858,7 @@ public class EventBridgeV2Service implements Resettable {
         }
         if (type == TargetType.BUS && !EVENT_BUS_RESOURCE.matcher(target.resource()).matches()) {
             throw invalidInput("InvokeConfiguration.TargetArn: TargetArn resource must be of the form "
-                    + "event-busv2/{name}/{id}");
+                    + EventBridgeV2ResourceType.EVENT_BUS.prefix() + "{name}/{id}");
         }
         if ((type == TargetType.QUEUE || type == TargetType.TOPIC)
                 && (target.resource().indexOf(':') >= 0 || target.resource().indexOf('/') >= 0)) {
@@ -1782,7 +1867,7 @@ public class EventBridgeV2Service implements Resettable {
         }
         if (type == TargetType.CLASSIC_BUS && !CLASSIC_EVENT_BUS_RESOURCE.matcher(target.resource()).matches()) {
             throw invalidInput("InvokeConfiguration.TargetArn: TargetArn resource must be of the form "
-                    + "event-bus/{name}");
+                    + EventBridgeResourceType.EVENT_BUS.prefix() + "{name}");
         }
         requireCallerPartition(target.partition(), region,
                 (given, partition) -> "InvokeConfiguration.TargetArn: TargetArn must be in partition " + partition);
@@ -2181,7 +2266,7 @@ public class EventBridgeV2Service implements Resettable {
                 "Event bus " + eventBusArn + " does not exist.", 404));
     }
 
-    private SubscriberV2 requireSubscriber(String subscriberArn, String region) {
+    public SubscriberV2 requireSubscriber(String subscriberArn, String region) {
         return findSubscriber(subscriberArn, region).orElseThrow(() -> new AwsException("ResourceNotFoundException",
                 "Subscriber " + subscriberArn + " does not exist.", 404));
     }
@@ -2199,7 +2284,7 @@ public class EventBridgeV2Service implements Resettable {
             return null;
         }
         String[] resource = AwsArnUtils.parse(eventBusArn).resource().split("/");
-        return resource.length == 3 && "event-busv2".equals(resource[0]) ? resource[1] : null;
+        return resource.length == 3 && EventBridgeV2ResourceType.EVENT_BUS.stem().equals(resource[0]) ? resource[1] : null;
     }
 
     private String newId() {
@@ -2254,7 +2339,7 @@ public class EventBridgeV2Service implements Resettable {
     /** A revoked subscriber outlives its bus under a key a new bus of the same name cannot reach. */
     private static String orphanKey(String region, SubscriberV2 subscriber) {
         String arn = subscriber.getEventBusArn();
-        return region + "::" + busName(arn) + "@" + arn.substring(arn.lastIndexOf('/') + 1) + "::"
+        return region + "::" + busName(arn) + "@" + AwsArnUtils.afterLastSlash(arn) + "::"
                 + subscriber.getName();
     }
 
@@ -2353,7 +2438,7 @@ public class EventBridgeV2Service implements Resettable {
         if (!node.isObject()) {
             throw invalidInput("Tags must be a map of tag keys to values.");
         }
-        if (node.size() > MAX_TAGS) {
+        if (SystemTags.counted(node) > MAX_TAGS) {
             throw invalidInput("Tags may hold at most " + MAX_TAGS + " tags.");
         }
         for (Map.Entry<String, JsonNode> tag : node.properties()) {

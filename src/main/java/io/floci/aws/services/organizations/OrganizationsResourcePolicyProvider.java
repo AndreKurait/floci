@@ -15,7 +15,8 @@ import java.util.List;
  * statements name, so a member's call on the organization's resources is judged by it beside the member's own
  * policies, as AWS judges it. A handshake is one of them: the policy gives the actions its page lists, a handshake's
  * description among them, and no other ({@link ResourcePolicyRequirements#givenByNoPolicy}), so accepting or declining
- * one is judged on the recipient's own policies.
+ * one is judged on the recipient's own policies, as is describing the one that invites the caller's account
+ * ({@link OrganizationsStoredResourceArns#ownedByCaller}), the policy deciding for any other account.
  *
  * <p>The ARN of a policy AWS manages names no organization ({@code arn:aws:organizations::aws:policy/...}), and a
  * delegation policy names it too, so it is governed by the policy of the caller's organization. Its management account
@@ -39,8 +40,8 @@ public class OrganizationsResourcePolicyProvider implements ResourcePolicyProvid
                 .filter(policy -> !policy.isBlank())
                 .map(policy -> List.of(new ResourcePolicy(policy, AwsArnUtils.parse(resourceArn).accountId())))
                 .or(() -> organizations.organizationWithManagedPolicy(regionResolver.getAccountId(), resourceArn)
-                        .map(organization -> List.of(new ResourcePolicy(
-                                organizations.resourcePolicyAsKept(organization), organization.getMasterAccountId()))))
+                        .map(organization -> List.of(new ResourcePolicy(organizations.resourcePolicyOf(organization),
+                                organization.getMasterAccountId()))))
                 .orElse(List.of());
     }
 }

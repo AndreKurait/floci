@@ -1,5 +1,6 @@
 package io.floci.aws.services.efs;
 
+import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
@@ -37,6 +38,7 @@ import io.floci.aws.services.efs.model.TagResourceRequest;
 import io.floci.aws.services.efs.model.UntagResourceRequest;
 import io.floci.aws.services.efs.model.UpdateFileSystemProtectionRequest;
 import io.floci.aws.services.efs.model.UpdateFileSystemRequest;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.BeanParam;
 import jakarta.ws.rs.Consumes;
@@ -52,6 +54,7 @@ import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import jakarta.ws.rs.core.UriInfo;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -62,21 +65,30 @@ import java.util.List;
 public class EfsController {
 
     private final EfsService efsService;
+    private final EfsFileSystemPolicies policies;
     private final RegionResolver regionResolver;
 
     @Inject
-    public EfsController(EfsService efsService, RegionResolver regionResolver) {
+    public EfsController(EfsService efsService, EfsFileSystemPolicies policies, RegionResolver regionResolver) {
         this.efsService = efsService;
+        this.policies = policies;
         this.regionResolver = regionResolver;
+    }
+
+    /** Who a request to AWS KMS is made as: whoever signed the one being served. */
+    private static Caller caller(HttpHeaders headers, UriInfo uriInfo) {
+        return Caller.signer(IamEnforcementFilter.requestAuthorization(
+                headers.getHeaderString(HttpHeaders.AUTHORIZATION), uriInfo.getQueryParameters()));
     }
 
     // --- File Systems ---
 
     @POST
     @Path("/file-systems")
-    public Response createFileSystem(@Context HttpHeaders headers, CreateFileSystemRequest request) {
+    public Response createFileSystem(@Context HttpHeaders headers, @Context UriInfo uriInfo,
+            CreateFileSystemRequest request) {
         String region = regionResolver.resolveRegion(headers);
-        FileSystem fs = efsService.createFileSystem(request, region);
+        FileSystem fs = efsService.createFileSystem(request, region, caller(headers, uriInfo));
         return Response.status(201).entity(fs).build();
     }
 
@@ -266,10 +278,11 @@ public class EfsController {
 
     @POST
     @Path("/file-systems/{SourceFileSystemId}/replication-configuration")
-    public Response createReplicationConfiguration(@Context HttpHeaders headers,
+    public Response createReplicationConfiguration(@Context HttpHeaders headers, @Context UriInfo uriInfo,
             @PathParam("SourceFileSystemId") String sourceFileSystemId, CreateReplicationConfigurationRequest request) {
         String region = regionResolver.resolveRegion(headers);
-        ReplicationConfigurationDescription config = efsService.createReplicationConfiguration(region, sourceFileSystemId, request);
+        ReplicationConfigurationDescription config = efsService.createReplicationConfiguration(region,
+                sourceFileSystemId, request, caller(headers, uriInfo));
         return Response.ok(config).build();
     }
 
@@ -301,7 +314,9 @@ public class EfsController {
     @Path("/file-systems/{FileSystemId}/policy")
     public Response putFileSystemPolicy(@Context HttpHeaders headers, @PathParam("FileSystemId") String fileSystemId, PutFileSystemPolicyRequest request) {
         String region = regionResolver.resolveRegion(headers);
-        String policy = efsService.putFileSystemPolicy(region, fileSystemId, request.getPolicy());
+        String policy = request == null ? null : request.getPolicy();
+        policies.put(region, fileSystemId, policy,
+                request != null && Boolean.TRUE.equals(request.getBypassPolicyLockoutSafetyCheck()));
         PutFileSystemPolicyResponse res = new PutFileSystemPolicyResponse();
         res.setFileSystemId(fileSystemId);
         res.setPolicy(policy);

@@ -1,11 +1,13 @@
 package io.floci.aws.services.lambdaweb;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.core.common.CrossAccountPassRoles;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
@@ -14,16 +16,22 @@ import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.core.common.ServicePrincipals;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.core.storage.TagCommits;
 import io.floci.aws.services.iam.AccessDeniedMessages;
 import io.floci.aws.services.iam.AccessDeniedMessages.PolicyType;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.iam.PublicAccessConditions;
 import io.floci.aws.services.iam.PublicAccessTrustedKeys;
 import io.floci.aws.services.iam.PublicAccessTrustedKeys.TrustedKey;
 import io.floci.aws.services.iam.StoredPolicyForm;
+import io.floci.aws.services.iam.StoredPolicyPrincipals;
+import io.floci.aws.services.kms.KmsResourceType;
+import io.floci.aws.services.lambda.LambdaResourceType;
 import io.floci.aws.services.lambdamicrovms.LambdaMicrovmsService;
 import io.floci.aws.services.lambdaweb.model.WebFunction;
 import io.floci.aws.services.lambdaweb.model.WebFunctionEndpoint;
@@ -75,7 +83,7 @@ import java.util.regex.Pattern;
  * through an endpoint domain is not part of this service.
  */
 @ApplicationScoped
-public class LambdaWebService implements Resettable {
+public class LambdaWebService implements Resettable, AccountPurgeable {
 
     private static final Logger LOG = Logger.getLogger(LambdaWebService.class);
 
@@ -115,15 +123,19 @@ public class LambdaWebService implements Resettable {
     private static final Pattern FUNCTION_NAME = Pattern.compile("(?![-_])[a-zA-Z0-9_-]{2,64}(?<![-_])");
     private static final Pattern REVISION_ID = Pattern.compile("rev-[a-z0-9]{5}");
     private static final Pattern WEB_FUNCTION_ARN = Pattern.compile(
-            "arn:[^:]+:lambda:([^:]*):([0-9]{12}):web-function/([^/]+)(?:/(revision|endpoint)/([^/]+))?");
-    static final Pattern RESOURCE_ARN = Pattern.compile("arn:[^:]+:lambda:[^:]+:\\d{12}:web-function/[^/]+");
+            "arn:[^:]+:lambda:([^:]*):([0-9]{12}):" + LambdaResourceType.WEB_FUNCTION.prefix() + "([^/]+)(?:/(" // partition-literal[arn-regex]: accepts any partition id
+                    + LambdaResourceType.WEB_REVISION.segment() + "|"
+                    + LambdaResourceType.WEB_ENDPOINT.segment() + ")/([^/]+))?");
+    static final Pattern RESOURCE_ARN = Pattern.compile(
+            "arn:[^:]+:lambda:[^:]+:\\d{12}:" + LambdaResourceType.WEB_FUNCTION.prefix() + "[^/]+"); // partition-literal[arn-regex]: accepts any partition id
     static final Pattern ROLE_ARN = Pattern.compile(
-            "arn:(" + AwsArnUtils.PARTITION_REGEX + "):iam::[0-9]{12}:role/[a-zA-Z0-9+=,.@_/-]+");
+            "arn:(" + AwsArnUtils.PARTITION_REGEX + "):iam::[0-9]{12}:" + IamResourceType.ROLE.prefix() + "[a-zA-Z0-9+=,.@_/-]+");
     static final Pattern KMS_KEY_ARN = Pattern.compile(
-            "arn:(" + AwsArnUtils.PARTITION_REGEX + "):kms:[a-z0-9-]+:[0-9]{12}:key/[a-z0-9-]+");
+            "arn:(" + AwsArnUtils.PARTITION_REGEX + "):kms:[a-z0-9-]+:[0-9]{12}:" + KmsResourceType.KEY.prefix() + "[a-z0-9-]+");
     /** The model's pattern, which AWS quotes. An unknown partition passes it and fails a later check. */
     static final Pattern NETWORK_CONNECTOR_ARN = Pattern.compile(
-            "arn:(aws[a-z-]*):lambda:[a-z0-9-]+:[0-9]{12}:network-connector:[a-zA-Z0-9_-]+:[0-9]+");
+            "arn:(aws[a-z-]*):lambda:[a-z0-9-]+:[0-9]{12}:" + LambdaResourceType.NETWORK_CONNECTOR.prefix() // partition-literal[arn-regex]: accepts every partition id (aws plus any suffix)
+                    + "[a-zA-Z0-9_-]+:[0-9]+");
     private static final Pattern CONNECTOR_VERSION = Pattern.compile("[1-9][0-9]*");
     static final Pattern S3_BUCKET = Pattern.compile("([a-z0-9][a-z0-9\\.\\-]{1,61}[a-z0-9])");
     static final Pattern RUNTIME = Pattern.compile("[a-z][a-z0-9]*(\\.[a-z0-9]+)*");
@@ -159,9 +171,11 @@ public class LambdaWebService implements Resettable {
     private final ServiceCallAuthorizer serviceCalls;
     private final LambdaMicrovmsService microvmsService;
     private final LambdaWebPolicyPrincipals policyPrincipals;
+    private final LambdaWebRevisionKeys revisionKeys;
 
     /** Keyed {@code region/functionName}. The backend adds the caller's account to every key. */
     private StorageBackend<String, WebFunction> functions;
+    private StoredPolicyPrincipals storedPrincipals = StoredPolicyPrincipals.NONE;
     private final ConcurrentHashMap<String, Object> locks = new ConcurrentHashMap<>();
     /** Every endpoint domain, filled from storage at start and kept by the create and delete paths. */
     private final ConcurrentHashMap<String, EndpointLocator> domains = new ConcurrentHashMap<>();
@@ -173,7 +187,7 @@ public class LambdaWebService implements Resettable {
                             S3Service s3Service, LambdaWebCode code, ObjectMapper objectMapper,
                             Instance<RequestContext> requestContext, LambdaWebExecutionRole executionRole,
                             ServiceCallAuthorizer serviceCalls, LambdaMicrovmsService microvmsService,
-                            LambdaWebPolicyPrincipals policyPrincipals) {
+                            LambdaWebPolicyPrincipals policyPrincipals, LambdaWebRevisionKeys revisionKeys) {
         this.regionResolver = regionResolver;
         this.storageFactory = storageFactory;
         this.config = config;
@@ -185,6 +199,12 @@ public class LambdaWebService implements Resettable {
         this.serviceCalls = serviceCalls;
         this.microvmsService = microvmsService;
         this.policyPrincipals = policyPrincipals;
+        this.revisionKeys = revisionKeys;
+    }
+
+    @Inject
+    void storedPrincipals(StoredPolicyPrincipals storedPrincipals) {
+        this.storedPrincipals = storedPrincipals;
     }
 
     @PostConstruct
@@ -214,6 +234,17 @@ public class LambdaWebService implements Resettable {
         code.clear();
     }
 
+    /** Takes the account's endpoint domains out of service and deletes the code its revisions copied. */
+    @Override
+    public void purgeAccount(String accountId) {
+        domains.forEach((domain, locator) -> {
+            if (accountId.equals(locator.accountId())) {
+                unindex(domain);
+            }
+        });
+        code.deleteAccount(accountId);
+    }
+
     /**
      * Where a request to an endpoint domain goes. Domains are unique across accounts and regions.
      * {@code region} is the function's home region and {@code servingRegion} the region of the domain.
@@ -240,8 +271,7 @@ public class LambdaWebService implements Resettable {
                     return Optional.empty();
                 }
                 WebFunction fn = copy(stored.get(), WebFunction.class);
-                // The copy is what the request is decided on, so it carries the policy as it is decided.
-                fn.policy = policyPrincipals.asKept(fn.policy, fn.policyPrincipalIds);
+                fn.policy = policyOf(fn);
                 return Optional.of(new WebFunctionTarget(locator.accountId(), locator.region(), fn,
                         fn.endpoints.get(locator.endpointName()), locator.servingRegion()));
             }
@@ -338,7 +368,8 @@ public class LambdaWebService implements Resettable {
 
     // ---------------------------------------------------------------- functions
 
-    public WebFunction createFunction(String region, JsonNode request) {
+    /** As {@code caller}, who has to be allowed the revision's key where the request names one. */
+    public WebFunction createFunction(String region, JsonNode request, Caller caller) {
         String functionName = LambdaWebJson.text(request, "functionName");
         JsonNode revisionConfig = LambdaWebJson.structure(request, "revisionConfig");
         JsonNode endpointConfig = LambdaWebJson.structure(request, "endpointConfig");
@@ -371,6 +402,7 @@ public class LambdaWebService implements Resettable {
         return storeNewFunction(region, functionName, tags, fn -> {
             requireUsableConnector(region, revisionConfig);
             WebFunctionRevision revision = buildRevision(fn, revisionConfig);
+            requireUsableKey("CreateWebFunction", caller, revision);
             keepCode(region, fn, revision);
             attachEndpoint(region, fn, endpoint, revision);
             endpoint.failed = revision.failureReason != null;
@@ -460,6 +492,7 @@ public class LambdaWebService implements Resettable {
             WebFunction fn = function(region, functionName);
             fn.endpoints.values().forEach(this::unindexDomains);
             functions.delete(key(region, functionName));
+            storedPrincipals.keep(fn.functionArn, null);
             code.deleteFunction(AwsArnUtils.parse(fn.functionArn).accountId(), region, functionName);
         }
         LOG.infov("Deleted web function {0}", functionName);
@@ -472,7 +505,9 @@ public class LambdaWebService implements Resettable {
 
     // ---------------------------------------------------------------- revisions
 
-    public WebFunctionRevision createRevision(String region, String functionNameOrArn, JsonNode request) {
+    /** As {@code caller}, who has to be allowed the revision's key where the request names one. */
+    public WebFunctionRevision createRevision(String region, String functionNameOrArn, JsonNode request,
+                                              Caller caller) {
         LambdaWebValidation validation = new LambdaWebValidation();
         validateRevisionShape(validation, request, "");
         validation.throwIfAny();
@@ -482,6 +517,7 @@ public class LambdaWebService implements Resettable {
             WebFunction fn = function(region, functionName);
             requireUsableConnector(region, request);
             WebFunctionRevision revision = buildRevision(fn, request);
+            requireUsableKey("CreateWebFunctionRevision", caller, revision);
             keepCode(region, fn, revision);
             fn.revisions.put(revision.revisionId, revision);
             // Before the endpoints move, as AWS keeps the revision a LatestRevision endpoint leaves.
@@ -539,6 +575,21 @@ public class LambdaWebService implements Resettable {
         }
     }
 
+    /**
+     * The revision as {@code caller} sees it. "Principals that read a revision with GetWebFunctionRevision also need
+     * kms:Decrypt on the key to see its environment variables"
+     * (https://docs.aws.amazon.com/lambda/latest/dg/web-functions-encryption.html), so they are left out for a caller
+     * who can't decrypt them.
+     */
+    WebFunctionRevision readRevision(String region, String functionNameOrArn, String revisionIdOrArn, Caller caller) {
+        WebFunctionRevision revision = getRevision(region, functionNameOrArn, revisionIdOrArn);
+        if (revision.kmsKeyArn != null && revision.serviceConfig.environmentVariables != null
+                && !revisionKeys.decrypts(caller, revision.kmsKeyArn, revision.revisionArn)) {
+            revision.serviceConfig.environmentVariables = null;
+        }
+        return revision;
+    }
+
     public PaginatedResult<WebFunctionRevision> listRevisions(String region, String functionNameOrArn,
                                                               JsonNode request) {
         ListRequest list = parseListRequest(request);
@@ -586,7 +637,7 @@ public class LambdaWebService implements Resettable {
         desired.description = LambdaWebJson.text(request, "description");
         desired.kmsKeyArn = LambdaWebJson.text(request, "kmsKeyArn");
         desired.buildConfig = buildConfigOf(LambdaWebJson.structure(request, "buildConfig"));
-        String functionName = existing.functionArn.substring(existing.functionArn.lastIndexOf('/') + 1);
+        String functionName = AwsArnUtils.afterLastSlash(existing.functionArn);
         desired.serviceConfig = serviceConfigOf(LambdaWebJson.structure(request, "serviceConfig"),
                 defaultLogGroup(functionName));
         return objectMapper.valueToTree(configOnly(existing)).equals(objectMapper.valueToTree(configOnly(desired)));
@@ -664,7 +715,7 @@ public class LambdaWebService implements Resettable {
     /** AWS checks the region, then the partition, then the version. */
     private static void requireValidConnectorArn(String connectorArn) {
         AwsArnUtils.Arn arn = AwsArnUtils.parse(connectorArn);
-        String version = connectorArn.substring(connectorArn.lastIndexOf(':') + 1);
+        String version = AwsArnUtils.afterLastColon(connectorArn);
         if (!AwsRegions.isRegionId(arn.region())) {
             throw invalidConnectorArn(connectorArn, "Invalid region.: " + arn.region());
         }
@@ -688,7 +739,7 @@ public class LambdaWebService implements Resettable {
         if (connectorArn == null) {
             return;
         }
-        int colon = connectorArn.lastIndexOf(':');
+        int colon = connectorArn.lastIndexOf(':'); // partition-literal[arn-slice]: the connector version after the last colon, which names no partition
         long version;
         try {
             version = Long.parseLong(connectorArn.substring(colon + 1));
@@ -723,9 +774,16 @@ public class LambdaWebService implements Resettable {
         } while (fn.revisions.containsKey(revisionId));
         revision.revisionId = revisionId;
         revision.functionArn = fn.functionArn;
-        revision.revisionArn = fn.functionArn + "/revision/" + revisionId;
+        revision.revisionArn = fn.functionArn + LambdaResourceType.WEB_REVISION.resource(revisionId);
         revision.createdAt = now();
         return revision;
+    }
+
+    /** Checks the revision's key before anything of the revision is kept. */
+    private void requireUsableKey(String operation, Caller caller, WebFunctionRevision revision) {
+        if (revision.kmsKeyArn != null) {
+            revisionKeys.use(operation, caller, revision.kmsKeyArn, revision.revisionArn);
+        }
     }
 
     private static WebFunctionRevision.BuildConfig buildConfigOf(JsonNode build) {
@@ -1163,7 +1221,7 @@ public class LambdaWebService implements Resettable {
             throw new AwsException("ServiceQuotaExceededException", "The function " + fn.functionArn
                     + " has reached the maxEndpointsPerFunction quota of " + MAX_ENDPOINTS_PER_FUNCTION + ".", 402);
         }
-        endpoint.endpointArn = fn.functionArn + "/endpoint/" + endpoint.endpointName;
+        endpoint.endpointArn = fn.functionArn + LambdaResourceType.WEB_ENDPOINT.resource(endpoint.endpointName);
         endpoint.functionArn = fn.functionArn;
         String host = URI.create(config.effectiveBaseUrl()).getAuthority();
         if ("MultiRegion".equals(endpoint.endpointType)) {
@@ -1373,7 +1431,12 @@ public class LambdaWebService implements Resettable {
      * names, whichever account asks; empty for an ARN naming nothing stored, or a function with no policy.
      */
     public Optional<String> storedPolicy(String arn) {
-        return readStored(arn, fn -> policyPrincipals.asKept(fn.policy, fn.policyPrincipalIds));
+        return readStored(arn, this::policyOf);
+    }
+
+    /** The function's resource policy as it is shown and evaluated, null for none. */
+    private String policyOf(WebFunction fn) {
+        return storedPrincipals.shown(fn.functionArn, fn.policy);
     }
 
     /** What {@code read} gives of the function {@code arn} names, as {@link #storedTags} finds it, under its lock. */
@@ -1401,7 +1464,7 @@ public class LambdaWebService implements Resettable {
         validation.pattern("resource", resourceArn, RESOURCE_ARN).required("tags", tags);
         validateTagsShape(validation, "tags", tags);
         validation.throwIfAny();
-        writeTags(region, resourceArn, tags, fn -> fn.tags.putAll(tags));
+        writeTags(region, resourceArn, tags, fn -> fn.tags = new LinkedHashMap<>(TagCommits.with(fn.tags, tags)));
     }
 
     public void untagResource(String region, String resourceArn, List<String> tagKeys) {
@@ -1416,18 +1479,8 @@ public class LambdaWebService implements Resettable {
         String functionName = resolveFunctionName(region, resourceArn, "UntagResource");
         synchronized (lockFor(region, functionName)) {
             WebFunction fn = function(region, functionName);
-            tagKeys.forEach(fn.tags::remove);
-            fn.updatedAt = now();
-            persist(region, fn);
+            commitTags(region, fn, () -> fn.tags = new LinkedHashMap<>(TagCommits.without(fn.tags, tagKeys)));
         }
-    }
-
-    /** Sets the stored tags to exactly {@code desired}, for AWS::Lambda::WebFunction. */
-    public WebFunction replaceTags(String region, String functionNameOrArn, Map<String, String> desired) {
-        LambdaWebValidation validation = new LambdaWebValidation();
-        validateTagsShape(validation, "tags", desired);
-        validation.throwIfAny();
-        return writeTags(region, functionNameOrArn, desired, fn -> fn.tags = new LinkedHashMap<>(desired));
     }
 
     private WebFunction writeTags(String region, String functionNameOrArn, Map<String, String> tags,
@@ -1436,11 +1489,25 @@ public class LambdaWebService implements Resettable {
         String functionName = resolveFunctionName(region, functionNameOrArn, "TagResource");
         synchronized (lockFor(region, functionName)) {
             WebFunction fn = function(region, functionName);
-            write.accept(fn);
-            fn.updatedAt = now();
-            persist(region, fn);
+            commitTags(region, fn, () -> write.accept(fn));
             return copy(fn, WebFunction.class);
         }
+    }
+
+    /**
+     * Runs {@code write}, which gives {@code fn} a new tag map, and stores the function with a new update time; if the
+     * store refuses it, the function has its old tags and update time back before the failure is rethrown. Called under
+     * the function's lock.
+     */
+    private void commitTags(String region, WebFunction fn, Runnable write) {
+        Map<String, String> previous = fn.tags;
+        Instant previousUpdate = fn.updatedAt;
+        write.run();
+        fn.updatedAt = now();
+        TagCommits.commit(() -> persist(region, fn), previous, restored -> {
+            fn.tags = restored;
+            fn.updatedAt = previousUpdate;
+        });
     }
 
     private static void validateTagsShape(LambdaWebValidation v, String path, Map<String, String> tags) {
@@ -1457,7 +1524,8 @@ public class LambdaWebService implements Resettable {
             return;
         }
         boolean invalid = tags.entrySet().stream()
-                .anyMatch(e -> e.getValue() == null || e.getKey().toLowerCase(Locale.ROOT).startsWith("aws:"));
+                .anyMatch(e -> e.getValue() == null
+                        || e.getKey().toLowerCase(Locale.ROOT).startsWith("aws:") && !SystemTags.given(e.getKey()));
         if (invalid) {
             throw new AwsException("ValidationException", INVALID_TAGS, 400);
         }
@@ -1482,10 +1550,10 @@ public class LambdaWebService implements Resettable {
                         + " Try again with the latest policy revisionId.", 409);
             }
             fn.policy = LambdaWebPolicyText.kept(objectMapper, policy);
-            fn.policyPrincipalIds = policyPrincipals.kept(fn.policy);
             fn.policyRevisionId = UUID.randomUUID().toString();
             fn.updatedAt = now();
             persist(region, fn);
+            storedPrincipals.keep(fn.functionArn, fn.policy);
             return new ResourcePolicy(fn.policy, fn.policyRevisionId);
         }
     }
@@ -1497,8 +1565,7 @@ public class LambdaWebService implements Resettable {
             throw noPolicy();
         }
         String partition = regionResolver.partitionForRegion(region);
-        return new ResourcePolicy(LambdaWebPolicyText.read(objectMapper,
-                policyPrincipals.asKept(fn.policy, fn.policyPrincipalIds), partition), fn.policyRevisionId);
+        return new ResourcePolicy(LambdaWebPolicyText.read(objectMapper, policyOf(fn), partition), fn.policyRevisionId);
     }
 
     public void deleteResourcePolicy(String region, String resourceArn, String revisionId) {
@@ -1515,10 +1582,10 @@ public class LambdaWebService implements Resettable {
                 throw new AwsException("ConflictException", "The policy was updated by another request. Try again.", 409);
             }
             fn.policy = null;
-            fn.policyPrincipalIds = null;
             fn.policyRevisionId = null;
             fn.updatedAt = now();
             persist(region, fn);
+            storedPrincipals.keep(fn.functionArn, null);
         }
     }
 
@@ -1682,7 +1749,7 @@ public class LambdaWebService implements Resettable {
 
     /** AWS reads only the service and the resource, so any prefix, partition, region or account passes. */
     private static boolean namesFunction(String resource, String function) {
-        String[] parts = resource.split(":", 6);
+        String[] parts = resource.split(":", 6); // partition-literal[arn-split]: AWS reads only the service and the resource of a policy Resource, whatever precedes them
         return parts.length == 6 && "lambda".equals(parts[2])
                 && (parts[5].equals(function) || parts[5].equals(function + "*") || parts[5].startsWith(function + "/"));
     }
@@ -1832,7 +1899,7 @@ public class LambdaWebService implements Resettable {
         String id = revisionIdOrArn;
         Matcher arn = revisionIdOrArn == null ? null : WEB_FUNCTION_ARN.matcher(revisionIdOrArn);
         if (arn != null && arn.matches()) {
-            if (!"revision".equals(arn.group(4))) {
+            if (!LambdaResourceType.WEB_REVISION.prefix().equals("/" + arn.group(4) + "/")) {
                 throw invalidRevisionId(revisionIdOrArn);
             }
             requireOwn(region, arn, revisionIdOrArn, action);
@@ -1850,7 +1917,7 @@ public class LambdaWebService implements Resettable {
         if (arn == null || !arn.matches()) {
             return endpointNameOrArn;
         }
-        if (!"endpoint".equals(arn.group(4))) {
+        if (!LambdaResourceType.WEB_ENDPOINT.prefix().equals("/" + arn.group(4) + "/")) {
             throw new AwsException("ValidationException", "Invalid endpoint name or ARN '" + endpointNameOrArn + "'", 400);
         }
         requireOwn(region, arn, endpointNameOrArn, action);
@@ -1864,7 +1931,7 @@ public class LambdaWebService implements Resettable {
         }
         String callerAccount = regionResolver.getAccountId();
         if (!callerAccount.equals(arn.group(2))) {
-            String user = regionResolver.buildGlobalArn("iam", callerAccount, "user/" + accessKeyId());
+            String user = regionResolver.buildGlobalArn("iam", callerAccount, IamResourceType.USER.prefix() + accessKeyId());
             throw new AwsException("AccessDeniedException", AccessDeniedMessages.notAuthorized(user, "lambda:" + action,
                     givenArn, PolicyType.RESOURCE_BASED_POLICY.noAllow("lambda:" + action)), 403);
         }
@@ -1893,7 +1960,7 @@ public class LambdaWebService implements Resettable {
     }
 
     private String functionArn(String region, String accountId, String functionName) {
-        return regionResolver.buildArn("lambda", region, accountId, "web-function/" + functionName);
+        return regionResolver.buildArn("lambda", region, accountId, LambdaResourceType.WEB_FUNCTION.prefix() + functionName);
     }
 
     /** A deep copy, so a caller never holds the stored object a later request mutates. */

@@ -10,6 +10,7 @@ import io.floci.aws.core.common.SignedMarkers;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.core.storage.TagCommits;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.efs.model.AccessPointDescription;
@@ -52,7 +53,8 @@ import io.floci.aws.services.efs.model.Tag;
 import io.floci.aws.services.efs.model.TagResourceRequest;
 import io.floci.aws.services.efs.model.UpdateFileSystemProtectionRequest;
 import io.floci.aws.services.efs.model.UpdateFileSystemRequest;
-import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
+import io.floci.aws.services.iam.StoredPolicyPrincipals;
 import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -70,6 +72,7 @@ import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
+import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
 
 @ApplicationScoped
@@ -89,11 +92,6 @@ public class EfsService implements Resettable {
     private final StorageBackend<String, MountTarget> mountTargetStore;
     private final StorageBackend<String, AccessPointDescription> accessPointStore;
     private final StorageBackend<String, String> fileSystemPolicyStore;
-    // The unique id each file system policy keeps each role or user it names by, by the ARN it names it with, as IAM
-    // reads them when the policy is saved, under the policy's key.
-    private final StorageBackend<String, Map<String, String>> fileSystemPolicyPrincipalStore;
-    // Keeps the principals a file system policy names by unique id; none outside a running emulator.
-    private IamService iamService;
     private final StorageBackend<String, BackupPolicy> backupPolicyStore;
     private final StorageBackend<String, List<LifecyclePolicy>> lifecycleConfigurationStore;
     private final StorageBackend<String, ReplicationConfigurationDescription> replicationStore;
@@ -102,6 +100,8 @@ public class EfsService implements Resettable {
     private final ConcurrentHashMap<String, Object> syncLocks = new ConcurrentHashMap<>();
     private final RegionResolver regionResolver;
     private final Ec2Service ec2Service;
+    private final EfsFileSystemKeys keys;
+    private StoredPolicyPrincipals policyPrincipals = StoredPolicyPrincipals.NONE;
     private final SignedMarkers pageMarkers = new SignedMarkers(128);
 
     private Object lockFor(String key) {
@@ -110,14 +110,10 @@ public class EfsService implements Resettable {
 
     @Inject
     public EfsService(StorageFactory storageFactory, RegionResolver regionResolver, Ec2Service ec2Service,
-                      IamService iamService) {
-        this(storageFactory, regionResolver, ec2Service);
-        this.iamService = iamService;
-    }
-
-    public EfsService(StorageFactory storageFactory, RegionResolver regionResolver, Ec2Service ec2Service) {
+                      EfsFileSystemKeys keys) {
         this.regionResolver = regionResolver;
         this.ec2Service = ec2Service;
+        this.keys = keys;
         this.fileSystemStore = storageFactory.create("efs", "efs-filesystems.json",
                 new TypeReference<Map<String, FileSystem>>() {});
         this.mountTargetStore = storageFactory.create("efs", "efs-mounttargets.json",
@@ -126,8 +122,6 @@ public class EfsService implements Resettable {
                 new TypeReference<Map<String, AccessPointDescription>>() {});
         this.fileSystemPolicyStore = storageFactory.create("efs", "efs-policies.json",
                 new TypeReference<Map<String, String>>() {});
-        this.fileSystemPolicyPrincipalStore = storageFactory.create("efs", "efs-policy-principals.json",
-                new TypeReference<Map<String, Map<String, String>>>() {});
         this.backupPolicyStore = storageFactory.create("efs", "efs-backuppolicies.json",
                 new TypeReference<Map<String, BackupPolicy>>() {});
         this.lifecycleConfigurationStore = storageFactory.create("efs", "efs-lifecycle.json",
@@ -136,13 +130,17 @@ public class EfsService implements Resettable {
                 new TypeReference<Map<String, ReplicationConfigurationDescription>>() {});
     }
 
+    @Inject
+    void policyPrincipals(StoredPolicyPrincipals policyPrincipals) {
+        this.policyPrincipals = policyPrincipals;
+    }
+
     @Override
     public void clear() {
         fileSystemStore.clear();
         mountTargetStore.clear();
         accessPointStore.clear();
         fileSystemPolicyStore.clear();
-        fileSystemPolicyPrincipalStore.clear();
         backupPolicyStore.clear();
         lifecycleConfigurationStore.clear();
         replicationStore.clear();
@@ -152,6 +150,19 @@ public class EfsService implements Resettable {
     // --- File Systems ---
 
     public FileSystem createFileSystem(CreateFileSystemRequest request, String region) {
+        return createFileSystem(request, region, null);
+    }
+
+    /**
+     * @param caller who uses the key the request names, checked for the permissions on it; for null it is looked up
+     *               alone
+     */
+    public FileSystem createFileSystem(CreateFileSystemRequest request, String region, Caller caller) {
+        return createFileSystem("CreateFileSystem", request, region, caller);
+    }
+
+    private FileSystem createFileSystem(String operation, CreateFileSystemRequest request, String region,
+                                        Caller caller) {
         String token = request.getCreationToken() != null ? request.getCreationToken() : UUID.randomUUID().toString();
 
         synchronized (lockFor(region + "::create::" + token)) {
@@ -169,7 +180,7 @@ public class EfsService implements Resettable {
         fs.setCreationToken(token);
         fs.setCreationTime(Instant.now().getEpochSecond());
         fs.setLifeCycleState(LifeCycleState.available.name());
-        fs.setFileSystemArn(regionResolver.buildArn("elasticfilesystem", region, "file-system/" + fsId));
+        fs.setFileSystemArn(regionResolver.buildArn("elasticfilesystem", region, EfsResourceType.FILE_SYSTEM.prefix() + fsId));
         fs.setOwnerId(regionResolver.getAccountId());
         fs.setNumberOfMountTargets(0);
         fs.setPerformanceMode(request.getPerformanceMode() != null ? request.getPerformanceMode().name() : "generalPurpose");
@@ -178,7 +189,7 @@ public class EfsService implements Resettable {
             fs.setProvisionedThroughputInMibps(request.getProvisionedThroughputInMibps());
         }
         fs.setEncrypted(request.getEncrypted() != null ? request.getEncrypted() : false);
-        fs.setKmsKeyId(request.getKmsKeyId());
+        fs.setKmsKeyId(keys.use(operation, caller, request.getKmsKeyId(), fs.getFileSystemArn()));
         if (request.getAvailabilityZoneName() != null) {
             fs.setAvailabilityZoneName(request.getAvailabilityZoneName());
             fs.setAvailabilityZoneId(AvailabilityZoneIds.forZoneName(region, request.getAvailabilityZoneName()));
@@ -282,6 +293,43 @@ public class EfsService implements Resettable {
                 .filter(point -> accessPointArn.equals(point.getAccessPointArn()));
     }
 
+    /**
+     * The file system of the id that a client of {@code accountId} reaches in the Region: its account's own, or else
+     * another account's, as an id is given out once.
+     */
+    Optional<FileSystem> fileSystemReachedFrom(String accountId, String region, String fileSystemId) {
+        String key = regionKey(region, fileSystemId);
+        return AccountAwareStorageBackend.readInAccount(fileSystemStore, accountId, key)
+                .or(() -> AccountAwareStorageBackend.entryInAnyAccount(fileSystemStore, accountId, key, any -> true)
+                        .map(AccountAwareStorageBackend.AccountEntry::value));
+    }
+
+    /** The access point of the id that {@code fileSystem} has; empty for one of another file system, or none. */
+    Optional<AccessPointDescription> accessPointOf(FileSystem fileSystem, String accessPointId) {
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(fileSystem.getFileSystemArn());
+        return AccountAwareStorageBackend.readInAccount(accessPointStore, arn.accountId(),
+                        regionKey(arn.region(), accessPointId))
+                .filter(point -> fileSystem.getFileSystemId().equals(point.getFileSystemId()));
+    }
+
+    /** Whether {@code fileSystem} has a mount target in the VPC, outside of which its DNS name does not resolve. */
+    boolean hasMountTargetIn(FileSystem fileSystem, String vpcId) {
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(fileSystem.getFileSystemArn());
+        // One that was stored before the VPC was read from its subnet says nothing of where it is.
+        return vpcId != null && !vpcId.isBlank() && !LEGACY_VPC_ID.equals(vpcId)
+                && AccountAwareStorageBackend.scanInAccount(mountTargetStore, arn.accountId(),
+                                key -> key.startsWith(arn.region() + "::")).stream()
+                        .anyMatch(target -> fileSystem.getFileSystemId().equals(target.getFileSystemId())
+                                && vpcId.equals(target.getVpcId()));
+    }
+
+    /** The policy put on the file system the ARN names, read in its account; empty while it has the default one. */
+    Optional<String> storedFileSystemPolicy(AwsArnUtils.Arn fileSystem) {
+        return AccountAwareStorageBackend.readInAccount(fileSystemPolicyStore, fileSystem.accountId(),
+                regionKey(fileSystem.region(), fileSystem.resourceId()))
+                .map(policy -> policyPrincipals.shown(fileSystem.toString(), policy));
+    }
+
     public FileSystem getFileSystem(String region, String fileSystemId) {
         FileSystem fs = fileSystemStore.get(regionKey(region, fileSystemId)).orElse(null);
         if (fs == null) {
@@ -361,9 +409,8 @@ public class EfsService implements Resettable {
     private void deleteFileSystemLocked(String region, String fileSystemId) {
         String key = regionKey(region, fileSystemId);
         synchronized (lockFor(key)) {
-            if (fileSystemStore.get(key).isEmpty()) {
-                throw EfsException.fileSystemNotFound(fileSystemId);
-            }
+            FileSystem fileSystem = fileSystemStore.get(key)
+                    .orElseThrow(() -> EfsException.fileSystemNotFound(fileSystemId));
 
         DescribeMountTargetsRequest descReq = new DescribeMountTargetsRequest();
         descReq.setFileSystemId(fileSystemId);
@@ -383,7 +430,7 @@ public class EfsService implements Resettable {
 
         // Clean up policies
         fileSystemPolicyStore.delete(key);
-        fileSystemPolicyPrincipalStore.delete(key);
+        policyPrincipals.keep(fileSystem.getFileSystemArn(), null);
         backupPolicyStore.delete(key);
         lifecycleConfigurationStore.delete(key);
 
@@ -395,48 +442,27 @@ public class EfsService implements Resettable {
 
     public void createTags(String region, String fileSystemId, CreateTagsRequest request) {
         synchronized (lockFor(regionKey(region, fileSystemId))) {
-            FileSystem fs = getFileSystem(region, fileSystemId);
-            List<Tag> existing = fs.getTags();
-            if (request.getTags() != null) {
-                for (Tag newTag : request.getTags()) {
-                    existing.removeIf(t -> t.getKey().equals(newTag.getKey()));
-                    existing.add(newTag);
-                }
-            }
-            fileSystemStore.put(regionKey(region, fileSystemId), fs);
+            retag(region, fileSystemId, current -> TagCommits.withList(current, request.getTags(), Tag::getKey));
         }
     }
 
     public void deleteTags(String region, String fileSystemId, DeleteTagsRequest request) {
         synchronized (lockFor(regionKey(region, fileSystemId))) {
-            FileSystem fs = getFileSystem(region, fileSystemId);
-            if (request.getTagKeys() != null) {
-                fs.getTags().removeIf(t -> request.getTagKeys().contains(t.getKey()));
-            }
-            fileSystemStore.put(regionKey(region, fileSystemId), fs);
+            retag(region, fileSystemId,
+                    current -> TagCommits.withoutList(current, request.getTagKeys(), Tag::getKey));
         }
     }
     
     public void tagResource(String region, TagResourceRequest request) {
         synchronized (lockFor(regionKey(region, request.getResourceId()))) {
-            List<Tag> existing = getResourceTags(region, request.getResourceId());
-            if (request.getTags() != null) {
-                for (Tag newTag : request.getTags()) {
-                    existing.removeIf(t -> t.getKey().equals(newTag.getKey()));
-                    existing.add(newTag);
-                }
-            }
-            saveResourceTags(region, request.getResourceId(), existing);
+            retag(region, request.getResourceId(),
+                    current -> TagCommits.withList(current, request.getTags(), Tag::getKey));
         }
     }
 
     public void untagResource(String region, String resourceId, List<String> tagKeys) {
         synchronized (lockFor(regionKey(region, resourceId))) {
-            List<Tag> existing = getResourceTags(region, resourceId);
-            if (tagKeys != null) {
-                existing.removeIf(t -> tagKeys.contains(t.getKey()));
-            }
-            saveResourceTags(region, resourceId, existing);
+            retag(region, resourceId, current -> TagCommits.withoutList(current, tagKeys, Tag::getKey));
         }
     }
 
@@ -452,17 +478,18 @@ public class EfsService implements Resettable {
     }
 
     /**
-     * The tags of the caller's file system or access point of the id, as a copy taken under the lock its tag changes
-     * hold, so a concurrent change is seen whole or not at all; empty when EFS holds no such resource in the Region or
-     * the one it holds has another ARN than {@code arn}. The resource is found before its lock is taken, so an id or a
-     * Region EFS holds nothing of leaves no lock behind.
+     * The tags of the file system or access point of the id in {@code accountId}, whichever account the request is made
+     * in, as a copy taken under the lock its tag changes hold, so a concurrent change is seen whole or not at all;
+     * empty when EFS holds no such resource in the account and Region or the one it holds has another ARN than
+     * {@code arn}. The resource is found before its lock is taken, so an id or a Region EFS holds nothing of leaves no
+     * lock behind.
      */
-    public Map<String, String> storedTags(String region, String resourceId, String arn) {
-        if (tagsOf(region, resourceId, arn) == null) {
+    public Map<String, String> storedTags(String accountId, String region, String resourceId, String arn) {
+        if (tagsOf(accountId, region, resourceId, arn) == null) {
             return Map.of();
         }
         synchronized (lockFor(regionKey(region, resourceId))) {
-            List<Tag> tags = tagsOf(region, resourceId, arn);
+            List<Tag> tags = tagsOf(accountId, region, resourceId, arn);
             Map<String, String> found = new LinkedHashMap<>();
             for (Tag tag : tags == null ? List.<Tag>of() : tags) {
                 if (tag.getKey() != null) {
@@ -473,14 +500,16 @@ public class EfsService implements Resettable {
         }
     }
 
-    /** The stored tag list of the file system or access point of the id and ARN; null for none EFS holds. */
-    private List<Tag> tagsOf(String region, String resourceId, String arn) {
+    /** The stored tag list of the file system or access point of the id and ARN in the account; null for none EFS holds. */
+    private List<Tag> tagsOf(String accountId, String region, String resourceId, String arn) {
         if (resourceId.startsWith("fs-")) {
-            return findFileSystem(region, resourceId).filter(fs -> arn.equals(fs.getFileSystemArn()))
+            return AccountAwareStorageBackend.readInAccount(fileSystemStore, accountId, regionKey(region, resourceId))
+                    .filter(fs -> arn.equals(fs.getFileSystemArn()))
                     .map(FileSystem::getTags).orElse(null);
         }
         if (resourceId.startsWith("fsap-")) {
-            return findAccessPoint(region, resourceId).filter(ap -> arn.equals(ap.getAccessPointArn()))
+            return AccountAwareStorageBackend.readInAccount(accessPointStore, accountId, regionKey(region, resourceId))
+                    .filter(ap -> arn.equals(ap.getAccessPointArn()))
                     .map(AccessPointDescription::getTags).orElse(null);
         }
         return null;
@@ -503,16 +532,23 @@ public class EfsService implements Resettable {
         throw EfsException.badRequest("Invalid resource ID: " + resourceId);
     }
 
-    private void saveResourceTags(String region, String resourceId, List<Tag> tags) {
+    /**
+     * Gives the file system or access point the id names the tag list {@code change} makes of its own, stored under the
+     * resource's lock (the caller holds it), and the old list back if the store refuses the write. A mount target has
+     * no tags to change, as before.
+     */
+    private void retag(String region, String resourceId, UnaryOperator<List<Tag>> change) {
+        String key = regionKey(region, resourceId);
+        List<Tag> previous = getResourceTags(region, resourceId);
         if (resourceId.startsWith("fs-")) {
             FileSystem fs = getFileSystem(region, resourceId);
-            fs.setTags(tags);
-            fileSystemStore.put(regionKey(region, resourceId), fs);
+            fs.setTags(change.apply(previous));
+            TagCommits.putList(fileSystemStore, key, fs, previous, fs::setTags);
         } else if (resourceId.startsWith("fsap-")) {
-            AccessPointDescription ap = accessPointStore.get(regionKey(region, resourceId)).orElse(null);
+            AccessPointDescription ap = accessPointStore.get(key).orElse(null);
             if (ap != null) {
-                ap.setTags(tags);
-                accessPointStore.put(regionKey(region, resourceId), ap);
+                ap.setTags(change.apply(previous));
+                TagCommits.putList(accessPointStore, key, ap, previous, ap::setTags);
             }
         }
     }
@@ -521,6 +557,16 @@ public class EfsService implements Resettable {
 
     public ReplicationConfigurationDescription createReplicationConfiguration(
             String region, String sourceFileSystemIdOrArn, CreateReplicationConfigurationRequest request) {
+        return createReplicationConfiguration(region, sourceFileSystemIdOrArn, request, null);
+    }
+
+    /**
+     * @param caller who uses the key the request names for a new destination, checked for the permissions on it; for
+     *               null it is looked up alone
+     */
+    public ReplicationConfigurationDescription createReplicationConfiguration(
+            String region, String sourceFileSystemIdOrArn, CreateReplicationConfigurationRequest request,
+            Caller caller) {
         String sourceFileSystemId = localFileSystemId(region, sourceFileSystemIdOrArn);
         List<DestinationToCreate> destinations = request == null ? null : request.getDestinations();
         if (destinations == null || destinations.size() != 1 || destinations.getFirst() == null) {
@@ -557,7 +603,7 @@ public class EfsService implements Resettable {
                 created.setEncrypted(true);
                 created.setKmsKeyId(wanted.getKmsKeyId());
                 created.setAvailabilityZoneName(wanted.getAvailabilityZoneName());
-                destination = createFileSystem(created, destinationRegion);
+                destination = createFileSystem("CreateReplicationConfiguration", created, destinationRegion, caller);
             } else {
                 destination = getFileSystem(destinationRegion, destinationId);
                 if (destinationId.equals(sourceFileSystemId) && destinationRegion.equals(region)) {
@@ -630,6 +676,14 @@ public class EfsService implements Resettable {
         response.setReplications(page.items());
         response.setNextToken(page.nextToken());
         return response;
+    }
+
+    /** Where the file system is replicated to, or empty when it is not the source of a replication configuration. */
+    public Optional<ReplicationDestination> replicationDestination(String region, String sourceFileSystemId) {
+        synchronized (replicationLock) {
+            return replicationStore.get(regionKey(region, sourceFileSystemId))
+                    .map(config -> config.getDestinations().getFirst());
+        }
     }
 
     public void deleteReplicationConfiguration(String region, String sourceFileSystemId) {
@@ -883,7 +937,7 @@ public class EfsService implements Resettable {
         
         AccessPointDescription ap = new AccessPointDescription();
         ap.setAccessPointId(apId);
-        ap.setAccessPointArn(regionResolver.buildArn("elasticfilesystem", region, "access-point/" + apId));
+        ap.setAccessPointArn(regionResolver.buildArn("elasticfilesystem", region, EfsResourceType.ACCESS_POINT.resource(apId)));
         ap.setClientToken(token);
         ap.setFileSystemId(request.getFileSystemId());
         ap.setPosixUser(request.getPosixUser());
@@ -943,52 +997,28 @@ public class EfsService implements Resettable {
 
     // --- Policies ---
 
-    /** Puts the file system's policy and returns it as it is shown. */
-    public String putFileSystemPolicy(String region, String fileSystemId, String policy) {
-        String key = regionKey(region, fileSystemId);
-        synchronized (lockFor(key)) {
-            getFileSystem(region, fileSystemId); // check exists
-            fileSystemPolicyStore.put(key, policy);
-            Map<String, String> kept = iamService == null || policy == null ? Map.of()
-                    : iamService.keptPolicyPrincipals(policy);
-            if (kept.isEmpty()) {
-                fileSystemPolicyPrincipalStore.delete(key);
-            } else {
-                fileSystemPolicyPrincipalStore.put(key, kept);
-            }
-            return policyAsKept(key, policy);
+    public void putFileSystemPolicy(String region, String fileSystemId, String policy) {
+        synchronized (lockFor(regionKey(region, fileSystemId))) {
+            FileSystem fileSystem = getFileSystem(region, fileSystemId);
+            fileSystemPolicyStore.put(regionKey(region, fileSystemId), policy);
+            policyPrincipals.keep(fileSystem.getFileSystemArn(), policy);
         }
     }
 
     public String getFileSystemPolicy(String region, String fileSystemId) {
-        getFileSystem(region, fileSystemId);
-        String key = regionKey(region, fileSystemId);
-        String policy = fileSystemPolicyStore.get(key).orElse(null);
+        FileSystem fileSystem = getFileSystem(region, fileSystemId);
+        String policy = fileSystemPolicyStore.get(regionKey(region, fileSystemId)).orElse(null);
         if (policy == null) {
             throw EfsException.policyNotFound(fileSystemId);
         }
-        return policyAsKept(key, policy);
-    }
-
-    /** Package-private for tests: the IAM that keeps the principals a file system policy names by unique id. */
-    void useIamService(IamService iamService) {
-        this.iamService = iamService;
-    }
-
-    /**
-     * {@code policy}, stored under {@code key}, as it is shown, by the ids it keeps: a role or user deleted since by
-     * its unique id, as the IAM User Guide says "the principal ID appears in resource-based policies".
-     */
-    private String policyAsKept(String key, String policy) {
-        return iamService == null || policy == null ? policy
-                : iamService.resourcePolicyAsKept(policy, fileSystemPolicyPrincipalStore.get(key).orElse(null));
+        return policyPrincipals.shown(fileSystem.getFileSystemArn(), policy);
     }
 
     public void deleteFileSystemPolicy(String region, String fileSystemId) {
         synchronized (lockFor(regionKey(region, fileSystemId))) {
-            getFileSystem(region, fileSystemId);
+            FileSystem fileSystem = getFileSystem(region, fileSystemId);
             fileSystemPolicyStore.delete(regionKey(region, fileSystemId));
-            fileSystemPolicyPrincipalStore.delete(regionKey(region, fileSystemId));
+            policyPrincipals.keep(fileSystem.getFileSystemArn(), null);
         }
     }
 

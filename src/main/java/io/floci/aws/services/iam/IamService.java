@@ -3,6 +3,7 @@ package io.floci.aws.services.iam;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AccountPurgeable;
+import io.floci.aws.core.common.AccountResolver;
 import io.floci.aws.core.common.AwsArnShapes;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
@@ -10,8 +11,13 @@ import io.floci.aws.core.common.AwsPartition;
 import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.CertificateMaterialException;
+import io.floci.aws.core.common.ClosedAccountLookup;
+import io.floci.aws.core.common.Digests;
+import io.floci.aws.core.common.IamConditionContextResolver;
+import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.IamGlobalConditionKeys;
 import io.floci.aws.core.common.IamGlobalConditionKeys.ValueSource;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.Pem;
@@ -25,12 +31,16 @@ import io.floci.aws.core.common.SessionAccountLookup;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.SshPublicKeyException;
 import io.floci.aws.core.common.SshPublicKeys;
+import io.floci.aws.core.common.StsResourceType;
 import io.floci.aws.core.common.Totp;
+import io.floci.aws.core.common.auth.SigV4RequestValidator;
 import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.core.storage.AccountAwareStorageBackend.AccountEntry;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.ec2.Ec2ResourceType;
 import io.floci.aws.services.iam.model.AccessKey;
 import io.floci.aws.services.iam.model.AccessKeyLastUsed;
 import io.floci.aws.services.iam.model.AccountPasswordPolicy;
@@ -43,6 +53,7 @@ import io.floci.aws.services.iam.model.IamPolicy;
 import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.iam.model.IamUser;
 import io.floci.aws.services.iam.model.InstanceProfile;
+import io.floci.aws.services.iam.model.LambdaExecutionBinding;
 import io.floci.aws.services.iam.model.LoginProfile;
 import io.floci.aws.services.iam.model.OpenIDConnectProvider;
 import io.floci.aws.services.iam.model.OrganizationRootFeatures;
@@ -54,7 +65,9 @@ import io.floci.aws.services.iam.model.ServiceSpecificCredential;
 import io.floci.aws.services.iam.model.SessionCredential;
 import io.floci.aws.services.iam.model.SigningCertificate;
 import io.floci.aws.services.iam.model.SshPublicKey;
+import io.floci.aws.services.iam.model.VerifiedIdentityContext;
 import io.floci.aws.services.iam.model.VirtualMfaDevice;
+import io.floci.aws.services.ssoadmin.SsoResourceType;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageBackend;
 import io.quarkus.runtime.Startup;
@@ -63,6 +76,8 @@ import jakarta.annotation.PostConstruct;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
+import jakarta.ws.rs.core.MultivaluedHashMap;
+import jakarta.ws.rs.core.MultivaluedMap;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
 import tools.jackson.core.type.TypeReference;
@@ -98,13 +113,17 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.OptionalInt;
 import java.util.OptionalLong;
 import java.util.Set;
 import java.util.UUID;
 import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.function.BiConsumer;
+import java.util.function.BiFunction;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -138,18 +157,25 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     private static final int MAX_GROUPS_PER_USER = IamQuotas.accountQuota("IAM groups per user");
     private static final Logger LOG = Logger.getLogger(IamService.class);
 
-    private static final String SERVICE_ROLE_POLICY_NOT_ATTACHABLE_TO_ROLE =
-            "Cannot attach a Service Role Policy to a Customer Role";
-    private static final String SERVICE_ROLE_POLICY_NOT_ATTACHABLE = "The request failed because AWS service role "
-            + "policies can only be attached to the service-linked role for that service.";
     private static final String CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
     private static final String TEMPORARY_ACCESS_KEY_PREFIX = "ASIA";
-    private static final String FEDERATED_USER_PREFIX = "federated-user/";
-    private static final String ASSUMED_ROLE_PREFIX = "assumed-role/";
+    private static final String FEDERATED_USER_PREFIX = StsResourceType.FEDERATED_USER.prefix();
+    private static final String ASSUMED_ROLE_PREFIX = StsResourceType.ASSUMED_ROLE.prefix();
     private static final ObjectMapper POLICY_MAPPER = JacksonConfig.jsonMapper();
     private static final String SCOPED_IDENTITY_SESSION_BASE_POLICY =
             "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"*\",\"Resource\":\"*\"}]}";
     private static final String ALLOWS_NOTHING = "{\"Version\":\"2012-10-17\",\"Statement\":[]}";
+    /** Between the condition keys a session's carried {@link IamPolicyEvaluator#UNKNOWN_KEYS} name; none holds one. */
+    private static final String UNKNOWN_KEY_SEPARATOR = ",";
+    /**
+     * The member of a session's carried keys that lists its unknown keys where it has more than one. The one of the
+     * context's own name then holds one name that covers them all: an earlier version of Floci reads that member as a
+     * single name, so it is stricter with the session, where it would take a list for the name of no key at all.
+     */
+    private static final String LISTED_UNKNOWN_KEYS = IamPolicyEvaluator.UNKNOWN_KEYS + "/listed";
+    private static final String GLOBAL_KEYS = "aws:";
+    private static final String NO_COGNITO_IDENTITY = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Deny\","
+            + "\"Action\":\"cognito-identity:*\",\"Resource\":\"*\"}]}";
     /**
      * What GetFederationToken credentials cannot call, whatever their policies allow, as the STS API reference says:
      * "You cannot call any IAM operations using the AWS CLI or the AWS API." and "You cannot call any AWS STS
@@ -187,15 +213,14 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     private static final int MAX_OIDC_THUMBPRINTS = IamQuotaRefusals.limit(OIDC_THUMBPRINTS_QUOTA);
     private static final int MAX_OIDC_URL_LENGTH = IamRequestShapes.maximum("CreateOpenIDConnectProvider", "Url");
     private static final Pattern IDENTITY_CENTER_INSTANCE_ARN_PATTERN =
-            Pattern.compile("arn:" + AwsArnUtils.PARTITION_REGEX + ":sso:::instance/(?:sso)?ins-[a-zA-Z0-9-.]{16}");
+            Pattern.compile("arn:" + AwsArnUtils.PARTITION_REGEX + ":sso:::"
+                    + SsoResourceType.INSTANCE.prefix() + "(?:sso)?ins-[a-zA-Z0-9-.]{16}");
     private static final String ACCOUNT_PASSWORD_POLICY_KEY = "account-password-policy";
     private static final String STS_PREFERENCES_KEY = "sts-preferences";
     private static final String OUTBOUND_FEDERATION_KEY = "outbound-web-identity-federation";
     /** The issuer URL's first host label: the lowercase UUID {@code UUID.randomUUID()} prints. */
     private static final Pattern ISSUER_ID =
             Pattern.compile("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}");
-    /** globalEndpointTokenVersion's only two values. */
-    private static final Set<String> GLOBAL_ENDPOINT_TOKEN_VERSIONS = Set.of("v1Token", "v2Token");
     /**
      * The account property namespaces AWS recognises, as its own pages name them.
      *
@@ -239,8 +264,10 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     private final Object oidcProviderLock = new Object();
 
     /**
-     * Guards the tag read-modify-write on users, roles, policies and instance profiles, so two
-     * requests that each fit the per-resource quota cannot together push a resource past it.
+     * Guards the tag read-modify-write on instance profiles, so two requests that each fit the per-resource quota
+     * cannot together push a profile past it. User, role and policy tags are written under {@link #resourceNameLock}
+     * instead, the lock every other writer of those records takes, so a tag write cannot store the policy change of
+     * a write that is still being committed.
      */
     private final Object tagLock = new Object();
 
@@ -269,8 +296,11 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     private static final int ROLE_NAME_MAX_LENGTH = IamRequestShapes.maximum("CreateRole", "RoleName");
     /** roleNameType's character set. Excluding {@code :} is what reserves names such as {@code aws:ec2-instance} for AWS. */
     private static final Pattern ROLE_NAME_PATTERN = Pattern.compile("[\\w+=,.@-]+");
+    /** The role whose sessions identify an EC2 instance, a name for which IAM holds no role. */
+    public static final String INSTANCE_IDENTITY_ROLE = "aws:ec2-instance";
     /** groupNameType / instanceProfileNameType: 1-128 characters of {@code [\w+=,.@-]}. */
-    private static final Pattern IAM_RESOURCE_NAME_PATTERN = Pattern.compile("[\\w+=,.@-]{1,128}");
+    private static final Pattern IAM_RESOURCE_NAME_PATTERN = Pattern.compile("[\\w+=,.@-]+");
+    private static final int IAM_RESOURCE_NAME_MAX_LENGTH = 128;
     /**
      * serviceSpecificCredentialId, kept as the model spells it because the pattern is quoted
      * back in the error message. AWS checks the format before it looks for the credential.
@@ -350,8 +380,6 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     private static final int MIN_SSH_PUBLIC_KEY_BITS = 2048;
     private static final int MAX_SSH_PUBLIC_KEY_BODY_LENGTH =
             IamRequestShapes.maximum("UploadSSHPublicKey", "SSHPublicKeyBody");
-    /** certificateIdType is 24 to 128 of [\w]+, so a 32-character id sits inside that. */
-    private static final int SIGNING_CERTIFICATE_ID_LENGTH = 32;
     /** Two of {@code statusType}'s values, which this service writes itself where the model reads the set. */
     private static final String CREDENTIAL_STATUS_ACTIVE = "Active";
     private static final String CREDENTIAL_STATUS_EXPIRED = "Expired";
@@ -363,6 +391,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             IamRequestShapes.maximum("UploadServerCertificate", "CertificateChain");
     private static final int MAX_SIGNING_CERTIFICATE_BODY_LENGTH =
             IamRequestShapes.maximum("UploadSigningCertificate", "CertificateBody");
+    private static final String UNREADABLE_CHAIN = "CertificateChain is not a valid PEM certificate.";
     /**
      * The General Reference's table of IAM quotas: "MFA devices per user". Floci models only virtual devices, so this
      * bounds those alone.
@@ -426,9 +455,9 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             "This policy has more than one version. Before you delete a policy, you must delete"
                     + " the policy's versions. The default version is deleted with the policy.";
     /**
-     * What a managed policy delete answers while an entity still has it attached, AWS's own
-     * sentence. It is also what clearing the policy's other versions answers, since the clearing
-     * is only ever on the way to the delete.
+     * What a managed policy delete answers while an entity still has it, attached or as its permissions
+     * boundary, AWS's own sentence for both. It is also what clearing the policy's other versions answers,
+     * since the clearing is only ever on the way to the delete.
      */
     private static final String POLICY_STILL_ATTACHED =
             "Cannot delete a policy attached to entities.";
@@ -442,6 +471,17 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     private final StorageBackend<String, AccessKey> accessKeys;
     private final StorageBackend<String, InstanceProfile> instanceProfiles;
     private final StorageBackend<String, SessionCredential> sessions;
+    /** The sessions {@link #registerPreAuthorizedSession} registered, kept in this process alone. */
+    private final Set<String> preAuthorizedSessions = ConcurrentHashMap.newKeySet();
+    /**
+     * The sessions {@link #registerServiceCallSession} marked, with the account of the resource each is for, kept in
+     * this process alone.
+     */
+    private final Map<String, String> serviceCallSessions = new ConcurrentHashMap<>();
+    /** The sessions {@link #registerServiceRequestSession} marked and no request used yet, in this process alone. */
+    private final Set<String> serviceRequestSessions = ConcurrentHashMap.newKeySet();
+    /** The service-call keys Floci minted ({@link #registerServiceCallKey}); never stored. */
+    private final ServiceCallKeys serviceCallKeys = new ServiceCallKeys();
     /**
      * Holds at most one entry per account under {@link #ACCOUNT_ALIAS_KEY} — an account alias is a
      * single value, and the store is already account-namespaced, so no further keying is needed.
@@ -542,6 +582,12 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     private final Clock clock;
     private final boolean seedDeployerPrincipal;
     private final String seededDeployerAccessKeyId;
+    private IamBootstrapPrincipals bootstrapPrincipals;
+    /** {@code floci.auth.session-token-delimiters}, none for a service built by hand. */
+    private String sessionTokenDelimiters = "";
+    /** Whether requests are held to IAM's policies, false for a service built by hand. */
+    private boolean enforcementEnabled;
+    private int trustPolicySize = IamQuotas.trustPolicySize(OptionalInt.empty());
     private final String seededAccountAlias;
     /**
      * The UUID {@code floci.services.iam.outbound-federation-issuer-id} fixes the default account's
@@ -587,6 +633,17 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
      * IAM). Null when the service is built by hand, where no organization exists.
      */
     @Inject
+    Instance<PrincipalOrganization> principalOrganizations;
+
+    /**
+     * Which accounts are closed, whose sessions no lookup that accepts a credential finds ({@link #accountClosed}). Lazy
+     * for the same reason as {@link #principalOrganizations}; null when the service is built by hand, where no account
+     * is closed.
+     */
+    @Inject
+    Instance<ClosedAccountLookup> closedAccountLookup;
+
+    @Inject
     Instance<ScpProvider> scpProvider;
 
     /**
@@ -597,12 +654,9 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     Instance<DelegationRequestOwnership> delegationRequestOwnership;
 
     /**
-     * The organization an account's principals are in, read the same lazy way, so the keys that
-     * say which organization a caller belongs to are answered by the service that holds it.
-     * Absent in a unit test that builds this service directly, which then carries none of them.
+     * Current organization context for a principal's own account, absent when Organizations
+     * is not deployed or the account belongs to no organization.
      */
-    @Inject
-    Instance<PrincipalOrganization> principalOrganizations;
 
     /**
      * The keys that stand for an AWS service acting for one of its resources, which sign, and resolve to an account,
@@ -610,10 +664,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
      */
     private final Iterable<ServicePrincipalKeys> servicePrincipalKeys;
 
-    /**
-     * The service control policy levels that cap {@code accountId}, or null when SCPs do not apply
-     * to it, for callers that evaluate a principal outside the request filter.
-     */
+    /** Current service control policy ceilings, absent when SCPs do not apply to the account. */
     public List<List<String>> effectiveScpLevels(String accountId) {
         return scpProvider != null && scpProvider.isResolvable()
                 ? scpProvider.get().effectiveScpLevels(accountId) : null;
@@ -682,6 +733,24 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             clock,
             servicePrincipalKeys
         );
+        sessionTokenDelimiters = config.auth().sessionTokenDelimiters().orElse("");
+        enforcementEnabled = config.services().iam().enforcementEnabled();
+        trustPolicySize = IamQuotas.trustPolicySize(config.services().iam().roleTrustPolicyLength());
+        config.services().iam().serviceLinkedRolesFile().ifPresent(ServiceLinkedRoles::extendFrom);
+        config.services().iam().bootstrapPrincipalsFile().ifPresent(file -> {
+            if (!config.services().iam().enabled() || !config.services().iam().enforcementEnabled()
+                    || config.services().iam().seedDeployerPrincipal()) {
+                throw new IllegalStateException("IAM bootstrap requires IAM enforcement enabled and the public deployer seed disabled");
+            }
+            if (!config.auth().validateSignatures()) {
+                LOG.warn("Bootstrap administrators are declared while floci.auth.validate-signatures is off:"
+                        + " a request needs only an administrator's access key ID, as no secret is checked");
+            }
+            bootstrapPrincipals = new IamBootstrapPrincipals(file,
+                    (AccountAwareStorageBackend<IamUser>) users,
+                    (AccountAwareStorageBackend<AccessKey>) accessKeys,
+                    storageFactory.create("iam", "iam-bootstrap-identities.json", new TypeReference<>() {}));
+        });
     }
 
     IamService(StorageBackend<String, IamUser> users,
@@ -960,12 +1029,18 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
 
     @PostConstruct
     void seedDefaults() {
-        keepStoredTrustPolicyPrincipals();
+        if (bootstrapPrincipals != null) {
+            bootstrapPrincipals.validateStoredIdentities();
+        }
+        bindStoredTrustPolicies();
         seedAwsManagedPolicies();
         if (seedDeployerPrincipal) {
             seedDefaultDeployerPrincipal();
         }
         seedConfiguredAccountAlias();
+        if (bootstrapPrincipals != null) {
+            bootstrapPrincipals.seed();
+        }
         validateConfiguredOutboundFederationIssuer();
         reportIgnoredOutboundFederationIssuer(outboundFederation.get(OUTBOUND_FEDERATION_KEY)
                 .map(OutboundWebIdentityFederation::getIssuerIdentifier)
@@ -1027,9 +1102,9 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             return;
         }
         validateAccountAlias(seededAccountAlias);
-        Optional<String> stored = accountAliases.get(ACCOUNT_ALIAS_KEY);
+        Optional<String> stored = getAccountAlias();
         if (stored.isEmpty()) {
-            accountAliases.put(ACCOUNT_ALIAS_KEY, seededAccountAlias);
+            createAccountAlias(seededAccountAlias);
             LOG.infov("Seeded IAM account alias: {0}", seededAccountAlias);
         } else if (!stored.get().equals(seededAccountAlias)) {
             // Under persistent storage the alias outlives the process, so a changed configuration
@@ -1085,7 +1160,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         IamUser user = users.get(DEFAULT_DEPLOYER_USER)
                 .orElseGet(() -> {
                     String userId = "AIDA" + randomId(16);
-                    String arn = iamArn("user", "/", DEFAULT_DEPLOYER_USER);
+                    String arn = iamArn(IamResourceType.USER, "/", DEFAULT_DEPLOYER_USER);
                     IamUser seededUser = new IamUser(userId, DEFAULT_DEPLOYER_USER, "/", arn);
                     users.put(DEFAULT_DEPLOYER_USER, seededUser);
                     LOG.infov("Seeded default IAM deployer user: {0}", DEFAULT_DEPLOYER_USER);
@@ -1126,18 +1201,18 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     }
 
     public IamUser createUser(String userName, String path, String permissionsBoundaryArn) {
-        if (permissionsBoundaryArn != null) {
-            permissionsBoundaryArn =
-                    requirePolicy(permissionsBoundaryArn, PolicyNotFound.BOUNDARY).getArn();
-        }
         synchronized (resourceNameLock) {
+            if (permissionsBoundaryArn != null) {
+                permissionsBoundaryArn = requireNotReserved(
+                        requirePolicy(permissionsBoundaryArn, PolicyNotFound.BOUNDARY), IamResourceType.USER).getArn();
+            }
             if (containsNameIgnoreCase(users, IamUser::getUserName, userName)) {
                 throw new AwsException("EntityAlreadyExists",
                         "User with name " + userName + " already exists.", 409);
             }
             String userId = "AIDA" + randomId(16);
             String normalizedPath = normalizePath(path);
-            String arn = iamArn("user", normalizedPath, userName);
+            String arn = iamArn(IamResourceType.USER, normalizedPath, userName);
             IamUser user = new IamUser(userId, userName, normalizedPath, arn);
             user.setPermissionsBoundaryArn(permissionsBoundaryArn);
             users.put(userName, user);
@@ -1302,7 +1377,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
                                 if (newPath != null) {
                                     user.setPath(normalizePath(newPath));
                                 }
-                                user.setArn(iamArnBeside(user.getArn(), "user", user.getPath(), newUserName));
+                                user.setArn(iamArnBeside(user.getArn(), IamResourceType.USER, user.getPath(), newUserName));
                                 users.put(newUserName, user);
                                 for (VirtualMfaDevice device : mfaDevicesForUser(userName)) {
                                     device.setUserName(newUserName);
@@ -1344,15 +1419,16 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
                 }
                 for (String groupName : user.getGroupNames()) {
                     groups.get(groupName).ifPresent(group -> {
-                        group.getUserNames().remove(userName);
-                        group.getUserNames().add(newUserName);
-                        groups.put(groupName, group);
+                        List<String> members = new ArrayList<>(group.getUserNames());
+                        members.remove(userName);
+                        members.add(newUserName);
+                        commitMembership(groupName, group, members, null, null, null);
                     });
                 }
             } else {
                 if (newPath != null) {
                     user.setPath(normalizePath(newPath));
-                    user.setArn(iamArnBeside(user.getArn(), "user", user.getPath(), userName));
+                    user.setArn(iamArnBeside(user.getArn(), IamResourceType.USER, user.getPath(), userName));
                 }
                 users.put(userName, user);
             }
@@ -1365,15 +1441,12 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
      */
     public <T> T withUser(String userName, Function<IamUser, T> operation) {
         synchronized (resourceNameLock) {
-            synchronized (tagLock) {
-                IamUser user = getUser(userName);
-                return operation.apply(user);
-            }
+            return operation.apply(getUser(userName));
         }
     }
 
     public void tagUser(String userName, Map<String, String> newTags) {
-        synchronized (tagLock) {
+        synchronized (resourceNameLock) {
             IamUser user = getUser(userName);
             user.setTags(mergeTagsWithinQuota(user.getTags(), newTags, "TagUser", true));
             users.put(userName, user);
@@ -1381,7 +1454,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     }
 
     public void untagUser(String userName, List<String> tagKeys) {
-        synchronized (tagLock) {
+        synchronized (resourceNameLock) {
             IamUser user = getUser(userName);
             removeTagsCaseInsensitive(user.getTags(), tagKeys);
             users.put(userName, user);
@@ -1404,7 +1477,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             }
             String groupId = "AGPA" + randomId(16);
             String normalizedPath = normalizePath(path);
-            String arn = iamArn("group", normalizedPath, groupName);
+            String arn = iamArn(IamResourceType.GROUP, normalizedPath, groupName);
             IamGroup group = new IamGroup(groupId, groupName, normalizedPath, arn);
             groups.put(groupName, group);
             LOG.infov("Created IAM group: {0}", groupName);
@@ -1454,20 +1527,21 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
                 if (newPath != null) {
                     group.setPath(normalizePath(newPath));
                 }
-                group.setArn(iamArnBeside(group.getArn(), "group", group.getPath(), newGroupName));
+                group.setArn(iamArnBeside(group.getArn(), IamResourceType.GROUP, group.getPath(), newGroupName));
                 groups.put(newGroupName, group);
                 // Keep member references in sync so group policies still resolve after a rename.
                 for (String memberName : group.getUserNames()) {
                     users.get(memberName).ifPresent(member -> {
-                        member.getGroupNames().remove(groupName);
-                        member.getGroupNames().add(newGroupName);
-                        users.put(memberName, member);
+                        List<String> memberships = new ArrayList<>(member.getGroupNames());
+                        memberships.remove(groupName);
+                        memberships.add(newGroupName);
+                        commitMembership(null, null, null, memberName, member, memberships);
                     });
                 }
             } else {
                 if (newPath != null) {
                     group.setPath(normalizePath(newPath));
-                    group.setArn(iamArnBeside(group.getArn(), "group", group.getPath(), groupName));
+                    group.setArn(iamArnBeside(group.getArn(), IamResourceType.GROUP, group.getPath(), groupName));
                 }
                 groups.put(groupName, group);
             }
@@ -1477,11 +1551,12 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     public void deleteGroup(String groupName) {
         synchronized (resourceNameLock) {
             IamGroup group = getGroup(groupName);
-            if (!group.getAttachedPolicyArns().isEmpty()) {
-                throw new AwsException("DeleteConflict", MUST_DETACH_POLICIES_FIRST, 409);
-            }
+            // A group with both kinds of policy is told of the inline ones, where a user is told of the attached ones.
             if (!group.getInlinePolicies().isEmpty()) {
                 throw new AwsException("DeleteConflict", MUST_DELETE_POLICIES_FIRST, 409);
+            }
+            if (!group.getAttachedPolicyArns().isEmpty()) {
+                throw new AwsException("DeleteConflict", MUST_DETACH_POLICIES_FIRST, 409);
             }
             if (!group.getUserNames().isEmpty()) {
                 throw new AwsException("DeleteConflict",
@@ -1501,33 +1576,96 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     }
 
     public void addUserToGroup(String groupName, String userName) {
+        addUserToGroup(groupName, userName, List.of());
+    }
+
+    /** The same for an update that next takes the user out of the groups {@code leaving}, which so take no room. */
+    public void addUserToGroup(String groupName, String userName, Collection<String> leaving) {
+        synchronized (resourceNameLock) {
+            // Counted under the lock the add takes, so two adds cannot both see room for one more group; a user
+            // already in the group takes no more room.
+            List<String> memberships = getUser(userName).getGroupNames();
+            if (!memberships.contains(groupName)
+                    && memberships.stream().filter(held -> !leaving.contains(held)).count() >= MAX_GROUPS_PER_USER) {
+                getGroup(groupName);
+                throw IamQuotaRefusals.limitExceeded("AddUserToGroup", userName);
+            }
+            restoreUserInGroup(groupName, userName);
+        }
+    }
+
+    /** Puts the user into a group it was in before, as a stack that goes back does: no quota keeps it out of one. */
+    public void restoreUserInGroup(String groupName, String userName) {
         synchronized (resourceNameLock) {
             IamGroup group = getGroup(groupName);
             IamUser user = getUser(userName);
-            // Counted under the lock the add takes, so two adds cannot both see room for one more group; a user
-            // already in the group takes no more room.
-            if (!user.getGroupNames().contains(groupName) && user.getGroupNames().size() >= MAX_GROUPS_PER_USER) {
-                throw IamQuotaRefusals.limitExceeded("AddUserToGroup", userName);
-            }
+            List<String> members = null;
             if (!group.getUserNames().contains(userName)) {
-                group.getUserNames().add(userName);
-                groups.put(groupName, group);
+                members = new ArrayList<>(group.getUserNames());
+                members.add(userName);
             }
+            List<String> memberships = null;
             if (!user.getGroupNames().contains(groupName)) {
-                user.getGroupNames().add(groupName);
-                users.put(userName, user);
+                memberships = new ArrayList<>(user.getGroupNames());
+                memberships.add(groupName);
             }
+            commitMembership(groupName, group, members, userName, user, memberships);
         }
     }
 
     public void removeUserFromGroup(String groupName, String userName) {
         synchronized (resourceNameLock) {
-            IamGroup group = getGroup(groupName);
             IamUser user = getUser(userName);
-            group.getUserNames().remove(userName);
-            groups.put(groupName, group);
-            user.getGroupNames().remove(groupName);
-            users.put(userName, user);
+            IamGroup group = getGroup(groupName);
+            List<String> members = new ArrayList<>(group.getUserNames());
+            members.remove(userName);
+            List<String> memberships = new ArrayList<>(user.getGroupNames());
+            memberships.remove(groupName);
+            commitMembership(groupName, group, members, userName, user, memberships);
+        }
+    }
+
+    /**
+     * Publishes the new member list of a group and the new group list of a user, then stores the group and the user,
+     * where a null list leaves that side alone. Membership decides which group policies apply to a user, so it is
+     * never changed in place, and when a store refuses a write both lists are put back. If the group had already
+     * been stored by then, it is stored again with its old members, so the stores and what IAM reads still agree.
+     * Call it holding {@link #resourceNameLock}.
+     */
+    private void commitMembership(String groupName, IamGroup group, List<String> nextMembers,
+                                  String userName, IamUser user, List<String> nextGroups) {
+        List<String> previousMembers = nextMembers == null ? null : List.copyOf(group.getUserNames());
+        List<String> previousGroups = nextGroups == null ? null : List.copyOf(user.getGroupNames());
+        boolean groupStored = false;
+        if (nextMembers != null) {
+            group.setUserNames(nextMembers);
+        }
+        if (nextGroups != null) {
+            user.setGroupNames(nextGroups);
+        }
+        try {
+            if (nextMembers != null) {
+                groups.put(groupName, group);
+                groupStored = true;
+            }
+            if (nextGroups != null) {
+                users.put(userName, user);
+            }
+        } catch (RuntimeException | Error failure) {
+            if (nextMembers != null) {
+                group.setUserNames(previousMembers);
+            }
+            if (nextGroups != null) {
+                user.setGroupNames(previousGroups);
+            }
+            if (groupStored) {
+                try {
+                    groups.put(groupName, group);
+                } catch (RuntimeException | Error again) {
+                    failure.addSuppressed(again);
+                }
+            }
+            throw failure;
         }
     }
 
@@ -1550,21 +1688,25 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     public IamRole createRole(String roleName, String path, String assumeRolePolicyDocument,
                               String description, int maxSessionDuration, Map<String, String> tags,
                               String permissionsBoundaryArn) {
-        return createRole(roleName, path, assumeRolePolicyDocument, description, maxSessionDuration, tags,
-                permissionsBoundaryArn, false);
+        return createRole(roleName, path, assumeRolePolicyDocument, description, maxSessionDuration, null,
+                tags, permissionsBoundaryArn);
     }
 
-    /**
-     * Creates the role. Only {@link #createServiceLinkedRole} makes a {@code serviceLinked} one, under the path and
-     * name prefix CreateRole refuses for any other, with the refusal AWS was recorded answering
-     * ({@link ServiceLinkedRoleRefusals#reserved}).
-     */
+    /** {@code maxSigninSessionDuration} is null where the request sets none, as CreateRole leaves it out. */
+    public IamRole createRole(String roleName, String path, String assumeRolePolicyDocument,
+                              String description, int maxSessionDuration, Integer maxSigninSessionDuration,
+                              Map<String, String> tags, String permissionsBoundaryArn) {
+        return createRole(roleName, path, assumeRolePolicyDocument, description, maxSessionDuration,
+                maxSigninSessionDuration, tags, permissionsBoundaryArn, false, List.of());
+    }
+
     private IamRole createRole(String roleName, String path, String assumeRolePolicyDocument,
-                               String description, int maxSessionDuration, Map<String, String> tags,
-                               String permissionsBoundaryArn, boolean serviceLinked) {
+                              String description, int maxSessionDuration, Integer maxSigninSessionDuration,
+                              Map<String, String> tags, String permissionsBoundaryArn,
+                              boolean serviceLinkedRole, List<String> attachedPolicyArns) {
         validateRoleName(roleName);
         String normalizedPath = normalizePath(path);
-        if (!serviceLinked) {
+        if (!serviceLinkedRole) {
             // The path the role would be stored under, as a caller giving no leading slash would still put it there.
             ServiceLinkedRoleRefusals.reserved("CreateRole", Map.of("RoleName", roleName, "Path", normalizedPath))
                     .ifPresent(refusal -> {
@@ -1572,28 +1714,33 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
                     });
         }
         IamPolicyDocuments.checkTrustPolicy(assumeRolePolicyDocument);
-        if (!serviceLinked) {
-            // The trust document IAM writes for a service-linked role is IAM's own, not a caller's to resolve.
-            IamPrincipalRefusals.checkTrustPolicy("CreateRole", assumeRolePolicyDocument, this::holdsPrincipal);
-        }
+        requireTrustPolicyWithinQuota(assumeRolePolicyDocument);
         validateRoleDescription(description);
-        if (permissionsBoundaryArn != null) {
-            permissionsBoundaryArn = requireBoundaryPolicy(permissionsBoundaryArn); // validate before creation
-        }
         synchronized (resourceNameLock) {
+            if (permissionsBoundaryArn != null) {
+                // validate before creation, under the lock DeletePolicy holds
+                permissionsBoundaryArn = requireBoundaryPolicy(permissionsBoundaryArn, IamResourceType.ROLE, true);
+            }
             if (containsNameIgnoreCase(roles, IamRole::getRoleName, roleName)) {
                 throw new AwsException("EntityAlreadyExists",
                         "Role with name " + roleName + " already exists.", 409);
             }
+            if (!serviceLinkedRole) {
+                // The trust document IAM writes for a service-linked role is IAM's own, not a caller's to resolve.
+                IamPrincipalRefusals.checkTrustPolicy("CreateRole", assumeRolePolicyDocument, heldTrustPrincipals());
+            }
+            String boundTrust = bindTrustPolicy(assumeRolePolicyDocument, regionResolver.getPartition());
             String roleId = "AROA" + randomId(16);
-            String arn = iamArn("role", normalizedPath, roleName);
-            IamRole role = new IamRole(roleId, roleName, normalizedPath, arn, assumeRolePolicyDocument);
-            keepTrustPolicyPrincipals(role);
+            String arn = iamArn(IamResourceType.ROLE, normalizedPath, roleName);
+            IamRole role = new IamRole(roleId, roleName, normalizedPath, arn, boundTrust);
             role.setDescription(description);
             role.setPermissionsBoundaryArn(permissionsBoundaryArn);
+            role.setServiceLinkedRole(serviceLinkedRole);
+            role.getAttachedPolicyArns().addAll(attachedPolicyArns);
             if (maxSessionDuration > 0) {
                 role.setMaxSessionDuration(maxSessionDuration);
             }
+            role.setMaxSigninSessionDuration(maxSigninSessionDuration);
             if (tags != null) {
                 // The count is the request's own bound (botocore's tagListType), refused before the service by
                 // the query handler and by the CloudFormation provisioner alike; a new role merges into nothing.
@@ -1635,6 +1782,171 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     }
 
     /**
+     * Resolves live role/user IDs for an IAM response without rewriting the stored policy.
+     * Deleted identities remain IDs; legacy ARN entries retain their historical semantics.
+     */
+    public String renderAssumeRolePolicy(String document) {
+        Supplier<Map<String, String>> principals = trustPrincipalLookup();
+        return TrustPolicyPrincipalIds.rewrite(document, principal -> TrustPolicyPrincipalIds.isIdentityId(principal)
+                ? principals.get().getOrDefault(principal, principal) : principal);
+    }
+
+    private String bindTrustPolicy(String document, String partition) {
+        Supplier<Map<String, String>> principals = trustPrincipalLookup();
+        return TrustPolicyPrincipalIds.rewrite(document, principal -> {
+            if (TrustPolicyPrincipalIds.isIdentityId(principal)) {
+                String heldArn = principals.get().get(principal);
+                if (heldArn != null && partition.equals(AwsArnUtils.parse(heldArn).partition())) {
+                    return principal;
+                }
+                throw invalidTrustPrincipal(principal);
+            }
+            if (!isRoleOrUserArn(principal)) {
+                return principal;
+            }
+            return heldPrincipalId(AwsArnUtils.parse(principal), partition, principals)
+                    .orElseThrow(() -> invalidTrustPrincipal(principal));
+        });
+    }
+
+    /** The unique ID of the role or user of {@code partition} that an ARN names exactly, its path included. */
+    private static Optional<String> heldPrincipalId(AwsArnUtils.Arn requested, String partition,
+                                                    Supplier<Map<String, String>> principals) {
+        if (!requested.region().isEmpty() || !requested.partition().equals(partition)) {
+            return Optional.empty();
+        }
+        for (Map.Entry<String, String> entry : principals.get().entrySet()) {
+            AwsArnUtils.Arn held = AwsArnUtils.parse(entry.getValue());
+            if (requested.partition().equals(held.partition())
+                    && requested.accountId().equals(held.accountId())
+                    && requested.resource().equals(held.resource())) {
+                return Optional.of(entry.getKey());
+            }
+        }
+        return Optional.empty();
+    }
+
+    /**
+     * Binds, once at startup, the trust policies of roles stored before such policies were bound: a role or user that
+     * IAM holds under an ARN in one is named there by its unique ID, so that another one created later under the same
+     * ARN is not trusted. A principal IAM does not hold stays as it was written.
+     */
+    void bindStoredTrustPolicies() {
+        if (!(roles instanceof AccountAwareStorageBackend<IamRole> aware)) {
+            return;
+        }
+        synchronized (resourceNameLock) {
+            Supplier<Map<String, String>> principals = trustPrincipalLookup();
+            for (AccountEntry<IamRole> entry : aware.scanAllAccountEntries(key -> true)) {
+                IamRole role = entry.value();
+                if (!AwsArnUtils.isArn(role.getArn())
+                        || aware.getForAccount(entry.accountId(), entry.key()).isEmpty()) {
+                    continue;
+                }
+                String partition = AwsArnUtils.parse(role.getArn()).partition();
+                String bound = TrustPolicyPrincipalIds.rewrite(role.getAssumeRolePolicyDocument(), principal ->
+                        isRoleOrUserArn(principal)
+                                ? heldPrincipalId(AwsArnUtils.parse(principal), partition, principals).orElse(principal)
+                                : principal);
+                if (!Objects.equals(bound, role.getAssumeRolePolicyDocument())) {
+                    role.setAssumeRolePolicyDocument(bound);
+                    aware.putForAccount(entry.accountId(), entry.key(), role);
+                }
+            }
+        }
+    }
+
+    private static boolean isRoleOrUserArn(String principal) {
+        if (!AwsArnUtils.isArn(principal)) {
+            return false;
+        }
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(principal);
+        return "iam".equals(arn.service()) && (arn.resource().startsWith(IamResourceType.ROLE.prefix())
+                || arn.resource().startsWith(IamResourceType.USER.prefix()));
+    }
+
+    private static AwsException invalidTrustPrincipal(String principal) {
+        return IamPolicyDocuments.invalidPrincipal("AWS", principal);
+    }
+
+    /** One identity view per document; account/root policies do not need a storage scan. */
+    private Supplier<Map<String, String>> trustPrincipalLookup() {
+        return new Supplier<>() {
+            private Map<String, String> value;
+
+            @Override
+            public Map<String, String> get() {
+                if (value == null) {
+                    value = trustPrincipalArns();
+                }
+                return value;
+            }
+        };
+    }
+
+    /** Capture identities under the same monitor used by role/user create, delete and rename. */
+    private Map<String, String> trustPrincipalArns() {
+        synchronized (resourceNameLock) {
+            Map<String, String> principals = new LinkedHashMap<>();
+            Set<String> ambiguous = new HashSet<>();
+            for (AccountEntry<IamRole> entry : currentTrustEntries(roles)) {
+                IamRole role = entry.value();
+                addTrustPrincipal(principals, ambiguous, entry.accountId(), entry.key(),
+                        role.getRoleName(), role.getPath(), role.getArn(), role.getRoleId(),
+                        IamResourceType.ROLE.stem(), "AROA");
+            }
+            for (AccountEntry<IamUser> entry : currentTrustEntries(users)) {
+                IamUser user = entry.value();
+                addTrustPrincipal(principals, ambiguous, entry.accountId(), entry.key(),
+                        user.getUserName(), user.getPath(), user.getArn(), user.getUserId(),
+                        IamResourceType.USER.stem(), "AIDA");
+            }
+            ambiguous.forEach(principals::remove);
+            return principals;
+        }
+    }
+
+    private <T> Collection<AccountEntry<T>> currentTrustEntries(StorageBackend<String, T> storage) {
+        if (storage instanceof AccountAwareStorageBackend<T> aware) {
+            Map<String, AccountEntry<T>> entries = new LinkedHashMap<>();
+            for (AccountEntry<T> entry : aware.scanAllAccountEntries(key -> true)) {
+                // Explicit rows shadow legacy rows. Neither lookup migrates another account's data.
+                aware.getForAccount(entry.accountId(), entry.key())
+                        .or(() -> aware.getLegacyForAccount(entry.accountId(), entry.key()))
+                        .ifPresent(value -> entries.put(entry.accountId() + "/" + entry.key(),
+                                new AccountEntry<>(entry.accountId(), entry.key(), value)));
+            }
+            return entries.values();
+        }
+        List<AccountEntry<T>> entries = new ArrayList<>();
+        for (String key : storage.keys()) {
+            storage.get(key).ifPresent(value -> entries.add(
+                    new AccountEntry<>(regionResolver.getAccountId(), key, value)));
+        }
+        return entries;
+    }
+
+    private static void addTrustPrincipal(Map<String, String> principals, Set<String> ambiguous,
+                                          String account, String key, String name, String path,
+                                          String arn, String id, String kind, String idPrefix) {
+        if (!key.equals(name) || !TrustPolicyPrincipalIds.isIdentityId(id) || !id.startsWith(idPrefix)
+                || !AwsArnUtils.isArn(arn)) {
+            return;
+        }
+        AwsArnUtils.Arn held = AwsArnUtils.parse(arn);
+        if (!"iam".equals(held.service()) || !held.region().isEmpty()
+                || !AwsPartitions.ids().contains(held.partition())
+                || !account.equals(held.accountId())
+                || !held.resource().equals(kind + normalizePath(path) + name)) {
+            return;
+        }
+        String previous = principals.putIfAbsent(id, arn);
+        if (previous != null && !previous.equals(arn)) {
+            ambiguous.add(id);
+        }
+    }
+
+    /**
      * Looks up a role by name in a specific account's namespace, without throwing when absent.
      *
      * <p>Roles are account-namespaced, so a cross-account caller (e.g. STS AssumeRole) must resolve
@@ -1666,7 +1978,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
      */
     public IamRole provisionAccountAccessRole(String accountId, String roleName, String managementAccountId) {
         String trustPolicy = RoleTrustPolicies.managementAccount(
-                regionResolver.buildGlobalArn("iam", managementAccountId, "root"));
+                regionResolver.buildGlobalArn("iam", managementAccountId, IamResourceType.ROOT.prefix()));
         String administratorAccess = AwsManagedPolicies.arnPrefix(regionResolver.getPartition())
                 + "/AdministratorAccess";
         return RequestScopes.callAs(accountId, () -> {
@@ -1713,33 +2025,29 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
                 "Value at 'description' failed to satisfy constraint: " + constraint);
     }
 
-    /** roleNameType: 1-64 characters of {@code [\w+=,.@-]}, reported the way AWS reports a model constraint. */
+    /** roleNameType: 1-64 characters of {@code [\w+=,.@-]}, reported as {@link IamNameShapes} and a constraint are. */
     private static void validateRoleName(String roleName) {
-        String constraint;
-        if (roleName == null) {
-            constraint = "Member must not be null";
-        } else if (roleName.isEmpty()) {
-            constraint = "Member must have length greater than or equal to 1";
-        } else if (roleName.length() > ROLE_NAME_MAX_LENGTH) {
-            constraint = "Member must have length less than or equal to " + ROLE_NAME_MAX_LENGTH;
-        } else if (!ROLE_NAME_PATTERN.matcher(roleName).matches()) {
-            constraint = "Member must satisfy regular expression pattern: " + ROLE_NAME_PATTERN.pattern();
-        } else {
-            return;
-        }
         if (roleName == null) {
             throw IamValidationErrors.notNull("roleName");
         }
-        throw IamValidationErrors.validationError("roleName", roleName, constraint);
+        if (!ROLE_NAME_PATTERN.matcher(roleName).matches()) {
+            throw IamNameShapes.refusal("RoleName").orElseThrow();
+        }
+        if (roleName.length() > ROLE_NAME_MAX_LENGTH) {
+            throw IamValidationErrors.validationError("roleName", roleName,
+                    "Member must have length less than or equal to " + ROLE_NAME_MAX_LENGTH);
+        }
     }
 
     /**
-     * Whether {@code requestedRoleArn} names {@code role}: same account, same path and name, no region.
+     * Whether {@code requestedRoleArn} names {@code role}: same partition, same account, same path and name, no region.
      *
-     * <p>The ARN's partition only has to be well formed. One process serves several partitions but
-     * keeps one IAM namespace per account, so a role ARN from another partition resolves to the
-     * account's one role (see the partitions guide). STS AssumeRole and EKS Pod Identity both match
-     * role ARNs through here so they accept the same ARNs.
+     * <p>A role is created in the request's partition and keeps it, and "Partitions have independent instances of
+     * AWS Identity and Access Management (IAM)", so a role ARN of another partition names no role, though one process
+     * keeps one IAM namespace per account: a decision made on that ARN is not one about the stored role. Every role
+     * lookup by ARN matches through here, STS AssumeRole and EKS Pod Identity among them, so they refuse the same
+     * ARNs, and a session whose recorded role ARN names another partition is no session of the stored role. A role
+     * IAM holds no ARN for is matched by its path and name.
      */
     public static boolean roleArnMatches(String requestedRoleArn, IamRole role) {
         if (requestedRoleArn == null || role == null || !AwsArnUtils.isArn(requestedRoleArn)) {
@@ -1753,11 +2061,12 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         String storedArn = role.getArn();
         if (storedArn != null && AwsArnUtils.isArn(storedArn)) {
             AwsArnUtils.Arn stored = AwsArnUtils.parse(storedArn);
-            return requested.accountId().equals(stored.accountId())
+            return requested.partition().equals(stored.partition())
+                    && requested.accountId().equals(stored.accountId())
                     && requested.region().equals(stored.region())
                     && requested.resource().equals(stored.resource());
         }
-        String expectedResource = "role" + normalizePath(role.getPath()) + role.getRoleName();
+        String expectedResource = IamResourceType.ROLE.stem() + normalizePath(role.getPath()) + role.getRoleName();
         return requested.region().isEmpty() && requested.resource().equals(expectedResource);
     }
 
@@ -1783,6 +2092,34 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     }
 
     /**
+     * The unique id each role, user and role session {@code policy} names is kept by, to store beside the policy; null
+     * when it names none IAM holds ({@link PolicyPrincipalIds#keptBy}).
+     */
+    public Map<String, String> keptPolicyPrincipals(String policy) {
+        return PolicyPrincipalIds.keptBy(this, policy);
+    }
+
+    /** {@code policy} as it is shown and decided by the ids {@link #keptPolicyPrincipals} gave when it was stored. */
+    public String resourcePolicyAsKept(String policy, Map<String, String> kept) {
+        return PolicyPrincipalIds.shownBy(this, policy, kept);
+    }
+
+    /**
+     * What a policy naming the role session {@code sessionArn} keeps it by: the unique id of the role IAM holds under
+     * the session's account and role name, a colon and the session's name, as AWS's evaluation suite records a queue
+     * policy showing one whose role is deleted. Empty for any other ARN, and when IAM holds no such role.
+     */
+    public Optional<String> heldSessionId(String sessionArn) {
+        Optional<AwsArnUtils.Arn> role = AwsArnShapes.assumedRoleToRoleArn(sessionArn).map(AwsArnUtils::parse);
+        if (role.isEmpty() || !AwsArnShapes.isSessionPrincipal(AwsArnUtils.parse(sessionArn))) {
+            return Optional.empty();
+        }
+        String sessionName = AwsArnUtils.parse(sessionArn).resourceId();
+        return findRole(role.get().accountId(), role.get().resourceId())
+                .map(held -> held.getRoleId() + ":" + sessionName);
+    }
+
+    /**
      * The ARN, path included, of the role or user of unique id {@code uniqueId} that IAM holds in the account and
      * partition of {@code keptArn}, the ARN a policy named it by when it kept that id: {@code keptArn} itself while IAM
      * holds the principal there, and the ARN it holds it under since otherwise. A policy shows the principal by that
@@ -1800,48 +2137,13 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         AwsArnUtils.Arn kept = AwsArnUtils.parse(keptArn);
         if (kept.resource().startsWith("role/")) {
             return resourcesInAccount(roles, kept.accountId()).filter(role -> uniqueId.equals(role.getRoleId()))
-                    .findFirst().map(role -> heldArn(kept, "role", role.getPath(), role.getRoleName()));
+                    .findFirst().map(role -> heldArn(kept, IamResourceType.ROLE, role.getPath(), role.getRoleName()));
         }
         if (kept.resource().startsWith("user/")) {
             return resourcesInAccount(users, kept.accountId()).filter(user -> uniqueId.equals(user.getUserId()))
-                    .findFirst().map(user -> heldArn(kept, "user", user.getPath(), user.getUserName()));
+                    .findFirst().map(user -> heldArn(kept, IamResourceType.USER, user.getPath(), user.getUserName()));
         }
         return Optional.empty();
-    }
-
-    /**
-     * The unique id IAM holds each role or user {@code policy} names under, by the ARN it names it with, kept as a
-     * resource-based policy is saved ({@link PolicyPrincipalIds#kept}).
-     */
-    public Map<String, String> keptPolicyPrincipals(String policy) {
-        return PolicyPrincipalIds.kept(policy, this::heldPrincipalId);
-    }
-
-    /**
-     * {@code policy}, a resource-based policy keeping {@code kept}, as it is shown and decided
-     * ({@link PolicyPrincipalIds#shown}): a principal IAM holds no more by its unique id, which the IAM User Guide says
-     * "appears in resource-based policies because AWS can no longer map it back to a valid ARN", and a user renamed by
-     * its new ARN.
-     */
-    public String resourcePolicyAsKept(String policy, Map<String, String> kept) {
-        return PolicyPrincipalIds.shown(policy, kept, this::heldPrincipalArnById);
-    }
-
-    /**
-     * The unique id IAM holds {@code principal} under, a principal a resource-based policy names on its own, as a
-     * cross-account permission does, kept as the policy is saved ({@link PolicyPrincipalIds#keptId}); empty for a
-     * principal IAM does not resolve.
-     */
-    public Optional<String> keptPrincipalId(String principal) {
-        return PolicyPrincipalIds.keptId(principal, this::heldPrincipalId);
-    }
-
-    /**
-     * {@code principal}, kept by {@code id}, as it is shown and decided ({@link PolicyPrincipalIds#shownAs}): by its
-     * unique id once IAM holds it no more, by its new ARN once renamed; {@code principal} itself when no id is kept.
-     */
-    public String principalAsKept(String principal, String id) {
-        return id == null ? principal : PolicyPrincipalIds.shownAs(principal, id, this::heldPrincipalArnById);
     }
 
     /** A principal IAM holds: its ARN, and its unique id, none for an account's root. */
@@ -1857,24 +2159,28 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         if (!"iam".equals(arn.service())) {
             return Optional.empty();
         }
-        if ("root".equals(resource)) {
+        if (IamResourceType.ROOT.prefix().equals(resource)) {
             return Optional.of(new HeldPrincipal(principalArn, null));
         }
         String name = resource.substring(resource.lastIndexOf('/') + 1);
-        if (resource.startsWith("role/")) {
+        if (resource.startsWith(IamResourceType.ROLE.prefix())) {
             return findRole(arn.accountId(), name).map(role -> new HeldPrincipal(
-                    heldArn(arn, "role", role.getPath(), role.getRoleName()), role.getRoleId()));
+                    heldArn(arn, IamResourceType.ROLE, role.getPath(), role.getRoleName()), role.getRoleId()));
         }
-        if (resource.startsWith("user/")) {
+        if (resource.startsWith(IamResourceType.USER.prefix())) {
             return findUser(arn.accountId(), name).map(user -> new HeldPrincipal(
-                    heldArn(arn, "user", user.getPath(), user.getUserName()), user.getUserId()));
+                    heldArn(arn, IamResourceType.USER, user.getPath(), user.getUserName()), user.getUserId()));
         }
         return Optional.empty();
     }
 
-    /** Whether IAM holds a role or user under exactly {@code principalArn}, its path included. */
-    private boolean holdsPrincipal(String principalArn) {
-        return matchHeldPrincipalArn(principalArn) == PrincipalArnMatch.EXACT;
+    /**
+     * Whether IAM holds a role or user under exactly an ARN, its path included, as {@link #bindTrustPolicy} finds the
+     * ones a trust policy names.
+     */
+    private Predicate<String> heldTrustPrincipals() {
+        Supplier<Map<String, String>> principals = trustPrincipalLookup();
+        return principalArn -> principals.get().containsValue(principalArn);
     }
 
     public enum PrincipalArnMatch {
@@ -1888,8 +2194,8 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
                 .orElse(PrincipalArnMatch.MISSING);
     }
 
-    private static String heldArn(AwsArnUtils.Arn named, String type, String path, String name) {
-        return AwsArnUtils.Arn.global(named.partition(), "iam", named.accountId(), type + normalizePath(path) + name)
+    private static String heldArn(AwsArnUtils.Arn named, IamResourceType type, String path, String name) {
+        return AwsArnUtils.Arn.global(named.partition(), "iam", named.accountId(), type.resource(normalizePath(path), name))
                 .toString();
     }
 
@@ -1902,26 +2208,17 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
      * UntagRole are deliberately not guarded — AWS does not publish the error on either, and
      * TagRole's reference says the role "can be a regular role or a service-linked role".
      * Within the IAM API, {@link #deleteServiceLinkedRole} is the only way to remove such a role.
-     */
-    /**
-     * The refusal AWS was recorded answering for the one change this package guards on
-     * {@code UpdateRole}: {@code <roleName> is an AWS service linked role, max session duration
-     * cannot be changed.}, 400 {@code UnmodifiableEntity}, recorded 2026-10-29 with the role's own
-     * name substituted and the rest fixed. AWS words the clause after the change it refuses rather
-     * than after the service the role is linked to, which is what tells a caller what to stop
-     * asking for.
      *
-     * <p>The other ten actions this package guards answer through {@link #requireNotServiceLinked}:
-     * AWS's own message where its fidelity checks recorded the action's refusal, vendored in
-     * {@link ServiceLinkedRoleRefusals}, and this emulator's own sentence for the rest, as the clause
-     * AWS would write for each of them is not a thing that can be inferred from another, and some of
-     * those actions may not be refused by AWS at all. {@code docs/services/iam.md} says which. The
-     * same guard also stands on {@link #replaceRolePolicies}, which no IAM action reaches, so it is
-     * not one of the ten.
+     * <p>The message is the one AWS was recorded answering {@code operation} with
+     * ({@link ServiceLinkedRoleRefusals}), or, for an operation nothing records, this emulator's own. A null
+     * {@code operation} is a change no IAM action makes.
      */
-    private static void requireMaxSessionDurationChangeable(IamRole role, String roleName) {
-        refuseIfServiceLinked(role, () -> roleName
-                + " is an AWS service linked role, max session duration cannot be changed.");
+    private static void requireNotServiceLinked(IamRole role, String roleName, String operation) {
+        refuseIfServiceLinked(role, () -> Optional.ofNullable(operation)
+                .flatMap(named -> ServiceLinkedRoleRefusals.message(named, "UnmodifiableEntity",
+                        Map.of("RoleName", roleName)))
+                .orElseGet(() -> "Role " + roleName + " is a service-linked role for "
+                        + linkedServicePrincipal(role) + "; request the change through that service."));
     }
 
     /**
@@ -1933,19 +2230,6 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             throw refusal;
         });
         requireNotServiceLinked(role, roleName, operation);
-    }
-
-    /**
-     * Refuses {@code operation} on a service-linked role with the message AWS was recorded answering it with
-     * ({@link ServiceLinkedRoleRefusals}), or, for an operation nothing records, this emulator's own. A null
-     * {@code operation} is a change no IAM action makes.
-     */
-    private static void requireNotServiceLinked(IamRole role, String roleName, String operation) {
-        refuseIfServiceLinked(role, () -> Optional.ofNullable(operation)
-                .flatMap(named -> ServiceLinkedRoleRefusals.message(named, "UnmodifiableEntity",
-                        Map.of("RoleName", roleName)))
-                .orElseGet(() -> "Role " + roleName + " is a service-linked role for "
-                        + linkedServicePrincipal(role) + "; request the change through that service."));
     }
 
     /**
@@ -2118,8 +2402,25 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
      * <p>A {@code CustomSuffix} is joined with an underscore because that is the separator callers
      * parse back out: Terraform recovers {@code custom_suffix} by splitting the role name on
      * {@code _}, and that attribute forces replacement, so a name without one never converges.
+     *
+     * <p>IAM attaches the linked service's AWS managed permissions policy to the role it creates;
+     * {@link ServiceLinkedRoles#managedPolicyName} lists the services whose policy is known, and a
+     * role for any other service carries its trust policy alone.
+     *
+     * <p>{@code AWSServiceName} is held to the length and pattern the model gives the member, with the
+     * {@code ValidationError} the API answers, whoever the caller is: a CloudFormation stack or a service
+     * of this emulator reaches here without the query check the API runs first, and the principal goes
+     * into the role's path and trust policy.
      */
     public IamRole createServiceLinkedRole(String awsServiceName, String customSuffix, String description) {
+        MultivaluedMap<String, String> request = new MultivaluedHashMap<>();
+        if (awsServiceName != null) {
+            request.putSingle("AWSServiceName", awsServiceName);
+        }
+        if (customSuffix != null && !customSuffix.isEmpty()) {
+            request.putSingle("CustomSuffix", customSuffix);
+        }
+        IamRequestShapes.check("CreateServiceLinkedRole", request);
         validateRoleDescription(description);
         // Most services refuse a suffix outright. The table carries what AWS was recorded
         // doing, and UNKNOWN keeps taking one rather than refusing on an inference: the name
@@ -2144,6 +2445,15 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
                     "The role name " + roleName + " exceeds the "
                             + ROLE_NAME_MAX_LENGTH + "-character role name limit.", 400);
         }
+        // A derived stand-in name, or any name with a suffix joined to it, can spell, ignoring case, the role AWS mints
+        // for another service. Made here, it would hold that name, and that service's own create would be refused as
+        // taken.
+        Optional<ServiceLinkedRoles.Entry> holder = ServiceLinkedRoles.reservedFor(awsServiceName, roleName);
+        if (holder.isPresent()) {
+            throw new AwsException("InvalidInput", "Service role name " + roleName
+                    + " is reserved for the service-linked role of " + holder.get().principal()
+                    + (customSuffix == null || customSuffix.isEmpty() ? "." : ", please try a different suffix."), 400);
+        }
         synchronized (resourceNameLock) {
             // createRole would answer EntityAlreadyExists, which this action does not document; the
             // duplicate-suffix case is an InvalidInput as far as its published error list is concerned.
@@ -2155,13 +2465,27 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             // A legacy spelling (es.amazonaws.com.cn) names the same role, so its path and trust
             // policy carry the universal principal the name was derived from.
             String trustPolicy = RoleTrustPolicies.serviceLinked(ServicePrincipals.canonical(awsServiceName));
-            IamRole role = createRole(roleName, serviceLinkedRolePath(awsServiceName),
-                    trustPolicy, description, 0, Map.of(), null, true);
-            role.setServiceLinkedRole(true);
-            role.getAttachedPolicyArns().addAll(serviceLinkedRolePolicyArns(awsServiceName));
-            roles.put(roleName, role);
-            return role;
+            List<String> policyArns = serviceLinkedRolePolicyArns(awsServiceName);
+            return createRole(roleName, serviceLinkedRolePath(awsServiceName),
+                    trustPolicy, description, 0, null, Map.of(), null, true, policyArns);
         }
+    }
+
+    /**
+     * The ARN of the AWS managed policy IAM attaches to a service-linked role, read from the catalog
+     * of the partition the role was created in, so the path is the one AWS publishes rather than
+     * one assumed here. The mapping names only policies the bundle carries, which a test holds it
+     * to, so a miss is a data defect and fails the create loudly instead of leaving a role with no
+     * permissions that the linked service would then be denied with.
+     */
+    private String linkedServicePolicyArn(String policyName) {
+        String partition = regionResolver.getPartition();
+        return awsManagedPolicies(partition).values().stream()
+                .filter(policy -> policyName.equals(policy.getPolicyName()))
+                .map(IamPolicy::getArn)
+                .findFirst()
+                .orElseThrow(() -> new IllegalStateException("AWS managed policy " + policyName
+                        + " is not in the " + partition + " managed policy catalog"));
     }
 
     /**
@@ -2192,7 +2516,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
      * under the path of service-linked roles and its service's principal.
      */
     public String serviceLinkedRoleArn(String awsServiceName) {
-        return iamArn("role", serviceLinkedRolePath(awsServiceName), serviceLinkedRoleName(awsServiceName, null));
+        return iamArn(IamResourceType.ROLE, serviceLinkedRolePath(awsServiceName), serviceLinkedRoleName(awsServiceName, null));
     }
 
     /**
@@ -2246,6 +2570,8 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
                 arns.add(policy.getArn());
             }
         }
+        ServiceLinkedRoles.managedPolicyName(awsServiceName).map(this::linkedServicePolicyArn)
+                .filter(arn -> !arns.contains(arn)).ifPresent(arns::add);
         return arns;
     }
 
@@ -2286,7 +2612,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     public String getServiceLinkedRoleDeletionStatus(String deletionTaskId) {
         if (deletionTaskId == null || serviceLinkedRoleDeletions.get(deletionTaskId).isEmpty()) {
             throw new AwsException("NoSuchEntity",
-                    "The deletion task with id " + deletionTaskId + " cannot be found.", 404);
+                    "Cannot find deletion status for given id.", 404);
         }
         return "SUCCEEDED";
     }
@@ -2308,10 +2634,23 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
      * request carrying both is refused whole, before the description is written.
      */
     public IamRole updateRole(String roleName, String description, int maxSessionDuration) {
-        return updateRole("UpdateRole", roleName, description, maxSessionDuration);
+        return updateRole(roleName, description, maxSessionDuration, null, false);
     }
 
-    private IamRole updateRole(String operation, String roleName, String description, int maxSessionDuration) {
+    /**
+     * The same update with the console sign-in session limit: {@code maxSigninSessionDuration} sets it where not
+     * null, and {@code resetMaxSigninSessionDuration} takes it off first, as UpdateRole's
+     * {@code ResetMaxSigninSessionDuration} does, so a value given beside the flag is the one that stays. The
+     * limit is held back from a service-linked role like the session duration.
+     */
+    public IamRole updateRole(String roleName, String description, int maxSessionDuration,
+                              Integer maxSigninSessionDuration, boolean resetMaxSigninSessionDuration) {
+        return updateRole("UpdateRole", roleName, description, maxSessionDuration, maxSigninSessionDuration,
+                resetMaxSigninSessionDuration);
+    }
+
+    private IamRole updateRole(String operation, String roleName, String description, int maxSessionDuration,
+                               Integer maxSigninSessionDuration, boolean resetMaxSigninSessionDuration) {
         validateRoleName(roleName);
         validateRoleDescription(description);
         synchronized (resourceNameLock) {
@@ -2319,14 +2658,20 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             IdentityCenterRoles.refusal(operation, role).ifPresent(refusal -> {
                 throw refusal;
             });
-            if (maxSessionDuration > 0) {
-                requireMaxSessionDurationChangeable(role, roleName);
+            if (maxSessionDuration > 0 || maxSigninSessionDuration != null || resetMaxSigninSessionDuration) {
+                requireNotServiceLinked(role, roleName, "UpdateRole");
             }
             if (description != null) {
                 role.setDescription(description);
             }
             if (maxSessionDuration > 0) {
                 role.setMaxSessionDuration(maxSessionDuration);
+            }
+            if (resetMaxSigninSessionDuration) {
+                role.setMaxSigninSessionDuration(null);
+            }
+            if (maxSigninSessionDuration != null) {
+                role.setMaxSigninSessionDuration(maxSigninSessionDuration);
             }
             roles.put(roleName, role);
             return role;
@@ -2352,18 +2697,52 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
      * {@code arn:aws:iam::*:role/aws-service-role/*} for editing the description of one.
      */
     public IamRole updateRoleDescription(String roleName, String description) {
-        return updateRole("UpdateRoleDescription", roleName, description, 0);
+        return updateRole("UpdateRoleDescription", roleName, description, 0, null, false);
     }
 
-    public void updateAssumeRolePolicy(String roleName, String policyDocument) {
+    /**
+     * Gives the role the description it had before an update, none where {@code description} is null.
+     * UpdateRole can only empty a description, so this serves the undo of an update alone.
+     */
+    public IamRole restoreRoleDescription(String roleName, String description) {
+        synchronized (resourceNameLock) {
+            IamRole role = getRole(roleName);
+            role.setDescription(description);
+            roles.put(roleName, role);
+            return role;
+        }
+    }
+
+    /** Answers the document as the role holds it, its principals bound to their IDs. */
+    public String updateAssumeRolePolicy(String roleName, String policyDocument) {
         validateRoleName(roleName);
         IamPolicyDocuments.checkTrustPolicy(policyDocument);
-        IamPrincipalRefusals.checkTrustPolicy("UpdateAssumeRolePolicy", policyDocument, this::holdsPrincipal);
-        IamRole role = getRole(roleName);
-        requireModifiable(role, roleName, "UpdateAssumeRolePolicy");
-        role.setAssumeRolePolicyDocument(policyDocument);
-        keepTrustPolicyPrincipals(role);
-        roles.put(roleName, role);
+        requireTrustPolicyWithinQuota(policyDocument);
+        return writeAssumeRolePolicy(roleName, policyDocument, false);
+    }
+
+    /**
+     * The same for a trust policy the role had before, which a stack going back to an earlier state writes from its
+     * template. It is taken as it was, as {@link #restoreAssumeRolePolicy} takes it, and its principals are bound.
+     */
+    public String updateFormerAssumeRolePolicy(String roleName, String policyDocument) {
+        validateRoleName(roleName);
+        return writeAssumeRolePolicy(roleName, policyDocument, true);
+    }
+
+    private String writeAssumeRolePolicy(String roleName, String policyDocument, boolean former) {
+        synchronized (resourceNameLock) {
+            IamRole role = getRole(roleName);
+            requireModifiable(role, roleName, "UpdateAssumeRolePolicy");
+            if (!former) {
+                IamPrincipalRefusals.checkTrustPolicy("UpdateAssumeRolePolicy", policyDocument, heldTrustPrincipals());
+            }
+            String boundTrust = bindTrustPolicy(policyDocument,
+                    AwsArnUtils.partitionOrDefault(role.getArn(), regionResolver.getPartition()));
+            commitField(roles, roleName, role, IamRole::getAssumeRolePolicyDocument,
+                    IamRole::setAssumeRolePolicyDocument, boundTrust);
+            return boundTrust;
+        }
     }
 
     /**
@@ -2377,75 +2756,14 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     public void restoreAssumeRolePolicy(String roleName, String policyDocument) {
         validateRoleName(roleName);
         synchronized (resourceNameLock) {
-            IamRole role = getRole(roleName);
-            role.setAssumeRolePolicyDocument(policyDocument);
-            keepTrustPolicyPrincipals(role);
-            roles.put(roleName, role);
+            commitField(roles, roleName, getRole(roleName), IamRole::getAssumeRolePolicyDocument,
+                    IamRole::setAssumeRolePolicyDocument, policyDocument);
         }
-    }
-
-    /**
-     * Keeps, once at startup, each role or user the trust policy of a role stored before trust policies kept them
-     * names, by the unique id IAM holds it under then: such a role keeps none, so it would otherwise trust a principal
-     * deleted and created again under the ARN it names. A role keeping an id already is left as it is, and so is one
-     * whose policy names no principal IAM holds.
-     */
-    void keepStoredTrustPolicyPrincipals() {
-        if (!(roles instanceof AccountAwareStorageBackend<IamRole> aware)) {
-            return;
-        }
-        synchronized (resourceNameLock) {
-            for (AccountAwareStorageBackend.AccountEntry<IamRole> entry : aware.scanAllAccountEntries(key -> true)) {
-                IamRole role = entry.value();
-                Map<String, String> kept = role.getAssumeRolePolicyPrincipalIds();
-                if ((kept != null && !kept.isEmpty())
-                        || aware.getForAccount(entry.accountId(), entry.key()).isEmpty()) {
-                    continue;
-                }
-                keepTrustPolicyPrincipals(role);
-                Map<String, String> keeps = role.getAssumeRolePolicyPrincipalIds();
-                if (keeps != null && !keeps.isEmpty()) {
-                    aware.putForAccount(entry.accountId(), entry.key(), role);
-                }
-            }
-        }
-    }
-
-    /**
-     * Keeps each role or user the trust policy of {@code role} names by the unique id IAM holds it under as the policy
-     * is saved ({@link PolicyPrincipalIds#kept}).
-     */
-    private void keepTrustPolicyPrincipals(IamRole role) {
-        role.setAssumeRolePolicyPrincipalIds(
-                PolicyPrincipalIds.kept(role.getAssumeRolePolicyDocument(), this::heldPrincipalId));
-    }
-
-    /**
-     * The trust policy of {@code role} as a request is decided against: each role or user it keeps by unique id
-     * written as the ARN IAM holds that id under, a user renamed since by its new name and path, and as the id
-     * itself, which names no caller, once IAM holds it no more ({@link PolicyPrincipalIds#shown}). The IAM User Guide
-     * says "The policy no longer applies, even if you recreate the role", and AWS's evaluation suite records
-     * {@code AssumeRole} refusing the user created again under the name of a trusted user deleted.
-     */
-    public String decidedTrustPolicy(IamRole role) {
-        return PolicyPrincipalIds.shown(role.getAssumeRolePolicyDocument(), role.getAssumeRolePolicyPrincipalIds(),
-                this::heldPrincipalArnById);
-    }
-
-    /**
-     * The trust policy of {@code role} as IAM answers it: as {@link #decidedTrustPolicy}, but a principal IAM holds no
-     * more shown by the ARN it was named with again once IAM holds a role or user there, and by its id only while IAM
-     * holds nothing there, as AWS's evaluation suite records {@code GetRole} answering for a role trusting a role
-     * deleted and then created again under its name.
-     */
-    public String shownTrustPolicy(IamRole role) {
-        return PolicyPrincipalIds.shown(role.getAssumeRolePolicyDocument(), role.getAssumeRolePolicyPrincipalIds(),
-                (arn, id) -> heldPrincipalArnById(arn, id).or(() -> heldPrincipalId(arn).map(held -> arn)));
     }
 
     public void tagRole(String roleName, Map<String, String> newTags) {
         validateRoleName(roleName);
-        synchronized (tagLock) {
+        synchronized (resourceNameLock) {
             IamRole role = getRole(roleName);
             role.setTags(mergeTagsWithinQuota(role.getTags(), newTags, "TagRole", true));
             roles.put(roleName, role);
@@ -2454,7 +2772,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
 
     public void untagRole(String roleName, List<String> tagKeys) {
         validateRoleName(roleName);
-        synchronized (tagLock) {
+        synchronized (resourceNameLock) {
             IamRole role = getRole(roleName);
             removeTagsCaseInsensitive(role.getTags(), tagKeys);
             roles.put(roleName, role);
@@ -2473,9 +2791,10 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     public IamPolicy createPolicy(String policyName, String path, String description,
                                   String document, Map<String, String> tags) {
         IamPolicyDocuments.checkManagedPolicy(document);
+        requireManagedPolicyWithinQuota(document);
         synchronized (resourceNameLock) {
             String normalizedPath = normalizePath(path);
-            String arn = iamArn("policy", normalizedPath, policyName);
+            String arn = iamArn(IamResourceType.POLICY, normalizedPath, policyName);
             boolean nameTaken = resourcesInCurrentAccount(policies)
                     .filter(existing -> existing.getArn() == null
                             || !AwsManagedPolicies.isManagedPolicyArn(existing.getArn()))
@@ -2487,7 +2806,8 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
                                 + " already exists. Duplicate names are not allowed.", 409);
             }
             String policyId = "ANPA" + randomId(16);
-            IamPolicy policy = new IamPolicy(policyId, policyName, normalizedPath, arn, description, document);
+            IamPolicy policy = new IamPolicy(policyId, policyName, normalizedPath, arn, description, document,
+                    clock.instant());
             if (tags != null) policy.getTags().putAll(tags);
             policies.put(arn, policy);
             LOG.infov("Created IAM policy: {0}", arn);
@@ -2506,6 +2826,11 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             return managedPolicySnapshot(policy, managedPolicyAttachmentCount(policy.getArn()));
         }
         return policy;
+    }
+
+    /** The policy an ARN names, AWS's own included, or empty where it names none. */
+    Optional<IamPolicy> findPolicy(String policyArn) {
+        return resolvePolicy(policyArn);
     }
 
     /**
@@ -2555,16 +2880,30 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         }
     }
 
+    /** The document of the policy {@link #managedSessionPolicyExists} finds, empty where it finds none. */
+    Optional<String> sessionPolicyDocument(String ownerArn, String policyArn) {
+        return managedPolicyOf(ownerArn, policyArn).map(IamPolicy::getDefaultDocument);
+    }
+
+    private void recordManagedSessionPolicies(SessionCredential session, List<String> policyArns) {
+        session.setManagedSessionPolicyArns(policyArns);
+        session.setManagedSessionPolicyIds(session.getManagedSessionPolicyArns().stream()
+                .flatMap(arn -> managedSessionPolicy(session, arn).stream()).map(IamPolicy::getPolicyId).toList());
+    }
+
     /**
-     * Refuses an AWS managed policy the catalog records as not attachable, one AWS keeps for the
-     * service-linked role of its service. AWS words the role case itself; the user and group
-     * cases carry the description AWS documents for {@code PolicyNotAttachable}.
+     * The policy, unless it is an AWS managed policy kept for the service-linked role of its service: one on the
+     * {@code /aws-service-role/} path, or one the catalog records as not attachable. AWS refuses such a policy as an
+     * attached policy and as a permissions boundary in one sentence, naming the kind of {@code identity}.
      */
-    private static void requireAttachableByCaller(IamPolicy policy, String message) {
-        if (AwsManagedPolicies.isManagedPolicyArn(policy.getArn())
+    private static IamPolicy requireNotReserved(IamPolicy policy, IamResourceType identity) {
+        if (AwsManagedPolicies.isServiceLinkedPolicyArn(policy.getArn())
+                || AwsManagedPolicies.isManagedPolicyArn(policy.getArn())
                 && !AwsManagedPolicies.isAttachable(policy.getPolicyName())) {
-            throw new AwsException("PolicyNotAttachable", message, 400);
+            throw new AwsException("PolicyNotAttachable",
+                    "Cannot attach AWS reserved policy to an IAM " + identity.resource("", "") + ".", 400);
         }
+        return policy;
     }
 
     private IamPolicy requirePolicy(String policyArn) {
@@ -2573,6 +2912,10 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
 
     private IamPolicy requirePolicy(String policyArn, PolicyNotFound notFound) {
         return resolvePolicy(policyArn).orElseThrow(() -> notFound.of(policyArn));
+    }
+
+    private IamPolicy requireManuallyAttachablePolicy(String policyArn, IamResourceType identity) {
+        return requireNotReserved(requirePolicy(policyArn, PolicyNotFound.ATTACHABLE), identity);
     }
 
     /**
@@ -2621,10 +2964,13 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
      * {@link #boundaryDocument} reads it, so every write that sets a boundary accepts the same
      * ARNs rather than the create accepting one the put refuses.
      */
-    private String requireBoundaryPolicy(String permissionsBoundaryArn) {
-        return registeredPartnerBoundary(permissionsBoundaryArn)
-                ? permissionsBoundaryArn
-                : requirePolicy(permissionsBoundaryArn, PolicyNotFound.BOUNDARY).getArn();
+    private String requireBoundaryPolicy(String permissionsBoundaryArn, IamResourceType identity,
+                                         boolean heldToBeingAttachable) {
+        if (registeredPartnerBoundary(permissionsBoundaryArn)) {
+            return permissionsBoundaryArn;
+        }
+        IamPolicy policy = requirePolicy(permissionsBoundaryArn, PolicyNotFound.BOUNDARY);
+        return (heldToBeingAttachable ? requireNotReserved(policy, identity) : policy).getArn();
     }
 
     private int managedPolicyAttachmentCount(String policyArn) {
@@ -2718,7 +3064,8 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
 
     /**
      * Deletes a customer-managed policy, which AWS does only once nothing is left on it: no
-     * entity attached to it, and no version beside the default one the delete takes with it. A
+     * entity attached to it, none that has it as its permissions boundary, and no version beside the
+     * default one the delete takes with it. A
      * policy an update published a new document for still holds the document before it, and that
      * is enough to refuse the delete, so whoever wants the policy gone clears those versions
      * first; {@link #clearNonDefaultPolicyVersions} is what Floci's own stacks do it with.
@@ -2735,14 +3082,19 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         synchronized (resourceNameLock) {
             rejectIfAwsManaged(policyArn);
             IamPolicy policy = getPolicy(policyArn);
-            if (policy.getAttachmentCount() > 0) {
-                throw new AwsException("DeleteConflict", POLICY_STILL_ATTACHED, 409);
-            }
+            requireHeldByNoEntity(policy);
             if (hasAVersionBesideItsDefault(policy)) {
                 throw new AwsException("DeleteConflict", MUST_DELETE_POLICY_VERSIONS_FIRST, 409);
             }
             policies.delete(policyArn);
             LOG.infov("Deleted IAM policy: {0}", policyArn);
+        }
+    }
+
+    /** Refuses the delete of a policy that an entity has, attached to it or as its permissions boundary. */
+    private void requireHeldByNoEntity(IamPolicy policy) {
+        if (policy.getAttachmentCount() > 0 || permissionsBoundaryUsageCounts().containsKey(policy.getArn())) {
+            throw new AwsException("DeleteConflict", POLICY_STILL_ATTACHED, 409);
         }
     }
 
@@ -2779,13 +3131,11 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             rejectIfAwsManaged(policyArn);
             IamPolicy policy = requirePolicy(policyArn, PolicyNotFound.ATTACHABLE);
             // Asked before a single version goes. The delete this clears the way for is refused
-            // while anything still has the policy attached, a principal the caller never recorded
+            // while anything still has the policy, a principal the caller never recorded
             // included, and a clearing that ran first would have spent the history on a delete
             // that was never going to happen. It is the published order too: detach, then the
             // versions, then the policy.
-            if (policy.getAttachmentCount() > 0) {
-                throw new AwsException("DeleteConflict", POLICY_STILL_ATTACHED, 409);
-            }
+            requireHeldByNoEntity(policy);
             Map<String, PolicyVersion> versions = policy.getVersions();
             boolean cleared;
             synchronized (versions) {
@@ -2795,11 +3145,14 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
                 if (defaultVersionId == null) {
                     return;
                 }
-                cleared = versions.keySet()
-                        .removeIf(versionId -> !versionId.equals(defaultVersionId));
+                Map<String, PolicyVersion> next = new LinkedHashMap<>(versions);
+                cleared = next.keySet().removeIf(versionId -> !versionId.equals(defaultVersionId));
+                if (cleared) {
+                    commitVersions(policyArn, policy, next, defaultVersionId, policy.getNextVersionNumber(),
+                            policy.getUpdateDate());
+                }
             }
             if (cleared) {
-                policies.put(policyArn, policy);
                 LOG.infov("Cleared the non-default versions of IAM policy: {0}", policyArn);
             }
         }
@@ -2946,10 +3299,10 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         summary.put("GroupsPerUserQuota", 10L);
         summary.put("Roles", (long) listRoles(null).size());
         summary.put("RolesQuota", 1000L);
-        summary.put("AssumeRolePolicySizeQuota", 2048L);
+        summary.put("AssumeRolePolicySizeQuota", (long) trustPolicySize);
         summary.put("Policies", localPolicyCount);
         summary.put("PoliciesQuota", 1500L);
-        summary.put("PolicySizeQuota", 6144L);
+        summary.put("PolicySizeQuota", (long) IamQuotas.managedPolicySize());
         summary.put("PolicyVersionsInUse", policyVersionsInUse);
         summary.put("PolicyVersionsInUseQuota", 10000L);
         summary.put("VersionsPerPolicyQuota", 5L);
@@ -3012,6 +3365,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
                                               boolean heldToBeingAPolicy) {
         if (heldToBeingAPolicy) {
             IamPolicyDocuments.checkManagedPolicy(document);
+            requireManagedPolicyWithinQuota(document);
         }
         synchronized (resourceNameLock) {
             // Under the lock a policy delete reads the version count with, so a version
@@ -3019,6 +3373,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             rejectIfAwsManaged(policyArn);
             IamPolicy policy = requirePolicy(policyArn, PolicyNotFound.ATTACHABLE);
             Map<String, PolicyVersion> versions = policy.getVersions();
+            Instant now = clock.instant();
             PolicyVersion version;
             synchronized (versions) {
                 if (versions.size() >= MAX_POLICY_VERSIONS) {
@@ -3044,17 +3399,59 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
                     nextVersionNum = Math.max(policy.getNextVersionNumber(), highestSurviving + 1);
                 }
                 String versionId = "v" + nextVersionNum;
-                version = new PolicyVersion(versionId, document, setAsDefault);
-                if (setAsDefault) {
-                    versions.values().forEach(v -> v.setDefaultVersion(false));
-                    policy.setDefaultVersionId(versionId);
-                }
-                versions.put(versionId, version);
-                policy.setNextVersionNumber(nextVersionNum + 1);
+                version = new PolicyVersion(versionId, document, setAsDefault, now);
+                Map<String, PolicyVersion> next = setAsDefault ? withDefault(versions, null)
+                        : new LinkedHashMap<>(versions);
+                next.put(versionId, version);
+                commitVersions(policyArn, policy, next, setAsDefault ? versionId : policy.getDefaultVersionId(),
+                        nextVersionNum + 1, now);
             }
-            policy.setUpdateDate(Instant.now());
-            policies.put(policyArn, policy);
             return version;
+        }
+    }
+
+    /**
+     * The versions with {@code defaultVersionId} flagged as the default and every other one not, as new objects: a
+     * stored version is never changed in place, so a version a reader took keeps the flag it had and a refused write
+     * has nothing to undo on them. A null id flags none.
+     */
+    private static Map<String, PolicyVersion> withDefault(Map<String, PolicyVersion> versions,
+                                                          String defaultVersionId) {
+        Map<String, PolicyVersion> flagged = new LinkedHashMap<>();
+        synchronized (versions) {
+            versions.forEach((id, version) -> flagged.put(id, new PolicyVersion(id, version.getDocument(),
+                    id.equals(defaultVersionId), version.getCreateDate())));
+        }
+        return flagged;
+    }
+
+    /**
+     * Publishes the versions of a managed policy with the default id, the version counter and the update date that go
+     * with them, and stores the policy. Nothing is changed in place, and when the store refuses the write all four
+     * are put back, so the default document IAM evaluates is always one the store accepted. The versions are
+     * published before the id and put back after it, so a reader that takes the id first, as
+     * {@link IamPolicy#defaultVersion} does, never finds an id its versions lack. Call it holding
+     * {@link #resourceNameLock} and the policy's version map monitor.
+     */
+    private void commitVersions(String policyArn, IamPolicy policy, Map<String, PolicyVersion> next,
+                                String defaultVersionId, Integer nextVersionNumber, Instant updateDate) {
+        Map<String, PolicyVersion> previousVersions = new LinkedHashMap<>(policy.getVersions());
+        String previousDefault = policy.getDefaultVersionId();
+        Integer previousNumber = policy.getNextVersionNumber();
+        Instant previousUpdate = policy.getUpdateDate();
+        policy.setVersions(next);
+        policy.setDefaultVersionId(defaultVersionId);
+        policy.setNextVersionNumber(nextVersionNumber);
+        policy.setUpdateDate(updateDate);
+        try {
+            policies.put(policyArn, policy);
+        } catch (RuntimeException | Error failure) {
+            // The id goes back before the versions, as IamPolicy.defaultVersion reads them in that order.
+            policy.setDefaultVersionId(previousDefault);
+            policy.setVersions(previousVersions);
+            policy.setNextVersionNumber(previousNumber);
+            policy.setUpdateDate(previousUpdate);
+            throw failure;
         }
     }
 
@@ -3081,9 +3478,11 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
                 if (!versions.containsKey(versionId)) {
                     throw PolicyNotFound.ATTACHABLE.of(policyArn, versionId);
                 }
-                versions.remove(versionId);
+                Map<String, PolicyVersion> next = new LinkedHashMap<>(versions);
+                next.remove(versionId);
+                commitVersions(policyArn, policy, next, policy.getDefaultVersionId(), policy.getNextVersionNumber(),
+                        policy.getUpdateDate());
             }
-            policies.put(policyArn, policy);
         }
     }
 
@@ -3104,20 +3503,18 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
                 if (!versions.containsKey(versionId)) {
                     throw PolicyNotFound.ATTACHABLE.of(policyArn, versionId);
                 }
-                versions.values().forEach(v -> v.setDefaultVersion(false));
-                versions.get(versionId).setDefaultVersion(true);
-                // Inside the monitor with the flags: a clearing of the other versions reads this
-                // id to decide what to keep, and between the two writes it would read the one
-                // this call has just replaced and drop the version it just made default.
-                policy.setDefaultVersionId(versionId);
+                // The versions and the id go out together in one commit: a clearing of the other versions reads
+                // the id to decide what to keep, and between two writes it would read the one this call has just
+                // replaced and drop the version it just made default.
+                commitVersions(policyArn, policy, withDefault(versions, versionId), versionId,
+                        policy.getNextVersionNumber(), policy.getUpdateDate());
             }
-            policies.put(policyArn, policy);
         }
     }
 
     public void tagPolicy(String policyArn, Map<String, String> newTags) {
         rejectIfAwsManaged(policyArn);
-        synchronized (tagLock) {
+        synchronized (resourceNameLock) {
             IamPolicy policy = getPolicy(policyArn);
             policy.setTags(mergeTagsWithinQuota(policy.getTags(), newTags, "TagPolicy", false));
             policies.put(policyArn, policy);
@@ -3125,8 +3522,11 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     }
 
     public void untagPolicy(String policyArn, List<String> tagKeys) {
-        rejectIfAwsManaged(policyArn);
-        synchronized (tagLock) {
+        if (AwsManagedPolicies.isManagedPolicyArn(policyArn)) {
+            throw new AwsException("InvalidInput", "Tags not supported for policies in this domain", 400);
+        }
+        requireTagKeys(tagKeys);
+        synchronized (resourceNameLock) {
             IamPolicy policy = getPolicy(policyArn);
             tagKeys.forEach(policy.getTags()::remove);
             policies.put(policyArn, policy);
@@ -3144,11 +3544,12 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     public void attachUserPolicy(String userName, String policyArn) {
         synchronized (resourceNameLock) {
             IamUser user = getUser(userName);
-            IamPolicy policy = requirePolicy(policyArn, PolicyNotFound.ATTACHABLE);
+            IamPolicy policy = requireManuallyAttachablePolicy(policyArn, IamResourceType.USER);
             if (!user.getAttachedPolicyArns().contains(policy.getArn())) {
-                requireAttachableByCaller(policy, SERVICE_ROLE_POLICY_NOT_ATTACHABLE);
-                user.getAttachedPolicyArns().add(policy.getArn());
-                users.put(userName, user);
+                List<String> next = new ArrayList<>(user.getAttachedPolicyArns());
+                next.add(policy.getArn());
+                commitAttachments(users, userName, user, IamUser::getAttachedPolicyArns,
+                        IamUser::setAttachedPolicyArns, next);
                 incrementCustomerManagedPolicyAttachmentCount(policy);
             }
         }
@@ -3158,12 +3559,21 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         synchronized (resourceNameLock) {
             IamUser user = getUser(userName);
             String canonicalArn = canonicalPolicyArn(policyArn);
-            if (!user.getAttachedPolicyArns().remove(canonicalArn)) {
+            List<String> next = new ArrayList<>(user.getAttachedPolicyArns());
+            if (!next.remove(canonicalArn)) {
                 throw PolicyNotFound.PLAIN.of(policyArn);
             }
-            users.put(userName, user);
+            commitAttachments(users, userName, user, IamUser::getAttachedPolicyArns,
+                    IamUser::setAttachedPolicyArns, next);
             decrementCustomerManagedPolicyAttachmentCount(canonicalArn);
         }
+    }
+
+    /** Captures an existing attachment for internal compensation without relaxing manual attach checks. */
+    public Runnable detachUserPolicyWithRollback(String userName, String policyArn) {
+        return detachPolicyWithRollback(users, userName, policyArn, () -> getUser(userName),
+                IamUser::getUserId, IamUser::getAttachedPolicyArns, IamUser::setAttachedPolicyArns,
+                () -> detachUserPolicy(userName, policyArn));
     }
 
     public List<IamPolicy> listAttachedUserPolicies(String userName, String pathPrefix) {
@@ -3180,11 +3590,12 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     public void attachGroupPolicy(String groupName, String policyArn) {
         synchronized (resourceNameLock) {
             IamGroup group = getGroup(groupName);
-            IamPolicy policy = requirePolicy(policyArn, PolicyNotFound.ATTACHABLE);
+            IamPolicy policy = requireManuallyAttachablePolicy(policyArn, IamResourceType.GROUP);
             if (!group.getAttachedPolicyArns().contains(policy.getArn())) {
-                requireAttachableByCaller(policy, SERVICE_ROLE_POLICY_NOT_ATTACHABLE);
-                group.getAttachedPolicyArns().add(policy.getArn());
-                groups.put(groupName, group);
+                List<String> next = new ArrayList<>(group.getAttachedPolicyArns());
+                next.add(policy.getArn());
+                commitAttachments(groups, groupName, group, IamGroup::getAttachedPolicyArns,
+                        IamGroup::setAttachedPolicyArns, next);
                 incrementCustomerManagedPolicyAttachmentCount(policy);
             }
         }
@@ -3194,10 +3605,12 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         synchronized (resourceNameLock) {
             IamGroup group = getGroup(groupName);
             String canonicalArn = canonicalPolicyArn(policyArn);
-            if (!group.getAttachedPolicyArns().remove(canonicalArn)) {
+            List<String> next = new ArrayList<>(group.getAttachedPolicyArns());
+            if (!next.remove(canonicalArn)) {
                 throw PolicyNotFound.PLAIN.of(policyArn);
             }
-            groups.put(groupName, group);
+            commitAttachments(groups, groupName, group, IamGroup::getAttachedPolicyArns,
+                    IamGroup::setAttachedPolicyArns, next);
             decrementCustomerManagedPolicyAttachmentCount(canonicalArn);
         }
     }
@@ -3218,11 +3631,12 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             validateRoleName(roleName);
             IamRole role = getRole(roleName);
             requireModifiable(role, roleName, "AttachRolePolicy");
-            IamPolicy policy = requirePolicy(policyArn, PolicyNotFound.ATTACHABLE);
+            IamPolicy policy = requireManuallyAttachablePolicy(policyArn, IamResourceType.ROLE);
             if (!role.getAttachedPolicyArns().contains(policy.getArn())) {
-                requireAttachableByCaller(policy, SERVICE_ROLE_POLICY_NOT_ATTACHABLE_TO_ROLE);
-                role.getAttachedPolicyArns().add(policy.getArn());
-                roles.put(roleName, role);
+                List<String> next = new ArrayList<>(role.getAttachedPolicyArns());
+                next.add(policy.getArn());
+                commitAttachments(roles, roleName, role, IamRole::getAttachedPolicyArns,
+                        IamRole::setAttachedPolicyArns, next);
                 incrementCustomerManagedPolicyAttachmentCount(policy);
             }
         }
@@ -3234,12 +3648,84 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             IamRole role = getRole(roleName);
             requireModifiable(role, roleName, "DetachRolePolicy");
             String canonicalArn = canonicalPolicyArn(policyArn);
-            if (!role.getAttachedPolicyArns().remove(canonicalArn)) {
+            List<String> next = new ArrayList<>(role.getAttachedPolicyArns());
+            if (!next.remove(canonicalArn)) {
                 throw PolicyNotFound.PLAIN.of(policyArn);
             }
-            roles.put(roleName, role);
+            commitAttachments(roles, roleName, role, IamRole::getAttachedPolicyArns,
+                    IamRole::setAttachedPolicyArns, next);
             decrementCustomerManagedPolicyAttachmentCount(canonicalArn);
         }
+    }
+
+    public Runnable detachRolePolicyWithRollback(String roleName, String policyArn) {
+        return detachPolicyWithRollback(roles, roleName, policyArn, () -> getRole(roleName),
+                IamRole::getRoleId, IamRole::getAttachedPolicyArns, IamRole::setAttachedPolicyArns,
+                () -> detachRolePolicy(roleName, policyArn));
+    }
+
+    private <T> Runnable detachPolicyWithRollback(StorageBackend<String, T> store, String principal,
+                                                  String policyArn, Supplier<T> lookup,
+                                                  Function<T, String> identity,
+                                                  Function<T, List<String>> attachments,
+                                                  BiConsumer<T, List<String>> publish, Runnable detach) {
+        synchronized (resourceNameLock) {
+            T original = lookup.get();
+            String principalId = identity.apply(original);
+            String account = regionResolver.getAccountId();
+            IamPolicy policy = resolvePolicy(policyArn).orElse(null);
+            String canonicalArn = policy == null ? policyArn : policy.getArn();
+            String policyId = policy == null ? null : policy.getPolicyId();
+            detach.run();
+            return () -> {
+                synchronized (resourceNameLock) {
+                    T current = store.get(principal).orElseThrow(() ->
+                            attachmentRollbackConflict(principal, canonicalArn));
+                    IamPolicy currentPolicy = resolvePolicy(canonicalArn).orElse(null);
+                    if (!account.equals(regionResolver.getAccountId())
+                            || !Objects.equals(principalId, identity.apply(current))
+                            || (policy == null) != (currentPolicy == null)
+                            || !Objects.equals(policyId, currentPolicy == null ? null : currentPolicy.getPolicyId())) {
+                        throw attachmentRollbackConflict(principal, canonicalArn);
+                    }
+                    List<String> currentAttachments = attachments.apply(current);
+                    if (!currentAttachments.contains(canonicalArn)) {
+                        List<String> next = new ArrayList<>(currentAttachments);
+                        next.add(canonicalArn);
+                        commitAttachments(store, principal, current, attachments, publish, next);
+                        if (currentPolicy != null) {
+                            incrementCustomerManagedPolicyAttachmentCount(currentPolicy);
+                        }
+                    }
+                }
+            };
+        }
+    }
+
+    /**
+     * Publishes {@code next} as a principal's whole list of attached policy ARNs and stores the principal. The list is
+     * never changed in place, and when the store refuses the write the list the store held is put back, so the
+     * policies IAM evaluates for the principal are always a set the store accepted. Call it holding
+     * {@link #resourceNameLock}, which every writer of a user, group or role takes, so no other write can store the
+     * new list while it is being committed.
+     */
+    private <T> void commitAttachments(StorageBackend<String, T> store, String key, T principal,
+                                       Function<T, List<String>> attached, BiConsumer<T, List<String>> publish,
+                                       List<String> next) {
+        List<String> previous = List.copyOf(attached.apply(principal));
+        publish.accept(principal, next);
+        try {
+            store.put(key, principal);
+        } catch (RuntimeException | Error failure) {
+            publish.accept(principal, previous);
+            throw failure;
+        }
+    }
+
+    private static AwsException attachmentRollbackConflict(String principal, String policyArn) {
+        return new AwsException("ConcurrentModification",
+                "Cannot restore policy " + policyArn + " on " + principal
+                        + " because its account or resource identity changed after the detach.", 409);
     }
 
     public List<IamPolicy> listAttachedRolePolicies(String roleName, String pathPrefix) {
@@ -3261,10 +3747,11 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             // default: a replacement that cannot find one of them is the same answer an attach
             // would have given, which is what the boundary and the counts below already choose.
             List<String> desired = policyArns.stream()
-                    .map(arn -> requirePolicy(arn, PolicyNotFound.ATTACHABLE))
+                    .map(arn -> requireManuallyAttachablePolicy(arn, IamResourceType.ROLE))
                     .map(IamPolicy::getArn).distinct().toList();
             if (boundaryArn != null) {
-                boundaryArn = requirePolicy(boundaryArn, PolicyNotFound.BOUNDARY).getArn();
+                boundaryArn = requireNotReserved(requirePolicy(boundaryArn, PolicyNotFound.BOUNDARY),
+                        IamResourceType.ROLE).getArn();
             }
             Map<String, String> checkedInline = new LinkedHashMap<>();
             for (Map.Entry<String, String> entry : inlinePolicies.entrySet()) {
@@ -3273,27 +3760,34 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
                         ROLE_INLINE_POLICY_QUOTA, roleName);
                 checkedInline.put(entry.getKey(), entry.getValue());
             }
-            for (String arn : new ArrayList<>(role.getAttachedPolicyArns())) {
-                if (!desired.contains(arn)) {
-                    decrementCustomerManagedPolicyAttachmentCount(arn);
-                }
-            }
+            List<String> previousAttached = List.copyOf(role.getAttachedPolicyArns());
+            List<IamPolicy> added = new ArrayList<>();
             for (String arn : desired) {
-                if (!role.getAttachedPolicyArns().contains(arn)) {
-                    incrementCustomerManagedPolicyAttachmentCount(
-                            requirePolicy(arn, PolicyNotFound.ATTACHABLE));
+                if (!previousAttached.contains(arn)) {
+                    added.add(requirePolicy(arn, PolicyNotFound.ATTACHABLE));
                 }
             }
             Set<String> changedInline = new HashSet<>(role.getInlinePolicies().keySet());
             changedInline.addAll(checkedInline.keySet());
-            changedInline.forEach(name -> invalidateInlinePolicyOwner("Role", role.getRoleId(), name));
-            role.setAttachedPolicyArns(desired);
-            role.setInlinePolicies(checkedInline);
-            role.setPermissionsBoundaryArn(boundaryArn);
+            // The new attachments, inline policies, boundary and session duration are set on a copy and stored by the
+            // one put, so a reader sees the old role or the new one, never attachments of one with the boundary of
+            // the other, and a refused write has nothing to undo. The counts and ownership records follow only once
+            // the store has accepted it, so a refused write leaves them as they were.
+            IamRole updated = new IamRole(role);
+            updated.setAttachedPolicyArns(desired);
+            updated.setInlinePolicies(checkedInline);
+            updated.setPermissionsBoundaryArn(boundaryArn);
             if (maxSessionDuration > 0) {
-                role.setMaxSessionDuration(maxSessionDuration);
+                updated.setMaxSessionDuration(maxSessionDuration);
             }
-            roles.put(roleName, role);
+            roles.put(roleName, updated);
+            for (String arn : previousAttached) {
+                if (!desired.contains(arn)) {
+                    decrementCustomerManagedPolicyAttachmentCount(arn);
+                }
+            }
+            added.forEach(this::incrementCustomerManagedPolicyAttachmentCount);
+            changedInline.forEach(name -> invalidateInlinePolicyOwner("Role", role.getRoleId(), name));
         }
     }
 
@@ -3302,23 +3796,37 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     // =========================================================================
 
     public void putUserPolicy(String userName, String policyName, String policyDocument) {
+        putUserPolicy(userName, policyName, policyDocument, true);
+    }
+
+    /** Puts back what this store held, as {@link #restoreRolePolicy} does for a role. */
+    public void restoreUserPolicy(String userName, String policyName, String policyDocument) {
+        putUserPolicy(userName, policyName, policyDocument, false);
+    }
+
+    private void putUserPolicy(String userName, String policyName, String policyDocument,
+                               boolean heldToBeingAPolicy) {
         synchronized (resourceNameLock) {
             IamUser user = getUser(userName);
-            IamPolicyDocuments.checkInlinePolicy(policyDocument);
+            if (heldToBeingAPolicy) {
+                IamPolicyDocuments.checkInlinePolicy(policyDocument);
+            }
             Map<String, String> inlinePolicies = user.getInlinePolicies();
             synchronized (inlinePolicies) {
                 checkInlinePolicyQuota(inlinePolicies, policyName, policyDocument,
                         USER_INLINE_POLICY_QUOTA, userName);
-                inlinePolicies.put(policyName, policyDocument);
+                Map<String, String> next = new LinkedHashMap<>(inlinePolicies);
+                next.put(policyName, policyDocument);
+                commitInlinePolicies(users, userName, user, IamUser::getInlinePolicies,
+                        IamUser::setInlinePolicies, next);
                 invalidateInlinePolicyOwner("User", user.getUserId(), policyName);
-                users.put(userName, user);
             }
         }
     }
 
     public String getUserPolicy(String userName, String policyName) {
         IamUser user = getUser(userName);
-        String doc = user.getInlinePolicies().get(policyName);
+        String doc = inlinePolicy(user.getInlinePolicies(), policyName);
         if (doc == null) {
             throw new AwsException("NoSuchEntity",
                     "The user policy with name " + policyName + " cannot be found.", 404);
@@ -3329,12 +3837,14 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     public void deleteUserPolicy(String userName, String policyName) {
         synchronized (resourceNameLock) {
             IamUser user = getUser(userName);
-            if (user.getInlinePolicies().remove(policyName) == null) {
+            Map<String, String> next = new LinkedHashMap<>(user.getInlinePolicies());
+            if (next.remove(policyName) == null) {
                 throw new AwsException("NoSuchEntity",
                         "The user policy with name " + policyName + " cannot be found.", 404);
             }
+            commitInlinePolicies(users, userName, user, IamUser::getInlinePolicies,
+                    IamUser::setInlinePolicies, next);
             invalidateInlinePolicyOwner("User", user.getUserId(), policyName);
-            users.put(userName, user);
         }
     }
 
@@ -3347,23 +3857,37 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     // =========================================================================
 
     public void putGroupPolicy(String groupName, String policyName, String policyDocument) {
+        putGroupPolicy(groupName, policyName, policyDocument, true);
+    }
+
+    /** Puts back what this store held, as {@link #restoreRolePolicy} does for a role. */
+    public void restoreGroupPolicy(String groupName, String policyName, String policyDocument) {
+        putGroupPolicy(groupName, policyName, policyDocument, false);
+    }
+
+    private void putGroupPolicy(String groupName, String policyName, String policyDocument,
+                                boolean heldToBeingAPolicy) {
         synchronized (resourceNameLock) {
             IamGroup group = getGroup(groupName);
-            IamPolicyDocuments.checkInlinePolicy(policyDocument);
+            if (heldToBeingAPolicy) {
+                IamPolicyDocuments.checkInlinePolicy(policyDocument);
+            }
             Map<String, String> inlinePolicies = group.getInlinePolicies();
             synchronized (inlinePolicies) {
                 checkInlinePolicyQuota(inlinePolicies, policyName, policyDocument,
                         GROUP_INLINE_POLICY_QUOTA, groupName);
-                inlinePolicies.put(policyName, policyDocument);
+                Map<String, String> next = new LinkedHashMap<>(inlinePolicies);
+                next.put(policyName, policyDocument);
+                commitInlinePolicies(groups, groupName, group, IamGroup::getInlinePolicies,
+                        IamGroup::setInlinePolicies, next);
                 invalidateInlinePolicyOwner("Group", group.getGroupId(), policyName);
-                groups.put(groupName, group);
             }
         }
     }
 
     public String getGroupPolicy(String groupName, String policyName) {
         IamGroup group = getGroup(groupName);
-        String doc = group.getInlinePolicies().get(policyName);
+        String doc = inlinePolicy(group.getInlinePolicies(), policyName);
         if (doc == null) {
             throw new AwsException("NoSuchEntity",
                     "The group policy with name " + policyName + " cannot be found.", 404);
@@ -3374,12 +3898,14 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     public void deleteGroupPolicy(String groupName, String policyName) {
         synchronized (resourceNameLock) {
             IamGroup group = getGroup(groupName);
-            if (group.getInlinePolicies().remove(policyName) == null) {
+            Map<String, String> next = new LinkedHashMap<>(group.getInlinePolicies());
+            if (next.remove(policyName) == null) {
                 throw new AwsException("NoSuchEntity",
                         "The group policy with name " + policyName + " cannot be found.", 404);
             }
+            commitInlinePolicies(groups, groupName, group, IamGroup::getInlinePolicies,
+                    IamGroup::setInlinePolicies, next);
             invalidateInlinePolicyOwner("Group", group.getGroupId(), policyName);
-            groups.put(groupName, group);
         }
     }
 
@@ -3419,9 +3945,11 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             synchronized (inlinePolicies) {
                 checkInlinePolicyQuota(inlinePolicies, policyName, policyDocument,
                         ROLE_INLINE_POLICY_QUOTA, roleName);
-                inlinePolicies.put(policyName, policyDocument);
+                Map<String, String> next = new LinkedHashMap<>(inlinePolicies);
+                next.put(policyName, policyDocument);
+                commitInlinePolicies(roles, roleName, role, IamRole::getInlinePolicies,
+                        IamRole::setInlinePolicies, next);
                 invalidateInlinePolicyOwner("Role", role.getRoleId(), policyName);
-                roles.put(roleName, role);
             }
         }
     }
@@ -3434,50 +3962,50 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     public InlinePolicyChange putUserPolicyWithRollback(String userName, String policyName, String document) {
         return changeInlinePolicy(users, "User", userName, policyName, () -> getUser(userName),
                 IamUser::getUserId,
-                IamUser::getInlinePolicies, () -> putUserPolicy(userName, policyName, document),
+                IamUser::getInlinePolicies, IamUser::setInlinePolicies, () -> putUserPolicy(userName, policyName, document),
                 document, USER_INLINE_POLICY_QUOTA);
     }
 
     public InlinePolicyChange deleteUserPolicyWithRollback(String userName, String policyName) {
         return changeInlinePolicy(users, "User", userName, policyName, () -> getUser(userName),
                 IamUser::getUserId,
-                IamUser::getInlinePolicies, () -> deleteUserPolicy(userName, policyName),
+                IamUser::getInlinePolicies, IamUser::setInlinePolicies, () -> deleteUserPolicy(userName, policyName),
                 null, USER_INLINE_POLICY_QUOTA);
     }
 
     public InlinePolicyChange putGroupPolicyWithRollback(String groupName, String policyName, String document) {
         return changeInlinePolicy(groups, "Group", groupName, policyName, () -> getGroup(groupName),
                 IamGroup::getGroupId,
-                IamGroup::getInlinePolicies, () -> putGroupPolicy(groupName, policyName, document),
+                IamGroup::getInlinePolicies, IamGroup::setInlinePolicies, () -> putGroupPolicy(groupName, policyName, document),
                 document, GROUP_INLINE_POLICY_QUOTA);
     }
 
     public InlinePolicyChange deleteGroupPolicyWithRollback(String groupName, String policyName) {
         return changeInlinePolicy(groups, "Group", groupName, policyName, () -> getGroup(groupName),
                 IamGroup::getGroupId,
-                IamGroup::getInlinePolicies, () -> deleteGroupPolicy(groupName, policyName),
+                IamGroup::getInlinePolicies, IamGroup::setInlinePolicies, () -> deleteGroupPolicy(groupName, policyName),
                 null, GROUP_INLINE_POLICY_QUOTA);
     }
 
     public InlinePolicyChange putRolePolicyWithRollback(String roleName, String policyName, String document) {
         return changeInlinePolicy(roles, "Role", roleName, policyName, () -> getValidatedRole(roleName),
                 IamRole::getRoleId,
-                IamRole::getInlinePolicies, () -> putRolePolicy(roleName, policyName, document),
+                IamRole::getInlinePolicies, IamRole::setInlinePolicies, () -> putRolePolicy(roleName, policyName, document),
                 document, ROLE_INLINE_POLICY_QUOTA);
     }
 
     public InlinePolicyChange deleteRolePolicyWithRollback(String roleName, String policyName) {
         return changeInlinePolicy(roles, "Role", roleName, policyName, () -> getValidatedRole(roleName),
                 IamRole::getRoleId,
-                IamRole::getInlinePolicies, () -> deleteRolePolicy(roleName, policyName),
+                IamRole::getInlinePolicies, IamRole::setInlinePolicies, () -> deleteRolePolicy(roleName, policyName),
                 null, ROLE_INLINE_POLICY_QUOTA);
     }
 
     private <T> InlinePolicyChange changeInlinePolicy(StorageBackend<String, T> store, String kind, String principal,
                                                        String policyName, Supplier<T> lookup, Function<T, String> identity,
                                                        Function<T, Map<String, String>> policies,
-                                                       Runnable change, String expectedDocument,
-                                                       InlineQuota quota) {
+                                                       BiConsumer<T, Map<String, String>> publish,
+                                                       Runnable change, String expectedDocument, InlineQuota quota) {
         synchronized (resourceNameLock) {
             T original = lookup.get();
             String account = regionResolver.getAccountId();
@@ -3517,12 +4045,13 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
                                             principal);
                                 }
                             }
+                            Map<String, String> restored = new LinkedHashMap<>(currentPolicies);
                             if (previousDocument == null) {
-                                currentPolicies.remove(policyName);
+                                restored.remove(policyName);
                             } else {
-                                currentPolicies.put(policyName, previousDocument);
+                                restored.put(policyName, previousDocument);
                             }
-                            store.put(principal, current);
+                            commitInlinePolicies(store, principal, current, policies, publish, restored);
                             inlinePolicyOwners.remove(key);
                             if (previousOwner != null) {
                                 inlinePolicyOwners.put(previousOwner.key(), new WeakReference<>(previousOwner));
@@ -3531,6 +4060,41 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
                     }
                 });
             }
+        }
+    }
+
+    /**
+     * Publishes {@code next} as the value of one policy-bearing field of a principal, the trust policy of a role or a
+     * permissions boundary, and stores the principal. When the store refuses the write the value the store held is put
+     * back, so what IAM evaluates is always a value the store accepted. Call it holding {@link #resourceNameLock}.
+     */
+    private <T, V> void commitField(StorageBackend<String, T> store, String key, T principal, Function<T, V> read,
+                                    BiConsumer<T, V> write, V next) {
+        V previous = read.apply(principal);
+        write.accept(principal, next);
+        try {
+            store.put(key, principal);
+        } catch (RuntimeException | Error failure) {
+            write.accept(principal, previous);
+            throw failure;
+        }
+    }
+
+    /**
+     * Publishes {@code next} as a principal's whole set of inline policies and stores the principal. The set is never
+     * changed in place, and when the store refuses the write the set the store held is put back, so the policies IAM
+     * evaluates for the principal are always a set the store accepted. Call it holding {@link #resourceNameLock}.
+     */
+    private <T> void commitInlinePolicies(StorageBackend<String, T> store, String key, T principal,
+                                          Function<T, Map<String, String>> inline,
+                                          BiConsumer<T, Map<String, String>> publish, Map<String, String> next) {
+        Map<String, String> previous = new LinkedHashMap<>(inline.apply(principal));
+        publish.accept(principal, next);
+        try {
+            store.put(key, principal);
+        } catch (RuntimeException | Error failure) {
+            publish.accept(principal, previous);
+            throw failure;
         }
     }
 
@@ -3571,11 +4135,14 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
                                        StoredInlinePolicyChange change) {
         switch (kind) {
             case "User" -> undoInlinePolicyChange(users, principal, policyName, change, () -> getUser(principal),
-                    IamUser::getUserId, IamUser::getInlinePolicies, kind, USER_INLINE_POLICY_QUOTA);
+                    IamUser::getUserId, IamUser::getInlinePolicies, IamUser::setInlinePolicies, kind,
+                    USER_INLINE_POLICY_QUOTA);
             case "Group" -> undoInlinePolicyChange(groups, principal, policyName, change, () -> getGroup(principal),
-                    IamGroup::getGroupId, IamGroup::getInlinePolicies, kind, GROUP_INLINE_POLICY_QUOTA);
+                    IamGroup::getGroupId, IamGroup::getInlinePolicies, IamGroup::setInlinePolicies, kind,
+                    GROUP_INLINE_POLICY_QUOTA);
             case "Role" -> undoInlinePolicyChange(roles, principal, policyName, change, () -> getRole(principal),
-                    IamRole::getRoleId, IamRole::getInlinePolicies, kind, ROLE_INLINE_POLICY_QUOTA);
+                    IamRole::getRoleId, IamRole::getInlinePolicies, IamRole::setInlinePolicies, kind,
+                    ROLE_INLINE_POLICY_QUOTA);
             default -> throw new IllegalArgumentException(kind);
         }
     }
@@ -3583,7 +4150,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     private <T> void undoInlinePolicyChange(StorageBackend<String, T> store, String principal, String policyName,
                                             StoredInlinePolicyChange change, Supplier<T> lookup,
                                             Function<T, String> identity, Function<T, Map<String, String>> policies,
-                                            String kind, InlineQuota quota) {
+                                            BiConsumer<T, Map<String, String>> publish, String kind, InlineQuota quota) {
         String before = change.before();
         if (Objects.equals(before, change.after())) {
             return;
@@ -3605,13 +4172,14 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
                 if (before != null && inlinePolicySize(inlinePolicies, policyName, before) > change.previousSize()) {
                     checkInlinePolicyQuota(inlinePolicies, policyName, before, quota, principal);
                 }
+                Map<String, String> restored = new LinkedHashMap<>(inlinePolicies);
                 if (before == null) {
-                    inlinePolicies.remove(policyName);
+                    restored.remove(policyName);
                 } else {
-                    inlinePolicies.put(policyName, before);
+                    restored.put(policyName, before);
                 }
+                commitInlinePolicies(store, principal, current, policies, publish, restored);
                 invalidateInlinePolicyOwner(kind, identity.apply(current), policyName);
-                store.put(principal, current);
             }
         }
     }
@@ -3620,6 +4188,21 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         return new AwsException("ConcurrentModification",
                 "Cannot restore inline policy " + policyName + " on " + principal
                         + " because its rollback ownership or state changed after the update.", 409);
+    }
+
+    private void requireTrustPolicyWithinQuota(String document) {
+        requirePolicyWithinQuota(document, "ACLSizePerRole", trustPolicySize);
+    }
+
+    private static void requireManagedPolicyWithinQuota(String document) {
+        requirePolicyWithinQuota(document, "PolicySize", IamQuotas.managedPolicySize());
+    }
+
+    /** Held to by new documents alone: putting back what a role or policy already held never asks for its size. */
+    private static void requirePolicyWithinQuota(String document, String quota, int limit) {
+        if (IamQuotas.policySize(document) > limit) {
+            throw new AwsException("LimitExceeded", "Cannot exceed quota for " + quota + ": " + limit, 409);
+        }
     }
 
     /**
@@ -3645,7 +4228,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     public String getRolePolicy(String roleName, String policyName) {
         validateRoleName(roleName);
         IamRole role = getRole(roleName);
-        String doc = role.getInlinePolicies().get(policyName);
+        String doc = inlinePolicy(role.getInlinePolicies(), policyName);
         if (doc == null) {
             throw new AwsException("NoSuchEntity",
                     "The role policy with name " + policyName + " cannot be found.", 404);
@@ -3658,12 +4241,14 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             validateRoleName(roleName);
             IamRole role = getRole(roleName);
             requireModifiable(role, roleName, "DeleteRolePolicy");
-            if (role.getInlinePolicies().remove(policyName) == null) {
+            Map<String, String> next = new LinkedHashMap<>(role.getInlinePolicies());
+            if (next.remove(policyName) == null) {
                 throw new AwsException("NoSuchEntity",
                         "The role policy with name " + policyName + " cannot be found.", 404);
             }
+            commitInlinePolicies(roles, roleName, role, IamRole::getInlinePolicies,
+                    IamRole::setInlinePolicies, next);
             invalidateInlinePolicyOwner("Role", role.getRoleId(), policyName);
-            roles.put(roleName, role);
         }
     }
 
@@ -3761,16 +4346,12 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
                 && (recorded == null || !now.isBefore(recorded.lastUsedDate().plus(ACCESS_KEY_USE_SPAN)));
     }
 
-    /** The user's key with this id, or the NoSuchEntity each of these operations answers. */
+    /** The user's key with this id: AWS asks for the user first, and one of another user's is no key of this one. */
     private AccessKey userAccessKey(String userName, String accessKeyId) {
-        AccessKey key = accessKeys.get(accessKeyId)
+        getUser(userName);
+        return accessKeys.get(accessKeyId).filter(key -> key.getUserName().equals(userName))
                 .orElseThrow(() -> new AwsException("NoSuchEntity",
-                        "Access key " + accessKeyId + " not found.", 404));
-        if (!key.getUserName().equals(userName)) {
-            throw new AwsException("NoSuchEntity",
-                    "Access key " + accessKeyId + " does not belong to user " + userName + ".", 404);
-        }
-        return key;
+                        "The Access Key with id " + accessKeyId + " cannot be found.", 404));
     }
 
     // =========================================================================
@@ -3835,7 +4416,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             }
             String profileId = "AIPA" + randomId(16);
             String normalizedPath = normalizePath(path);
-            String arn = iamArn("instance-profile", normalizedPath, instanceProfileName);
+            String arn = iamArn(IamResourceType.INSTANCE_PROFILE, normalizedPath, instanceProfileName);
             InstanceProfile profile = new InstanceProfile(profileId, instanceProfileName, normalizedPath, arn);
             instanceProfiles.put(instanceProfileName, profile);
             LOG.infov("Created instance profile: {0}", instanceProfileName);
@@ -3877,18 +4458,18 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         String resource = parsed.resource();
         String name = resource.substring(resource.lastIndexOf('/') + 1);
         Optional<Map<String, String>> tags;
-        if (resource.startsWith("policy/")) {
+        if (resource.startsWith(IamResourceType.POLICY.prefix())) {
             tags = AccountAwareStorageBackend.readInAccount(policies, account, arn).map(IamPolicy::getTags);
-        } else if (resource.startsWith("instance-profile/")) {
+        } else if (resource.startsWith(IamResourceType.INSTANCE_PROFILE.prefix())) {
             tags = AccountAwareStorageBackend.readInAccount(instanceProfiles, account, name)
                     .filter(profile -> arn.equals(profile.getArn())).map(InstanceProfile::getTags);
-        } else if (resource.startsWith("oidc-provider/")) {
+        } else if (resource.startsWith(IamResourceType.OIDC_PROVIDER.prefix())) {
             tags = AccountAwareStorageBackend.readInAccount(oidcProviders, account, arn)
                     .map(OpenIDConnectProvider::getTags);
-        } else if (resource.startsWith("server-certificate/")) {
+        } else if (resource.startsWith(IamResourceType.SERVER_CERTIFICATE.prefix())) {
             tags = AccountAwareStorageBackend.readInAccount(serverCertificates, account, name)
                     .filter(certificate -> arn.equals(certificate.getArn())).map(ServerCertificate::getTags);
-        } else if (resource.startsWith("mfa/")) {
+        } else if (resource.startsWith(IamResourceType.MFA.prefix())) {
             tags = AccountAwareStorageBackend.readInAccount(virtualMfaDevices, account, arn)
                     .map(VirtualMfaDevice::getTags);
         } else {
@@ -3942,16 +4523,15 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             requireModifiable(getRole(roleName), roleName, "AddRoleToInstanceProfile");
             List<String> roleNames = profile.getRoleNames();
             synchronized (roleNames) {
-                if (!roleNames.contains(roleName)) {
-                    if (roleNames.size() >= IamQuotaRefusals.limit(INSTANCE_SESSIONS_QUOTA)) {
-                        // The quota name is what says which of the operation's limits fired: the one AWS's
-                        // evaluation suite records for a second role, rather than a roles-per-profile quota.
-                        throw IamQuotaRefusals.exceeded("AddRoleToInstanceProfile", INSTANCE_SESSIONS_QUOTA);
-                    }
-                    roleNames.add(roleName);
-                    instanceProfiles.put(instanceProfileName, profile);
-                    indexPairing(instanceProfileName, roleName);
+                if (!roleNames.isEmpty()) {
+                    // The role the profile already holds counts too: AWS refuses adding it again. The quota name is
+                    // what says which of the operation's limits fired: the one AWS's evaluation suite records for a
+                    // second role, rather than a roles-per-profile quota.
+                    throw IamQuotaRefusals.exceeded("AddRoleToInstanceProfile", INSTANCE_SESSIONS_QUOTA);
                 }
+                roleNames.add(roleName);
+                instanceProfiles.put(instanceProfileName, profile);
+                indexPairing(instanceProfileName, roleName);
             }
         }
     }
@@ -4029,24 +4609,41 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     // Account Aliases
     // ==================================================================
     public Optional<String> getAccountAlias() {
+        if (accountAliases instanceof AccountAwareStorageBackend<String> aliases) {
+            String accountId = aliases.accountId();
+            return aliases.getForAccountMigratingLegacy(accountId, ACCOUNT_ALIAS_KEY,
+                    value -> aliases.getLegacyForAccount(accountId, ACCOUNT_ALIAS_KEY)
+                            .filter(value::equals).isPresent());
+        }
         return accountAliases.get(ACCOUNT_ALIAS_KEY);
+    }
+
+    private Set<String> accountAliasOwners(String alias) {
+        if (accountAliases instanceof AccountAwareStorageBackend<String> aliases) {
+            return aliases.findAllAccountEntries(ACCOUNT_ALIAS_KEY).stream()
+                    .filter(entry -> alias.equals(entry.value()))
+                    .map(AccountAwareStorageBackend.AccountEntry::accountId)
+                    .collect(Collectors.toSet());
+        }
+        return accountAliases.get(ACCOUNT_ALIAS_KEY).filter(alias::equals)
+                .map(ignored -> Set.of(regionResolver.getDefaultAccountId()))
+                .orElseGet(Set::of);
     }
 
     /**
      * An account holds one alias, and AWS enforces that by replacement rather than rejection:
      * creating a free alias while another is set silently swaps it. {@code EntityAlreadyExists}
-     * means the requested name is taken — globally on AWS, since aliases are unique across all
-     * accounts. Only the "you already hold this one" case can arise here, because the store is
-     * namespaced per account and holds no other account's aliases.
+     * means the requested name is taken, including when another account holds it. The ownership
+     * check and write share the same lock so concurrent accounts cannot claim the same alias.
      */
     public void createAccountAlias(String alias) {
         validateAccountAlias(alias);
         synchronized (accountAliasLock) {
-            Optional<String> existing = accountAliases.get(ACCOUNT_ALIAS_KEY);
-            if (existing.isPresent() && existing.get().equals(alias)) {
+            if (!accountAliasOwners(alias).isEmpty()) {
                 throw new AwsException("EntityAlreadyExists",
                         "The account alias " + alias + " already exists.", 409);
             }
+            getAccountAlias();
             accountAliases.put(ACCOUNT_ALIAS_KEY, alias);
         }
         LOG.infov("Set IAM account alias: {0}", alias);
@@ -4061,7 +4658,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         // a ValidationError rather than a miss.
         validateAccountAlias(alias);
         synchronized (accountAliasLock) {
-            String existing = accountAliases.get(ACCOUNT_ALIAS_KEY)
+            String existing = getAccountAlias()
                     .orElseThrow(() -> new AwsException("NoSuchEntity",
                             "The account alias " + alias + " cannot be found.", 404));
             if (!existing.equals(alias)) {
@@ -4118,25 +4715,31 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     // Login Profiles
     // =========================================================================
 
-    /** A user holds at most one login profile: creating a second is EntityAlreadyExists. */
     public LoginProfile createLoginProfile(String userName, String password, boolean passwordResetRequired) {
+        return createLoginProfile(userName, password, passwordResetRequired, null);
+    }
+
+    /**
+     * A user holds at most one login profile: creating a second is EntityAlreadyExists. A null
+     * {@code maxSigninSessionDuration} leaves the sign-in session without a limit of the profile's own.
+     */
+    public LoginProfile createLoginProfile(String userName, String password, boolean passwordResetRequired,
+                                           Integer maxSigninSessionDuration) {
         getUser(userName);
         LoginProfile profile;
         synchronized (loginProfileLock) {
             if (loginProfiles.get(userName).isPresent()) {
                 throw new AwsException("EntityAlreadyExists",
-                        "Login Profile for User " + userName + " already exists.", 409);
+                        "Login Profile for user " + userName + " already exists.", 409);
             }
             validatePassword(password, "password");
             // No profile to pass: a password being set for the first time replaces nothing, and a
             // profile deleted and recreated takes its history with it.
             checkPasswordPolicy(password, null);
-            profile = new LoginProfile(userName, password, passwordResetRequired);
             // Stamped from the service's clock, as every later password change is, so the
             // credential report compares times read from one timeline.
-            Instant now = clock.instant();
-            profile.setCreateDate(now);
-            profile.setPasswordLastChanged(now);
+            profile = new LoginProfile(userName, password, passwordResetRequired, clock.instant());
+            profile.setMaxSigninSessionDuration(maxSigninSessionDuration);
             loginProfiles.put(userName, profile);
         }
         LOG.infov("Created IAM login profile for user: {0}", userName);
@@ -4150,14 +4753,20 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
                         "Login Profile for User " + userName + " cannot be found.", 404));
     }
 
+    public void updateLoginProfile(String userName, String password, Boolean passwordResetRequired) {
+        updateLoginProfile(userName, password, passwordResetRequired, null, false);
+    }
+
     /**
      * Replaces the fields the caller supplies; unlike {@link #updateAccountPasswordPolicy}, an
      * omitted field here carries over its previous value rather than resetting to a default.
-     * {@code Password} and {@code PasswordResetRequired} are independently optional on AWS's
-     * {@code UpdateLoginProfile}, so a caller rotating only the password must not accidentally
-     * clear the reset-required flag, and vice versa.
+     * {@code Password}, {@code PasswordResetRequired} and {@code MaxSigninSessionDuration} are independently
+     * optional on AWS's {@code UpdateLoginProfile}, so a caller rotating only the password must not accidentally
+     * clear the reset-required flag, and vice versa. {@code resetMaxSigninSessionDuration} takes the limit of the
+     * sign-in session off first, as {@link #updateRole} does for a role's.
      */
-    public void updateLoginProfile(String userName, String password, Boolean passwordResetRequired) {
+    public void updateLoginProfile(String userName, String password, Boolean passwordResetRequired,
+                                   Integer maxSigninSessionDuration, boolean resetMaxSigninSessionDuration) {
         synchronized (loginProfileLock) {
             LoginProfile profile = getLoginProfile(userName);
             if (password != null) {
@@ -4169,6 +4778,12 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             }
             if (passwordResetRequired != null) {
                 profile.setPasswordResetRequired(passwordResetRequired);
+            }
+            if (resetMaxSigninSessionDuration) {
+                profile.setMaxSigninSessionDuration(null);
+            }
+            if (maxSigninSessionDuration != null) {
+                profile.setMaxSigninSessionDuration(maxSigninSessionDuration);
             }
             loginProfiles.put(userName, profile);
         }
@@ -4410,9 +5025,13 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             throw IamValidationErrors.notNull(memberPath(paramName));
         }
         if (!IAM_RESOURCE_NAME_PATTERN.matcher(value).matches()) {
+            throw IamNameShapes.refusal(paramName).orElseGet(() -> IamValidationErrors.validationError(
+                    memberPath(paramName), value, "Member must satisfy regular expression pattern: "
+                            + IAM_RESOURCE_NAME_PATTERN.pattern()));
+        }
+        if (value.length() > IAM_RESOURCE_NAME_MAX_LENGTH) {
             throw IamValidationErrors.validationError(memberPath(paramName), value,
-                    "Member must satisfy regular expression pattern: "
-                            + IAM_RESOURCE_NAME_PATTERN.pattern());
+                    "Member must have length less than or equal to " + IAM_RESOURCE_NAME_MAX_LENGTH);
         }
     }
 
@@ -4424,14 +5043,12 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     /** The same for a path, which the model holds to its own length and pattern. */
     private void validateIamPath(String value, String paramName) {
         if (value == null) return;
-        String path = memberPath(paramName);
-        if (value.codePointCount(0, value.length()) > IAM_PATH_MAX_LENGTH) {
-            throw IamValidationErrors.validationError(path, value,
-                    "Member must have length less than or equal to " + IAM_PATH_MAX_LENGTH);
-        }
         if (!IAM_PATH_PATTERN.matcher(value).matches()) {
-            throw IamValidationErrors.validationError(path, value,
-                    "Member must satisfy regular expression pattern: " + IAM_PATH_PATTERN.pattern());
+            throw IamNameShapes.refusal(paramName).orElseThrow();
+        }
+        if (value.codePointCount(0, value.length()) > IAM_PATH_MAX_LENGTH) {
+            throw IamValidationErrors.validationError(memberPath(paramName), value,
+                    "Member must have length less than or equal to " + IAM_PATH_MAX_LENGTH);
         }
     }
 
@@ -4538,12 +5155,6 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
 
     /** The account's global endpoint token version, {@code v1Token} or {@code v2Token}. */
     public void setSecurityTokenServicePreferences(String globalEndpointTokenVersion) {
-        if (globalEndpointTokenVersion == null
-                || !GLOBAL_ENDPOINT_TOKEN_VERSIONS.contains(globalEndpointTokenVersion)) {
-            throw IamValidationErrors.validationError("globalEndpointTokenVersion",
-                    globalEndpointTokenVersion, "Member must satisfy enum value set: ["
-                            + String.join(", ", GLOBAL_ENDPOINT_TOKEN_VERSIONS) + "]");
-        }
         stsPreferences.put(STS_PREFERENCES_KEY, globalEndpointTokenVersion);
         LOG.infov("Set the global endpoint token version to {0}", globalEndpointTokenVersion);
     }
@@ -4567,8 +5178,8 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
                     outboundFederation.get(OUTBOUND_FEDERATION_KEY).orElse(null);
             if (state != null && state.isEnabled()) {
                 throw new AwsException("FeatureEnabled",
-                        "Outbound identity federation is already enabled for your AWS account. "
-                                + "You cannot enable the feature multiple times.", 409);
+                        "Outbound identity federation is already enabled for account "
+                                + regionResolver.getAccountId(), 409);
             }
             if (state == null) {
                 state = new OutboundWebIdentityFederation();
@@ -4587,7 +5198,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     /** Turns it off. Disabling an already-disabled account is {@code FeatureDisabled}. */
     public void disableOutboundWebIdentityFederation() {
         synchronized (outboundFederationLock) {
-            OutboundWebIdentityFederation state = enabledOutboundFederation();
+            OutboundWebIdentityFederation state = enabledOutboundFederation("already disabled");
             state.setEnabled(false);
             outboundFederation.put(OUTBOUND_FEDERATION_KEY, state);
             LOG.info("Disabled outbound web identity federation");
@@ -4609,22 +5220,21 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     /** The issuer URL and whether JWT vending is on, which it is while the feature is enabled. */
     public OutboundWebIdentityFederation getOutboundWebIdentityFederationInfo() {
         synchronized (outboundFederationLock) {
-            return enabledOutboundFederation();
+            return enabledOutboundFederation("disabled");
         }
     }
 
     /**
-     * The federation state, or {@code FeatureDisabled} when the feature is off. AWS answers the
-     * getter with the disable operation's own wording, so a getter reports that the feature cannot
-     * be disabled twice. Matched rather than improved.
+     * The federation state, or {@code FeatureDisabled} when the feature is off: {@code off} says how the caller's
+     * operation puts it, "disabled" to a reader and "already disabled" to who turns it off again.
      */
-    private OutboundWebIdentityFederation enabledOutboundFederation() {
+    private OutboundWebIdentityFederation enabledOutboundFederation(String off) {
         OutboundWebIdentityFederation state =
                 outboundFederation.get(OUTBOUND_FEDERATION_KEY).orElse(null);
         if (state == null || !state.isEnabled()) {
             throw new AwsException("FeatureDisabled",
-                    "Outbound identity federation is already disabled for your AWS account. You "
-                            + "cannot disable the feature multiple times", 404);
+                    "Outbound identity federation is " + off + " for account "
+                            + regionResolver.getAccountId(), 404);
         }
         return state;
     }
@@ -4680,13 +5290,29 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
      * accounts sharing one would have their tokens verified against the wrong account's keys.
      */
     private String mintIssuerIdentifier() {
-        String suffix = AwsPartitions.find(regionResolver.getPartition())
-                .map(AwsPartition::dualStackDnsSuffix)
-                .orElseGet(() -> AwsRegions.dnsSuffixFor(regionResolver.getDefaultRegion()));
         String issuerId = configuredIssuerApplies()
                 ? outboundFederationIssuerId
                 : UUID.randomUUID().toString();
-        return "https://" + issuerId + ".tokens.sts.global." + suffix;
+        return "https://" + issuerId + outboundIssuerDomain(regionResolver.getPartition());
+    }
+
+    /** What follows an account's UUID in the issuer URLs of {@code partition}. */
+    private String outboundIssuerDomain(String partition) {
+        return ".tokens.sts.global." + AwsPartitions.find(partition)
+                .map(AwsPartition::dualStackDnsSuffix)
+                .orElseGet(() -> AwsRegions.dnsSuffixFor(regionResolver.getDefaultRegion()));
+    }
+
+    /**
+     * Whether {@code url} is an issuer URL that outbound web identity federation gives an account of
+     * {@code partition}, this one's or any other's ({@link #mintIssuerIdentifier}). AWS takes such an issuer neither
+     * for an OIDC provider nor for a role's web identity within the partition.
+     */
+    boolean isOutboundWebIdentityIssuer(String url, String partition) {
+        String host = url.startsWith("https://") ? url.substring("https://".length()).split("/", 2)[0] : "";
+        String domain = outboundIssuerDomain(partition);
+        return host.endsWith(domain)
+                && ISSUER_ID.matcher(host.substring(0, host.length() - domain.length())).matches();
     }
 
     /**
@@ -4742,7 +5368,8 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         if (tags != null && tags.size() > tagLimit) {
             throw IamQuotaRefusals.exceeded("UploadServerCertificate", "TagsPerResource", tagLimit);
         }
-        X509Certificate certificate = parseUploadedCertificate(certificateBody, "CertificateBody");
+        X509Certificate certificate = parseUploadedCertificate(certificateBody,
+                "Unable to parse certificate. Please ensure the certificate is in PEM format.");
         if (certificateChain != null) {
             // An omitted chain is fine, an empty one is not: certificateChainType has a minimum
             // of 1, so a present-but-empty value breaks the request shape. Anything longer is
@@ -4775,7 +5402,8 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         }
         if (!matches) {
             throw new AwsException("KeyPairMismatch",
-                    "The public key certificate and the private key do not match.", 400);
+                    "The private key did not match the public key provided. "
+                            + "Please verify the key material and try again.", 400);
         }
 
         String normalizedPath = normalizePath(path);
@@ -4783,7 +5411,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         stored.setServerCertificateName(name);
         stored.setServerCertificateId("ASCA" + randomId(16));
         stored.setPath(normalizedPath);
-        stored.setArn(iamArn("server-certificate", normalizedPath, name));
+        stored.setArn(iamArn(IamResourceType.SERVER_CERTIFICATE, normalizedPath, name));
         stored.setCertificateBody(certificateBody);
         stored.setPrivateKey(privateKeyPem);
         stored.setCertificateChain(certificateChain);
@@ -4826,23 +5454,21 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             if (block.isBlank()) {
                 continue;
             }
-            parseUploadedCertificate(block, "CertificateChain");
+            parseUploadedCertificate(block, UNREADABLE_CHAIN);
             blocks++;
         }
         if (blocks == 0) {
-            throw new AwsException("MalformedCertificate",
-                    "CertificateChain is not a valid PEM certificate.", 400);
+            throw new AwsException("MalformedCertificate", UNREADABLE_CHAIN, 400);
         }
     }
 
-    /** Parses uploaded PEM, reporting AWS's MalformedCertificate rather than a parse exception. */
-    private X509Certificate parseUploadedCertificate(String pem, String paramName) {
+    /** Parses uploaded PEM, answering {@code MalformedCertificate} with {@code refusal} when it is no certificate. */
+    private X509Certificate parseUploadedCertificate(String pem, String refusal) {
         try {
             return Pem.parseCertificate(pem);
         } catch (CertificateMaterialException e) {
-            LOG.debugv("Rejected unparseable {0}: {1}", paramName, e.getMessage());
-            throw new AwsException("MalformedCertificate",
-                    paramName + " is not a valid PEM certificate.", 400);
+            LOG.debugv("Rejected an unparseable certificate: {0}", e.getMessage());
+            throw new AwsException("MalformedCertificate", refusal, 400);
         }
     }
 
@@ -4893,7 +5519,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             }
             existing.setServerCertificateName(targetName);
             String previousArn = existing.getArn();
-            existing.setArn(iamArnBeside(previousArn, "server-certificate",
+            existing.setArn(iamArnBeside(previousArn, IamResourceType.SERVER_CERTIFICATE,
                     existing.getPath(), targetName));
             if (!previousArn.equals(existing.getArn()) && !existing.getFormerArns().contains(previousArn)) {
                 existing.getFormerArns().add(previousArn);
@@ -5013,38 +5639,47 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
      * caller cannot store something unusable: the model defines MalformedCertificate on this
      * operation and it cannot be answered without reading the material.
      *
-     * <p>Unlike a server certificate there is no private key and no name. The generated
-     * {@code CertificateId} is the handle, and its status starts as {@code Active}.
+     * <p>Unlike a server certificate there is no private key and no name. The {@code CertificateId} is the handle,
+     * the certificate's SHA-1 in base32 as AWS's evaluation suite records it, and its status starts as {@code Active}.
      */
     public SigningCertificate uploadSigningCertificate(String userName, String certificateBody) {
         if (certificateBody == null) {
             throw IamValidationErrors.notNull("certificateBody");
         }
         checkMaterialLength(certificateBody, "CertificateBody", MAX_SIGNING_CERTIFICATE_BODY_LENGTH);
-        X509Certificate parsed = parseUploadedCertificate(certificateBody, "CertificateBody");
+        String malformed = "Certificate " + certificateBody + " is malformed.";
+        byte[] encoded;
+        try {
+            encoded = parseUploadedCertificate(certificateBody, malformed).getEncoded();
+        } catch (CertificateEncodingException e) {
+            LOG.debugv("Could not re-encode an uploaded signing certificate: {0}", e.getMessage());
+            throw new AwsException("MalformedCertificate", malformed, 400);
+        }
         synchronized (signingCertificateLock) {
             // Confirmed under the lock, not before it: DeleteUser checks for certificates holding
             // the same lock, so the two cannot interleave into a certificate owned by a user that
             // no longer exists.
             getUser(userName);
+            // A certificate the user already has is answered as it is stored, and one of another user is refused.
+            Optional<SigningCertificate> same = storedSigningCertificateMatching(encoded);
+            if (same.isPresent()) {
+                if (userName.equals(same.get().getUserName())) {
+                    return same.get();
+                }
+                throw new AwsException("DuplicateCertificate", "Duplicate certificate uploaded.", 409);
+            }
             // Counted inside the lock with the write, so two concurrent uploads cannot both see
             // room for one more.
             if (userSigningCertificates(userName).size() >= MAX_SIGNING_CERTIFICATES_PER_USER) {
                 throw IamQuotaRefusals.exceeded("UploadSigningCertificate", "SigningCertificatesPerUser",
                         MAX_SIGNING_CERTIFICATES_PER_USER);
             }
-            // The model's DuplicateCertificate is account-wide, not per user: "the same
-            // certificate is associated with an IAM user in the account".
-            if (storedSigningCertificateMatching(parsed)) {
-                throw new AwsException("DuplicateCertificate",
-                        "The same certificate is associated with an IAM user in the account.", 409);
-            }
             SigningCertificate stored = new SigningCertificate();
             stored.setUserName(userName);
-            stored.setCertificateId(randomId(SIGNING_CERTIFICATE_ID_LENGTH));
+            stored.setCertificateId(Totp.base32Encode(Digests.sha1Digest().digest(encoded)));
             stored.setCertificateBody(certificateBody);
             stored.setStatus(CREDENTIAL_STATUS_ACTIVE);
-            stored.setUploadDate(Instant.now());
+            stored.setUploadDate(clock.instant());
             signingCertificates.put(stored.getCertificateId(), stored);
             LOG.infov("Uploaded signing certificate {0} for user {1}",
                     stored.getCertificateId(), userName);
@@ -5078,16 +5713,10 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
      */
     private SigningCertificate userSigningCertificate(String userName, String certificateId) {
         getUser(userName); // validates existence
-        SigningCertificate certificate = signingCertificates.get(certificateId)
+        return signingCertificates.get(certificateId)
+                .filter(certificate -> userName.equals(certificate.getUserName()))
                 .orElseThrow(() -> new AwsException("NoSuchEntity",
-                        "The Signing Certificate with id " + certificateId
-                                + " cannot be found.", 404));
-        if (!userName.equals(certificate.getUserName())) {
-            throw new AwsException("NoSuchEntity",
-                    "The Signing Certificate with id " + certificateId
-                            + " cannot be found.", 404);
-        }
-        return certificate;
+                        "The Certificate with id " + certificateId + " cannot be found.", 404));
     }
 
     private List<SigningCertificate> userSigningCertificates(String userName) {
@@ -5098,21 +5727,12 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     }
 
     /**
-     * Whether an equivalent certificate is already stored in this account, compared on the encoded
+     * The equivalent certificate already stored in this account, compared on the encoded
      * form rather than the PEM text so that the same certificate re-wrapped or re-indented still
      * counts as the same one.
      */
-    private boolean storedSigningCertificateMatching(X509Certificate candidate) {
-        byte[] encoded;
-        try {
-            encoded = candidate.getEncoded();
-        } catch (CertificateEncodingException e) {
-            // A certificate that just parsed should always re-encode. Treating it as unique is the
-            // safe direction: it refuses nothing the model accepts.
-            LOG.debugv("Could not re-encode an uploaded signing certificate: {0}", e.getMessage());
-            return false;
-        }
-        return signingCertificates.scan(key -> true).stream().anyMatch(stored -> {
+    private Optional<SigningCertificate> storedSigningCertificateMatching(byte[] encoded) {
+        return signingCertificates.scan(key -> true).stream().filter(stored -> {
             try {
                 return Arrays.equals(encoded,
                         Pem.parseCertificate(stored.getCertificateBody()).getEncoded());
@@ -5121,7 +5741,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
                         stored.getCertificateId(), e.getMessage());
                 return false;
             }
-        });
+        }).findFirst();
     }
 
     // SSH public keys
@@ -5129,14 +5749,12 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
 
     /**
      * Stores an SSH public key against a user. AWS accepts the body in {@code ssh-rsa} form or as
-     * PEM, so both are read, and the body is kept exactly as it arrived: a caller that uploaded
-     * PEM gets that PEM back rather than a re-encoding of it.
+     * PEM, so both are read, and the body is kept exactly as it arrived, which is also what the upload answers.
      *
-     * <p>The encoding is distinguished from the material, because the model separates them:
-     * something that is neither form is {@code UnrecognizedPublicKeyEncoding}, while something in
-     * a recognised form that will not parse, or a key under the minimum length, is
-     * {@code InvalidPublicKey}. Each answers the message AWS's evaluation suite records for it, as
-     * {@link IamRecordedRefusals} reads it.
+     * <p>A body no key can be read from is {@code UnrecognizedPublicKeyEncoding}, an {@code ssh-rsa} line whose
+     * second field is no key among them, and a key that is read but can't be used is {@code InvalidPublicKey}. AWS
+     * is recorded answering the first for text and for a broken {@code ssh-rsa} line and the second for a 1024 bit
+     * key.
      */
     public SshPublicKey uploadSshPublicKey(String userName, String body) {
         if (body == null) {
@@ -5145,7 +5763,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         checkMaterialLength(body, "SSHPublicKeyBody", MAX_SSH_PUBLIC_KEY_BODY_LENGTH);
         RSAPublicKey key = readSshPublicKey(body);
         if (key.getModulus().bitLength() < MIN_SSH_PUBLIC_KEY_BITS) {
-            throw IamRecordedRefusals.refusal("UploadSSHPublicKey", "InvalidPublicKey");
+            throw unusableSshPublicKey();
         }
         String fingerprint = SshPublicKeys.openSshFingerprint(SshPublicKeys.openSshBlob(key));
         synchronized (sshPublicKeyLock) {
@@ -5163,9 +5781,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             if (existing.stream().anyMatch(k -> fingerprint.equals(k.getFingerprint()))) {
                 // 400, not 409. DuplicateCertificate next door is 409, but the model gives
                 // DuplicateSSHPublicKey a 400, so the neighbouring pattern is the wrong guide.
-                throw new AwsException("DuplicateSSHPublicKey",
-                        "The SSH public key is already associated with the specified IAM user.",
-                        400);
+                throw new AwsException("DuplicateSSHPublicKey", "Duplicate SSH public key uploaded.", 400);
             }
             SshPublicKey stored = new SshPublicKey();
             stored.setUserName(userName);
@@ -5173,7 +5789,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             stored.setFingerprint(fingerprint);
             stored.setSshPublicKeyBody(body);
             stored.setStatus(CREDENTIAL_STATUS_ACTIVE);
-            stored.setUploadDate(Instant.now());
+            stored.setUploadDate(clock.instant());
             sshPublicKeys.put(stored.getSshPublicKeyId(), stored);
             LOG.infov("Uploaded SSH public key {0} for user {1}",
                     stored.getSshPublicKeyId(), userName);
@@ -5182,22 +5798,19 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     }
 
     /**
-     * The key in the requested encoding. {@code Encoding} is required and is one of SSH or PEM, so
-     * a stored PEM key asked for as SSH is converted, and the other way round.
+     * The key in the requested encoding, an {@code ssh-rsa} line without the comment it was uploaded with, as AWS's
+     * evaluation suite records it. {@code Encoding} is required and is one of SSH or PEM, which
+     * {@link IamRequestShapes} holds it to, so a stored PEM key asked for as SSH is converted, and the other way
+     * round.
      */
     public SshPublicKey getSshPublicKey(String userName, String keyId, String encoding) {
-        IamRequestShapes.checkMember("GetSSHPublicKey", "Encoding", encoding);
         synchronized (sshPublicKeyLock) {
             SshPublicKey stored = userSshPublicKey(userName, keyId);
             String body = stored.getSshPublicKeyBody();
             boolean storedAsPem = SshPublicKeys.looksLikePem(body);
             boolean wantPem = "PEM".equals(encoding);
-            // Returned unchanged when the encoding already matches, so a body is only ever
-            // rewritten to answer a request for the other form. Re-encoding it anyway would drop
-            // an OpenSSH line's trailing comment and re-wrap a caller's PEM.
-            String wanted = storedAsPem == wantPem
-                    ? body
-                    : convertSshPublicKey(body, wantPem);
+            // A PEM asked for as PEM is answered with the line wrapping its caller gave it.
+            String wanted = storedAsPem && wantPem ? body : convertSshPublicKey(body, wantPem);
             // A copy, so re-encoding for one reader never rewrites what is stored.
             SshPublicKey view = new SshPublicKey();
             view.setUserName(stored.getUserName());
@@ -5230,15 +5843,16 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         }
     }
 
-    /** The key re-encoded into the other accepted form. */
+    /** The key encoded in the form asked for. */
     private String convertSshPublicKey(String body, boolean toPem) {
         RSAPublicKey key = readSshPublicKey(body);
         return toPem ? SshPublicKeys.toPem(key) : SshPublicKeys.toOpenSsh(key);
     }
 
     /**
-     * Reads either accepted encoding. The distinction the model draws is between an encoding it
-     * does not recognise and material in a recognised encoding that will not parse.
+     * Reads either accepted encoding. What no key can be read from is refused as an encoding that is not
+     * recognised, whichever form it begins as, and a key of another type than {@code ssh-rsa} as one that can't be
+     * used.
      */
     private RSAPublicKey readSshPublicKey(String body) {
         boolean pem = SshPublicKeys.looksLikePem(body);
@@ -5248,7 +5862,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         boolean openSsh = !pem && !SshPublicKeys.opensAsPem(body)
                 && body.stripLeading().startsWith("ssh-");
         if (!pem && !openSsh) {
-            throw IamRecordedRefusals.refusal("UploadSSHPublicKey", "UnrecognizedPublicKeyEncoding");
+            throw unreadableSshPublicKey();
         }
         try {
             if (pem) {
@@ -5265,26 +5879,30 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
                 throw new SshPublicKeyException(
                         "the line is labelled " + label + " but the blob declares " + blobType);
             }
-            // A key type other than ssh-rsa reaches rsaKeyOf and fails there: the encoding was
-            // recognised, so what is wrong is the key, which is the error the model separates.
+            if (!"ssh-rsa".equals(blobType) && SshPublicKeys.carriesAKey(blob)) {
+                throw unusableSshPublicKey();
+            }
             return SshPublicKeys.rsaKeyOf(blob);
         } catch (SshPublicKeyException | NumberFormatException e) {
             LOG.debugv("Rejected an unreadable SSH public key: {0}", e.getMessage());
-            throw IamRecordedRefusals.refusal("UploadSSHPublicKey", "InvalidPublicKey");
+            throw unreadableSshPublicKey();
         }
+    }
+
+    private static AwsException unreadableSshPublicKey() {
+        return new AwsException("UnrecognizedPublicKeyEncoding", "Invalid public key uploaded.", 400);
+    }
+
+    private static AwsException unusableSshPublicKey() {
+        return new AwsException("InvalidPublicKey", "Invalid body for public key", 400);
     }
 
     /** A key of that id belonging to that user, reported as missing when it belongs to another. */
     private SshPublicKey userSshPublicKey(String userName, String keyId) {
         getUser(userName); // validates existence
-        SshPublicKey stored = sshPublicKeys.get(keyId)
+        return sshPublicKeys.get(keyId).filter(stored -> userName.equals(stored.getUserName()))
                 .orElseThrow(() -> new AwsException("NoSuchEntity",
-                        "The SSH Public Key with id " + keyId + " cannot be found.", 404));
-        if (!userName.equals(stored.getUserName())) {
-            throw new AwsException("NoSuchEntity",
-                    "The SSH Public Key with id " + keyId + " cannot be found.", 404);
-        }
-        return stored;
+                        "The Public Key with id " + keyId + " cannot be found.", 404));
     }
 
     private List<SshPublicKey> userSshPublicKeys(String userName) {
@@ -5316,7 +5934,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             return Optional.empty();
         }
         String pathAndName = deletionTaskId.substring("task".length(), deletionTaskId.lastIndexOf('/'));
-        return Optional.of(regionResolver.buildGlobalArn("iam", "role" + pathAndName));
+        return Optional.of(regionResolver.buildGlobalArn("iam", IamResourceType.ROLE.stem() + pathAndName));
     }
 
     // Service-specific credentials
@@ -5329,9 +5947,8 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
      * <p>The secret half is returned here and by the reset, and nowhere else: there is no get
      * operation, and the list is defined without it.
      *
-     * <p>A request wrong in both halves is answered for the user: recordings validated against AWS
-     * answer a user that does not exist beside a service that is not supported with the user, so
-     * the user is confirmed before the service name is read. What the bounds of
+     * <p>A request wrong in both halves is answered for the service, as AWS's evaluation suite
+     * records it. What the bounds of
      * {@code CredentialAgeDays} say is settled ahead of either, by the constraints every request
      * is held to; what is left here is whether the service this is takes the member at all, which
      * cannot be asked before the service is known.
@@ -5339,10 +5956,10 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     public ServiceSpecificCredential createServiceSpecificCredential(
             String userName, String requestedServiceName, Integer credentialAgeDays) {
         synchronized (serviceCredentialLock) {
+            String serviceName = supportedServiceName(requestedServiceName);
             // Confirmed under the lock, as the other per-user credentials are: DeleteUser checks
             // for these holding the same lock.
             getUser(userName);
-            String serviceName = supportedServiceName(requestedServiceName);
             boolean longTermKey = LONG_TERM_API_KEY_SERVICES.contains(serviceName);
             if (credentialAgeDays != null) {
                 if (!longTermKey) {
@@ -5380,7 +5997,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             if (longTermKey) {
                 credential.setServiceCredentialAlias(
                         credentialAliasFor(userName, version, credential.getCreateDate()));
-                credential.setServiceCredentialSecret(randomSecret(40));
+                credential.setServiceCredentialSecret(apiKeySecret(serviceName));
                 if (credentialAgeDays != null) {
                     credential.setExpirationDate(
                             credential.getCreateDate().plus(Duration.ofDays(credentialAgeDays)));
@@ -5527,6 +6144,11 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         }
     }
 
+    /** A new secret for a long-term API key; the CloudWatch Logs guide shows its keys as {@code ACWL<token>}. */
+    private String apiKeySecret(String serviceName) {
+        return ServicePrincipals.of("logs").equals(serviceName) ? "ACWL" + randomSecret(36) : randomSecret(40);
+    }
+
     /**
      * Replaces the secret half and returns the new one. The credential keeps its id, its service
      * and its service user name or alias: only what authenticates with it changes.
@@ -5537,7 +6159,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         synchronized (serviceCredentialLock) {
             ServiceSpecificCredential credential = userServiceCredential(userName, credentialId);
             if (LONG_TERM_API_KEY_SERVICES.contains(credential.getServiceName())) {
-                credential.setServiceCredentialSecret(randomSecret(40));
+                credential.setServiceCredentialSecret(apiKeySecret(credential.getServiceName()));
             } else {
                 credential.setServicePassword(randomSecret(40));
             }
@@ -5630,7 +6252,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         // The serial number is the ARN, and the ARN embeds the path, so two devices of the same
         // name under different paths are genuinely different devices, as AWS says: "Use with
         // path to uniquely identify a virtual MFA device."
-        String serialNumber = iamArn("mfa", normalizedPath, name);
+        String serialNumber = iamArn(IamResourceType.MFA, normalizedPath, name);
         // AWS's own model leaves a gap here: virtualMFADeviceName has no maximum length, but the
         // serial number it mints is a serialNumberType, capped at 256. A long-but-valid name would
         // therefore produce a device whose serial every other MFA operation rejects, so it could
@@ -5722,9 +6344,9 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             }
             // Codes are checked last, so a request that would be rejected for the device's state
             // does not depend on the caller having got the codes right.
-            requireConsecutiveCodes(device, code1, code2, ENABLE_DRIFT_STEPS);
+            spendConsecutiveCodes(device, code1, code2, ENABLE_DRIFT_STEPS);
             device.setUserName(userName);
-            device.setEnableDate(Instant.now());
+            device.setEnableDate(clock.instant());
             virtualMfaDevices.put(serialNumber, device);
         }
         LOG.infov("Enabled MFA device {0} for user {1}", serialNumber, userName);
@@ -5755,7 +6377,8 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
      * Re-synchronizes an assigned device. This is the same pair-of-codes check as
      * {@link #enableMfaDevice}, over a wider drift window: a device needing resync is by
      * definition one whose clock has wandered, so accepting only the current window would reject
-     * exactly the case the operation exists to fix.
+     * exactly the case the operation exists to fix. The pair is spent as well, so of several calls
+     * with the same one a single call succeeds, as AWS records it.
      */
     public void resyncMfaDevice(String userName, String serialNumber, String code1, String code2) {
         validateIamResourceName(userName, "UserName");
@@ -5767,7 +6390,8 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
                         "Device with serial number " + serialNumber + " is not assigned to user "
                                 + userName + ".", 404);
             }
-            requireConsecutiveCodes(device, code1, code2, RESYNC_DRIFT_STEPS);
+            spendConsecutiveCodes(device, code1, code2, RESYNC_DRIFT_STEPS);
+            virtualMfaDevices.put(serialNumber, device);
         }
     }
 
@@ -5786,12 +6410,14 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     }
 
     public void untagMfaDevice(String serialNumber, List<String> tagKeys) {
+        if (!AwsArnUtils.isArn(serialNumber)) {
+            throw new AwsException("NoSuchEntity", "Invalid ARN: " + serialNumber + ".", 404);
+        }
+        requireTagKeys(tagKeys);
         synchronized (mfaDeviceLock) {
             VirtualMfaDevice device = getVirtualMfaDevice(serialNumber);
             Map<String, String> remaining = new LinkedHashMap<>(device.getTags());
-            if (tagKeys != null) {
-                tagKeys.forEach(remaining::remove);
-            }
+            tagKeys.forEach(remaining::remove);
             device.setTags(remaining);
             virtualMfaDevices.put(serialNumber, device);
         }
@@ -5802,13 +6428,9 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     }
 
     public VirtualMfaDevice getVirtualMfaDevice(String serialNumber) {
-        if (serialNumber == null) {
-            throw new AwsException("NoSuchEntity",
-                    "The MFA device with serial number null cannot be found.", 404);
-        }
-        return virtualMfaDevices.get(serialNumber)
+        return Optional.ofNullable(serialNumber).flatMap(virtualMfaDevices::get)
                 .orElseThrow(() -> new AwsException("NoSuchEntity",
-                        "The MFA device with serial number " + serialNumber + " cannot be found.", 404));
+                        "MFA Device with serial number " + serialNumber + " does not exist.", 404));
     }
 
     private List<VirtualMfaDevice> mfaDevicesForUser(String userName) {
@@ -5819,16 +6441,19 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     }
 
     /**
-     * Rejects the request unless the two codes are consecutive outputs of the device's seed,
-     * allowing the counter to start anywhere within {@code driftSteps} of the current window.
+     * Rejects the request unless the two codes are consecutive outputs of the device's seed that it was not used
+     * with before, allowing the counter to start anywhere within {@code driftSteps} of the current window, and
+     * marks them as used on the device, which the caller stores.
      */
-    private void requireConsecutiveCodes(VirtualMfaDevice device, String code1, String code2, int driftSteps) {
-        if (!VirtualMfaCodes.matchesConsecutiveCodes(device.getBase32Seed(), code1, code2,
-                driftSteps, Instant.now())) {
+    private void spendConsecutiveCodes(VirtualMfaDevice device, String code1, String code2, int driftSteps) {
+        OptionalLong step = VirtualMfaCodes.stepOfConsecutiveCodes(device.getBase32Seed(), code1, code2,
+                driftSteps, Instant.now(), device.getLastUsedTotpStep());
+        if (step.isEmpty()) {
             // Recorded on EnableMFADevice and ResyncMFADevice, 2026-11-05, wholly fixed text.
             throw new AwsException("InvalidAuthenticationCode",
                     "Authentication code for device is not valid.", 403);
         }
+        device.setLastUsedTotpStep(step.getAsLong());
     }
 
     /**
@@ -5878,11 +6503,10 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
      * takes the device "that is associated with the IAM user who is making the GetSessionToken
      * call", so a serial naming a device enabled for somebody else authenticates nobody.
      *
-     * <p>A key IAM does not hold is the one caller whose claim is taken as made. There is no
-     * identity behind such a key and so no device of its own to check, and this emulator already
-     * reads those keys as the account root acting as itself rather than as nobody: refusing the
-     * claim instead would leave a client configured with an MFA profile unable to mint a session
-     * against the default credentials at all.
+     * <p>A key IAM does not hold acts as the account root, whose devices Floci does not keep. With IAM
+     * enforcement on it so has no device to present and its claim is refused, since a policy may be waiting for
+     * one. With it off no policy asks, and the claim is taken as made: a client configured with an MFA profile
+     * mints its session against the default credentials.
      *
      * <p>The code is held to the device's own seed, as {@code EnableMFADevice} and
      * {@code ResyncMFADevice} hold theirs, with the same one step of drift the enable path allows,
@@ -5902,13 +6526,11 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             return RequestMfaClaim.NONE;
         }
         if (serialNumber == null || tokenCode == null) {
-            // Which half is missing decides the sentence: no code is a code that cannot validate,
-            // and no serial is a device nothing can be looked up by.
-            return tokenCode == null ? RequestMfaClaim.invalidCode() : RequestMfaClaim.unknownSerial();
+            return RequestMfaClaim.incomplete();
         }
         Optional<String> userName = mfaUserName(accessKeyId);
         if (userName.isEmpty()) {
-            return holdsKey(accessKeyId)
+            return enforcementEnabled || holdsKey(accessKeyId)
                     ? RequestMfaClaim.unknownSerial()
                     : RequestMfaClaim.authenticated(clock.instant());
         }
@@ -5957,22 +6579,6 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         }
         sessions.get(sessionAccessKeyId).ifPresent(session -> {
             session.setMfaAuthenticatedAt(authenticatedAt);
-            sessions.put(sessionAccessKeyId, session);
-        });
-    }
-
-    /**
-     * Records every ARN the request that made the session named in {@code PolicyArns}, and the unique IDs of the
-     * policies they name now. An ARN of no policy is kept without an ID, so it still restricts the session.
-     */
-    void recordManagedSessionPolicies(String sessionAccessKeyId, List<String> policyArns) {
-        if (sessionAccessKeyId == null || policyArns.isEmpty()) {
-            return;
-        }
-        sessions.get(sessionAccessKeyId).ifPresent(session -> {
-            session.setManagedSessionPolicyArns(policyArns);
-            session.setManagedSessionPolicyIds(policyArns.stream()
-                    .flatMap(arn -> managedSessionPolicy(session, arn).stream()).map(IamPolicy::getPolicyId).toList());
             sessions.put(sessionAccessKeyId, session);
         });
     }
@@ -6027,27 +6633,88 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     }
 
     /**
-     * Records the values {@code sessionAccessKeyId} was minted with that its requests carry, under the global keys
-     * they are carried as ({@link SessionCredential#getCarriedKeys}): its source identity as
-     * {@code aws:SourceIdentity}.
+     * Records a value {@code sessionAccessKeyId} was minted with that its requests carry, under the global key it is
+     * carried as ({@link SessionCredential#getCarriedKeys}), beside those recorded before it: its source identity as
+     * {@code aws:SourceIdentity}, the OIDC provider its role was assumed through as {@code aws:FederatedProvider}.
      */
-    public void recordCarriedKeys(String sessionAccessKeyId, Map<String, String> keys) {
-        if (sessionAccessKeyId == null || keys == null || keys.isEmpty()) {
+    public void recordCarriedKey(String sessionAccessKeyId, String key, String value) {
+        if (key != null && value != null) {
+            recordCarriedKeys(sessionAccessKeyId, Map.of(key, value));
+        }
+    }
+
+    /**
+     * Records the condition keys {@code sessionAccessKeyId}'s requests carry a value as that Floci does not know, each
+     * named as {@link IamPolicyEvaluator#UNKNOWN_KEYS} names it: no Allow that depends on one applies to the session's
+     * requests, and a Deny does.
+     */
+    void recordUnknownKeys(String sessionAccessKeyId, List<String> keys) {
+        if (keys.size() == 1) {
+            recordCarriedKey(sessionAccessKeyId, IamPolicyEvaluator.UNKNOWN_KEYS, keys.getFirst());
+        } else if (!keys.isEmpty()) {
+            String covering = keys.stream().allMatch(key -> key.startsWith(GLOBAL_KEYS)) ? GLOBAL_KEYS + "*" : "*";
+            recordCarriedKeys(sessionAccessKeyId, Map.of(IamPolicyEvaluator.UNKNOWN_KEYS, covering,
+                    LISTED_UNKNOWN_KEYS, String.join(UNKNOWN_KEY_SEPARATOR, keys)));
+        }
+    }
+
+    /**
+     * {@link #recordUnknownKeys} for a session made by assuming a role or the root user of {@code accountId} with a
+     * session of {@code callerAccountId} that has {@code callersKeys} ({@link #unknownKeys(String)}): the source
+     * identity among them, and the origin identity in the caller's account or organization. "If the role is within
+     * that boundary, AWS STS carries TIP context into the new role session"
+     * (https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_providers_tip.html).
+     */
+    void passUnknownKeys(List<String> callersKeys, String callerAccountId, String sessionAccessKeyId,
+                         String accountId) {
+        List<String> passed = new ArrayList<>();
+        StsQueryHandler.sourceIdentityCompanion().ifPresent(companion -> passed.add(companion.carried()));
+        if (accountId.equals(callerAccountId) || PrincipalOrganization.OrganizationContext.ofOneOrganization(
+                organizationContextOf(accountId), organizationContextOf(callerAccountId))) {
+            passed.add(IamConditionContextResolver.ORIGIN_IDENTITY_KEYS);
+        }
+        passed.retainAll(callersKeys);
+        recordUnknownKeys(sessionAccessKeyId, passed);
+    }
+
+    /**
+     * The keys {@link #recordUnknownKeys} recorded for the session {@code accessKeyId}. A session that has run out has
+     * them too: without them a session it opened just before would pass for one whose values are all known.
+     */
+    List<String> unknownKeys(String accessKeyId) {
+        return unknownKeys(callerCarriedKeys(accessKeyId));
+    }
+
+    /** The keys {@link #recordUnknownKeys} recorded in {@code carriedKeys}. */
+    private static List<String> unknownKeys(Map<String, String> carriedKeys) {
+        String recorded = carriedKeys.getOrDefault(LISTED_UNKNOWN_KEYS,
+                carriedKeys.get(IamPolicyEvaluator.UNKNOWN_KEYS));
+        return recorded == null ? List.of() : List.of(recorded.split(UNKNOWN_KEY_SEPARATOR));
+    }
+
+    /** Records several such values together, by the key each is carried as ({@link #recordCarriedKey}). */
+    public void recordCarriedKeys(String sessionAccessKeyId, Map<String, String> values) {
+        if (sessionAccessKeyId == null || values.isEmpty()) {
             return;
         }
         sessions.get(sessionAccessKeyId).ifPresent(session -> {
+            Map<String, String> keys = new LinkedHashMap<>(session.getCarriedKeys());
+            keys.putAll(values);
             session.setCarriedKeys(keys);
             sessions.put(sessionAccessKeyId, session);
         });
     }
 
-    /** Records the keys of a web identity session's token it carries ({@link SessionCredential#getWebIdentityKeys}). */
-    public void recordWebIdentityKeys(String sessionAccessKeyId, Map<String, List<String>> keys) {
-        if (sessionAccessKeyId == null || keys == null || keys.isEmpty()) {
+    /**
+     * Records the condition keys of a web identity token that its session's requests carry, which the IAM User Guide
+     * marks "Available in session" ({@link SessionCredential#getCognitoIdentityClaims}).
+     */
+    public void recordIdentityClaims(String sessionAccessKeyId, Map<String, List<String>> claims) {
+        if (sessionAccessKeyId == null || claims.isEmpty()) {
             return;
         }
         sessions.get(sessionAccessKeyId).ifPresent(session -> {
-            session.setWebIdentityKeys(keys);
+            session.setCognitoIdentityClaims(claims);
             sessions.put(sessionAccessKeyId, session);
         });
     }
@@ -6092,6 +6759,25 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
                 issuedByRoot(session) ? AwsArnUtils.parse(session.getIssuerArn()).accountId()
                         : issuingUser(session).map(IamUser::getUserId).orElse(null),
                 session.getWebIdentityProvider(), session.isAssumedWithMfa(), session.getEc2RoleDelivery()));
+    }
+
+    /**
+     * Whether {@code accessKeyId} is a session {@code GetCredentialsForIdentity} gave: it keeps the claims of an
+     * identity's token by their own names ({@link SessionCredential#getCognitoIdentityClaims}) and has the name Cognito
+     * gives each session it opens. One the identity's application opened at STS under a name of its own is not.
+     */
+    public boolean isIdentityCredentials(String accessKeyId) {
+        return findSessionAnyAccount(accessKeyId).filter(session -> session.getCognitoIdentityClaims().containsKey("sub")
+                && StsIdentityPoolSessions.SESSION_NAME.equals(session.getRoleSessionName())).isPresent();
+    }
+
+    /**
+     * The policies that limit, beside the caller's own, what another service requests for the caller that signs with
+     * {@code accessKeyId}. Credentials {@code GetCredentialsForIdentity} gave call no operation of Cognito Identity,
+     * which refuses them itself where they call it directly.
+     */
+    public List<String> limitsOfRequestsMadeFor(String accessKeyId) {
+        return accessKeyId != null && isIdentityCredentials(accessKeyId) ? List.of(NO_COGNITO_IDENTITY) : List.of();
     }
 
     /**
@@ -6181,21 +6867,12 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
                                                              Map<String, String> providerTags,
                                                              ContextProvider contextProvider,
                                                              String identityCenterInstanceArn) {
-        if (identityCenterInstanceArn != null) {
-            validateIdentityCenterInstanceArn(identityCenterInstanceArn);
-            if (contextProvider == null) {
-                throw new AwsException("InvalidInput",
-                        "ContextProvider must be specified when IdentityCenterInstanceArn is provided.", 400);
-            }
-        }
-        if (contextProvider != null) {
-            validateContextProvider(contextProvider);
-        }
+        validatePropagation(contextProvider, identityCenterInstanceArn);
         if (url == null) {
             throw IamValidationErrors.notNull("url");
         }
         if (!url.startsWith("https://")) {
-            throw new AwsException("ValidationError",
+            throw new AwsException("InvalidInput",
                     "The OpenID Connect provider URL must begin with https://.", 400);
         }
         if (url.length() > MAX_OIDC_URL_LENGTH) {
@@ -6207,6 +6884,11 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         if (normalizedUrl.isBlank()) {
             throw new AwsException("ValidationError", "The OpenID Connect provider URL is not valid.", 400);
         }
+        if (isOutboundWebIdentityIssuer(url, regionResolver.getPartition())) {
+            throw new AwsException("InvalidInput", "Creating an OIDC provider with an STS issuer URL from the same"
+                    + " partition is not supported. Within a partition, use AssumeRole instead of web identity"
+                    + " federation.", 400);
+        }
         if (thumbprintList != null && thumbprintList.size() > MAX_OIDC_THUMBPRINTS) {
             throw IamQuotaRefusals.exceeded("CreateOpenIDConnectProvider", OIDC_THUMBPRINTS_QUOTA);
         }
@@ -6214,13 +6896,13 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             throw IamQuotaRefusals.exceeded("CreateOpenIDConnectProvider", OIDC_CLIENT_IDS_QUOTA);
         }
 
-        String arn = iamArn("oidc-provider", "/", normalizedUrl);
+        String arn = iamArn(IamResourceType.OIDC_PROVIDER, "/", normalizedUrl);
         OpenIDConnectProvider provider = new OpenIDConnectProvider();
         provider.setArn(arn);
         provider.setUrl(normalizedUrl);
         provider.setClientIdList(clientIdList == null ? new ArrayList<>() : new ArrayList<>(clientIdList));
         provider.setThumbprintList(thumbprintList == null ? new ArrayList<>() : new ArrayList<>(thumbprintList));
-        provider.setCreateDate(Instant.now());
+        provider.setCreateDate(clock.instant());
         if (providerTags != null && !providerTags.isEmpty()) {
             provider.setTags(providerTags);
         }
@@ -6247,6 +6929,44 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
                                             boolean removeContextProvider,
                                             boolean removeIdentityCenterInstance) {
         requireProviderArn(arn);
+        validatePropagationChange(contextProvider, identityCenterInstanceArn, removeContextProvider,
+                removeIdentityCenterInstance);
+        synchronized (oidcProviderLock) {
+            OpenIDConnectProvider existing = getOpenIDConnectProvider(arn);
+            validatePropagationOf(existing.getContextProvider(), existing.getIdentityCenterInstanceArn(),
+                    identityCenterInstanceArn, removeContextProvider);
+            OpenIDConnectProvider updated = existing.copy();
+            if (contextProvider != null) {
+                updated.setContextProvider(contextProvider.copy());
+            } else if (removeContextProvider) {
+                updated.setContextProvider(null);
+            }
+            if (identityCenterInstanceArn != null) {
+                updated.setIdentityCenterInstanceArn(identityCenterInstanceArn);
+            } else if (removeIdentityCenterInstance) {
+                updated.setIdentityCenterInstanceArn(null);
+            }
+            oidcProviders.put(arn, updated);
+        }
+    }
+
+    /** The trusted identity propagation a new OIDC or SAML provider may be given. */
+    static void validatePropagation(ContextProvider contextProvider, String identityCenterInstanceArn) {
+        if (identityCenterInstanceArn != null) {
+            validateIdentityCenterInstanceArn(identityCenterInstanceArn);
+            if (contextProvider == null) {
+                throw new AwsException("InvalidInput",
+                        "ContextProvider must be specified when IdentityCenterInstanceArn is provided.", 400);
+            }
+        }
+        if (contextProvider != null) {
+            validateContextProvider(contextProvider);
+        }
+    }
+
+    /** What one request may change of a provider's trusted identity propagation. */
+    static void validatePropagationChange(ContextProvider contextProvider, String identityCenterInstanceArn,
+                                          boolean removeContextProvider, boolean removeIdentityCenterInstance) {
         if (contextProvider != null && removeContextProvider) {
             throw new AwsException("InvalidInput",
                     "ContextProvider and RemoveContextProvider cannot both be specified in the same request.", 400);
@@ -6268,28 +6988,18 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         if (identityCenterInstanceArn != null) {
             validateIdentityCenterInstanceArn(identityCenterInstanceArn);
         }
-        synchronized (oidcProviderLock) {
-            OpenIDConnectProvider existing = getOpenIDConnectProvider(arn);
-            if (removeContextProvider && existing.getIdentityCenterInstanceArn() != null) {
-                throw new AwsException("InvalidInput",
-                        "Cannot remove ContextProvider while an IAM Identity Center instance is associated.", 400);
-            }
-            if (identityCenterInstanceArn != null && existing.getContextProvider() == null) {
-                throw new AwsException("InvalidInput",
-                        "ContextProvider must be configured before associating an IAM Identity Center instance.", 400);
-            }
-            OpenIDConnectProvider updated = existing.copy();
-            if (contextProvider != null) {
-                updated.setContextProvider(contextProvider.copy());
-            } else if (removeContextProvider) {
-                updated.setContextProvider(null);
-            }
-            if (identityCenterInstanceArn != null) {
-                updated.setIdentityCenterInstanceArn(identityCenterInstanceArn);
-            } else if (removeIdentityCenterInstance) {
-                updated.setIdentityCenterInstanceArn(null);
-            }
-            oidcProviders.put(arn, updated);
+    }
+
+    /** What a provider with this context provider and instance may be changed to. */
+    static void validatePropagationOf(ContextProvider held, String heldInstanceArn, String identityCenterInstanceArn,
+                                      boolean removeContextProvider) {
+        if (removeContextProvider && heldInstanceArn != null) {
+            throw new AwsException("InvalidInput",
+                    "Cannot remove ContextProvider while an IAM Identity Center instance is associated.", 400);
+        }
+        if (identityCenterInstanceArn != null && held == null) {
+            throw new AwsException("InvalidInput",
+                    "ContextProvider must be configured before associating an IAM Identity Center instance.", 400);
         }
     }
 
@@ -6352,8 +7062,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         requireProviderArn(arn);
         synchronized (oidcProviderLock) {
             if (oidcProviders.get(arn).isEmpty()) {
-                throw new AwsException("NoSuchEntity",
-                        "OpenId connect Provider " + arn + " cannot be found.", 404);
+                throw removedProviderNotFound(arn);
             }
             oidcProviders.delete(arn);
         }
@@ -6393,6 +7102,18 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             updated.remove(clientId);
             provider.setClientIdList(updated);
             oidcProviders.put(arn, provider);
+        }
+    }
+
+    /** What a provider that is not there is told by the operations that delete one or take a tag off it. */
+    private static AwsException removedProviderNotFound(String arn) {
+        return new AwsException("NoSuchEntity", "OpenId connect Provider " + arn + " cannot be found.", 404);
+    }
+
+    /** Refuses a request that takes tags off but names none. */
+    private static void requireTagKeys(List<String> tagKeys) {
+        if (tagKeys == null || tagKeys.isEmpty()) {
+            throw new AwsException("InvalidInput", "The provided tag keys must not be null/empty.", 400);
         }
     }
 
@@ -6438,8 +7159,9 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
 
     public void untagOpenIDConnectProvider(String arn, List<String> tagKeys) {
         requireProviderArn(arn);
+        requireTagKeys(tagKeys);
         synchronized (oidcProviderLock) {
-            OpenIDConnectProvider provider = getOpenIDConnectProvider(arn);
+            OpenIDConnectProvider provider = oidcProviders.get(arn).orElseThrow(() -> removedProviderNotFound(arn));
             Map<String, String> remaining = new LinkedHashMap<>(provider.getTags());
             tagKeys.forEach(remaining::remove);
             provider.setTags(remaining);
@@ -6456,19 +7178,31 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     // Internal helpers
     // =========================================================================
 
-    /** Returns the secret for an active access key, an unexpired temporary session or a service's key. */
+    /** Whether the operator declares administrators of its own accounts ({@code floci.services.iam.bootstrap-principals-file}). */
+    public boolean declaresBootstrapAdministrators() {
+        return bootstrapPrincipals != null;
+    }
+
+    /**
+     * Returns the secret for an active access key, an unexpired temporary session or a service's key. A credential only
+     * one service's own signature checks may verify ({@link #findSecretKeyForVerification}) has none here, as for a key
+     * IAM does not know.
+     */
     public Optional<String> findSecretKey(String accessKeyId) {
         return activeAccessKeySecret(accessKeyId)
-                .or(() -> currentSession(accessKeyId).map(SessionCredential::getSecretAccessKey))
+                .or(() -> acceptedSession(accessKeyId).filter(session -> !s3VerificationOnly(session))
+                        .map(SessionCredential::getSecretAccessKey))
                 .or(() -> servicePrincipalKey(accessKeyId).map(ServicePrincipalKeys.Key::secretAccessKey));
     }
 
     /**
      * Returns a temporary session secret only when the issued session token also matches, and a service's key, a
-     * long-term key, only when the request carries no session token.
+     * long-term key, only when the request carries no session token. A credential only one service's own signature
+     * checks may verify ({@link #findSecretKeyForVerification}) has none here, as for a key IAM does not know.
      */
     public Optional<String> findSecretKey(String accessKeyId, String sessionToken) {
-        return activeAccessKeySecret(accessKeyId).or(() -> currentSession(accessKeyId)
+        return activeAccessKeySecret(accessKeyId).or(() -> acceptedSession(accessKeyId)
+                .filter(session -> !s3VerificationOnly(session))
                 .filter(session -> hasMatchingSessionToken(session, sessionToken))
                 .map(SessionCredential::getSecretAccessKey))
                 .or(() -> sessionToken != null ? Optional.empty()
@@ -6490,6 +7224,55 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     }
 
     /**
+     * As {@link #findSecretKey(String, String)}, and also for a credential Floci minted for one service's signature
+     * checks alone, when {@code signingService} is that service: a session for its backends' S3 calls
+     * ({@link #s3VerificationOnly}) for {@code s3}, and a service-call key ({@link #registerServiceCallKey}), which
+     * carries no session token, for the service its calls are signed for. Only a service's own signature checks call
+     * it, for a request signed for that service: for {@code s3} the S3 header signature and POST policy checks
+     * ({@code S3PostPolicySigner}), the presigned URL filter and generator and S3's check that a key is one IAM holds,
+     * and {@code SigV4HeaderSignatureFilter} for the scope a request is signed for. There the request is still decided
+     * by {@code IamEnforcementFilter}, which holds such a credential to its own scope. No other verifier may call it: a
+     * credential Floci mints for one service's calls is no identity anywhere else.
+     */
+    public Optional<String> findSecretKeyForVerification(String accessKeyId, String sessionToken,
+                                                         String signingService) {
+        return activeAccessKeySecret(accessKeyId)
+                .or(() -> acceptedSession(accessKeyId)
+                        .filter(session -> !s3VerificationOnly(session) || "s3".equals(signingService))
+                        .filter(session -> hasMatchingSessionToken(session, sessionToken))
+                        .map(SessionCredential::getSecretAccessKey))
+                .or(() -> sessionToken != null ? Optional.empty()
+                        : servicePrincipalKey(accessKeyId).map(ServicePrincipalKeys.Key::secretAccessKey))
+                .or(() -> serviceCallKeys.secretFor(accessKeyId, sessionToken, signingService));
+    }
+
+    /**
+     * Whether only S3's own signature checks may verify a request signed with {@code session}: a credential Floci mints
+     * for one of its own backends' S3 calls, which no other service may take for its holder's identity. That is an
+     * internal presigned URL's session, S3 Select's pre-authorized read ({@link #registerPreAuthorizedSession}), which is
+     * one, a forward access session ({@link #registerForwardAccessSession}), and a session Floci restricted to S3 when
+     * it minted it for a backend's S3 calls ({@link #restrictToS3Verification}).
+     */
+    private static boolean s3VerificationOnly(SessionCredential session) {
+        return session.getPresignedAction() != null || session.getForwardedAccessKeyId() != null
+                || session.isS3VerificationOnly();
+    }
+
+    /**
+     * Restricts the session {@code accessKeyId} names to S3's own signature checks ({@link #s3VerificationOnly}), for
+     * one Floci minted for its backends' S3 calls alone, such as the role session floci-duck reads an external table
+     * with. Call it right after the session is registered, before its credentials leave the caller.
+     */
+    public void restrictToS3Verification(String accessKeyId) {
+        currentSession(accessKeyId).ifPresent(session -> {
+            session.setS3VerificationOnly(true);
+            String accountId = session.getOriginAccountId() != null ? session.getOriginAccountId()
+                    : regionResolver.getAccountId();
+            putSessionForAccount(accountId, accessKeyId, session);
+        });
+    }
+
+    /**
      * Whether this temporary access key and session token are those of a session that has expired
      * on the injected clock but is still stored, which {@link #findSecretKey(String, String)} finds
      * no secret for. AWS answers such a credential as expired, not as a key it does not know. The
@@ -6504,12 +7287,14 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
 
     /** Role chaining requires a live role credential with this request's matching issued token. */
     public boolean isRoleSession(String accessKeyId, String sessionToken) {
-        return currentSession(accessKeyId)
+        return acceptedSession(accessKeyId)
                 .filter(session -> hasMatchingSessionToken(session, sessionToken))
+                // An EC2 instance-profile session is the instance's own identity, not role chaining.
+                .filter(session -> session.getEc2InstanceId() == null)
                 .map(SessionCredential::getRoleArn)
                 .filter(AwsArnUtils::isArn)
                 .map(AwsArnUtils::parse)
-                .filter(arn -> "iam".equals(arn.service()) && arn.resource().startsWith("role/"))
+                .filter(arn -> "iam".equals(arn.service()) && arn.resource().startsWith(IamResourceType.ROLE.prefix()))
                 .isPresent();
     }
 
@@ -6530,6 +7315,27 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     }
 
     /**
+     * The source identity of the session {@code accessKeyId} names, for its own token alone. A session that has expired
+     * since its request was let in still gives it: none would read as a session without one.
+     */
+    public String findSourceIdentity(String accessKeyId, String sessionToken) {
+        return findSessionForCallerContext(accessKeyId)
+                .filter(session -> hasMatchingSessionToken(session, sessionToken))
+                .map(SessionCredential::getSourceIdentity).orElse(null);
+    }
+
+    /** Whether the session {@code accessKeyId} has a source identity Floci does not know; one it assumes has it too. */
+    public boolean hasUnknownSourceIdentity(String accessKeyId) {
+        return namesSourceIdentity(unknownKeys(accessKeyId));
+    }
+
+    /** Whether {@code unknownKeys} has the key a session carries its source identity as. */
+    static boolean namesSourceIdentity(List<String> unknownKeys) {
+        return StsQueryHandler.sourceIdentityCompanion()
+                .filter(companion -> unknownKeys.contains(companion.carried())).isPresent();
+    }
+
+    /**
      * When the session a temporary access key belongs to expires, for callers that must not hand
      * out something outliving it. Empty for a long-term key, which names no session, and for a
      * session already expired, which no longer resolves.
@@ -6547,6 +7353,51 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         return DEFAULT_DEPLOYER_SECRET_ACCESS_KEY.equals(secretAccessKey);
     }
 
+    /** The EC2 node for which IMDS issued this live credential, when it is an instance session. */
+    public Optional<String> findEc2SessionInstanceId(String accessKeyId) {
+        return acceptedSession(accessKeyId).map(SessionCredential::getEc2InstanceId);
+    }
+
+    /** Live instance-profile provenance, never inferred from an assumed role's session name. */
+    public Optional<SessionCredential> ec2InstanceProfileSession(String accessKeyId) {
+        return acceptedSession(accessKeyId)
+                .filter(session -> session.getEc2RoleId() != null && !session.getEc2RoleId().isBlank())
+                .filter(session -> session.getEc2InstanceArn() != null);
+    }
+
+    /** Live IMDS instance-identity credentials, without an IAM policy grant. */
+    public Optional<SessionCredential> ec2InstanceIdentitySession(String accessKeyId) {
+        return acceptedSession(accessKeyId).filter(session -> {
+            if (session.getEc2InstanceArn() == null || session.getEc2InstanceId() == null
+                    || !session.getEc2InstanceId().matches("i-(?:[0-9a-f]{8}|[0-9a-f]{17})")
+                    || session.getEc2RoleId() != null || session.getExpiration() == null
+                    || session.isAssumeRoleIssued() || session.isLambdaExecutionRole()
+                    || session.getEcsTaskArn() != null || session.getSessionPolicyDocument() != null
+                    || session.isManagedSessionPolicyPresent()) {
+                return false;
+            }
+            try {
+                AwsArnUtils.Arn instance = AwsArnUtils.parse(session.getEc2InstanceArn());
+                return instance.service().equals("ec2") && !instance.region().isEmpty()
+                        && instance.resource().equals(Ec2ResourceType.INSTANCE.prefix() + session.getEc2InstanceId())
+                        && instance.accountId().equals(session.getOriginAccountId())
+                        && session.getEc2InstanceId().equals(session.getRoleSessionName())
+                        && (instance.accountId() + ":" + INSTANCE_IDENTITY_ROLE + ":" + session.getEc2InstanceId())
+                        .equals(session.getAssumedRoleId())
+                        && AwsArnUtils.Arn.global(instance.partition(), "iam", instance.accountId(),
+                        IamResourceType.ROLE.prefix() + INSTANCE_IDENTITY_ROLE).toString().equals(session.getRoleArn());
+            } catch (IllegalArgumentException invalidIdentity) {
+                LOG.debug("Refusing an invalid EC2 instance-identity credential record");
+                return false;
+            }
+        });
+    }
+
+    /** Whether an access key ID identifies Floci's documented public deployer credential. */
+    public boolean isSeededDeployerAccessKey(String accessKeyId) {
+        return DEFAULT_DEPLOYER_ACCESS_KEY_ID.equals(accessKeyId);
+    }
+
     /**
      * Like {@link #findSecretKey(String, String)}, but finds a long-term key whichever account owns
      * it. Only for callers with no account in scope that check the owner themselves, such as the
@@ -6557,10 +7408,12 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
                 .map(secret -> new OwnedSecretKey(secret, accessKeys instanceof AccountAwareStorageBackend<AccessKey> aware
                         ? aware.accountId() : null));
         return own
-                .or(() -> currentSession(accessKeyId)
+                .or(() -> acceptedSession(accessKeyId)
+                        .filter(session -> !s3VerificationOnly(session))
                         .filter(session -> hasMatchingSessionToken(session, sessionToken))
                         .map(session -> new OwnedSecretKey(session.getSecretAccessKey(), null)))
                 .or(() -> activeAccessKeyInAnyAccount(accessKeyId)
+                        .filter(entry -> !accountClosed(entry.accountId()))
                         .map(entry -> new OwnedSecretKey(entry.value().getSecretAccessKey(), entry.accountId())));
     }
 
@@ -6628,7 +7481,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     /**
      * The usable long-term API key credential with this id in this account, read in place: one for a service whose
      * key is presented as a bearer token AWS reads as its user, as the generated {@code bearerTokens} section lists
-     * (Amazon Bedrock's), and no other service's long-term key, which stands for nobody here.
+     * (Amazon Bedrock's and CloudWatch Logs'), and no other service's long-term key, which stands for nobody here.
      */
     private Optional<ServiceSpecificCredential> apiKeyCredential(String credentialId) {
         if (credentialId == null || !credentialId.startsWith(SERVICE_CREDENTIAL_ID_PREFIX)) {
@@ -6685,17 +7538,67 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         return aware.findAllAccountEntries(accessKeyId);
     }
 
+    /** The secret of an active long-term key of the account in scope, none once that account is closed. */
     private Optional<String> activeAccessKeySecret(String accessKeyId) {
         return accessKeys.get(accessKeyId)
                 .filter(accessKey -> "Active".equals(accessKey.getStatus()))
+                .filter(accessKey -> !accountClosed(accessKeys instanceof AccountAwareStorageBackend<AccessKey> aware
+                        ? aware.accountId() : null))
                 .map(AccessKey::getSecretAccessKey);
+    }
+
+    /**
+     * What an IAM user signs with: its active access key, whichever account holds it, or a live session of
+     * GetSessionToken, which has a token, an end and an issue time.
+     */
+    record UserCredential(String accountId, IamUser user, String secretAccessKey, String sessionToken, Instant expiration,
+                          Instant issuedAt) {
+        @Override
+        public String toString() {
+            return "UserCredential[redacted]";
+        }
+    }
+
+    Optional<UserCredential> userCredential(String accessKeyId) {
+        return activeAccessKeyInAnyAccount(accessKeyId)
+                .filter(key -> !accountClosed(key.accountId()))
+                .flatMap(key -> findUser(key.accountId(), key.value().getUserName()).map(user -> new UserCredential(
+                        key.accountId(), user, key.value().getSecretAccessKey(), "", null, null)))
+                .or(() -> acceptedSession(accessKeyId).filter(SessionCredential::isSessionTokenCredential)
+                        .flatMap(session -> issuingUser(session).map(user -> new UserCredential(
+                                session.getOriginAccountId(), user, session.getSecretAccessKey(),
+                                session.getSessionToken(), session.getExpiration(), session.getIssuedAt()))));
+    }
+
+    /** A live session of GetFederationToken and the IAM user whose access key asked for it. */
+    record FederatedUserCredential(SessionCredential session, IamUser issuer) {
+        @Override
+        public String toString() {
+            return "FederatedUserCredential[redacted]";
+        }
+    }
+
+    /**
+     * The session of a federated user that {@code accessKeyId} names, for a consumer that decides by itself what the
+     * session may do. Only one with an end and a session policy that it still has, whose issuer still exists: without a
+     * policy the issuer's own policies allow the session nothing, which a consumer that reads "no session policy" would
+     * take for no limit. And only one stored since Floci records the IDs of its managed session policies: an older one
+     * may have more limits than its record says.
+     */
+    Optional<FederatedUserCredential> federatedUserCredential(String accessKeyId) {
+        return acceptedSession(accessKeyId).filter(IamService::isFederatedUserSession)
+                .filter(session -> session.getExpiration() != null && session.getManagedSessionPolicyIds() != null)
+                .filter(session -> session.getSessionPolicyDocument() != null
+                        && !session.getSessionPolicyDocument().isBlank()
+                        || !currentSessionPolicyArns(session).isEmpty())
+                .flatMap(session -> issuingUser(session).map(user -> new FederatedUserCredential(session, user)));
     }
 
     public record EksSessionIdentity(String accountId, String roleArn, String roleId, String instanceId) {}
 
     /** Returns only identity metadata, never the session secret or token. */
     public Optional<EksSessionIdentity> findEksSessionIdentity(String accessKeyId) {
-        return currentSession(accessKeyId).map(session -> new EksSessionIdentity(
+        return acceptedSession(accessKeyId).map(session -> new EksSessionIdentity(
                 session.getOriginAccountId(), session.getRoleArn(), session.getEc2RoleId(), session.getEc2InstanceId()));
     }
 
@@ -6706,7 +7609,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         if (sessionToken == null || sessionToken.isBlank()) {
             return Optional.empty();
         }
-        return currentSession(accessKeyId)
+        return acceptedSession(accessKeyId)
                 .filter(session -> session.getEc2InstanceId() != null && !session.getEc2InstanceId().isBlank())
                 .filter(session -> hasMatchingSessionToken(session, sessionToken))
                 .map(session -> new Ec2InstanceIdentity(session.getOriginAccountId(), session.getEc2InstanceId()));
@@ -6717,6 +7620,30 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     }
 
     /**
+     * The live session {@code accessKeyId} names, none once the account it belongs to is closed or purged: a lookup
+     * that accepts a credential, for its secret or for the identity it stands for, uses this one. A lookup that only
+     * narrows what a session may do ({@link #currentSession}) must not: for it an empty answer means no restriction,
+     * which would make a closed account's session less restricted instead of refused.
+     */
+    private Optional<SessionCredential> acceptedSession(String accessKeyId) {
+        return currentSession(accessKeyId).filter(session -> !accountClosed(sessionAccountId(session)));
+    }
+
+    /** The account a session acts in: the one its role names, else the one it was minted for. */
+    private static String sessionAccountId(SessionCredential session) {
+        return AwsArnUtils.accountOrDefault(session.getRoleArn(), session.getOriginAccountId());
+    }
+
+    /**
+     * Whether {@code accountId} is closed, in its post-closure period or for good (purged), so that its credentials and
+     * sessions are no longer accepted. False for no account and when Organizations is not deployed.
+     */
+    public boolean accountClosed(String accountId) {
+        return accountId != null && !accountId.isBlank() && closedAccountLookup != null
+                && closedAccountLookup.isResolvable() && closedAccountLookup.get().isClosed(accountId);
+    }
+
+    /**
      * Whether {@code session} has expired as of {@code now}: from the instant its expiration names.
      * Every lookup, the enforcement check and the sweep share this boundary.
      */
@@ -6724,13 +7651,26 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         return session.getExpiration() != null && !session.getExpiration().isAfter(now);
     }
 
-    private static boolean hasMatchingSessionToken(SessionCredential session, String sessionToken) {
-        if (sessionToken == null || session.getSessionToken() == null) {
-            return false;
+    private boolean hasMatchingSessionToken(SessionCredential session, String sessionToken) {
+        return isSessionToken(session.getSessionToken(), sessionToken);
+    }
+
+    /** Whether a request carries the token that was issued. A key that has none takes no addition either. */
+    public boolean isSessionToken(String issued, String carried) {
+        return issued != null && carried != null && MessageDigest.isEqual(issued.getBytes(StandardCharsets.UTF_8),
+                (issued.isEmpty() ? carried : withoutAddition(carried)).getBytes(StandardCharsets.UTF_8));
+    }
+
+    /**
+     * The token that a request carries, up to the first of {@code floci.auth.session-token-delimiters}. It is still
+     * what a caller sent and proves nothing by itself: {@link #isSessionToken} says whether it was issued.
+     */
+    public String withoutAddition(String carried) {
+        int end = 0;
+        while (carried != null && end < carried.length() && sessionTokenDelimiters.indexOf(carried.charAt(end)) < 0) {
+            end++;
         }
-        return MessageDigest.isEqual(
-                session.getSessionToken().getBytes(StandardCharsets.UTF_8),
-                sessionToken.getBytes(StandardCharsets.UTF_8));
+        return carried == null ? null : carried.substring(0, end);
     }
 
     public Optional<AccessKey> findAccessKey(String accessKeyId) {
@@ -6810,15 +7750,165 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
                 sessionPolicyDocument, originAccountId, null, null);
     }
 
+    /** Records provenance only for the normal AssumeRole operation, without persisting it. */
+    void registerAssumeRoleSession(String accessKeyId, String secret, String token, String roleArn,
+                                  Instant expiration, String policy, String originAccountId,
+                                  String sessionName, String principalId, boolean managedPolicyPresent) {
+        registerAssumeRoleSession(accessKeyId, secret, token, roleArn, expiration, policy, originAccountId,
+                sessionName, principalId, managedPolicyPresent, null);
+    }
+
+    void registerAssumeRoleSession(String accessKeyId, String secret, String token, String roleArn,
+                                  Instant expiration, String policy, String originAccountId,
+                                  String sessionName, String principalId, boolean managedPolicyPresent,
+                                  SessionCredential verifiedParentSession) {
+        registerAssumeRoleSession(accessKeyId, secret, token, roleArn, expiration, policy, originAccountId,
+                sessionName, principalId, managedPolicyPresent, verifiedParentSession, Map.of());
+    }
+
+    void registerAssumeRoleSession(String accessKeyId, String secret, String token, String roleArn,
+                                  Instant expiration, String policy, String originAccountId,
+                                  String sessionName, String principalId, boolean managedPolicyPresent,
+                                  SessionCredential verifiedParentSession, Map<String, String> sessionTags) {
+        registerAssumeRoleSession(accessKeyId, secret, token, roleArn, expiration, policy, originAccountId,
+                sessionName, principalId, managedPolicyPresent, verifiedParentSession, sessionTags, Map.of());
+    }
+
+    void registerAssumeRoleSession(String accessKeyId, String secret, String token, String roleArn,
+                                  Instant expiration, String policy, String originAccountId,
+                                  String sessionName, String principalId, boolean managedPolicyPresent,
+                                  SessionCredential verifiedParentSession, Map<String, String> sessionTags,
+                                  Map<String, String> transitiveTags) {
+        registerAssumeRoleSession(accessKeyId, secret, token, roleArn, expiration, policy, originAccountId,
+                sessionName, principalId, managedPolicyPresent, verifiedParentSession, sessionTags, transitiveTags, null);
+    }
+
+    void registerAssumeRoleSession(String accessKeyId, String secret, String token, String roleArn,
+                                  Instant expiration, String policy, String originAccountId,
+                                  String sessionName, String principalId, boolean managedPolicyPresent,
+                                  SessionCredential verifiedParentSession, Map<String, String> sessionTags,
+                                  Map<String, String> transitiveTags, String sourceIdentity) {
+        registerAssumeRoleSession(accessKeyId, secret, token, roleArn, expiration, policy, originAccountId,
+                sessionName, principalId, managedPolicyPresent, verifiedParentSession, sessionTags,
+                transitiveTags, sourceIdentity, List.of());
+    }
+
+    void registerAssumeRoleSession(String accessKeyId, String secret, String token, String roleArn,
+                                  Instant expiration, String policy, String originAccountId,
+                                  String sessionName, String principalId, boolean managedPolicyPresent,
+                                  SessionCredential verifiedParentSession, Map<String, String> sessionTags,
+                                  Map<String, String> transitiveTags, String sourceIdentity,
+                                  List<String> managedPolicyArns) {
+        SessionCredential session = new SessionCredential(accessKeyId, secret, token,
+                roleArn, expiration, policy, originAccountId);
+        if (verifiedParentSession != null) {
+            List<SessionCredential> parents = issuedSessionCandidates(verifiedParentSession.getAccessKeyId());
+            if (parents.size() == 1 && parents.getFirst() == verifiedParentSession
+                    && parents.getFirst().isLambdaExecutionRole()
+                    && parents.getFirst().getLambdaExecution() != null
+                    && parents.getFirst().getLambdaParentSession() == null) {
+                session.setLambdaParentSession(parents.getFirst());
+            }
+        }
+        session.setRoleSessionName(sessionName);
+        session.setAssumedRoleId(principalId);
+        session.setAssumeRoleIssued(true);
+        recordManagedSessionPolicies(session, managedPolicyArns);
+        session.setManagedSessionPolicyPresent(managedPolicyPresent || !session.getManagedSessionPolicyArns().isEmpty());
+        session.setSessionTags(sessionTags);
+        session.setTransitiveSessionTags(transitiveTags);
+        session.setSourceIdentity(sourceIdentity);
+        putNewSession(accessKeyId, session);
+    }
+
+    /** Selects native execution/one-hop records for authentication, never claims their identity is current. */
+    public Optional<SessionCredential> lambdaIdentitySession(String accessKeyId) {
+        List<SessionCredential> candidates = issuedSessionCandidates(accessKeyId);
+        if (candidates.size() != 1) {
+            return Optional.empty();
+        }
+        SessionCredential session = candidates.getFirst();
+        if (accountClosed(sessionAccountId(session))) {
+            return Optional.empty();
+        }
+        return (session.isLambdaExecutionRole() && session.getLambdaExecution() != null
+                || session.isAssumeRoleIssued() && session.getLambdaParentSession() != null)
+                ? Optional.of(session) : Optional.empty();
+    }
+
+    /** Bounded private registry view; callers never serialize credential records. */
+    List<SessionCredential> issuedSessionCandidates(String accessKeyId) {
+        if (accessKeyId != null) {
+            return sessions instanceof AccountAwareStorageBackend<SessionCredential> aware
+                    ? aware.findAllAccountEntries(accessKeyId).stream()
+                            .map(AccountAwareStorageBackend.AccountEntry::value).toList()
+                    : sessions.get(accessKeyId).stream().toList();
+        }
+        int[] visited = {0};
+        Predicate<String> selector = key -> {
+            if (++visited[0] > 4096) {
+                throw new IllegalStateException("Issued-session registry limit exceeded");
+            }
+            return true;
+        };
+        if (sessions instanceof AccountAwareStorageBackend<SessionCredential> aware) {
+            return aware.scanAllAccountEntries(selector).stream()
+                    .map(AccountAwareStorageBackend.AccountEntry::value).toList();
+        }
+        return sessions.scan(selector);
+    }
+
     /** Stores the identity returned to the caller when STS creates an assumed-role session. */
     public void registerSession(String sessionAccessKeyId, String secretAccessKey, String sessionToken,
                                 String roleArn, Instant expiration, String sessionPolicyDocument,
                                 String originAccountId, String roleSessionName, String assumedRoleId) {
+        registerSession(sessionAccessKeyId, secretAccessKey, sessionToken, roleArn, expiration,
+                sessionPolicyDocument, originAccountId, roleSessionName, assumedRoleId, Map.of());
+    }
+
+    /** Stores immutable session-owned tags without changing the issuing role's tags. */
+    public void registerSession(String sessionAccessKeyId, String secretAccessKey, String sessionToken,
+                                String roleArn, Instant expiration, String sessionPolicyDocument,
+                                String originAccountId, String roleSessionName, String assumedRoleId,
+                                Map<String, String> sessionTags) {
+        registerSession(sessionAccessKeyId, secretAccessKey, sessionToken, roleArn, expiration,
+                sessionPolicyDocument, originAccountId, roleSessionName, assumedRoleId, sessionTags, Map.of());
+    }
+
+    /** Registers effective tags and their independently retained transitive subset in one storage write. */
+    public void registerSession(String sessionAccessKeyId, String secretAccessKey, String sessionToken,
+                                String roleArn, Instant expiration, String sessionPolicyDocument,
+                                String originAccountId, String roleSessionName, String assumedRoleId,
+                                Map<String, String> sessionTags, Map<String, String> transitiveTags) {
+        registerSession(sessionAccessKeyId, secretAccessKey, sessionToken, roleArn, expiration,
+                sessionPolicyDocument, originAccountId, roleSessionName, assumedRoleId, sessionTags, transitiveTags, null);
+    }
+
+    /** Registers source identity and managed policies atomically with its temporary credentials. */
+    public void registerSession(String sessionAccessKeyId, String secretAccessKey, String sessionToken,
+                                String roleArn, Instant expiration, String sessionPolicyDocument,
+                                String originAccountId, String roleSessionName, String assumedRoleId,
+                                Map<String, String> sessionTags, Map<String, String> transitiveTags,
+                                String sourceIdentity) {
+        registerSession(sessionAccessKeyId, secretAccessKey, sessionToken, roleArn, expiration,
+                sessionPolicyDocument, originAccountId, roleSessionName, assumedRoleId, sessionTags,
+                transitiveTags, sourceIdentity, List.of());
+    }
+
+    void registerSession(String sessionAccessKeyId, String secretAccessKey, String sessionToken,
+                         String roleArn, Instant expiration, String sessionPolicyDocument,
+                         String originAccountId, String roleSessionName, String assumedRoleId,
+                         Map<String, String> sessionTags, Map<String, String> transitiveTags,
+                         String sourceIdentity, List<String> managedPolicyArns) {
         SessionCredential session = new SessionCredential(sessionAccessKeyId, secretAccessKey, sessionToken,
                 roleArn, expiration, sessionPolicyDocument, originAccountId);
         session.setRoleSessionName(roleSessionName);
         session.setAssumedRoleId(assumedRoleId);
-        sessions.put(sessionAccessKeyId, issuedNow(session));
+        session.setSessionTags(sessionTags);
+        session.setTransitiveSessionTags(transitiveTags);
+        session.setSourceIdentity(sourceIdentity);
+        recordManagedSessionPolicies(session, managedPolicyArns);
+        putNewSession(sessionAccessKeyId, session);
     }
 
     /**
@@ -6836,6 +7926,36 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     public void registerIssuedSession(String sessionAccessKeyId, String secretAccessKey, String sessionToken,
                                       String federatedUserArn, Instant expiration, String sessionPolicyDocument,
                                       String originAccountId, String issuingAccessKeyId) {
+        registerIssuedSession(sessionAccessKeyId, secretAccessKey, sessionToken, federatedUserArn, expiration,
+                sessionPolicyDocument, originAccountId, issuingAccessKeyId, List.of());
+    }
+
+    public void registerIssuedSession(String sessionAccessKeyId, String secretAccessKey, String sessionToken,
+                                      String federatedUserArn, Instant expiration, String sessionPolicyDocument,
+                                      String originAccountId, String issuingAccessKeyId, List<String> managedPolicyArns) {
+        SessionCredential session = issuedSession(sessionAccessKeyId, secretAccessKey, sessionToken,
+                federatedUserArn, expiration, sessionPolicyDocument, originAccountId, issuingAccessKeyId);
+        recordManagedSessionPolicies(session, managedPolicyArns);
+        putNewSession(sessionAccessKeyId, session);
+    }
+
+    /**
+     * Records GetSessionToken provenance after the request's MFA claim has already been checked.
+     * Checking its one-time code again here would consume the same claim twice.
+     */
+    void registerVerifiedSessionToken(String sessionAccessKeyId, String secretAccessKey, String sessionToken,
+                                       Instant expiration, String originAccountId, String issuingAccessKeyId,
+                                       Instant authenticatedAt) {
+        SessionCredential session = issuedSession(sessionAccessKeyId, secretAccessKey, sessionToken, null,
+                expiration, null, originAccountId, issuingAccessKeyId);
+        session.setSessionTokenCredential(true);
+        session.setMfaAuthenticatedAt(authenticatedAt);
+        putNewSession(sessionAccessKeyId, session);
+    }
+
+    private SessionCredential issuedSession(String sessionAccessKeyId, String secretAccessKey, String sessionToken,
+                                            String federatedUserArn, Instant expiration, String sessionPolicyDocument,
+                                            String originAccountId, String issuingAccessKeyId) {
         SessionCredential session = new SessionCredential(sessionAccessKeyId, secretAccessKey, sessionToken,
                 federatedUserArn, expiration, sessionPolicyDocument, originAccountId);
         Optional<IamUser> issuingUser = issuingAccessKeyId == null ? Optional.empty()
@@ -6846,9 +7966,9 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             session.setIssuerArn(issuingUser.get().getArn());
             session.setIssuerUserId(issuingUser.get().getUserId());
         } else if (issuingAccessKeyId == null || !holdsKey(issuingAccessKeyId)) {
-            session.setIssuerArn(regionResolver.buildGlobalArn("iam", originAccountId, "root"));
+            session.setIssuerArn(regionResolver.buildGlobalArn("iam", originAccountId, IamResourceType.ROOT.prefix()));
         }
-        sessions.put(sessionAccessKeyId, issuedNow(session));
+        return session;
     }
 
     /**
@@ -6898,7 +8018,8 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
      * several and a role carries one, so the first is the one applied, which this emulator's own
      * reading documents. Only a boundary still registered is applied: a request stored before the
      * registration changed names an ARN with no document, and a role bounded by a document nobody
-     * can read would be a role nothing can use.
+     * can read would be a role nothing can use. The request is kept with the session, so a caller
+     * whose session has ended is refused rather than read as one without a boundary.
      */
     public Optional<String> delegatedRoleBoundaryArn(String callerAccessKeyId) {
         if (callerAccessKeyId == null) {
@@ -6907,8 +8028,11 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         // The session was minted in the partner's namespace and the request it bounds runs in the
         // customer's, so this is one of the lookups that has to span accounts, as
         // findSessionAnyAccount describes: an account-scoped get would miss it.
-        return findSessionAnyAccount(callerAccessKeyId)
-                .map(SessionCredential::getDelegatedRoleBoundaryArns)
+        Optional<SessionCredential> session = findSessionAnyAccount(callerAccessKeyId);
+        if (session.isEmpty()) {
+            refuseEndedSession(callerAccessKeyId);
+        }
+        return session.map(SessionCredential::getDelegatedRoleBoundaryArns)
                 .flatMap(arns -> arns.stream().filter(partnerPermissionBoundaries::containsKey).findFirst());
     }
 
@@ -6935,6 +8059,14 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     public void registerSessionForAccount(String accountId, String sessionAccessKeyId, String secretAccessKey,
                                           String sessionToken, String roleArn, Instant expiration,
                                           String sessionPolicyDocument, String roleSessionName) {
+        registerSessionForAccount(accountId, sessionAccessKeyId, secretAccessKey, sessionToken, roleArn,
+                expiration, sessionPolicyDocument, roleSessionName, null);
+    }
+
+    /** Stores an explicitly named role session with its issuance-time principal identity. */
+    public void registerSessionForAccount(String accountId, String sessionAccessKeyId, String secretAccessKey,
+                                          String sessionToken, String roleArn, Instant expiration,
+                                          String sessionPolicyDocument, String roleSessionName, String assumedRoleId) {
         if (accountId == null || accountId.isBlank()) {
             throw new IllegalArgumentException("Session account ID must not be blank");
         }
@@ -6942,6 +8074,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
                 sessionAccessKeyId, secretAccessKey, sessionToken, roleArn, expiration, sessionPolicyDocument,
                 accountId);
         session.setRoleSessionName(roleSessionName);
+        session.setAssumedRoleId(assumedRoleId);
         putSessionForAccount(accountId, sessionAccessKeyId, issuedNow(session));
     }
 
@@ -6965,19 +8098,126 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
      * revoking role sessions).
      */
     private SessionCredential issuedNow(SessionCredential session) {
-        session.setIssuedAt(clock.instant());
+        recordSessionIssueTime(session);
         return session;
     }
 
+    /**
+     * Registers a verified Cognito identity with the same real credential and policy path as STS, its verified tags
+     * together with the session in its owner's account.
+     */
+    public void registerCognitoIdentitySession(String ownerAccountId, String accessKeyId, String secretKey,
+                                               String sessionToken, String roleArn, Instant expiration,
+                                               String policy, List<String> managedPolicyArns, String originAccountId,
+                                               String sessionName, String assumedRoleId,
+                                               Map<String, List<String>> claims, Map<String, String> tags,
+                                               List<String> transitiveTagKeys) {
+        SessionCredential session = new SessionCredential(accessKeyId, secretKey, sessionToken, roleArn,
+                expiration, policy, originAccountId);
+        session.setRoleSessionName(sessionName);
+        session.setAssumedRoleId(assumedRoleId);
+        // Cognito had it from AssumeRoleWithWebIdentity, so it verifies as every session of an assumed role does.
+        session.setAssumeRoleIssued(true);
+        recordManagedSessionPolicies(session, managedPolicyArns);
+        session.setManagedSessionPolicyPresent(!managedPolicyArns.isEmpty());
+        session.setCognitoIdentityClaims(claims);
+        String provider = ServicePrincipals.of("cognito-identity");
+        session.setWebIdentityProvider(provider);
+        session.setCarriedKeys(Map.of(IamConditionContextResolver.FEDERATED_PROVIDER_KEY, provider));
+        session.setSessionTags(tags);
+        session.setTransitiveTagKeys(transitiveTagKeys);
+        putSessionForAccount(ownerAccountId, accessKeyId, session);
+    }
+
     private void putSessionForAccount(String accountId, String sessionAccessKeyId, SessionCredential session) {
+        recordSessionIssueTime(session);
         if (sessions instanceof AccountAwareStorageBackend<SessionCredential> aware) {
             aware.putForAccount(accountId, sessionAccessKeyId, session);
         } else {
-            sessions.put(sessionAccessKeyId, session);
+            putNewSession(sessionAccessKeyId, session);
+        }
+    }
+
+    private void putNewSession(String accessKeyId, SessionCredential session) {
+        recordSessionIssueTime(session);
+        sessions.put(accessKeyId, session);
+    }
+
+    private void recordSessionIssueTime(SessionCredential session) {
+        if (session.getIssuedAt() == null) {
+            session.setIssuedAt(clock.instant());
         }
     }
 
     public record PresignedScope(String action, String resourceArn) {
+    }
+
+    /**
+     * Registers a credential Floci hands one of its own backends for one request it has already authorized: S3
+     * Select's floci-duck read of the object a SelectObjectContent was allowed. Like a presigned URL's credential it
+     * carries {@code action} on {@code resourceArn} alone ({@link #presignedScope}), with {@code policyDocument} as its
+     * session policy, and it is pre-authorized ({@link #isPreAuthorizedSession}): IamEnforcementFilter and S3 accept
+     * it for exactly that request without evaluating any policy a second time, and refuse it for anything else. It
+     * is held in this process only, and its holder unregisters it ({@link #unregisterSession}) once the request is
+     * done.
+     */
+    public void registerPreAuthorizedSession(String accountId, String accessKeyId, String secretAccessKey,
+                                             String sessionToken, Instant expiration, String policyDocument,
+                                             String action, String resourceArn) {
+        registerPresignedUrlSession(accountId, accessKeyId, secretAccessKey, sessionToken, expiration, policyDocument,
+                action, resourceArn);
+        preAuthorizedSessions.add(accessKeyId);
+    }
+
+    /** Whether {@code accessKeyId} is a current credential {@link #registerPreAuthorizedSession} registered. */
+    public boolean isPreAuthorizedSession(String accessKeyId) {
+        return accessKeyId != null && preAuthorizedSessions.contains(accessKeyId)
+                && presignedScope(accessKeyId).isPresent();
+    }
+
+    /**
+     * Marks the session {@code accessKeyId} names as one Floci opened to make a single call of a service's own with,
+     * and hands to nobody. The call runs in {@code sourceAccount}, the account of the resource the service calls for,
+     * whichever account the session's role is of ({@link #resolveAccountId}). It is marked until it is unregistered
+     * ({@link #unregisterSession}).
+     */
+    public void registerServiceCallSession(String accessKeyId, String sourceAccount) {
+        serviceCallSessions.put(accessKeyId, sourceAccount);
+    }
+
+    /**
+     * Whether a request with {@code accessKeyId} and {@code sessionToken} is the call a service makes with a session
+     * {@link #registerServiceCallSession} marked. The key alone says nothing, as others may come to know it: only
+     * Floci holds the token, so it is asked for whether or not signatures are validated.
+     */
+    public boolean isServiceCallSession(String accessKeyId, String sessionToken) {
+        return accessKeyId != null && serviceCallSessions.containsKey(accessKeyId)
+                && isSessionWithToken(accessKeyId, sessionToken);
+    }
+
+    /**
+     * Marks the session {@code accessKeyId} names as one Floci opened for a single request of a service's own whose
+     * receiver hands its headers on, as an API does to its integration. Whoever gets them has the token too, so the
+     * mark is for the first request alone ({@link #takeServiceRequest}), and {@link #isServiceCallSession} does not
+     * read it.
+     */
+    public void registerServiceRequestSession(String accessKeyId) {
+        serviceRequestSessions.add(accessKeyId);
+    }
+
+    /**
+     * Whether a request with {@code accessKeyId} and {@code sessionToken} is the one a session
+     * {@link #registerServiceRequestSession} marked was opened for. It is true once: this uses the mark up, so it has
+     * to be asked before the request's headers go to anyone.
+     */
+    public boolean takeServiceRequest(String accessKeyId, String sessionToken) {
+        return accessKeyId != null && serviceRequestSessions.contains(accessKeyId)
+                && isSessionWithToken(accessKeyId, sessionToken) && serviceRequestSessions.remove(accessKeyId);
+    }
+
+    private boolean isSessionWithToken(String accessKeyId, String sessionToken) {
+        return currentSession(accessKeyId).filter(session -> hasMatchingSessionToken(session, sessionToken))
+                .isPresent();
     }
 
     public Optional<PresignedScope> presignedScope(String accessKeyId) {
@@ -7007,6 +8247,217 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     }
 
     /**
+     * The credentials of a forward access session ({@link #registerForwardAccessSession}), whose secret and token are
+     * kept out of its string form.
+     */
+    public record ForwardAccessCredentials(String accessKeyId, String secretAccessKey, String sessionToken) {
+        @Override
+        public String toString() {
+            return "ForwardAccessCredentials[accessKeyId=" + accessKeyId + "]";
+        }
+    }
+
+    /**
+     * What a forward access session reaches: the caller whose request it completes, which each of its requests is
+     * decided as ({@link #resolveCallerContext}), the service it comes through, and the S3 paths, each
+     * {@code bucket/key-prefix}, it may read and those it may also write. It reaches nothing else, whatever the caller
+     * may do: no other service, no other S3 action and no other path. {@code roleReads} are the paths it reads with the
+     * permissions of a role instead, each with the access key of that role's session, such as those Lake Formation vends
+     * credentials for.
+     */
+    public record ForwardAccess(String callerAccessKeyId, String service, List<String> readPaths,
+                                List<String> writePaths, Map<String, String> roleReads) {
+
+        public ForwardAccess(String callerAccessKeyId, String service, List<String> readPaths,
+                             List<String> writePaths) {
+            this(callerAccessKeyId, service, readPaths, writePaths, Map.of());
+        }
+
+        private static final Set<String> READ_OBJECT = Set.of("s3:GetObject", "s3:GetObjectVersion");
+        private static final Set<String> READ_BUCKET = Set.of("s3:ListBucket", "s3:GetBucketLocation");
+        private static final Set<String> WRITE_OBJECT = Set.of("s3:PutObject", "s3:AbortMultipartUpload",
+                "s3:ListMultipartUploadParts");
+        private static final Set<String> WRITE_BUCKET = Set.of("s3:ListBucketMultipartUploads");
+        private static final Set<String> LISTINGS = Set.of("s3:ListBucket", "s3:ListBucketMultipartUploads");
+
+        /**
+         * Whether a request signed with the session, for {@code action} of {@code credentialScope} on every one of
+         * {@code resourceArns}, stays inside it. A listing has to list under one of the paths, by {@code listPrefix}.
+         *
+         * <p>For a caller's session this narrows a credential that already acts as the caller: a backstop against its
+         * leaking, not the authorization, since the paths come from text that includes the caller's own query and
+         * every request inside them is still decided on the caller's policies. For a session of an account's root that
+         * Floci mints for its own transfer, whose paths Floci alone builds, it is the boundary.
+         *
+         * <p>A path ending in {@code /} admits every key under it; any other admits that key itself and the keys under
+         * it as a folder ({@code key/...}), never a sibling that merely starts with the same characters.
+         */
+        public boolean permits(String credentialScope, String action, List<String> resourceArns, String listPrefix) {
+            if (!"s3".equals(credentialScope) || action == null || resourceArns == null || resourceArns.isEmpty()) {
+                return false;
+            }
+            for (String resourceArn : resourceArns) {
+                if (!permits(action, resourceArn, listPrefix == null ? "" : listPrefix)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        /**
+         * The access key of the role's session a request the session {@link #permits} is decided as, one that reads
+         * nothing but what is under paths of that role; empty for any other, which is decided as the caller's.
+         */
+        public Optional<String> roleSession(String action, List<String> resourceArns, String listPrefix) {
+            if (!READ_OBJECT.contains(action) && !READ_BUCKET.contains(action)) {
+                return Optional.empty();
+            }
+            Set<String> sessions = new HashSet<>();
+            for (String resourceArn : resourceArns) {
+                sessions.add(roleReads.entrySet().stream()
+                        .filter(read -> new ForwardAccess(callerAccessKeyId, service, List.of(read.getKey()), List.of())
+                                .permits(action, resourceArn, listPrefix == null ? "" : listPrefix))
+                        .map(Map.Entry::getValue).findFirst().orElse(null));
+            }
+            return sessions.size() == 1 ? Optional.ofNullable(sessions.iterator().next()) : Optional.empty();
+        }
+
+        private boolean permits(String action, String resourceArn, String listPrefix) {
+            if (!AwsArnUtils.isArnFor(resourceArn, "s3")) {
+                return false;
+            }
+            String resource = AwsArnUtils.parse(resourceArn).resource();
+            int slash = resource.indexOf('/');
+            String bucket = slash < 0 ? resource : resource.substring(0, slash);
+            String key = slash < 0 ? null : resource.substring(slash + 1);
+            boolean read = key == null ? READ_BUCKET.contains(action) : READ_OBJECT.contains(action);
+            boolean write = key == null ? WRITE_BUCKET.contains(action) : WRITE_OBJECT.contains(action);
+            return read && (within(readPaths, action, bucket, key, listPrefix)
+                    || within(writePaths, action, bucket, key, listPrefix))
+                    || write && within(writePaths, action, bucket, key, listPrefix);
+        }
+
+        private static boolean within(List<String> paths, String action, String bucket, String key,
+                                      String listPrefix) {
+            for (String path : paths) {
+                int slash = path.indexOf('/');
+                if (slash < 0 || !path.substring(0, slash).equals(bucket)) {
+                    continue;
+                }
+                String prefix = path.substring(slash + 1);
+                if (key != null ? under(key, prefix) : !LISTINGS.contains(action) || under(listPrefix, prefix)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /** Whether {@code key} is {@code prefix} itself or under it, a {@code /}-ended prefix being a folder. */
+        private static boolean under(String key, String prefix) {
+            return prefix.isEmpty() || prefix.endsWith("/") ? key.startsWith(prefix)
+                    : key.equals(prefix) || key.startsWith(prefix + "/");
+        }
+    }
+
+    /**
+     * Mints a forward access session in {@code accountId} for a service, {@code service}, to complete in S3 a request
+     * the caller signed with {@code callerAccessKeyId}: an {@code ASIA} key living for {@code lifetime} at most, whose
+     * requests IAM decides as the caller's own with the caller's policies as they are at each request, and which
+     * reaches only {@code readPaths} and {@code writePaths} ({@link ForwardAccess}). The caller's secret is never
+     * used. A caller whose session has already ended gets none.
+     *
+     * @throws AwsException {@code ExpiredTokenException} for an expired caller session
+     */
+    public ForwardAccessCredentials registerForwardAccessSession(String accountId, String callerAccessKeyId,
+                                                                 String service, List<String> readPaths,
+                                                                 List<String> writePaths, Duration lifetime) {
+        return registerForwardAccessSession(accountId, callerAccessKeyId, service, readPaths, writePaths, Map.of(),
+                lifetime);
+    }
+
+    /**
+     * As {@link #registerForwardAccessSession(String, String, String, List, List, Duration)}, for a session that reads
+     * the paths of {@code roleReads} with the permissions of the role each is mapped to, by its ARN. Who may have the
+     * role read for the caller is the service's to decide. Each role gets a session of its own that lives as long,
+     * whose secret nobody is given.
+     */
+    public ForwardAccessCredentials registerForwardAccessSession(String accountId, String callerAccessKeyId,
+                                                                 String service, List<String> readPaths,
+                                                                 List<String> writePaths,
+                                                                 Map<String, String> roleReads, Duration lifetime) {
+        if (accountId == null || accountId.isBlank()) {
+            throw new IllegalArgumentException("Session account ID must not be blank");
+        }
+        if (callerAccessKeyId == null || callerAccessKeyId.isBlank()) {
+            throw new AwsException("AccessDenied", "There is no caller to act for.", 403);
+        }
+        Instant now = clock.instant();
+        if (isExpiredSession(callerAccessKeyId, now)) {
+            throw new AwsException("ExpiredTokenException", "The security token included in the request is expired",
+                    403);
+        }
+        String accessKeyId = TEMPORARY_ACCESS_KEY_PREFIX + randomId(16);
+        String secretAccessKey = randomSecret(40);
+        String sessionToken = randomSecret(200);
+        SessionCredential session = new SessionCredential(accessKeyId, secretAccessKey, sessionToken, null,
+                now.plus(lifetime), null, accountId);
+        session.setForwardedAccessKeyId(callerAccessKeyId);
+        session.setForwardedVia(service);
+        session.setForwardedReadPaths(readPaths);
+        session.setForwardedWritePaths(writePaths);
+        Map<String, String> sessionOfRole = new HashMap<>();
+        Map<String, String> sessionOfPath = new HashMap<>();
+        roleReads.forEach((path, roleArn) -> sessionOfPath.put(path, sessionOfRole.computeIfAbsent(roleArn,
+                arn -> roleReadSession(accountId, arn, now.plus(lifetime)))));
+        session.setForwardedRoleReads(sessionOfPath);
+        putSessionForAccount(accountId, accessKeyId, issuedNow(session));
+        return new ForwardAccessCredentials(accessKeyId, secretAccessKey, sessionToken);
+    }
+
+    /** The access key of a new session of {@code roleArn} that a forward access session's reads are decided as. */
+    private String roleReadSession(String accountId, String roleArn, Instant expiration) {
+        String accessKeyId = TEMPORARY_ACCESS_KEY_PREFIX + randomId(16);
+        SessionCredential session = new SessionCredential(accessKeyId, randomSecret(40), randomSecret(200), roleArn,
+                expiration, null, accountId);
+        session.setS3VerificationOnly(true);
+        putSessionForAccount(accountId, accessKeyId, issuedNow(session));
+        return accessKeyId;
+    }
+
+    /** The reach of the live forward access session {@code accessKeyId} names, or empty for any other key. */
+    public Optional<ForwardAccess> forwardAccess(String accessKeyId) {
+        if (!isTemporaryAccessKey(accessKeyId)) {
+            return Optional.empty();
+        }
+        return currentSession(accessKeyId)
+                .filter(session -> session.getForwardedAccessKeyId() != null)
+                .map(session -> new ForwardAccess(session.getForwardedAccessKeyId(), session.getForwardedVia(),
+                        session.getForwardedReadPaths(), session.getForwardedWritePaths(),
+                        session.getForwardedRoleReads()));
+    }
+
+    /**
+     * Mints a service-call key ({@link ServiceCallKey}) for {@code service}, for the resource {@code sourceArn} of
+     * {@code sourceAccount}, whose requests are signed for {@code signingService} and may perform {@code actions}
+     * alone. One key stands for one source: each resource gets its own, and it holds until
+     * {@link #retireServiceCallKey}.
+     */
+    public ServiceCallKey registerServiceCallKey(String service, String signingService, Set<String> actions,
+                                                 String sourceArn, String sourceAccount) {
+        return serviceCallKeys.mint(service, signingService, actions, sourceArn, sourceAccount);
+    }
+
+    /** The service-call key {@code accessKeyId} names, while it is registered, or empty for any other key. */
+    public Optional<ServiceCallKey> serviceCallKey(String accessKeyId) {
+        return serviceCallKeys.find(accessKeyId);
+    }
+
+    /** Retires the service-call key {@code accessKeyId} names, after which nothing signed with it verifies. */
+    public void retireServiceCallKey(String accessKeyId) {
+        serviceCallKeys.retire(accessKeyId);
+    }
+
+    /**
      * Stores a non-expiring session for a Lambda execution role under the function's account.
      * Lambda launches can happen outside request scope, so the account namespace must be explicit.
      */
@@ -7027,22 +8478,26 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
                                                    String secretAccessKey, String sessionToken, String roleArn,
                                                    String roleSessionName, String assumedRoleId) {
         registerLambdaExecutionRoleSession(accountId, sessionAccessKeyId, secretAccessKey, sessionToken, roleArn,
-                roleSessionName, assumedRoleId, null);
+                roleSessionName, assumedRoleId, null, List.of());
     }
 
     /**
-     * Stores a non-expiring execution-role session with its session token, assumed role ID and an inline session
-     * policy, which scopes it as an assumed role's session policy does; null for none.
+     * Stores a non-expiring execution-role session with its session token, assumed role ID, an inline session policy,
+     * null for none, and the managed policies that are its session policies too. They scope it as an assumed role's
+     * session policies do.
      */
     public void registerLambdaExecutionRoleSession(String accountId, String sessionAccessKeyId,
                                                    String secretAccessKey, String sessionToken, String roleArn,
                                                    String roleSessionName, String assumedRoleId,
-                                                   String sessionPolicyDocument) {
+                                                   String sessionPolicyDocument,
+                                                   List<String> managedSessionPolicyArns) {
         SessionCredential session = new SessionCredential(
                 sessionAccessKeyId, secretAccessKey, sessionToken, roleArn, null, null, accountId);
         session.setRoleSessionName(roleSessionName);
         session.setAssumedRoleId(assumedRoleId);
         session.setSessionPolicyDocument(sessionPolicyDocument);
+        session.setManagedSessionPolicyArns(managedSessionPolicyArns);
+        session.setManagedSessionPolicyPresent(!managedSessionPolicyArns.isEmpty());
         storeWorkloadSession(accountId, session);
         LOG.debugv("Registered Lambda execution-role session {0} under account {1} for {2}",
                 sessionAccessKeyId, accountId, roleArn);
@@ -7058,7 +8513,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
                                                String secretAccessKey, String sessionToken) {
         SessionCredential session = new SessionCredential(
                 sessionAccessKeyId, secretAccessKey, sessionToken, null, null, null, accountId);
-        session.setIssuerArn(regionResolver.buildGlobalArn("iam", accountId, "root"));
+        session.setIssuerArn(regionResolver.buildGlobalArn("iam", accountId, IamResourceType.ROOT.prefix()));
         storeWorkloadSession(accountId, session);
         LOG.debugv("Registered workload account session {0} under account {1}", sessionAccessKeyId, accountId);
     }
@@ -7076,7 +8531,40 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         if (sessions instanceof AccountAwareStorageBackend<SessionCredential> aware) {
             aware.putForAccount(accountId, session.getAccessKeyId(), session);
         } else {
-            sessions.put(session.getAccessKeyId(), session);
+            putNewSession(session.getAccessKeyId(), session);
+
+        }
+    }
+
+    /**
+     * Marks a session of {@link #registerLambdaExecutionRoleSession} as one of a role that a service other than Lambda
+     * assumed for its workload, such as an EMR Serverless job run. STS issued it to that service, so it verifies as
+     * every session of AssumeRole does, for as long as the workload has it.
+     */
+    public void markAssumedForWorkload(String accountId, String accessKeyId) {
+        for (SessionCredential session : issuedSessionCandidates(accessKeyId)) {
+            if (session.isLambdaExecutionRole() && accountId.equals(session.getOriginAccountId())) {
+                session.setAssumedForWorkload(true);
+            }
+        }
+    }
+
+    /** Attaches only native launch metadata to the exact current execution-role session. */
+    public void bindLambdaExecution(String accountId, String accessKeyId,
+                                    LambdaExecutionBinding binding) {
+        List<SessionCredential> candidates = issuedSessionCandidates(accessKeyId);
+        if (candidates.size() != 1) {
+            return;
+        }
+        SessionCredential session = candidates.getFirst();
+        if (session.isLambdaExecutionRole() && accountId.equals(session.getOriginAccountId())
+                && binding.roleArn().equals(session.getRoleArn())) {
+            LambdaExecutionBinding previous = session.getLambdaExecution();
+            if (previous == null ? binding.containerId() == null && binding.containerStartedAt() == null
+                    : previous.containerId() == null && previous.equals(binding.withContainer(null))
+                    || previous.containerStartedAt() == null && previous.equals(binding.withStartedAt(null))) {
+                session.setLambdaExecution(binding);
+            }
         }
     }
 
@@ -7092,6 +8580,15 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         } else {
             sessions.put(session.getAccessKeyId(), session);
         }
+    }
+
+    /**
+     * Registers the session of a role that an AWS service assumed for a workload, in the role's account and outside
+     * request scope. STS issued it to that service, so it verifies as every session of AssumeRole does.
+     */
+    public void registerServiceAssumedRoleSession(SessionCredential session) {
+        session.setAssumeRoleIssued(true);
+        putSessionForAccount(session.getOriginAccountId(), session.getAccessKeyId(), session);
     }
 
     /** IMDS registrations are rebuilt on startup; discard credentials from the previous server. */
@@ -7159,6 +8656,11 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         if (sessionAccessKeyId == null || sessionAccessKeyId.isBlank()) {
             return;
         }
+        forwardAccess(sessionAccessKeyId).ifPresent(access -> Set.copyOf(access.roleReads().values())
+                .forEach(roleSession -> unregisterSession(accountId, roleSession)));
+        preAuthorizedSessions.remove(sessionAccessKeyId);
+        serviceCallSessions.remove(sessionAccessKeyId);
+        serviceRequestSessions.remove(sessionAccessKeyId);
         if (accountId != null && !accountId.isBlank()
                 && sessions instanceof AccountAwareStorageBackend<SessionCredential> aware) {
             aware.deleteForAccount(accountId, sessionAccessKeyId);
@@ -7216,10 +8718,16 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
      * Resolves the account an IAM or temporary access key belongs to. Long-term IAM access keys
      * resolve from their owning account namespace. Temporary credentials resolve from the account
      * encoded in the session's role (or federated-user) ARN when present, otherwise the caller
-     * account captured at mint time. Returns empty for unknown, inactive, or expired credentials.
+     * account captured at mint time. A session a service calls with ({@link #registerServiceCallSession}) resolves to
+     * the account it calls for. Returns empty for unknown, inactive, or expired credentials.
      */
     @Override
     public Optional<String> resolveAccountId(String accessKeyId) {
+        Optional<ServiceCallKey> serviceCall = serviceCallKey(accessKeyId);
+        if (serviceCall.isPresent()) {
+            // The account of the resource the service calls for, whose requests run in it.
+            return Optional.of(serviceCall.get().sourceAccount());
+        }
         Optional<ServicePrincipalKeys.Key> serviceKey = servicePrincipalKey(accessKeyId);
         if (serviceKey.isPresent()) {
             // A service acting for a resource calls in the account that owns the resource.
@@ -7236,7 +8744,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         if (isExpired(session, clock.instant())) {
             return Optional.empty();
         }
-        String account = AwsArnUtils.accountOrDefault(session.getRoleArn(), session.getOriginAccountId());
+        String account = serviceCallSessions.getOrDefault(accessKeyId, sessionAccountId(session));
         return account == null || account.isBlank() ? Optional.empty() : Optional.of(account);
     }
 
@@ -7297,7 +8805,8 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
      * minted with another session's key, an inactive or another account's key, or stored before the
      * issuer was recorded), or its user has since been deleted or recreated under the same name.
      * Such a session is no credential at all, so that neither a resource policy nor a fallback to the
-     * account root can act on its behalf.
+     * account root can act on its behalf. Neither is a session whose role is gone
+     * ({@link #isSessionOfAGoneRole}).
      *
      * <p>A delegated session is not one of these. It records its approver rather than an issuer,
      * by design, so it would read as orphaned on the issuer being absent and stop routing to the
@@ -7305,12 +8814,30 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
      * permissions are resolved, which grants it nothing.
      */
     private boolean isOrphanedIssuedSession(SessionCredential session) {
-        if (session.getDelegatedApproverArn() != null) {
+        if (session.getDelegatedApproverArn() != null || session.getForwardedAccessKeyId() != null) {
             return false;
         }
         boolean issued = isFederatedUserSession(session)
                 || (session.getRoleArn() == null && session.getPresignedAction() == null);
-        return issued && !issuedByRoot(session) && issuingUser(session).isEmpty();
+        return issued ? !issuedByRoot(session) && issuingUser(session).isEmpty() : isSessionOfAGoneRole(session);
+    }
+
+    /**
+     * Whether the role {@code session} assumed, by the role ID it recorded, was deleted since, whether or not another
+     * role has its name now. Without IAM enforcement such a session goes on working, as any key does. One that never
+     * expires is the session of a workload whose service does not renew it, so it goes on as the role that has the name
+     * now, as a renewed one would. The credentials that identify an EC2 instance have no role that could be deleted.
+     */
+    private boolean isSessionOfAGoneRole(SessionCredential session) {
+        String roleArn = session.getRoleArn();
+        boolean namesItsRole = session.getAssumedRoleId() != null || session.getEc2RoleId() != null;
+        if (!enforcementEnabled || !namesItsRole || isAccountRootArn(roleArn) || roleArn != null
+                && roleArn.endsWith(":" + IamResourceType.ROLE.prefix() + INSTANCE_IDENTITY_ROLE)) {
+            return false;
+        }
+        return roleFromArnOrName(roleArn)
+                .filter(role -> session.getExpiration() == null || role.getRoleId() == null || assumedAs(session, role))
+                .isEmpty();
     }
 
     /** A session GetFederationToken minted: its role ARN slot holds the federated user's ARN. */
@@ -7421,7 +8948,8 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     private static boolean isSessionTokenSession(SessionCredential session) {
         return session.getDelegatedApproverArn() == null
                 && session.getRoleArn() == null
-                && session.getPresignedAction() == null;
+                && session.getPresignedAction() == null
+                && session.getForwardedAccessKeyId() == null;
     }
 
     /**
@@ -7469,18 +8997,30 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     }
 
     /**
-     * The document of each managed session policy {@code session} was made with: the policy's default version now. An
-     * ARN that named no policy then, or one deleted since, allows nothing, and so still restricts the session, also
-     * once another policy has the ARN. A policy managed by AWS is known by its ARN alone: it is never deleted, and
-     * Floci gives it a new ID at each start.
+     * The document of each managed session policy {@code session} was made with: the policy's default version now. One
+     * deleted since allows nothing, and so still restricts the session, also once another policy has the ARN. A policy
+     * managed by AWS is known by its ARN alone: it is never deleted, and Floci gives it a new ID at each start. So are
+     * those of a session with no record of the IDs.
      */
     private List<String> managedSessionPolicies(SessionCredential session) {
         return session.getManagedSessionPolicyArns().stream()
-                .map(arn -> managedSessionPolicy(session, arn)
-                        .filter(policy -> AwsManagedPolicies.isManagedPolicyArn(arn)
-                                || session.getManagedSessionPolicyIds().contains(policy.getPolicyId()))
+                .map(arn -> currentSessionPolicy(session, arn)
                         .map(IamPolicy::getDefaultDocument).orElse(ALLOWS_NOTHING))
                 .toList();
+    }
+
+    /** The ARNs of those of its managed session policies that {@code session} still has, for who reads them itself. */
+    List<String> currentSessionPolicyArns(SessionCredential session) {
+        return session.getManagedSessionPolicyArns().stream()
+                .filter(arn -> currentSessionPolicy(session, arn).isPresent()).toList();
+    }
+
+    /** The policy {@code arn} names, if it is the one {@code session} was made with. */
+    private Optional<IamPolicy> currentSessionPolicy(SessionCredential session, String arn) {
+        return managedSessionPolicy(session, arn)
+                .filter(policy -> AwsManagedPolicies.isManagedPolicyArn(arn)
+                        || session.getManagedSessionPolicyIds() == null
+                        || session.getManagedSessionPolicyIds().contains(policy.getPolicyId()));
     }
 
     /** The policy {@code arn} names, one managed by AWS or one of the account of the session's role or user. */
@@ -7607,7 +9147,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
 
     /** The IAM user an approver ARN names, and only where it names one at all. */
     private Optional<IamUser> delegatedApproverUser(String approverArn) {
-        return approverArn != null && AwsArnUtils.parse(approverArn).resource().startsWith("user/")
+        return approverArn != null && AwsArnUtils.parse(approverArn).resource().startsWith(IamResourceType.USER.prefix())
                 ? userFromArnOrName(approverArn) : Optional.empty();
     }
 
@@ -7626,7 +9166,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             return parts.length < 2 ? Optional.empty()
                     : findRole(AwsArnUtils.accountOrDefault(approverArn, regionResolver.getAccountId()), parts[1]);
         }
-        return resource.startsWith("role/") ? roleFromArnOrName(approverArn) : Optional.empty();
+        return resource.startsWith(IamResourceType.ROLE.prefix()) ? roleFromArnOrName(approverArn) : Optional.empty();
     }
 
     /** Whether an ARN names an account root, the one principal whose resource is a bare word. */
@@ -7684,13 +9224,18 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
      * neither deleted here nor then answered as a key that exists nowhere.
      */
     public CallerContext resolveCallerContext(String accessKeyId, Instant now) {
+        if (serviceCallKey(accessKeyId).isPresent()) {
+            // A service principal's key, never an IAM identity: as one it is allowed nothing, not let through.
+            return CallerContext.of(List.of());
+        }
         // Check user access keys, and long-term API keys
         Optional<String> keyUser = longTermKeyUser(accessKeyId);
         if (keyUser.isPresent()) {
             String userName = keyUser.get();
             List<String> identityPolicies = userIdentityPolicies(userName);
             String boundaryDoc = resolveUserBoundaryDocument(userName);
-            return new CallerContext(identityPolicies, null, boundaryDoc);
+            return new CallerContext(identityPolicies, null, boundaryDoc)
+                    .withVerifiedIdentityContext(new VerifiedIdentityContext(Map.of()));
         }
 
         // Check assumed-role sessions. These can be stored under the account that minted the
@@ -7702,6 +9247,10 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
                 deleteSession(accessKeyId, session);
                 return null; // expired — unknown key → bypass
             }
+            if (session.getForwardedAccessKeyId() != null) {
+                return forwardedCallerContext(session.getForwardedAccessKeyId(), now);
+            }
+
             return sessionContext(session);
         }
 
@@ -7710,23 +9259,38 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     }
 
     /**
-     * The policies a session's credentials act under, read from what IAM holds now for the identity it was minted for;
-     * null for a session they cannot be mapped to, which enforcement lets act unchecked.
+     * The context a forward access session's request is decided with: its caller's, as IAM holds it now. The legacy
+     * key gets none, as it is let through unchecked everywhere, and an account's root its implicit allow, under its
+     * account's service control policies as anywhere. A caller IAM no longer holds, or whose key was deactivated or
+     * session has ended since, is allowed nothing, rather than being taken for a credential with no policies to read.
      */
-    private CallerContext sessionContext(SessionCredential session) {
+    private CallerContext forwardedCallerContext(String callerAccessKeyId, Instant now) {
+        if (SigV4RequestValidator.LEGACY_ACCESS_KEY_ID.equals(callerAccessKeyId)) {
+            return null;
+        }
+        if (AccountResolver.isAccountId(callerAccessKeyId)) {
+            return CallerContext.accountRoot();
+        }
+        // An inactive key still resolves to its user's policies.
+        CallerContext caller = isInactiveAccessKey(callerAccessKeyId) ? null
+                : resolveCallerContext(callerAccessKeyId, now);
+        return caller != null ? caller : CallerContext.of(List.of());
+    }
+
+    private CallerContext sessionPolicyContext(SessionCredential session) {
         if (session.getDelegatedApproverArn() != null) {
             return delegatedApproverContext(session);
         }
         if (isFederatedUserSession(session)) {
             return withFederatedUserLimits(federatedUserContext(session));
         }
-        if (session.getRoleArn() == null && session.getPresignedAction() != null) {
-            // A locally minted identity session can carry a restrictive session policy.
-            return session.getSessionPolicyDocument() == null ? null
-                    : new CallerContext(List.of(SCOPED_IDENTITY_SESSION_BASE_POLICY),
-                            session.getSessionPolicyDocument(), null);
-        }
-        if (isSessionTokenSession(session)) {
+        if (session.getRoleArn() == null) {
+            if (session.getPresignedAction() != null) {
+                // A locally minted identity session can carry a restrictive session policy.
+                return session.getSessionPolicyDocument() == null ? null
+                        : new CallerContext(List.of(SCOPED_IDENTITY_SESSION_BASE_POLICY),
+                                session.getSessionPolicyDocument(), null);
+            }
             return sessionTokenContext(session);
         }
         if (isAccountRootArn(session.getRoleArn())) {
@@ -7741,17 +9305,22 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
                     : List.of(SCOPED_IDENTITY_SESSION_BASE_POLICY, session.getSessionPolicyDocument()),
                     null, null);
         }
-        // A session that claimed a delegation request is recorded as its owner under its own
-        // assumed-role ARN, AssociateDelegationRequest storing "the ARN of the current calling
-        // identity", so the owner grant is looked up by that ARN and not by the role's.
-        String sessionAccount = AwsArnUtils.accountOrDefault(session.getRoleArn(),
-                regionResolver.getAccountId());
-        List<String> identityPolicies = withDelegationOwnerGrant(
-                collectRolePolicies(session.getRoleArn()), sessionAccount,
-                assumedRoleSessionArn(session, session.getRoleArn()));
+        String sessionAccount = AwsArnUtils.accountOrDefault(session.getRoleArn(), regionResolver.getAccountId());
+        List<String> identityPolicies = withDelegationOwnerGrant(collectRolePolicies(session.getRoleArn()),
+                sessionAccount, assumedRoleSessionArn(session, session.getRoleArn()));
         String boundaryDoc = resolveRoleBoundaryDocument(session.getRoleArn());
         return new CallerContext(identityPolicies, session.getSessionPolicyDocument(), boundaryDoc)
                 .withManagedSessionPolicies(managedSessionPolicies(session));
+    }
+
+    /**
+     * The policies a session's credentials act under, read from what IAM holds now for the identity it was minted for;
+     * null for a session they cannot be mapped to, which enforcement lets act unchecked.
+     */
+    private CallerContext sessionContext(SessionCredential session) {
+        CallerContext context = sessionPolicyContext(session);
+        return context == null ? null : context.withVerifiedIdentityContext(
+                new VerifiedIdentityContext(session.getCognitoIdentityClaims()));
     }
 
     /**
@@ -7905,6 +9474,33 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
                 .isPresent();
     }
 
+    /**
+     * Whether {@code accessKeyId} is a temporary key without a live session: its session has expired, or is stored no
+     * more, as a lookup removes one it finds expired. Whoever has let a request of the session in asks this once it has
+     * read what the session says of its caller: of an ended session that reads as if no identity held the key. A
+     * forward access session ends with the session of the caller it acts for.
+     */
+    public boolean sessionEnded(String accessKeyId) {
+        if (!isTemporaryAccessKey(accessKeyId)) {
+            return false;
+        }
+        Optional<SessionCredential> session = currentSession(accessKeyId);
+        return session.isEmpty() || sessionEnded(session.get().getForwardedAccessKeyId());
+    }
+
+    /**
+     * Refuses the caller of a request let in already whose session has ended since ({@link #sessionEnded}), for whoever
+     * finds no identity for {@code accessKeyId} and takes the account's root in its place. Without IAM enforcement a
+     * temporary key that names no session is let in too, and is the root.
+     *
+     * @throws AwsException {@code ExpiredTokenException} for a session that has ended
+     */
+    public void refuseEndedSession(String accessKeyId) {
+        if (enforcementEnabled && sessionEnded(accessKeyId)) {
+            throw new AwsException("ExpiredTokenException", IamEnforcementFilter.EXPIRED_TOKEN, 403);
+        }
+    }
+
     private Optional<SessionCredential> findSessionForCallerContext(String accessKeyId) {
         if (accessKeyId == null || accessKeyId.isBlank()) {
             return Optional.empty();
@@ -7954,6 +9550,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
      * @param userId        the request's {@code aws:userid}, in the shape the guide gives for this
      *                      kind of principal, or null when it publishes none
      * @param userName      the request's {@code aws:username}, which only an IAM user has
+     * @param tokenIssueTime recorded issuance time for temporary credentials, absent for legacy records
      * @param permissionsBoundary whether a permissions boundary is attached to the user, or to the
      *                      role a session assumed, which a Deny's {@code NotPrincipal} never spares
      * @param principalTags the tags this request publishes, snapshotted for it: the stored user's
@@ -7971,32 +9568,73 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
                              String userId, String userName, boolean permissionsBoundary,
                              Map<String, String> principalTags, SessionMfa sessionMfa,
                              PrincipalOrganization.OrganizationContext organization,
-                             Instant tokenIssueTime, Map<String, String> carriedKeys,
-                             Map<String, List<String>> webIdentityKeys) {
+                             Instant tokenIssueTime, String sourceIdentity, VerifiedIdentityContext verifiedIdentityContext,
+                             Map<String, String> carriedKeys) {
+
+        private static final String SOURCE_IDENTITY_KEY = "aws:SourceIdentity";
 
         public CallerArns {
-            principalTags = Map.copyOf(principalTags);
-            carriedKeys = carriedKeys == null ? Map.of() : Map.copyOf(carriedKeys);
-            webIdentityKeys = webIdentityKeys == null ? Map.of() : Map.copyOf(webIdentityKeys);
+            principalTags = principalTags == null ? Map.of() : Map.copyOf(principalTags);
+            Map<String, String> heldKeys = new LinkedHashMap<>(carriedKeys == null ? Map.of() : carriedKeys);
+            if (sourceIdentity != null) {
+                heldKeys.put(SOURCE_IDENTITY_KEY, sourceIdentity);
+            } else {
+                sourceIdentity = heldKeys.get(SOURCE_IDENTITY_KEY);
+            }
+            carriedKeys = Map.copyOf(heldKeys);
         }
 
-        /** A caller no web identity token vouches for. */
+        public CallerArns(String callerArn, String principalArn, String principalType,
+                          String userId, String userName, boolean permissionsBoundary,
+                          Map<String, String> principalTags, SessionMfa sessionMfa,
+                          PrincipalOrganization.OrganizationContext organization,
+                          Instant tokenIssueTime, String sourceIdentity) {
+            this(callerArn, principalArn, principalType, userId, userName, permissionsBoundary,
+                    principalTags, sessionMfa, organization, tokenIssueTime, sourceIdentity, null);
+        }
+
+        public CallerArns(String callerArn, String principalArn, String principalType,
+                          String userId, String userName, boolean permissionsBoundary,
+                          Map<String, String> principalTags, SessionMfa sessionMfa,
+                          PrincipalOrganization.OrganizationContext organization, Instant tokenIssueTime) {
+            this(callerArn, principalArn, principalType, userId, userName, permissionsBoundary,
+                    principalTags, sessionMfa, organization, tokenIssueTime, (String) null);
+        }
+
+        public CallerArns withSourceIdentity(String value) {
+            Map<String, String> keys = new LinkedHashMap<>(carriedKeys);
+            keys.remove(SOURCE_IDENTITY_KEY);
+            return new CallerArns(callerArn, principalArn, principalType, userId, userName,
+                    permissionsBoundary, principalTags, sessionMfa, organization, tokenIssueTime, value,
+                    verifiedIdentityContext, keys);
+        }
+
+        /** The same caller carrying the values its session was minted with. */
+        public CallerArns withCarriedKeys(Map<String, String> keys) {
+            return new CallerArns(callerArn, principalArn, principalType, userId, userName,
+                    permissionsBoundary, principalTags, sessionMfa, organization, tokenIssueTime, null,
+                    verifiedIdentityContext, keys);
+        }
+
+        /** A caller carrying source identity and verified facts without additional session keys. */
+        public CallerArns(String callerArn, String principalArn, String principalType,
+                          String userId, String userName, boolean permissionsBoundary,
+                          Map<String, String> principalTags, SessionMfa sessionMfa,
+                          PrincipalOrganization.OrganizationContext organization, Instant tokenIssueTime,
+                          String sourceIdentity, VerifiedIdentityContext verifiedIdentityContext) {
+            this(callerArn, principalArn, principalType, userId, userName, permissionsBoundary,
+                    principalTags, sessionMfa, organization, tokenIssueTime, sourceIdentity,
+                    verifiedIdentityContext, Map.of());
+        }
+
+        /** A caller carrying session-minted global condition keys without verified identity facts. */
         public CallerArns(String callerArn, String principalArn, String principalType,
                           String userId, String userName, boolean permissionsBoundary,
                           Map<String, String> principalTags, SessionMfa sessionMfa,
                           PrincipalOrganization.OrganizationContext organization, Instant tokenIssueTime,
                           Map<String, String> carriedKeys) {
-            this(callerArn, principalArn, principalType, userId, userName, permissionsBoundary, principalTags,
-                    sessionMfa, organization, tokenIssueTime, carriedKeys, Map.of());
-        }
-
-        /** A caller carrying no value a session was minted with, which every caller but a session's is. */
-        public CallerArns(String callerArn, String principalArn, String principalType,
-                          String userId, String userName, boolean permissionsBoundary,
-                          Map<String, String> principalTags, SessionMfa sessionMfa,
-                          PrincipalOrganization.OrganizationContext organization, Instant tokenIssueTime) {
-            this(callerArn, principalArn, principalType, userId, userName, permissionsBoundary, principalTags,
-                    sessionMfa, organization, tokenIssueTime, Map.of());
+            this(callerArn, principalArn, principalType, userId, userName, permissionsBoundary,
+                    principalTags, sessionMfa, organization, tokenIssueTime, null, null, carriedKeys);
         }
 
         /** A caller whose account's organization has not been read, which every unresolved site gives. */
@@ -8016,7 +9654,10 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
          * when an API or CLI command is called with long-term credentials, such as user access key
          * pairs."
          */
-        public record SessionMfa(boolean present, long authAgeSeconds) {
+        public record SessionMfa(boolean present, Long authAgeSeconds) {
+            public SessionMfa(boolean present, long authAgeSeconds) {
+                this(present, Long.valueOf(authAgeSeconds));
+            }
         }
 
         /**
@@ -8030,11 +9671,16 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
                     principalTags, null, null, null);
         }
 
+        /** Copy of this caller with effective role and session tags. */
+        public CallerArns withPrincipalTags(Map<String, String> tags) {
+            return new CallerArns(callerArn, principalArn, principalType, userId, userName,
+                    permissionsBoundary, tags, sessionMfa, organization, tokenIssueTime, sourceIdentity, verifiedIdentityContext, carriedKeys);
+        }
+
         /** Copy of this caller with what the session it signed with says about MFA. */
         public CallerArns withSessionMfa(SessionMfa mfa) {
             return new CallerArns(callerArn, principalArn, principalType, userId, userName,
-                    permissionsBoundary, principalTags, mfa, organization, tokenIssueTime, carriedKeys,
-                    webIdentityKeys);
+                    permissionsBoundary, principalTags, mfa, organization, tokenIssueTime, sourceIdentity, verifiedIdentityContext, carriedKeys);
         }
 
         /**
@@ -8045,30 +9691,13 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         public CallerArns withOrganization(PrincipalOrganization.OrganizationContext context) {
             return context == null ? this : new CallerArns(callerArn, principalArn, principalType,
                     userId, userName, permissionsBoundary, principalTags, sessionMfa, context,
-                    tokenIssueTime, carriedKeys, webIdentityKeys);
+                    tokenIssueTime, sourceIdentity, verifiedIdentityContext, carriedKeys);
         }
 
         /** The same caller, signing with temporary credentials issued at {@code issuedAt}. */
         public CallerArns withTokenIssueTime(Instant issuedAt) {
             return new CallerArns(callerArn, principalArn, principalType, userId, userName,
-                    permissionsBoundary, principalTags, sessionMfa, organization, issuedAt, carriedKeys,
-                    webIdentityKeys);
-        }
-
-        /**
-         * The same caller, carrying the values its session was minted with under the global keys they are carried as
-         * ({@link SessionCredential#getCarriedKeys}).
-         */
-        public CallerArns withCarriedKeys(Map<String, String> keys) {
-            return new CallerArns(callerArn, principalArn, principalType, userId, userName,
-                    permissionsBoundary, principalTags, sessionMfa, organization, tokenIssueTime, keys,
-                    webIdentityKeys);
-        }
-
-        /** The same caller, on a session opened by a web identity token with these keys. */
-        public CallerArns withWebIdentityKeys(Map<String, List<String>> keys) {
-            return new CallerArns(callerArn, principalArn, principalType, userId, userName,
-                    permissionsBoundary, principalTags, sessionMfa, organization, tokenIssueTime, carriedKeys, keys);
+                    permissionsBoundary, principalTags, sessionMfa, organization, issuedAt, sourceIdentity, verifiedIdentityContext, carriedKeys);
         }
 
         /**
@@ -8148,6 +9777,10 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
          */
         public void putPrincipalKeys(Map<String, List<String>> context) {
             IamGlobalConditionKeys.put(context, ValueSource.PRINCIPAL_ARN, List.of(principalArn));
+            if (sourceIdentity != null) {
+                // Also written from carriedKeys below, which the constructor mirrors sourceIdentity into.
+                context.put("aws:SourceIdentity", List.of(sourceIdentity));
+            }
             putMfaKeys(context);
             if (principalType != null) {
                 IamGlobalConditionKeys.put(context, ValueSource.PRINCIPAL_TYPE, List.of(principalType));
@@ -8166,8 +9799,18 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             if (tokenIssueTime != null) {
                 IamGlobalConditionKeys.put(context, ValueSource.TOKEN_ISSUE_TIME, List.of(tokenIssueTime.toString()));
             }
-            carriedKeys.forEach((key, value) -> context.put(key, List.of(value)));
-            context.putAll(webIdentityKeys);
+            carriedKeys.forEach((key, value) -> {
+                if (IamPolicyEvaluator.UNKNOWN_KEYS.equals(key)) {
+                    IamPolicyEvaluator.addUnknownKeys(context, unknownKeys(carriedKeys));
+                } else if (!LISTED_UNKNOWN_KEYS.equals(key)) {
+                    context.put(key, List.of(value));
+                }
+            });
+            if (verifiedIdentityContext != null) {
+                Map<String, List<String>> verified = verifiedIdentityContext.mergeInto(context);
+                context.clear();
+                context.putAll(verified);
+            }
         }
 
         /**
@@ -8191,10 +9834,76 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             }
             IamGlobalConditionKeys.put(context, ValueSource.MFA_PRESENT,
                     List.of(Boolean.toString(sessionMfa.present())));
-            if (sessionMfa.present()) {
+            if (sessionMfa.present() && sessionMfa.authAgeSeconds() != null) {
                 IamGlobalConditionKeys.put(context, ValueSource.MFA_AGE,
                         List.of(Long.toString(sessionMfa.authAgeSeconds())));
             }
+        }
+        public CallerArns(String callerArn, String principalArn, String principalType,
+                          String userId, String userName, boolean permissionsBoundary, Instant tokenIssueTime,
+                          Map<String, String> principalTags, Boolean multiFactorAuthPresent, Long multiFactorAuthAge,
+                          String sourceIdentity, VerifiedIdentityContext verifiedIdentityContext) {
+            this(callerArn, principalArn, principalType, userId, userName, permissionsBoundary,
+                    principalTags, multiFactorAuthPresent == null ? null
+                            : new SessionMfa(multiFactorAuthPresent.booleanValue(), multiFactorAuthAge),
+                    null, tokenIssueTime, sourceIdentity, verifiedIdentityContext);
+        }
+
+        public Boolean multiFactorAuthPresent() {
+            return sessionMfa == null ? null : sessionMfa.present();
+        }
+
+        public Long multiFactorAuthAge() {
+            return sessionMfa == null || !sessionMfa.present() ? null : sessionMfa.authAgeSeconds();
+        }
+
+        public CallerArns withMultiFactorAuthPresent(Boolean present) {
+            return withSessionMfa(present == null ? null
+                    : new SessionMfa(present.booleanValue(), Boolean.TRUE.equals(present) ? multiFactorAuthAge() : null));
+        }
+
+        public CallerArns withMultiFactorAuthAge(Long age) {
+            return withSessionMfa(sessionMfa == null ? null : new SessionMfa(sessionMfa.present(), age));
+        }
+
+        public CallerArns withVerifiedIdentityContext(VerifiedIdentityContext context) {
+            return new CallerArns(callerArn, principalArn, principalType, userId, userName,
+                    permissionsBoundary, principalTags, sessionMfa, organization, tokenIssueTime, sourceIdentity, context, carriedKeys);
+        }
+
+        public CallerArns(String callerArn, String principalArn, String principalType,
+                          String userId, String userName, boolean permissionsBoundary, Instant tokenIssueTime,
+                          Map<String, String> principalTags, Boolean multiFactorAuthPresent, Long multiFactorAuthAge,
+                          String sourceIdentity) {
+            this(callerArn, principalArn, principalType, userId, userName, permissionsBoundary, tokenIssueTime,
+                    principalTags, multiFactorAuthPresent, multiFactorAuthAge, sourceIdentity, null);
+        }
+
+        public CallerArns(String callerArn, String principalArn, String principalType,
+                          String userId, String userName, boolean permissionsBoundary, Instant tokenIssueTime,
+                          Map<String, String> principalTags, Boolean multiFactorAuthPresent, Long multiFactorAuthAge) {
+            this(callerArn, principalArn, principalType, userId, userName, permissionsBoundary,
+                    tokenIssueTime, principalTags, multiFactorAuthPresent, multiFactorAuthAge, null);
+        }
+
+        public CallerArns(String callerArn, String principalArn, String principalType,
+                          String userId, String userName, boolean permissionsBoundary, Instant tokenIssueTime,
+                          Map<String, String> principalTags, Boolean multiFactorAuthPresent) {
+            this(callerArn, principalArn, principalType, userId, userName, permissionsBoundary,
+                    tokenIssueTime, principalTags, multiFactorAuthPresent, null);
+        }
+
+        public CallerArns(String callerArn, String principalArn, String principalType, String userId,
+                          String userName, boolean permissionsBoundary, Instant tokenIssueTime,
+                          Map<String, String> principalTags) {
+            this(callerArn, principalArn, principalType, userId, userName, permissionsBoundary,
+                    tokenIssueTime, principalTags, null);
+        }
+
+        public CallerArns(String callerArn, String principalArn, String principalType, String userId,
+                          String userName, boolean permissionsBoundary, Instant tokenIssueTime) {
+            this(callerArn, principalArn, principalType, userId, userName, permissionsBoundary,
+                    tokenIssueTime, Map.of());
         }
     }
 
@@ -8239,7 +9948,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
      * the caller of this method.
      */
     public Optional<CallerArns> simulationPrincipalKeys(String principalArn) {
-        if (!IamActionResources.typeOfArn(principalArn).filter("user"::equals).isPresent()) {
+        if (IamActionResources.typeOfArn(principalArn).filter("user"::equals).isEmpty()) {
             return Optional.empty();
         }
         // The simulator requires callers to supply tag context explicitly, even for a tagged user.
@@ -8270,21 +9979,35 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     }
 
     private Optional<CallerArns> callerArnsOf(String accessKeyId) {
+        if (serviceCallKey(accessKeyId).isPresent()) {
+            // A service principal's key names no IAM principal.
+            return Optional.empty();
+        }
         if (accessKeyId == null || accessKeyId.isBlank()) {
             return Optional.empty();
         }
 
         Optional<String> keyUser = longTermKeyUser(accessKeyId);
         if (keyUser.isPresent()) {
-            return keyUser.flatMap(users::get).map(IamService::callerForUser);
+            return keyUser.flatMap(users::get).map(IamService::callerForUser)
+                    .map(arns -> arns.withVerifiedIdentityContext(new VerifiedIdentityContext(Map.of())));
         }
 
         Optional<SessionCredential> sessionOpt = findSessionForCallerContext(accessKeyId);
         if (sessionOpt.isPresent()) {
             SessionCredential session = sessionOpt.get();
-            if (isExpired(session, clock.instant())) {
+            Instant now = clock.instant();
+            if (isExpired(session, now)) {
                 deleteSession(accessKeyId, session);
                 return Optional.empty();
+            }
+            if (session.getForwardedAccessKeyId() != null) {
+                // A forward access session's requests are its caller's, and say so in the keys that name the caller.
+                String caller = session.getForwardedAccessKeyId();
+                return AccountResolver.isAccountId(caller)
+                        ? Optional.of(CallerArns.accountRoot(
+                                regionResolver.buildGlobalArn("iam", caller, IamResourceType.ROOT.prefix()), caller))
+                        : callerArnsOf(caller);
             }
             return sessionCaller(session);
         }
@@ -8299,20 +10022,22 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         // instead of at each of the identities below.
         CallerArns.SessionMfa mfa = sessionMfa(session);
         return callerForSession(session)
-                .map(caller -> caller.withSessionMfa(mfa).withTokenIssueTime(session.getIssuedAt())
+                .map(caller -> caller.withVerifiedIdentityContext(
+                                new VerifiedIdentityContext(session.getCognitoIdentityClaims()))
                         .withCarriedKeys(session.getCarriedKeys())
-                        .withWebIdentityKeys(session.getWebIdentityKeys()));
+                        .withSourceIdentity(session.getSourceIdentity() != null ? session.getSourceIdentity()
+                                : session.getCarriedKeys().get("aws:SourceIdentity"))
+                        .withSessionMfa(mfa).withTokenIssueTime(session.getIssuedAt()));
     }
 
     /**
      * What the identity behind a session's credentials says about MFA, or null when the session
-     * publishes neither key. A federated user is one such session: the guide's note that the keys
-     * are "not present for federated identities or requests made using access keys to sign AWS
-     * CLI, AWS API, or AWS SDK requests" puts GetFederationToken credentials with the long-term
-     * keys rather than with the sessions that can carry a device.
+     * publishes neither key. Federated and assumed-role sessions do not carry MFA context:
+     * AssumeRole authenticates MFA on its request, while GetSessionToken retains it in the session.
      */
     private CallerArns.SessionMfa sessionMfa(SessionCredential session) {
-        if (isFederatedUserSession(session)) {
+        if (isFederatedUserSession(session)
+                || session.getRoleArn() != null && !isAccountRootArn(session.getRoleArn())) {
             return null;
         }
         Instant authenticatedAt = session.getMfaAuthenticatedAt();
@@ -8336,7 +10061,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             return Optional.of(new CallerArns(federatedArn, federatedArn,
                     CallerArns.TYPE_FEDERATED_USER,
                     sessionUserId(session).orElse(null), null, false,
-                    withSessionTags(issuingUser(session).map(IamUser::getTags).orElse(Map.of()),
+                    StsSessionTags.effective(issuingUser(session).map(IamUser::getTags).orElse(Map.of()),
                             session.getSessionTags())));
         }
         String roleArn = session.getRoleArn();
@@ -8365,36 +10090,22 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         return Optional.of(new CallerArns(sessionArn, roleArn, CallerArns.TYPE_ASSUMED_ROLE,
                 sessionUserId(session).orElse(null), null,
                 role.map(IamRole::getPermissionsBoundaryArn).isPresent(),
-                withSessionTags(role.map(IamRole::getTags).orElse(Map.of()), session.getSessionTags())));
+                StsSessionTags.effective(
+                        role.filter(value -> sessionRoleMatches(session, value)).map(IamRole::getTags).orElse(Map.of()),
+                        session.getSessionTags())));
     }
 
-    /**
-     * The principal tags a session's requests publish: the tags of the identity it acts as, with
-     * its own session tags over them. The guide gives the order and the collision rule both. The
-     * principal tags of a session "come from any new session tags, the inherited transitive
-     * session tags, and the role tags", a session tag "overrides the role" tag of the same key,
-     * and a new session tag replaces an existing one "regardless of character case", which is how
-     * IAM compares a tag key on a user or a role as well: "tag key values for IAM users and roles
-     * are not case sensitive, but case is preserved", so the session's own spelling is the one
-     * published and the identity's tag of that key in any other spelling is the one dropped.
-     */
-    private static Map<String, String> withSessionTags(Map<String, String> identityTags,
-                                                       Map<String, String> sessionTags) {
-        if (sessionTags.isEmpty()) {
-            return identityTags;
+    private static boolean sessionRoleMatches(SessionCredential session, IamRole role) {
+        if (role == null || role.getRoleId() == null || !roleArnMatches(session.getRoleArn(), role)) {
+            return false;
         }
-        Set<String> replaced = sessionTags.keySet().stream()
-                .map(key -> key.toLowerCase(Locale.ROOT))
-                .collect(Collectors.toSet());
-        Map<String, String> tags = new LinkedHashMap<>();
-        identityTags.forEach((key, value) -> {
-            if (!replaced.contains(key.toLowerCase(Locale.ROOT))) {
-                tags.put(key, value);
-            }
-        });
-        tags.putAll(sessionTags);
-        return tags;
+        String assumedRoleId = session.getAssumedRoleId();
+        if (assumedRoleId != null) {
+            return assumedRoleId.startsWith(role.getRoleId() + ":");
+        }
+        return role.getRoleId().equals(session.getEc2RoleId());
     }
+
 
     /**
      * The caller's {@code aws:PrincipalArn}. For an IAM user it is the user's ARN, as
@@ -8457,7 +10168,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
      * later call is signed for.
      */
     private String assumedRoleSessionArn(SessionCredential session, String roleArn) {
-        String roleName = roleArn.contains("/") ? roleArn.substring(roleArn.lastIndexOf('/') + 1) : "UnknownRole";
+        String roleName = roleArn.contains("/") ? AwsArnUtils.afterLastSlash(roleArn) : "UnknownRole";
         String accountId = AwsArnUtils.accountOrDefault(roleArn, regionResolver.getAccountId());
         String sessionName = session.getRoleSessionName();
         if (sessionName == null) {
@@ -8466,7 +10177,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         }
         String partition = AwsArnUtils.partitionOrDefault(roleArn, regionResolver.getPartition());
         return AwsArnUtils.Arn.global(partition, "sts", accountId,
-                "assumed-role/" + roleName + "/" + sessionName).toString();
+                StsResourceType.ASSUMED_ROLE.prefix() + roleName + "/" + sessionName).toString();
     }
 
     private Optional<String> sessionUserId(SessionCredential session) {
@@ -8491,7 +10202,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             return Optional.of(session.getEc2RoleId() + ":" + session.getEc2InstanceId());
         } else if (session.getRoleArn() != null) {
             String roleArn = session.getRoleArn();
-            String roleName = roleArn.contains("/") ? roleArn.substring(roleArn.lastIndexOf('/') + 1) : roleArn;
+            String roleName = roleArn.contains("/") ? AwsArnUtils.afterLastSlash(roleArn) : roleArn;
             String fallbackAccount = session.getOriginAccountId() != null
                     ? session.getOriginAccountId() : regionResolver.getAccountId();
             String accountId = AwsArnUtils.accountOrDefault(roleArn, fallbackAccount);
@@ -8504,7 +10215,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
                         sessionName = session.getEc2InstanceId();
                     } else if (session.getEcsTaskArn() != null) {
                         String taskArn = session.getEcsTaskArn();
-                        sessionName = taskArn.contains("/") ? taskArn.substring(taskArn.lastIndexOf('/') + 1) : taskArn;
+                        sessionName = taskArn.contains("/") ? AwsArnUtils.afterLastSlash(taskArn) : taskArn;
                     } else {
                         sessionName = "floci-session";
                     }
@@ -8531,17 +10242,35 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         sessions.delete(accessKeyId);
     }
 
+    /** The policies and the permissions boundary an IAM user or role is evaluated with, and its account's grants. */
     public CallerContext resolvePrincipalContext(String principalArn) {
-        return resolvePrincipalContext(principalArn, PolicyExclusions.NONE);
+        if (principalArn == null || principalArn.isBlank()) {
+            throw new AwsException("ValidationError", "PolicySourceArn is required.", 400);
+        }
+        // A value that parses as no ARN is refused rather than resolved out of whatever follows its last slash.
+        if (!AwsArnUtils.isArn(principalArn)) {
+            throw IamArnShapes.invalidPolicySource(principalArn);
+        }
+        if (principalArn.contains(":" + IamResourceType.USER.prefix())) {
+            return principalContext(IamResourceType.USER, principalArn, true, PolicyExclusions.NONE)
+                    .orElseThrow(() -> new AwsException("NoSuchEntity",
+                            "User " + AwsArnUtils.afterLastSlash(principalArn) + " cannot be found.", 404));
+        }
+        if (principalArn.contains(":" + IamResourceType.ROLE.prefix())) {
+            return principalContext(IamResourceType.ROLE, principalArn, true, PolicyExclusions.NONE)
+                    .orElseThrow(() -> new AwsException("NoSuchEntity",
+                            "Role " + AwsArnUtils.afterLastSlash(principalArn) + " cannot be found.", 404));
+        }
+        throw new AwsException("InvalidInput", "PolicySourceArn must identify an IAM user or role.", 400);
     }
 
     /**
-     * The same context with a simulation's {@code PolicyExclusionList} applied, which is what
-     * {@code SimulatePrincipalPolicy} evaluates: the policies the principal holds less the ones the
-     * request asked to leave out, and its permissions boundary unless that was left out too.
+     * What {@code SimulatePrincipalPolicy} evaluates for its {@code PolicySourceArn}: the policies the user, group or
+     * role holds less the ones the request asked to leave out, and its permissions boundary unless that was left out
+     * too.
      */
-    public CallerContext resolvePrincipalContext(String principalArn, PolicyExclusions exclusions) {
-        return principalContext("SimulatePrincipalPolicy", principalArn, true, exclusions);
+    public CallerContext resolvePolicySource(String policySourceArn, PolicyExclusions exclusions) {
+        return policySource(policySourceArn, true, exclusions);
     }
 
     /**
@@ -8550,57 +10279,36 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
      * identity-based policies attached to the specified entity, and any additional policies that
      * you provide", so the key {@link #CHANGE_OWN_PASSWORD_POLICY} references is not one the
      * caller has to supply. A simulation does evaluate with the grant, the way the request path
-     * does, and stays on {@link #resolvePrincipalContext}.
+     * does, and stays on {@link #resolvePolicySource}.
      */
-    public CallerContext resolveAttachedPrincipalContext(String principalArn) {
-        return principalContext("GetContextKeysForPrincipalPolicy", principalArn, false, PolicyExclusions.NONE);
+    public CallerContext resolveAttachedPrincipalContext(String policySourceArn) {
+        return policySource(policySourceArn, false, PolicyExclusions.NONE);
     }
 
-    /**
-     * The policies {@code principalArn} holds, as {@code operation} reads them: the model documents its
-     * {@code PolicySourceArn} as "the ARN of a user, group, or role", and what it answers one it cannot read, or one
-     * naming nobody the account holds, is what AWS's evaluation suite records it answering
-     * ({@link IamRecordedRefusals}).
-     */
-    private CallerContext principalContext(String operation, String principalArn, boolean withAccountGrants,
-                                           PolicyExclusions exclusions) {
-        // The member is required, which the constraints read ahead of the operation answer.
-        if (principalArn == null) {
-            throw IamValidationErrors.notNull("policySourceArn");
+    private CallerContext policySource(String policySourceArn, boolean withAccountGrants,
+                                       PolicyExclusions exclusions) {
+        return principalContext(IamArnShapes.policySourceType(policySourceArn), policySourceArn, withAccountGrants,
+                exclusions).orElseThrow(() -> new AwsException("NoSuchEntity",
+                        "Unable to retrieve specified IAM entity.", 404));
+    }
+
+    /** The policies of the user, group or role {@code arn} names, or empty when it isn't there. */
+    private Optional<CallerContext> principalContext(IamResourceType type, String arn, boolean withAccountGrants,
+                                                     PolicyExclusions exclusions) {
+        NamedPolicies held = switch (type) {
+            case USER -> namedUserPolicies(arn, exclusions, withAccountGrants);
+            case ROLE -> namedRolePolicies(arn, exclusions);
+            default -> namedGroupPolicies(arn, exclusions);
+        };
+        if (held == null) {
+            return Optional.empty();
         }
-        // A value that parses as no ARN, or as the ARN of no user, group or role, is refused rather than resolved
-        // out of whatever follows its last slash, which used to simulate an ARN missing its account as the user it
-        // ended in.
-        if (!AwsArnUtils.isArn(principalArn)) {
-            throw IamRecordedRefusals.refusal(operation, "InvalidInput", "PolicySourceArn", principalArn);
-        }
-        // The IAM resource type whose ARN format, as the Service Reference gives it, describes the source.
-        String type = IamActionResources.typeOfArn(principalArn).orElse("");
-        if (type.equals("user")) {
-            NamedPolicies held = namedUserPolicies(principalArn, exclusions, withAccountGrants);
-            if (held == null) {
-                throw IamRecordedRefusals.refusal(operation, "NoSuchEntity");
-            }
-            return CallerContext.named(held.documents(), held.sources(),
-                    resolveUserBoundaryDocument(principalArn, exclusions));
-        }
-        if (type.equals("role")) {
-            NamedPolicies held = namedRolePolicies(principalArn, exclusions);
-            if (held == null) {
-                throw IamRecordedRefusals.refusal(operation, "NoSuchEntity");
-            }
-            return CallerContext.named(held.documents(), held.sources(),
-                    resolveRoleBoundaryDocument(principalArn, exclusions));
-        }
-        if (type.equals("group")) {
-            NamedPolicies held = namedGroupPolicies(principalArn, exclusions);
-            if (held == null) {
-                throw IamRecordedRefusals.refusal(operation, "NoSuchEntity");
-            }
-            // The model gives a permissions boundary to users and roles alone.
-            return CallerContext.named(held.documents(), held.sources(), null);
-        }
-        throw IamRecordedRefusals.refusal(operation, "InvalidInput", "PolicySourceArn", principalArn);
+        String boundary = switch (type) {
+            case USER -> resolveUserBoundaryDocument(arn, exclusions);
+            case ROLE -> resolveRoleBoundaryDocument(arn, exclusions);
+            default -> null;
+        };
+        return Optional.of(CallerContext.named(held.documents(), held.sources(), boundary));
     }
 
     private String resolveUserBoundaryDocument(String userArnOrName) {
@@ -8635,36 +10343,66 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     // =========================================================================
 
     public void putUserPermissionsBoundary(String userName, String permissionsBoundaryArn) {
-        String canonicalArn = requireBoundaryPolicy(permissionsBoundaryArn);
+        putUserPermissionsBoundary(userName, permissionsBoundaryArn, true);
+    }
+
+    /**
+     * Puts back the boundary the user had before a failed CloudFormation update, a policy AWS keeps for service-linked
+     * roles among them: refused on the way back, it would leave the user without the cap it had.
+     */
+    public void restoreUserPermissionsBoundary(String userName, String permissionsBoundaryArn) {
+        putUserPermissionsBoundary(userName, permissionsBoundaryArn, false);
+    }
+
+    private void putUserPermissionsBoundary(String userName, String permissionsBoundaryArn,
+                                            boolean heldToBeingAttachable) {
         synchronized (resourceNameLock) {
-            IamUser user = getUser(userName);
-            user.setPermissionsBoundaryArn(canonicalArn);
-            users.put(userName, user);
+            IamUser user = boundaryUser(userName);
+            String canonicalArn = requireBoundaryPolicy(permissionsBoundaryArn, IamResourceType.USER,
+                    heldToBeingAttachable);
+            commitField(users, userName, user, IamUser::getPermissionsBoundaryArn,
+                    IamUser::setPermissionsBoundaryArn, canonicalArn);
         }
         LOG.infov("Set permissions boundary for user {0}: {1}", userName, permissionsBoundaryArn);
     }
 
+    /** The user a boundary is put on or taken off, a missing one told in the sentence these two operations have. */
+    private IamUser boundaryUser(String userName) {
+        return findUser(userName).orElseThrow(() -> new AwsException("NoSuchEntity",
+                "User " + userName + " was not found.", 404));
+    }
+
     public void deleteUserPermissionsBoundary(String userName) {
         synchronized (resourceNameLock) {
-            IamUser user = getUser(userName);
+            IamUser user = boundaryUser(userName);
             if (user.getPermissionsBoundaryArn() == null) {
-                throw new AwsException("NoSuchEntity",
-                        "User " + userName + " does not have a permissions boundary.", 404);
+                throw noBoundary(user.getUserId());
             }
-            user.setPermissionsBoundaryArn(null);
-            users.put(userName, user);
+            commitField(users, userName, user, IamUser::getPermissionsBoundaryArn,
+                    IamUser::setPermissionsBoundaryArn, null);
         }
         LOG.infov("Deleted permissions boundary for user: {0}", userName);
     }
 
     public void putRolePermissionsBoundary(String roleName, String permissionsBoundaryArn) {
+        putRolePermissionsBoundary(roleName, permissionsBoundaryArn, true);
+    }
+
+    /** Puts back the boundary a role had, like {@link #restoreUserPermissionsBoundary(String, String)}. */
+    public void restoreRolePermissionsBoundary(String roleName, String permissionsBoundaryArn) {
+        putRolePermissionsBoundary(roleName, permissionsBoundaryArn, false);
+    }
+
+    private void putRolePermissionsBoundary(String roleName, String permissionsBoundaryArn,
+                                            boolean heldToBeingAttachable) {
         validateRoleName(roleName);
         synchronized (resourceNameLock) {
             IamRole role = getRole(roleName);
             requireModifiable(role, roleName, "PutRolePermissionsBoundary");
-            String canonicalArn = requireBoundaryPolicy(permissionsBoundaryArn);
-            role.setPermissionsBoundaryArn(canonicalArn);
-            roles.put(roleName, role);
+            String canonicalArn = requireBoundaryPolicy(permissionsBoundaryArn, IamResourceType.ROLE,
+                    heldToBeingAttachable);
+            commitField(roles, roleName, role, IamRole::getPermissionsBoundaryArn,
+                    IamRole::setPermissionsBoundaryArn, canonicalArn);
         }
         LOG.infov("Set permissions boundary for role {0}: {1}", roleName, permissionsBoundaryArn);
     }
@@ -8675,13 +10413,17 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             IamRole role = getRole(roleName);
             requireModifiable(role, roleName, "DeleteRolePermissionsBoundary");
             if (role.getPermissionsBoundaryArn() == null) {
-                throw new AwsException("NoSuchEntity",
-                        "Role " + roleName + " does not have a permissions boundary.", 404);
+                throw noBoundary(role.getRoleId());
             }
-            role.setPermissionsBoundaryArn(null);
-            roles.put(roleName, role);
+            commitField(roles, roleName, role, IamRole::getPermissionsBoundaryArn,
+                    IamRole::setPermissionsBoundaryArn, null);
         }
         LOG.infov("Deleted permissions boundary for role: {0}", roleName);
+    }
+
+    /** What AWS answers a boundary's removal with where there is none, the user or role named by its unique ID. */
+    private static AwsException noBoundary(String principalId) {
+        return new AwsException("NoSuchEntity", "Principal " + principalId + " does not have scope", 404);
     }
 
     /**
@@ -8697,8 +10439,13 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         if (!userArnOrName.contains("/")) {
             return users.get(userArnOrName);
         }
-        String userName = userArnOrName.substring(userArnOrName.lastIndexOf('/') + 1);
+        String userName = AwsArnUtils.afterLastSlash(userArnOrName);
         return findUser(AwsArnUtils.accountOrDefault(userArnOrName, regionResolver.getAccountId()), userName);
+    }
+
+    /** The ARN of the role {@code roleArnOrName} names, as it is stored. */
+    Optional<String> roleArn(String roleArnOrName) {
+        return roleFromArnOrName(roleArnOrName).map(IamRole::getArn);
     }
 
     /** Role-side counterpart of {@link #userFromArnOrName(String)}. */
@@ -8709,7 +10456,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         if (!roleArnOrName.contains("/")) {
             return roles.get(roleArnOrName);
         }
-        String roleName = roleArnOrName.substring(roleArnOrName.lastIndexOf('/') + 1);
+        String roleName = AwsArnUtils.afterLastSlash(roleArnOrName);
         return findRole(AwsArnUtils.accountOrDefault(roleArnOrName, regionResolver.getAccountId()), roleName);
     }
 
@@ -8722,7 +10469,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
      * applying the permissions at the account level rather than attaching a policy: an answer AWS
      * scopes to the policies attached to a user reads the attached set, so the grant is in no
      * policy listing and in no context-key answer. It is in this set, the one authorization is
-     * decided from, and in {@link #accountLevelUserGrants}, which a report of what a user can
+     * decided from, and in {@link #implicitUserGrants}, which a report of what a user can
      * reach adds on top of the attached set.
      */
     private List<String> userIdentityPolicies(String userArnOrName) {
@@ -8779,15 +10526,6 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         return new NamedPolicies(documents, sources);
     }
 
-    /** The policies a group holds, each named by where it came from. */
-    private NamedPolicies namedGroupPolicies(String groupArn, PolicyExclusions exclusions) {
-        String groupName = groupArn.substring(groupArn.lastIndexOf('/') + 1);
-        return findGroup(AwsArnUtils.accountOrDefault(groupArn, regionResolver.getAccountId()), groupName)
-                .map(group -> named(exclusions.retained(inlineThenManaged(group.getInlinePolicies(),
-                        group.getAttachedPolicyArns(), "group", group.getGroupName()))))
-                .orElse(null);
-    }
-
     /** The policies a role holds, each named by where it came from. */
     private NamedPolicies namedRolePolicies(String roleArn, PolicyExclusions exclusions) {
         return roleFromArnOrName(roleArn)
@@ -8795,10 +10533,17 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
                 .orElse(null);
     }
 
+    /** The policies a group holds, each named by where it came from. */
+    private NamedPolicies namedGroupPolicies(String groupArn, PolicyExclusions exclusions) {
+        return findGroup(AwsArnUtils.accountOrDefault(groupArn, regionResolver.getAccountId()),
+                AwsArnUtils.afterLastSlash(groupArn))
+                .map(group -> named(exclusions.retained(groupPolicies(group))))
+                .orElse(null);
+    }
+
     /**
      * Each held policy's document beside the identifier a result reports for it: an inline policy
-     * by its own name and the type of entity holding it, a managed policy by its name and whether
-     * AWS owns it, which is what the published {@code SourcePolicyType} values distinguish.
+     * by its own name and the entity holding it, a managed policy by its name.
      */
     private static NamedPolicies named(List<HeldPolicy> held) {
         List<String> documents = new ArrayList<>(held.size());
@@ -8806,20 +10551,25 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         for (HeldPolicy policy : held) {
             documents.add(policy.document());
             sources.add(policy.policyName() != null
-                    ? PolicySource.inline(policy.policyName(), policy.attachmentType())
-                    : PolicySource.managed(policyNameOf(policy.arn()),
-                            AwsManagedPolicies.isManagedPolicyArn(policy.arn())));
+                    ? PolicySource.inline(policy.policyName(), policy.attachmentType(), policy.attachmentName())
+                    : PolicySource.managed(policyNameOf(policy.arn())));
         }
         return new NamedPolicies(documents, sources);
     }
 
     /** A managed policy's own name, which its ARN ends in, past any path it carries. */
-    private static String policyNameOf(String policyArn) {
-        if (policyArn == null) {
+    private static String policyNameOf(String reference) {
+        if (reference == null) {
             return null;
         }
-        int lastSlash = policyArn.lastIndexOf('/');
-        return lastSlash < 0 ? policyArn : policyArn.substring(lastSlash + 1);
+        if (AwsArnUtils.isArn(reference)) {
+            AwsArnUtils.Arn parsed = AwsArnUtils.parse(reference);
+            if (parsed.resource().indexOf('/') >= 0) {
+                return parsed.resourceId();
+            }
+        }
+        int lastSlash = reference.lastIndexOf('/');
+        return lastSlash < 0 ? reference : reference.substring(lastSlash + 1);
     }
 
     /**
@@ -8979,18 +10729,21 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     /** The user's inline and managed policies, then each group's. */
     private List<HeldPolicy> userPolicies(IamUser user) {
         List<HeldPolicy> held = inlineThenManaged(user.getInlinePolicies(), user.getAttachedPolicyArns(),
-                "user", user.getUserName());
+                IamResourceType.USER.stem(), user.getUserName());
         for (String groupName : user.getGroupNames()) {
-            groups.get(groupName).ifPresent(group ->
-                    held.addAll(inlineThenManaged(group.getInlinePolicies(), group.getAttachedPolicyArns(),
-                            "group", group.getGroupName())));
+            groups.get(groupName).ifPresent(group -> held.addAll(groupPolicies(group)));
         }
         return held;
     }
 
+    private List<HeldPolicy> groupPolicies(IamGroup group) {
+        return inlineThenManaged(group.getInlinePolicies(), group.getAttachedPolicyArns(),
+                IamResourceType.GROUP.stem(), group.getGroupName());
+    }
+
     private List<HeldPolicy> rolePolicies(IamRole role) {
         return inlineThenManaged(role.getInlinePolicies(), role.getAttachedPolicyArns(),
-                "role", role.getRoleName());
+                IamResourceType.ROLE.stem(), role.getRoleName());
     }
 
     /**
@@ -9017,15 +10770,93 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
      * created in: AWS never has to choose, since an account belongs to one partition, but Floci
      * keys IAM by account and serves every partition from one process.
      */
-    private String iamArn(String resourceType, String path, String name) {
-        return regionResolver.buildGlobalArn("iam", resourceType + path + name);
+    private String iamArn(IamResourceType resourceType, String path, String name) {
+        return regionResolver.buildGlobalArn("iam", resourceType.resource(path, name));
     }
 
     /** Re-mints a renamed or moved resource's ARN in the partition its current ARN names. */
-    private String iamArnBeside(String currentArn, String resourceType, String path, String name) {
+    private String iamArnBeside(String currentArn, IamResourceType resourceType, String path, String name) {
         String partition = AwsArnUtils.partitionOrDefault(currentArn, regionResolver.getPartition());
         return AwsArnUtils.Arn.global(partition, "iam", regionResolver.getAccountId(),
-                resourceType + path + name).toString();
+                resourceType.resource(path, name)).toString();
+    }
+
+    /**
+     * The name under which the account holds the user, group, role or instance profile that a request calls
+     * {@code name}, where that is the same name in other letters. AWS lets no two of a kind differ in case alone and
+     * finds one in whatever case a request writes it, so the request is authorized and served as one that writes the
+     * name as it is stored. Empty for a name that is stored as written, for one the account doesn't hold, and where
+     * it holds several.
+     */
+    public Optional<String> storedName(IamResourceType type, String accountId, String name) {
+        return switch (type) {
+            case USER -> storedName(users, IamUser::getUserName, accountId, name);
+            case GROUP -> storedName(groups, IamGroup::getGroupName, accountId, name);
+            case ROLE -> storedName(roles, IamRole::getRoleName, accountId, name);
+            case INSTANCE_PROFILE ->
+                    storedName(instanceProfiles, InstanceProfile::getInstanceProfileName, accountId, name);
+            default -> Optional.empty();
+        };
+    }
+
+    /** {@link #storedName(IamResourceType, String, String)} in the account of the request that is served. */
+    Optional<String> storedName(IamResourceType type, String name) {
+        return storedName(type, regionResolver.getAccountId(), name);
+    }
+
+    /**
+     * The ARN of the managed policy that a request calls {@code policyArn}: AWS finds the policy in whatever case the
+     * name is written, and a policy that lists the ARNs it allows or denies names it as it is stored. Empty for an
+     * ARN that names no policy.
+     */
+    public Optional<String> storedPolicyArn(String accountId, String policyArn) {
+        if (AwsManagedPolicies.isManagedPolicyArn(policyArn)) {
+            return resolvePolicy(policyArn).map(IamPolicy::getArn);
+        }
+        int upToName = policyArn.length() - AwsArnUtils.afterLastSlash(policyArn).length();
+        return entity(policies, accountId, policyArn).map(IamPolicy::getArn).or(() -> onlyOne(
+                resourcesInAccount(policies, accountId)
+                        .map(IamPolicy::getArn)
+                        .filter(arn -> arn.regionMatches(0, policyArn, 0, upToName)
+                                && arn.equalsIgnoreCase(policyArn))));
+    }
+
+    /** {@link #storedPolicyArn(String, String)} in the account of the request that is served. */
+    Optional<String> storedPolicyArn(String policyArn) {
+        return storedPolicyArn(regionResolver.getAccountId(), policyArn);
+    }
+
+    /**
+     * What {@code find} gives for a request that names {@code name}: the entity of that name, or else the one the
+     * account holds under it in other letters ({@link #storedName(IamResourceType, String, String)}).
+     */
+    public static <T> Optional<T> named(IamService iam, IamResourceType type, String accountId, String name,
+                                        BiFunction<String, String, Optional<T>> find) {
+        return find.apply(accountId, name).or(() ->
+                iam.storedName(type, accountId, name).flatMap(stored -> find.apply(accountId, stored)));
+    }
+
+    private static <T> Optional<String> storedName(StorageBackend<String, T> storage, Function<T, String> nameExtractor,
+                                                   String accountId, String name) {
+        return entity(storage, accountId, name).isPresent() ? Optional.empty()
+                : onlyOne(resourcesInAccount(storage, accountId).map(nameExtractor).filter(name::equalsIgnoreCase))
+                        .filter(stored -> !stored.equals(name));
+    }
+
+    private static <T> Optional<T> entity(StorageBackend<String, T> storage, String accountId, String key) {
+        return storage instanceof AccountAwareStorageBackend<T> aware
+                ? aware.getForAccount(accountId, key) : storage.get(key);
+    }
+
+    private static Optional<String> onlyOne(Stream<String> values) {
+        List<String> all = values.limit(2).toList();
+        return all.size() == 1 ? Optional.of(all.getFirst()) : Optional.empty();
+    }
+
+    /** The document of the embedded policy AWS finds for {@code name}, which it does in whatever case it is written. */
+    private static String inlinePolicy(Map<String, String> policies, String name) {
+        return policies.containsKey(name) ? policies.get(name)
+                : onlyOne(policies.keySet().stream().filter(name::equalsIgnoreCase)).map(policies::get).orElse(null);
     }
 
     private static <T> boolean containsNameIgnoreCase(StorageBackend<String, T> storage,
@@ -9310,7 +11141,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     }
 
     private String rootAccountReportRow() {
-        String arn = regionResolver.buildGlobalArn("iam", "root");
+        String arn = regionResolver.buildGlobalArn("iam", IamResourceType.ROOT.prefix());
         return String.join(",",
                 "<root_account>", arn, "N/A",
                 "FALSE", "N/A", "N/A", "not_supported",

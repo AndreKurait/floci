@@ -11,10 +11,12 @@ import io.floci.aws.services.ecr.model.Image;
 import io.floci.aws.services.ecr.model.ImageDetail;
 import io.floci.aws.services.ecr.model.ImageFailure;
 import io.floci.aws.services.ecr.model.ImageIdentifier;
+import io.floci.aws.services.ecr.model.LifecyclePolicyPreview;
 import io.floci.aws.services.ecr.model.PullThroughCacheRule;
 import io.floci.aws.services.ecr.model.RegistrySettings;
 import io.floci.aws.services.ecr.model.Repository;
 import io.floci.aws.services.ecr.model.RepositoryCreationTemplate;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
@@ -50,6 +52,7 @@ public class EcrJsonHandler {
 
     /** The actions whose requests are checked against the vendored model constraints first. */
     private static final Set<String> MODEL_CHECKED = Set.of(
+            "StartLifecyclePolicyPreview", "GetLifecyclePolicyPreview",
             "GetAccountSetting", "PutAccountSetting",
             "RegisterPullTimeUpdateExclusion", "DeregisterPullTimeUpdateExclusion", "ListPullTimeUpdateExclusions",
             "PutRegistryPolicy", "GetRegistryPolicy", "DeleteRegistryPolicy",
@@ -58,16 +61,39 @@ public class EcrJsonHandler {
             "BatchGetRepositoryScanningConfiguration", "PutImageTagMutability",
             "CreateRepositoryCreationTemplate", "UpdateRepositoryCreationTemplate",
             "DescribeRepositoryCreationTemplates", "DeleteRepositoryCreationTemplate",
-            "ListImages", "DescribeImages", "StartLifecyclePolicyPreview", "GetLifecyclePolicyPreview");
+            "ListImages", "DescribeImages",
+            "CreateRepository", "DeleteRepository", "PutImageScanningConfiguration",
+            "SetRepositoryPolicy", "GetRepositoryPolicy", "DeleteRepositoryPolicy",
+            "PutLifecyclePolicy", "GetLifecyclePolicy", "DeleteLifecyclePolicy",
+            "PutImage", "BatchGetImage", "BatchDeleteImage",
+            "BatchCheckLayerAvailability", "GetDownloadUrlForLayer",
+            "InitiateLayerUpload", "UploadLayerPart", "CompleteLayerUpload",
+            "CreatePullThroughCacheRule", "DescribePullThroughCacheRules", "UpdatePullThroughCacheRule",
+            "ValidatePullThroughCacheRule", "DeletePullThroughCacheRule",
+            "DescribeRepositories", "GetAuthorizationToken");
 
+    /** As {@link #handle(String, JsonNode, String, Caller)}, for a request that names no caller. */
     public Response handle(String action, JsonNode request, String region) {
+        return handle(action, request, region, null);
+    }
+
+    /** @param caller who made the request, asked for the AWS KMS key of a repository the request creates or deletes */
+    public Response handle(String action, JsonNode request, String region, Caller caller) {
         if (MODEL_CHECKED.contains(action)) {
-            EcrRequestShapes.check(action, request);
+            if ("CreateRepository".equals(action) || "PutImageTagMutability".equals(action)) {
+                // ECR words these its own way (its modes in its own order, filters numbered from 1), so they
+                // come before the model's wording of the same constraints.
+                checkTagMutability(action, request);
+            }
+            if ("UploadLayerPart".equals(action)) {
+                request = withPartDecoded(request);
+            }
+            EcrRequestShapes.check(action, "DescribeRepositories".equals(action) ? withoutNoNames(request) : request);
         }
         return switch (action) {
             case "GetAccountSetting" -> handleAccountSetting(request, region, false);
             case "PutAccountSetting" -> handleAccountSetting(request, region, true);
-            case "CreateRepository" -> handleCreateRepository(request, region);
+            case "CreateRepository" -> handleCreateRepository(request, region, caller);
             case "CreatePullThroughCacheRule" -> handleCreatePullThroughCacheRule(request, region);
             case "DescribePullThroughCacheRules" -> handleDescribePullThroughCacheRules(request, region);
             case "UpdatePullThroughCacheRule" -> handleUpdatePullThroughCacheRule(request, region);
@@ -81,7 +107,7 @@ public class EcrJsonHandler {
             case "PutImageScanningConfiguration" -> handlePutImageScanningConfiguration(request, region);
             case "BatchGetRepositoryScanningConfiguration" ->
                     handleBatchGetRepositoryScanningConfiguration(request, region);
-            case "DeleteRepository" -> handleDeleteRepository(request, region);
+            case "DeleteRepository" -> handleDeleteRepository(request, region, caller);
             case "GetAuthorizationToken" -> handleGetAuthorizationToken(request);
             case "ListImages" -> handleListImages(request, region);
             case "DescribeImages" -> handleDescribeImages(request, region);
@@ -134,12 +160,12 @@ public class EcrJsonHandler {
         return Response.ok(response).build();
     }
 
-    private Response handleCreateRepository(JsonNode request, String region) {
-        EcrRequestShapes.checkCreateTagMutability(request);
+    private Response handleCreateRepository(JsonNode request, String region, Caller caller) {
         String repositoryName = JsonNodes.asText(request.path("repositoryName"), null);
         String registryId = JsonNodes.asText(request.path("registryId"), null);
         String tagMutability = JsonNodes.asText(request.path("imageTagMutability"), null);
-        Boolean scanOnPush = request.path("imageScanningConfiguration").has("scanOnPush")
+        List<RepositoryCreationTemplate.ExclusionFilter> exclusionFilters = parseExclusionFilters(request);
+        Boolean scanOnPush = request.path("imageScanningConfiguration").hasNonNull("scanOnPush")
                 ? JsonNodes.asBoolean(request.path("imageScanningConfiguration").path("scanOnPush"), false)
                 : null;
         String encType = JsonNodes.asText(request.path("encryptionConfiguration").path("encryptionType"), null);
@@ -147,7 +173,7 @@ public class EcrJsonHandler {
         Map<String, String> tags = parseTags(request.path("tags"));
 
         Repository repo = service.createRepository(repositoryName, registryId, tagMutability,
-                exclusionFilters(request), scanOnPush, encType, kmsKey, tags, region);
+                exclusionFilters, scanOnPush, encType, kmsKey, tags, region, caller);
 
         ObjectNode response = objectMapper.createObjectNode();
         response.set("repository", buildRepository(repo));
@@ -240,7 +266,14 @@ public class EcrJsonHandler {
             response.put("upstreamRepositoryPrefix", rule.getUpstreamRepositoryPrefix());
         }
         response.put("isValid", true);
+        response.put("failure", "");
         return Response.ok(response).build();
+    }
+
+    /** The request without an empty list of names, which the model refuses and Floci reads as every repository. */
+    private static JsonNode withoutNoNames(JsonNode request) {
+        return request instanceof ObjectNode object && request.path("repositoryNames").isArray()
+                && request.path("repositoryNames").isEmpty() ? object.deepCopy().without("repositoryNames") : request;
     }
 
     private Response handleDescribeRepositories(JsonNode request, String region) {
@@ -320,12 +353,12 @@ public class EcrJsonHandler {
         return Response.ok(response).build();
     }
 
-    private Response handleDeleteRepository(JsonNode request, String region) {
+    private Response handleDeleteRepository(JsonNode request, String region, Caller caller) {
         String repositoryName = JsonNodes.asText(request.path("repositoryName"), null);
         String registryId = JsonNodes.asText(request.path("registryId"), null);
         boolean force = JsonNodes.asBoolean(request.path("force"), false);
 
-        Repository repo = service.deleteRepository(repositoryName, registryId, force, region);
+        Repository repo = service.deleteRepository(repositoryName, registryId, force, region, caller);
 
         ObjectNode response = objectMapper.createObjectNode();
         response.set("repository", buildRepository(repo));
@@ -333,14 +366,29 @@ public class EcrJsonHandler {
     }
 
     private Response handleGetAuthorizationToken(JsonNode request) {
-        AuthorizationData data = service.getAuthorizationToken();
+        JsonNode ids = request.get("registryIds");
+        List<String> registryIds = null;
+        if (ids != null && !ids.isNull()) {
+            if (!ids.isArray()) {
+                throw new AwsException("InvalidParameterException", "registryIds must be an array", 400);
+            }
+            registryIds = new ArrayList<>();
+            for (JsonNode id : ids) {
+                if (!id.isTextual()) {
+                    throw new AwsException("InvalidParameterException", "registryIds must contain account ID strings", 400);
+                }
+                registryIds.add(id.asText());
+            }
+        }
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode arr = objectMapper.createArrayNode();
-        ObjectNode entry = objectMapper.createObjectNode();
-        entry.put("authorizationToken", data.getAuthorizationToken());
-        entry.put("expiresAt", data.getExpiresAt().getEpochSecond());
-        entry.put("proxyEndpoint", data.getProxyEndpoint());
-        arr.add(entry);
+        for (AuthorizationData data : service.getAuthorizationToken(registryIds)) {
+            ObjectNode entry = objectMapper.createObjectNode();
+            entry.put("authorizationToken", data.getAuthorizationToken());
+            entry.put("expiresAt", data.getExpiresAt().getEpochSecond());
+            entry.put("proxyEndpoint", data.getProxyEndpoint());
+            arr.add(entry);
+        }
         response.set("authorizationData", arr);
         return Response.ok(response).build();
     }
@@ -546,7 +594,7 @@ public class EcrJsonHandler {
         long lastByte = service.uploadLayerPart(repositoryName, uploadId,
                 parseLong(request.path("partFirstByte"), "partFirstByte"),
                 parseLong(request.path("partLastByte"), "partLastByte"),
-                parseBlob(request.path("layerPartBlob")),
+                request.path("layerPartBlob").binaryValue(),
                 registryId, region);
         ObjectNode response = objectMapper.createObjectNode();
         response.put("registryId", service.registryIdFor(registryId));
@@ -608,6 +656,50 @@ public class EcrJsonHandler {
         response.put("repositoryName", updated.getRepositoryName());
         writeTagMutability(response, updated);
         return Response.ok(response).build();
+    }
+
+    private static void checkTagMutability(String action, JsonNode request) {
+        JsonNode mode = request.path("imageTagMutability");
+        boolean absent = mode.isMissingNode() || mode.isNull();
+        if (absent && "PutImageTagMutability".equals(action)) {
+            return; // the model's "must not be null"
+        }
+        if (!absent && !mode.isString()) {
+            return; // the model's type check
+        }
+        JsonNode filters = request.path("imageTagMutabilityExclusionFilters");
+        if (!filters.isMissingNode() && !filters.isNull()) {
+            if (!filters.isArray()) {
+                return;
+            }
+            for (JsonNode f : filters) {
+                if (!f.isObject() || (f.has("filterType") && !f.get("filterType").isString())
+                        || (f.has("filter") && !f.get("filter").isString())) {
+                    return; // the model's type check
+                }
+            }
+        }
+        // CreateRepository without a mode is MUTABLE.
+        EcrService.validateTagMutability(absent ? "MUTABLE" : mode.asText(), parseExclusionFilters(request));
+    }
+
+    /** The request's {@code imageTagMutabilityExclusionFilters}, or null when it carries none. */
+    private static List<RepositoryCreationTemplate.ExclusionFilter> parseExclusionFilters(JsonNode request) {
+        JsonNode node = request.path("imageTagMutabilityExclusionFilters");
+        if (node.isMissingNode() || node.isNull()) {
+            return null;
+        }
+        if (!node.isArray()) {
+            throw new AwsException("InvalidParameterException",
+                    "Invalid parameter at 'imageTagMutabilityExclusionFilters' failed to satisfy constraint: "
+                            + "'Member must be a list'", 400);
+        }
+        List<RepositoryCreationTemplate.ExclusionFilter> filters = new ArrayList<>();
+        node.forEach(f -> filters.add(f.isObject()
+                ? new RepositoryCreationTemplate.ExclusionFilter(
+                        JsonNodes.asText(f.path("filterType"), null), JsonNodes.asText(f.path("filter"), null))
+                : null));
+        return filters;
     }
 
     private Response handleTagResource(JsonNode request, String region) {
@@ -675,42 +767,39 @@ public class EcrJsonHandler {
     }
 
     private Response handleStartLifecyclePolicyPreview(JsonNode request, String region) {
-        EcrService.LifecyclePolicyPreview preview = service.startLifecyclePolicyPreview(
+        EcrLifecyclePreviews.View preview = service.startLifecyclePolicyPreview(
                 JsonNodes.asText(request.path("repositoryName"), null),
                 JsonNodes.asText(request.path("registryId"), null),
                 JsonNodes.asText(request.path("lifecyclePolicyText"), null), region);
-        ObjectNode response = lifecycleBody(preview.registryId(), preview.repositoryName(),
-                preview.lifecyclePolicyText());
+        ObjectNode response = lifecycleBody(preview.registryId(), preview.repositoryName(), preview.policy());
         // Answered as the API reference's example answers; the preview is already complete when Get reads it.
         response.put("status", "IN_PROGRESS");
         return Response.ok(response).build();
     }
 
     private Response handleGetLifecyclePolicyPreview(JsonNode request, String region) {
-        EcrService.LifecyclePolicyPreviewPage page = service.getLifecyclePolicyPreview(
+        EcrLifecyclePreviews.View preview = service.getLifecyclePolicyPreview(
                 JsonNodes.asText(request.path("repositoryName"), null),
-                JsonNodes.asText(request.path("registryId"), null), region,
+                JsonNodes.asText(request.path("registryId"), null),
                 parseImageIds(request.path("imageIds")), tagStatus(request), parseImageMaxResults(request),
-                parseImageNextToken(request));
-        EcrService.LifecyclePolicyPreview preview = page.preview();
-        ObjectNode response = lifecycleBody(preview.registryId(), preview.repositoryName(),
-                preview.lifecyclePolicyText());
-        response.put("status", "COMPLETE");
-        if (page.nextToken() != null) {
-            response.put("nextToken", page.nextToken());
+                parseImageNextToken(request), region);
+        ObjectNode response = lifecycleBody(preview.registryId(), preview.repositoryName(), preview.policy());
+        response.put("status", preview.status());
+        if (preview.nextToken() != null) {
+            response.put("nextToken", preview.nextToken());
         }
         ArrayNode results = response.putArray("previewResults");
-        for (EcrService.LifecyclePolicyPreviewResult result : page.results()) {
+        for (LifecyclePolicyPreview.Result result : preview.results()) {
             ObjectNode n = results.addObject();
             ArrayNode tags = n.putArray("imageTags");
             result.imageTags().forEach(tags::add);
             n.put("imageDigest", result.imageDigest());
-            n.put("imagePushedAt", result.imagePushedAt().getEpochSecond());
+            n.put("imagePushedAt", EpochSeconds.fromInstant(result.imagePushedAt()));
             n.putObject("action").put("type", "EXPIRE");
             n.put("appliedRulePriority", result.appliedRulePriority());
             n.put("storageClass", "STANDARD");
         }
-        response.putObject("summary").put("expiringImageTotalCount", preview.results().size());
+        response.putObject("summary").put("expiringImageTotalCount", preview.expiringCount());
         return Response.ok(response).build();
     }
 
@@ -764,7 +853,7 @@ public class EcrJsonHandler {
         response.put("registryId", r.getRegistryId());
         response.put("repositoryName", r.getRepositoryName());
         if (r.getRepositoryPolicyText() != null) {
-            response.put("policyText", service.repositoryPolicyAsKept(r));
+            response.put("policyText", service.shownRepositoryPolicy(r));
         }
         return Response.ok(response).build();
     }
@@ -792,11 +881,11 @@ public class EcrJsonHandler {
                             JsonNodes.asText(d.path("region"), null), JsonNodes.asText(d.path("registryId"), null)));
                 }
             }
-            RegistrySettings.DeleteReplication deletion = rule.has("deleteReplication")
+            RegistrySettings.DeleteReplication deletion = rule.hasNonNull("deleteReplication")
                     ? new RegistrySettings.DeleteReplication(JsonNodes.asBoolean(rule.path("deleteReplication").path("enabled"), false))
                     : null;
             rules.add(new RegistrySettings.ReplicationRule(destinations,
-                    rule.has("repositoryFilters") ? parseRepositoryFilters(rule.path("repositoryFilters")) : null,
+                    rule.hasNonNull("repositoryFilters") ? parseRepositoryFilters(rule.path("repositoryFilters")) : null,
                     deletion));
         }
         ObjectNode response = objectMapper.createObjectNode();
@@ -816,7 +905,7 @@ public class EcrJsonHandler {
         List<RegistrySettings.ScanningRule> rules = new ArrayList<>();
         for (JsonNode rule : request.path("rules")) {
             rules.add(new RegistrySettings.ScanningRule(JsonNodes.asText(rule.path("scanFrequency"), null),
-                    rule.has("repositoryFilters") ? parseRepositoryFilters(rule.path("repositoryFilters")) : null));
+                    rule.hasNonNull("repositoryFilters") ? parseRepositoryFilters(rule.path("repositoryFilters")) : null));
         }
         RegistrySettings saved = service.putRegistryScanningConfiguration(
                 JsonNodes.asText(request.path("scanType"), null), rules, region);
@@ -1128,15 +1217,25 @@ public class EcrJsonHandler {
         return JsonNodes.longValue(node);
     }
 
-    private static byte[] parseBlob(JsonNode node) {
-        if (node == null || node.isMissingNode() || node.isNull()) {
-            return null;
+    /**
+     * {@code request} with its {@code layerPartBlob} as bytes, as the model check takes a blob: AWS JSON carries it as
+     * base64 text. Anything but text is left for that check to refuse.
+     */
+    private JsonNode withPartDecoded(JsonNode request) {
+        JsonNode part = request.path("layerPartBlob");
+        if (!part.isString()) {
+            return request;
         }
+        byte[] bytes;
         try {
-            return Base64.getDecoder().decode(JsonNodes.asText(node));
+            bytes = Base64.getDecoder().decode(part.stringValue());
         } catch (IllegalArgumentException e) {
             throw new AwsException("InvalidParameterException", "layerPartBlob must be base64-encoded.", 400);
         }
+        ObjectNode decoded = objectMapper.createObjectNode();
+        request.properties().forEach(member -> decoded.set(member.getKey(), member.getValue()));
+        decoded.put("layerPartBlob", bytes);
+        return decoded;
     }
 
     private static Integer parseMaxResults(JsonNode node) {

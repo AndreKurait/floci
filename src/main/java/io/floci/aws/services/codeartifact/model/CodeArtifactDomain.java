@@ -1,11 +1,11 @@
 package io.floci.aws.services.codeartifact.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
-import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 @RegisterForReflection
@@ -16,14 +16,12 @@ public class CodeArtifactDomain {
     private String region;
     private String arn;
     private String encryptionKey;
+    // The grants CodeArtifact made on a customer managed key for the domain; null for the default key.
+    private List<String> kmsGrantIds;
     private long createdTime;
-    private Map<String, String> tags = new LinkedHashMap<>();
+    private volatile Map<String, String> tags = new LinkedHashMap<>();
     private String policyDocument;
     private String policyRevision;
-    // The unique id the policy keeps each role or user it names by, by the ARN it names it with, as IAM reads them when
-    // the policy is saved. Left out of a stored record when empty.
-    @JsonInclude(JsonInclude.Include.NON_EMPTY)
-    private Map<String, String> policyPrincipalIds;
 
     public String getName() {
         return name;
@@ -65,6 +63,14 @@ public class CodeArtifactDomain {
         this.encryptionKey = encryptionKey;
     }
 
+    public List<String> getKmsGrantIds() {
+        return kmsGrantIds;
+    }
+
+    public void setKmsGrantIds(List<String> kmsGrantIds) {
+        this.kmsGrantIds = kmsGrantIds;
+    }
+
     public long getCreatedTime() {
         return createdTime;
     }
@@ -87,14 +93,6 @@ public class CodeArtifactDomain {
 
     public void setPolicyDocument(String policyDocument) {
         this.policyDocument = policyDocument;
-    }
-
-    public Map<String, String> getPolicyPrincipalIds() {
-        return policyPrincipalIds;
-    }
-
-    public void setPolicyPrincipalIds(Map<String, String> policyPrincipalIds) {
-        this.policyPrincipalIds = policyPrincipalIds;
     }
 
     public String getPolicyRevision() {

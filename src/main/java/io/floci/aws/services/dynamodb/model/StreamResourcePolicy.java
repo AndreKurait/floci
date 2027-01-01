@@ -16,18 +16,10 @@ public class StreamResourcePolicy {
 
     private String policy;
     private String revisionId;
-    /**
-     * The unique id the policy keeps each role or user it names by, by the ARN it names it with, as IAM reads them when
-     * the policy is saved. Left out of a stored record when empty.
-     */
-    @JsonInclude(JsonInclude.Include.NON_EMPTY)
+    /** The unique id of each role, user and role session the policy names, by the ARN it names it by. */
     private Map<String, String> principalIds;
 
     public StreamResourcePolicy() {
-    }
-
-    public StreamResourcePolicy(String policy, String revisionId) {
-        this(policy, revisionId, null);
     }
 
     public StreamResourcePolicy(String policy, String revisionId, Map<String, String> principalIds) {
@@ -39,9 +31,10 @@ public class StreamResourcePolicy {
     public String getPolicy() { return policy; }
     public void setPolicy(String policy) { this.policy = policy; }
 
-    public Map<String, String> getPrincipalIds() { return principalIds; }
-    public void setPrincipalIds(Map<String, String> principalIds) { this.principalIds = principalIds; }
-
     public String getRevisionId() { return revisionId; }
     public void setRevisionId(String revisionId) { this.revisionId = revisionId; }
+
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public Map<String, String> getPrincipalIds() { return principalIds; }
+    public void setPrincipalIds(Map<String, String> principalIds) { this.principalIds = principalIds; }
 }

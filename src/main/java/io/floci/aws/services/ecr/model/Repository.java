@@ -1,5 +1,6 @@
 package io.floci.aws.services.ecr.model;
 
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
@@ -14,7 +15,10 @@ import java.util.Map;
  * @see <a href="https://docs.aws.amazon.com/AmazonECR/latest/APIReference/API_Repository.html">AWS ECR Repository</a>
  */
 @RegisterForReflection
+@JsonIgnoreProperties(ignoreUnknown = true)
 public class Repository {
+    private String repositoryGeneration;
+    private LifecyclePolicyPreview lifecyclePolicyPreview;
     private String repositoryArn;
     private String registryId;
     private String repositoryName;
@@ -26,17 +30,41 @@ public class Repository {
     private boolean scanOnPush;
     private String encryptionType = "AES256";
     private String kmsKey;
+    private List<String> kmsGrantIds = List.of();
     private String lifecyclePolicyText;
     private String repositoryPolicyText;
-    /**
-     * The unique id the policy keeps each role or user it names by, by the ARN it names it with, as IAM reads them when
-     * the policy is saved. Left out of a stored record when empty.
-     */
-    @JsonInclude(JsonInclude.Include.NON_EMPTY)
+    /** The unique id of each role, user and role session the repository's policy names, by the ARN it names it by. */
     private Map<String, String> policyPrincipalIds;
     private volatile Map<String, String> tags = new HashMap<>();
 
     public Repository() {}
+
+    public Repository(Repository source) {
+        repositoryGeneration = source.repositoryGeneration;
+        lifecyclePolicyPreview = source.lifecyclePolicyPreview;
+        repositoryArn = source.repositoryArn;
+        registryId = source.registryId;
+        repositoryName = source.repositoryName;
+        repositoryUri = source.repositoryUri;
+        registryRepositoryName = source.registryRepositoryName;
+        createdAt = source.createdAt;
+        imageTagMutability = source.imageTagMutability;
+        imageTagMutabilityExclusionFilters = source.imageTagMutabilityExclusionFilters == null
+                ? List.of() : List.copyOf(source.imageTagMutabilityExclusionFilters);
+        scanOnPush = source.scanOnPush;
+        encryptionType = source.encryptionType;
+        kmsKey = source.kmsKey;
+        kmsGrantIds = List.copyOf(source.kmsGrantIds);
+        lifecyclePolicyText = source.lifecyclePolicyText;
+        repositoryPolicyText = source.repositoryPolicyText;
+        policyPrincipalIds = source.policyPrincipalIds;
+        tags = source.tags == null ? new HashMap<>() : new HashMap<>(source.tags);
+    }
+
+    public String getRepositoryGeneration() { return repositoryGeneration; }
+    public void setRepositoryGeneration(String generation) { repositoryGeneration = generation; }
+    public LifecyclePolicyPreview getLifecyclePolicyPreview() { return lifecyclePolicyPreview; }
+    public void setLifecyclePolicyPreview(LifecyclePolicyPreview preview) { lifecyclePolicyPreview = preview; }
 
     public String getRepositoryArn() { return repositoryArn; }
     public void setRepositoryArn(String repositoryArn) { this.repositoryArn = repositoryArn; }
@@ -78,16 +106,23 @@ public class Repository {
     public String getKmsKey() { return kmsKey; }
     public void setKmsKey(String kmsKey) { this.kmsKey = kmsKey; }
 
+    /** The ids of the grants ECR made on the customer managed key; empty without one, and for an earlier version's. */
+    public List<String> getKmsGrantIds() { return kmsGrantIds; }
+    public void setKmsGrantIds(List<String> kmsGrantIds) {
+        this.kmsGrantIds = kmsGrantIds == null ? List.of() : List.copyOf(kmsGrantIds);
+    }
+
     public String getLifecyclePolicyText() { return lifecyclePolicyText; }
     public void setLifecyclePolicyText(String lifecyclePolicyText) { this.lifecyclePolicyText = lifecyclePolicyText; }
 
+    public String getRepositoryPolicyText() { return repositoryPolicyText; }
+    public void setRepositoryPolicyText(String repositoryPolicyText) { this.repositoryPolicyText = repositoryPolicyText; }
+
+    @JsonInclude(JsonInclude.Include.NON_NULL)
     public Map<String, String> getPolicyPrincipalIds() { return policyPrincipalIds; }
     public void setPolicyPrincipalIds(Map<String, String> policyPrincipalIds) {
         this.policyPrincipalIds = policyPrincipalIds;
     }
-
-    public String getRepositoryPolicyText() { return repositoryPolicyText; }
-    public void setRepositoryPolicyText(String repositoryPolicyText) { this.repositoryPolicyText = repositoryPolicyText; }
 
     public Map<String, String> getTags() { return tags; }
     public void setTags(Map<String, String> tags) { this.tags = tags == null ? new HashMap<>() : tags; }

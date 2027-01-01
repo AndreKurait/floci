@@ -3,13 +3,16 @@ package io.floci.aws.services.dynamodb.model;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.annotation.JsonProperty;
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.services.dynamodb.DynamoDbResourceType;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.NoSuchElementException;
@@ -31,7 +34,9 @@ public class TableDefinition {
     private long itemCount;
     private long tableSizeBytes;
     private ProvisionedThroughput provisionedThroughput;
+    @JsonProperty("warmReadUnitsPerSecond")
     private long warmReadUnitsPerSecond;
+    @JsonProperty("warmWriteUnitsPerSecond")
     private long warmWriteUnitsPerSecond;
     private String tableArn;
     private volatile Map<String, String> tags;
@@ -71,22 +76,22 @@ public class TableDefinition {
     private Map<String, String> replicaKmsKeys = new LinkedHashMap<>();
     private Map<String, Integer> replicaOnDemandReadLimits = new LinkedHashMap<>();
     private Map<String, Integer> replicaIndexOnDemandReadLimits = new LinkedHashMap<>();
-    private boolean stronglyConsistent;
-    private String witnessRegion;
     private String globalTableHomeRegion;
+    // STRONG for a global table with multi-Region strong consistency, null for any other table, and
+    // the Region that is its witness when it has two replicas instead of three.
+    private String multiRegionConsistency;
+    private String witnessRegion;
     private boolean disassociationProtectionEnabled = true;
     // Resource-based policy attached via PutResourcePolicy (JSON policy document text), and the
     // revision id AWS hands back so callers can pass ExpectedRevisionId for optimistic
     // concurrency on subsequent Put/DeleteResourcePolicy calls. The policy is null when none is
     // attached. The revision id outlives a delete, so the next policy never reuses it.
-    private String resourcePolicy;
-    private String resourcePolicyRevisionId;
-    // The unique id the policy keeps each role or user it names by, by the ARN it names it with, as IAM reads them when
-    // the policy is saved. Left out of a stored record when empty.
-    @JsonInclude(JsonInclude.Include.NON_EMPTY)
-    private Map<String, String> resourcePolicyPrincipalIds;
+    private volatile String resourcePolicy;
+    private volatile String resourcePolicyRevisionId;
+    // The unique id of each role, user and role session the policy names, by the ARN it names it by.
+    private volatile Map<String, String> resourcePolicyPrincipalIds;
     // Keyed by stream label, null in tables stored before streams kept a policy.
-    private Map<String, StreamResourcePolicy> streamResourcePolicies;
+    private volatile Map<String, StreamResourcePolicy> streamResourcePolicies;
     // Null until the first UpdateContributorInsights call on the table itself.
     private ContributorInsights contributorInsights;
 
@@ -113,7 +118,8 @@ public class TableDefinition {
                             List<AttributeDefinition> attributeDefinitions,
                             String region, String accountId) {
         this(tableName, keySchema, attributeDefinitions,
-                AwsArnUtils.Arn.of("dynamodb", region, accountId, "table/" + tableName).toString());
+                AwsArnUtils.Arn.of("dynamodb", region, accountId,
+                        DynamoDbResourceType.TABLE.prefix() + tableName).toString());
     }
 
     public TableDefinition(String tableName,
@@ -211,21 +217,35 @@ public class TableDefinition {
     public ProvisionedThroughput getProvisionedThroughput() { return provisionedThroughput; }
     public void setProvisionedThroughput(ProvisionedThroughput provisionedThroughput) { this.provisionedThroughput = provisionedThroughput; }
 
+    @JsonIgnore
     public long getWarmReadUnitsPerSecond() {
-        if (warmReadUnitsPerSecond <= 0) {
-            return defaultWarmReadUnits(billingMode, provisionedThroughput);
+        if (iopsUpdating && warmReadUnitsPerSecond > 0) {
+            return warmReadUnitsPerSecond;
         }
-        return warmReadUnitsPerSecond;
+        return Math.max(warmReadUnitsPerSecond, defaultWarmReadUnits(billingMode, provisionedThroughput));
     }
-    public void setWarmReadUnitsPerSecond(long v) { this.warmReadUnitsPerSecond = v; }
+    public void setWarmReadUnitsPerSecond(long value) { warmReadUnitsPerSecond = value; }
 
+    @JsonIgnore
     public long getWarmWriteUnitsPerSecond() {
-        if (warmWriteUnitsPerSecond <= 0) {
-            return defaultWarmWriteUnits(billingMode, provisionedThroughput);
+        if (iopsUpdating && warmWriteUnitsPerSecond > 0) {
+            return warmWriteUnitsPerSecond;
         }
-        return warmWriteUnitsPerSecond;
+        return Math.max(warmWriteUnitsPerSecond, defaultWarmWriteUnits(billingMode, provisionedThroughput));
     }
-    public void setWarmWriteUnitsPerSecond(long v) { this.warmWriteUnitsPerSecond = v; }
+    public void setWarmWriteUnitsPerSecond(long value) { warmWriteUnitsPerSecond = value; }
+
+    public long rawWarmReadUnitsPerSecond() { return warmReadUnitsPerSecond; }
+    public long rawWarmWriteUnitsPerSecond() { return warmWriteUnitsPerSecond; }
+
+    /** Retain the current effective peaks before and after a successful capacity or billing change. */
+    public void retainWarmThroughput() {
+        warmReadUnitsPerSecond = getWarmReadUnitsPerSecond();
+        warmWriteUnitsPerSecond = getWarmWriteUnitsPerSecond();
+        for (GlobalSecondaryIndex index : getGlobalSecondaryIndexes()) {
+            index.retainWarmThroughput(billingMode);
+        }
+    }
 
     public String getTableArn() { return tableArn; }
     public void setTableArn(String tableArn) { this.tableArn = tableArn; }
@@ -339,6 +359,15 @@ public class TableDefinition {
     public List<String> getReplicaRegions() {
         return replicaRegions != null ? replicaRegions : new ArrayList<>();
     }
+    /** The Regions DescribeTable names a replica in, the global table's home Region last; none for a plain table. */
+    public List<String> regionsWithReplicas() {
+        LinkedHashSet<String> regions = new LinkedHashSet<>(getReplicaRegions());
+        if (globalTableHomeRegion != null && !globalTableHomeRegion.isBlank()) {
+            regions.add(globalTableHomeRegion);
+        }
+        return List.copyOf(regions);
+    }
+
     public void setReplicaRegions(List<String> replicaRegions) {
         this.replicaRegions = replicaRegions != null ? replicaRegions : new ArrayList<>();
     }
@@ -381,8 +410,18 @@ public class TableDefinition {
         this.globalTableHomeRegion = globalTableHomeRegion;
     }
 
-    public boolean isStronglyConsistent() { return stronglyConsistent; }
-    public void setStronglyConsistent(boolean stronglyConsistent) { this.stronglyConsistent = stronglyConsistent; }
+    public String getMultiRegionConsistency() { return multiRegionConsistency; }
+    public void setMultiRegionConsistency(String multiRegionConsistency) {
+        this.multiRegionConsistency = multiRegionConsistency;
+    }
+
+    /** Reads a table that was stored with a flag instead of its mode. */
+    @JsonProperty(access = JsonProperty.Access.WRITE_ONLY)
+    public void setStronglyConsistent(boolean stronglyConsistent) {
+        if (stronglyConsistent) {
+            multiRegionConsistency = "STRONG";
+        }
+    }
 
     public String getWitnessRegion() { return witnessRegion; }
     public void setWitnessRegion(String witnessRegion) { this.witnessRegion = witnessRegion; }
@@ -393,14 +432,14 @@ public class TableDefinition {
     }
 
     public Integer getOnDemandMaxReadRequestUnits() { return onDemandMaxReadRequestUnits; }
-    public void setOnDemandMaxReadRequestUnits(Integer v) { this.onDemandMaxReadRequestUnits = v; }
+    public void setOnDemandMaxReadRequestUnits(Integer v) { this.onDemandMaxReadRequestUnits = onDemandMaximum(v); }
 
     public Integer getOnDemandMaxWriteRequestUnits() { return onDemandMaxWriteRequestUnits; }
-    public void setOnDemandMaxWriteRequestUnits(Integer v) { this.onDemandMaxWriteRequestUnits = v; }
+    public void setOnDemandMaxWriteRequestUnits(Integer v) { this.onDemandMaxWriteRequestUnits = onDemandMaximum(v); }
 
-    public Map<String, String> getResourcePolicyPrincipalIds() { return resourcePolicyPrincipalIds; }
-    public void setResourcePolicyPrincipalIds(Map<String, String> resourcePolicyPrincipalIds) {
-        this.resourcePolicyPrincipalIds = resourcePolicyPrincipalIds;
+    /** A maximum as it is kept: the -1 that takes one away leaves none. */
+    static Integer onDemandMaximum(Integer requested) {
+        return requested != null && requested == -1 ? null : requested;
     }
 
     public String getResourcePolicy() { return resourcePolicy; }
@@ -411,6 +450,12 @@ public class TableDefinition {
 
     public String getResourcePolicyRevisionId() { return resourcePolicyRevisionId; }
     public void setResourcePolicyRevisionId(String resourcePolicyRevisionId) { this.resourcePolicyRevisionId = resourcePolicyRevisionId; }
+
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public Map<String, String> getResourcePolicyPrincipalIds() { return resourcePolicyPrincipalIds; }
+    public void setResourcePolicyPrincipalIds(Map<String, String> resourcePolicyPrincipalIds) {
+        this.resourcePolicyPrincipalIds = resourcePolicyPrincipalIds;
+    }
 
     public ContributorInsights getContributorInsights() { return contributorInsights; }
     public void setContributorInsights(ContributorInsights contributorInsights) {

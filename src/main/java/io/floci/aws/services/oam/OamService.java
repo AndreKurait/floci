@@ -1,13 +1,16 @@
 package io.floci.aws.services.oam;
 
+import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.StoredResourceArns;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
-import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.StoredPolicyPrincipals;
 import io.floci.aws.services.oam.model.OamLink;
 import io.floci.aws.services.oam.model.OamSink;
 import io.floci.core.storage.StorageBackend;
@@ -21,7 +24,6 @@ import java.util.Collection;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -35,37 +37,41 @@ public class OamService implements StoredResourceArns {
             "AWS::CloudWatch::Metric", "AWS::Logs::LogGroup", "AWS::XRay::Trace",
             "AWS::ApplicationInsights::Application", "AWS::InternetMonitor::Monitor",
             "AWS::ApplicationSignals::Service", "AWS::ApplicationSignals::ServiceLevelObjective");
+    /** What the policy of a sink that Floci does not hold is taken for when links to one are accepted. */
+    private static final String EXTERNAL_SINK_POLICY = """
+            {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": "*",
+              "Action": ["oam:CreateLink", "oam:UpdateLink"], "Resource": "*"}]}""";
 
     private final StorageBackend<String, OamSink> sinks;
     private final StorageBackend<String, OamLink> links;
     private final RegionResolver regionResolver;
     private final ObjectMapper objectMapper;
+    private final boolean acceptExternalSinks;
     private final SinkPolicyAuthorizer sinkPolicies;
-    /** Keeps the principals a sink policy names by unique id; none outside a running emulator. */
-    private final IamService iamService;
+    private StoredPolicyPrincipals policyPrincipals = StoredPolicyPrincipals.NONE;
 
     @Inject
     public OamService(StorageFactory storageFactory, RegionResolver regionResolver, ObjectMapper objectMapper,
-                      SinkPolicyAuthorizer sinkPolicies, IamService iamService) {
+                      EmulatorConfig config, SinkPolicyAuthorizer sinkPolicies) {
         this(storageFactory.create("oam", "oam-sinks.json", new TypeReference<Map<String, OamSink>>() {}),
                 storageFactory.create("oam", "oam-links.json", new TypeReference<Map<String, OamLink>>() {}),
-                regionResolver, objectMapper, sinkPolicies, iamService);
+                regionResolver, objectMapper, config.services().oam().acceptExternalSinkArns(), sinkPolicies);
     }
 
     OamService(StorageBackend<String, OamSink> sinks, StorageBackend<String, OamLink> links,
-               RegionResolver regionResolver, ObjectMapper objectMapper, SinkPolicyAuthorizer sinkPolicies) {
-        this(sinks, links, regionResolver, objectMapper, sinkPolicies, null);
-    }
-
-    OamService(StorageBackend<String, OamSink> sinks, StorageBackend<String, OamLink> links,
-               RegionResolver regionResolver, ObjectMapper objectMapper, SinkPolicyAuthorizer sinkPolicies,
-               IamService iamService) {
-        this.iamService = iamService;
+               RegionResolver regionResolver, ObjectMapper objectMapper, boolean acceptExternalSinks,
+               SinkPolicyAuthorizer sinkPolicies) {
+        this.acceptExternalSinks = acceptExternalSinks;
         this.sinks = sinks;
         this.links = links;
         this.regionResolver = regionResolver;
         this.objectMapper = objectMapper;
         this.sinkPolicies = sinkPolicies;
+    }
+
+    @Inject
+    void policyPrincipals(StoredPolicyPrincipals policyPrincipals) {
+        this.policyPrincipals = policyPrincipals;
     }
 
     public OamSink createSink(String name, Map<String, String> tags, String region) {
@@ -81,7 +87,7 @@ public class OamService implements StoredResourceArns {
         sink.setName(name);
         sink.setRegion(region);
         sink.setOwnerAccountId(regionResolver.getAccountId());
-        sink.setArn(AwsArnUtils.Arn.of("oam", region, sink.getOwnerAccountId(), "sink/" + id).toString());
+        sink.setArn(AwsArnUtils.Arn.of("oam", region, sink.getOwnerAccountId(), OamResourceType.SINK.resource(id)).toString());
         sink.setTags(tags);
         sinks.put(sink.getArn(), sink);
         return sink;
@@ -109,8 +115,8 @@ public class OamService implements StoredResourceArns {
         }
         OamSink sink = getOwnedSink(sinkIdentifier);
         sink.setPolicy(policy);
-        sink.setPolicyPrincipalIds(iamService == null ? null : iamService.keptPolicyPrincipals(policy));
         sinks.put(sink.getArn(), sink);
+        policyPrincipals.keep(sink.getArn(), policy);
     }
 
     public OamLink createLink(String sinkIdentifier, String labelTemplate, List<String> resourceTypes,
@@ -133,7 +139,7 @@ public class OamService implements StoredResourceArns {
         String id = UUID.randomUUID().toString();
         OamLink link = new OamLink();
         link.setId(id);
-        link.setArn(AwsArnUtils.Arn.of("oam", region, regionResolver.getAccountId(), "link/" + id).toString());
+        link.setArn(AwsArnUtils.Arn.of("oam", region, regionResolver.getAccountId(), OamResourceType.LINK.resource(id)).toString());
         link.setSourceAccountId(regionResolver.getAccountId());
         link.setRegion(region);
         link.setSinkArn(sink.getArn());
@@ -183,6 +189,22 @@ public class OamService implements StoredResourceArns {
         return link;
     }
 
+    /** Gives a sink the policy {@code earlier} has, one read before an update, or none. */
+    public void restoreSink(OamSink earlier) {
+        OamSink sink = getOwnedSink(earlier.getArn());
+        sink.setPolicy(earlier.getPolicy());
+        sinks.put(sink.getArn(), sink);
+        policyPrincipals.keep(sink.getArn(), earlier.getPolicy());
+    }
+
+    /** Gives a link what {@code earlier} shares, one read before an update, which its sink's policy let it have. */
+    public void restoreLink(OamLink earlier) {
+        OamLink link = getLink(earlier.getArn());
+        link.setResourceTypes(earlier.getResourceTypes());
+        link.setLinkConfiguration(earlier.getLinkConfiguration());
+        links.put(link.getArn(), link);
+    }
+
     public void deleteLink(String identifier) {
         OamLink link = getLink(identifier);
         links.delete(link.getArn());
@@ -194,6 +216,7 @@ public class OamService implements StoredResourceArns {
             throw new AwsException("ConflictException", "The sink still has attached links.", 409);
         }
         sinks.delete(sink.getArn());
+        policyPrincipals.keep(sink.getArn(), null);
     }
 
     public Map<String, String> tags(String arn) { return new LinkedHashMap<>(resourceTags(arn)); }
@@ -202,7 +225,7 @@ public class OamService implements StoredResourceArns {
         validateTags(tags);
         Map<String, String> merged = new LinkedHashMap<>(resourceTags(arn));
         merged.putAll(tags == null ? Map.of() : tags);
-        if (merged.size() > 50) throw new AwsException("TooManyTagsException", "A resource can have no more than 50 tags.", 400);
+        if (SystemTags.counted(merged) > 50) throw new AwsException("TooManyTagsException", "A resource can have no more than 50 tags.", 400);
         saveTags(arn, merged);
     }
 
@@ -223,25 +246,48 @@ public class OamService implements StoredResourceArns {
         if (arnAccount(arn) == null) {
             throw invalid("SinkIdentifier must be a sink ARN.");
         }
-        return sinkAcrossAccounts(arn).orElseThrow(() -> notFound("Sink", arn));
+        return sinkAcrossAccounts(arn).or(() -> isElsewhere(arn) ? Optional.of(external(arn)) : Optional.empty())
+                .orElseThrow(() -> notFound("Sink", arn));
     }
 
     /**
      * The policy of the sink stored under {@code arn} in the account it names, whichever account asks; empty for
-     * another ARN, a sink OAM does not hold, or one with no policy.
+     * another ARN, a sink OAM does not hold, or one with no policy. A sink elsewhere to which links are accepted has
+     * one that admits them.
      */
     public Optional<String> storedSinkPolicy(String arn) {
-        return arnAccount(arn) == null ? Optional.empty()
-                : sinkAcrossAccounts(arn).filter(sink -> sink.getPolicy() != null).map(this::policyAsKept);
+        if (arnAccount(arn) == null) {
+            return Optional.empty();
+        }
+        Optional<OamSink> sink = sinkAcrossAccounts(arn);
+        return sink.isEmpty() && isElsewhere(arn) ? Optional.of(EXTERNAL_SINK_POLICY) : sink.map(this::policyOf);
     }
 
-    /**
-     * The policy of {@code sink} as it is shown and decided, by the ids it keeps: a role or user deleted since by its
-     * unique id, as the IAM User Guide says "the principal ID appears in resource-based policies".
-     */
-    public String policyAsKept(OamSink sink) {
-        return iamService == null || sink.getPolicy() == null ? sink.getPolicy()
-                : iamService.resourcePolicyAsKept(sink.getPolicy(), sink.getPolicyPrincipalIds());
+    /** The sink's policy as it is shown and evaluated, null for none. */
+    public String policyOf(OamSink sink) {
+        return policyPrincipals.shown(sink.getArn(), sink.getPolicy());
+    }
+
+    /** Whether links are accepted to a sink that Floci does not hold, and {@code arn} may be one of another account. */
+    private boolean isElsewhere(String arn) {
+        if (!acceptExternalSinks || arnAccount(arn) == null) {
+            return false;
+        }
+        AwsArnUtils.Arn sink = AwsArnUtils.parse(arn);
+        return "oam".equals(sink.service()) && sink.resource().startsWith("sink/")
+                && !sink.accountId().equals(regionResolver.getAccountId())
+                && sink.partition().equals(AwsRegions.partitionFor(sink.region()));
+    }
+
+    /** What is known of a sink that Floci does not hold: where it is, and that it is taken to admit links. */
+    private static OamSink external(String arn) {
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+        OamSink sink = new OamSink();
+        sink.setArn(arn);
+        sink.setRegion(parsed.region());
+        sink.setOwnerAccountId(parsed.accountId());
+        sink.setPolicy(EXTERNAL_SINK_POLICY);
+        return sink;
     }
 
     /** The sink stored under the ARN in the account it names, which a link is made to from another account. */
@@ -276,9 +322,9 @@ public class OamService implements StoredResourceArns {
             return Map.of();
         }
         Optional<Map<String, String>> tags = Optional.empty();
-        if (arn.contains(":sink/")) {
+        if (arn.contains(":" + OamResourceType.SINK.prefix())) {
             tags = AccountAwareStorageBackend.readInAccount(sinks, account, arn).map(OamSink::getTags);
-        } else if (arn.contains(":link/")) {
+        } else if (arn.contains(":" + OamResourceType.LINK.prefix())) {
             tags = AccountAwareStorageBackend.readInAccount(links, account, arn).map(OamLink::getTags);
         }
         Map<String, String> held = new LinkedHashMap<>();
@@ -294,21 +340,21 @@ public class OamService implements StoredResourceArns {
     @Override
     public boolean reachedInItsAccount(String arn, String accountId) {
         String owner = arnAccount(arn);
-        return owner != null && !owner.isEmpty() && !owner.equals(accountId) && arn.contains(":sink/")
+        return owner != null && !owner.isEmpty() && !owner.equals(accountId) && arn.contains(":" + OamResourceType.SINK.prefix())
                 && sinkAcrossAccounts(arn).isPresent();
     }
 
     private Map<String, String> resourceTags(String arn) {
-        if (arn != null && arn.contains(":sink/")) return getOwnedSink(arn).getTags();
-        if (arn != null && arn.contains(":link/")) return getLink(arn).getTags();
+        if (arn != null && arn.contains(":" + OamResourceType.SINK.prefix())) return getOwnedSink(arn).getTags();
+        if (arn != null && arn.contains(":" + OamResourceType.LINK.prefix())) return getLink(arn).getTags();
         throw notFound("Resource", arn);
     }
 
     private void saveTags(String arn, Map<String, String> tags) {
-        if (arn != null && arn.contains(":sink/")) {
+        if (arn != null && arn.contains(":" + OamResourceType.SINK.prefix())) {
             OamSink sink = getOwnedSink(arn); sink.setTags(tags); sinks.put(arn, sink); return;
         }
-        if (arn != null && arn.contains(":link/")) {
+        if (arn != null && arn.contains(":" + OamResourceType.LINK.prefix())) {
             OamLink link = getLink(arn); link.setTags(tags); links.put(arn, link); return;
         }
         throw notFound("Resource", arn);
@@ -316,7 +362,7 @@ public class OamService implements StoredResourceArns {
 
     private void authorizeLinkAction(OamSink sink, List<String> resourceTypes, Map<String, String> tags, String region,
                                      String operation) {
-        switch (sinkPolicies.decide(sink, policyAsKept(sink), regionResolver.getAccountId(), region, operation,
+        switch (sinkPolicies.decide(sink, policyOf(sink), regionResolver.getAccountId(), region, operation,
                 resourceTypes, tags)) {
             case ALLOW, ALLOW_DIRECT, ALLOW_ACCOUNT, GRANT -> { }
             case EXPLICIT_DENY -> throw invalid("The sink policy explicitly denies this source account from performing "
@@ -353,7 +399,7 @@ public class OamService implements StoredResourceArns {
 
     private static void validateTags(Map<String, String> tags) {
         if (tags == null) return;
-        if (tags.size() > 50) throw new AwsException("TooManyTagsException", "A resource can have no more than 50 tags.", 400);
+        if (SystemTags.counted(tags) > 50) throw new AwsException("TooManyTagsException", "A resource can have no more than 50 tags.", 400);
         for (Map.Entry<String, String> e : tags.entrySet()) {
             if (e.getKey() == null || e.getKey().isEmpty() || e.getKey().length() > 128
                     || (e.getValue() != null && e.getValue().length() > 256)) {

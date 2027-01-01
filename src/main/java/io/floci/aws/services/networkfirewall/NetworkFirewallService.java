@@ -8,9 +8,10 @@ import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
+import io.floci.aws.core.common.SystemTags;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
-import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.StoredPolicyPrincipals;
 import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -77,7 +78,7 @@ public class NetworkFirewallService {
 
     @Inject
     public NetworkFirewallService(ObjectMapper objectMapper, StorageFactory storageFactory, Clock clock,
-                                  IamService iamService) {
+                                  StoredPolicyPrincipals principals) {
         this(objectMapper,
                 storageFactory.create("networkfirewall", "network-firewall-rule-groups.json",
                         new TypeReference<Map<String, ObjectNode>>() {}),
@@ -89,25 +90,7 @@ public class NetworkFirewallService {
                         new TypeReference<Map<String, ObjectNode>>() {}),
                 new NetworkFirewallResourcePolicies(
                         storageFactory.create("networkfirewall", "network-firewall-resource-policies.json",
-                                new TypeReference<Map<String, String>>() {}),
-                        storageFactory.create("networkfirewall", "network-firewall-resource-policy-principals.json",
-                                new TypeReference<Map<String, Map<String, String>>>() {}),
-                        objectMapper, iamService), clock);
-    }
-
-    public NetworkFirewallService(ObjectMapper objectMapper, StorageFactory storageFactory, Clock clock) {
-        this(objectMapper,
-                storageFactory.create("networkfirewall", "network-firewall-rule-groups.json",
-                        new TypeReference<Map<String, ObjectNode>>() {}),
-                storageFactory.create("networkfirewall", "network-firewall-policies.json",
-                        new TypeReference<Map<String, ObjectNode>>() {}),
-                storageFactory.create("networkfirewall", "network-firewall-firewalls.json",
-                        new TypeReference<Map<String, ObjectNode>>() {}),
-                storageFactory.create("networkfirewall", "network-firewall-logging.json",
-                        new TypeReference<Map<String, ObjectNode>>() {}),
-                new NetworkFirewallResourcePolicies(
-                        storageFactory.create("networkfirewall", "network-firewall-resource-policies.json",
-                                new TypeReference<Map<String, String>>() {}), objectMapper), clock);
+                                new TypeReference<Map<String, String>>() {}), principals, objectMapper), clock);
     }
 
     NetworkFirewallService(ObjectMapper objectMapper,
@@ -285,7 +268,7 @@ public class NetworkFirewallService {
     public synchronized ObjectNode createFirewallPolicy(JsonNode request, String region, String accountId) {
         checkCreateTags(request);
         String name = requiredText(request, "FirewallPolicyName");
-        String arn = arn(region, accountId, "firewall-policy", name);
+        String arn = arn(region, accountId, NetworkFirewallResourceType.FIREWALL_POLICY, name);
         return createNamed(request, "FirewallPolicyName", "FirewallPolicy", "FirewallPolicyResponse",
                 "FirewallPolicyArn", "FirewallPolicyId", arn, firewallPolicies, region);
     }
@@ -322,7 +305,7 @@ public class NetworkFirewallService {
     public ObjectNode createFirewall(JsonNode request, String region, String accountId) {
         checkCreateTags(request);
         String name = requiredText(request, "FirewallName");
-        String firewallArn = arn(region, accountId, "firewall", name);
+        String firewallArn = arn(region, accountId, NetworkFirewallResourceType.FIREWALL, name);
         ensureUnique(firewalls, firewallArn, name, "Firewall", region);
 
         ObjectNode firewall = copyObject(request);
@@ -615,7 +598,7 @@ public class NetworkFirewallService {
         stored.put("FirewallArn", JsonNodes.asText(existing.path("FirewallArn")));
         stored.put("FirewallName", JsonNodes.asText(existing.path("FirewallName")));
         stored.set("LoggingConfiguration", request.path("LoggingConfiguration").deepCopy());
-        if (request.has("EnableMonitoringDashboard")) {
+        if (request.hasNonNull("EnableMonitoringDashboard")) {
             stored.set("EnableMonitoringDashboard", request.get("EnableMonitoringDashboard").deepCopy());
         }
         loggingConfigurations.put(JsonNodes.asText(existing.path("FirewallArn")), stored);
@@ -671,7 +654,7 @@ public class NetworkFirewallService {
     private static void checkCreateTags(JsonNode request) {
         if (request.hasNonNull("Tags")) {
             checkTags(request.get("Tags"));
-            checkTagLimit(request.get("Tags").size());
+            checkTagLimit(SystemTags.counted(request.get("Tags")));
         } else if (request instanceof ObjectNode object) {
             object.remove("Tags"); // a JSON null means no tags, so it must not be stored as a null member
         }
@@ -685,7 +668,7 @@ public class NetworkFirewallService {
     }
 
     private static void checkTags(JsonNode tags) {
-        if (tags == null || !tags.isArray() || tags.isEmpty() || tags.size() > 200) {
+        if (tags == null || !tags.isArray() || tags.isEmpty() || SystemTags.counted(tags) > 200) {
             throw new AwsException("InvalidRequestException", "Tags is required, with 1 to 200 entries.", 400);
         }
         for (JsonNode tag : tags) {
@@ -815,10 +798,33 @@ public class NetworkFirewallService {
                 // edit a copy: in-memory storage returns the live node, and a refused write must leave it untouched
                 ArrayNode tags = holder.withArray("Tags").deepCopy();
                 change.accept(tags);
-                checkTagLimit(tags.size());
+                checkTagLimit(SystemTags.counted(tags));
                 holder.set("Tags", tags);
                 store.put(arn, stored);
                 return objectMapper.createObjectNode();
+            }
+        }
+        throw notFound();
+    }
+
+    /**
+     * Puts back {@code held}, the firewall, policy or rule group {@code arn} as it was described before a change. It
+     * keeps the tags it has now, and gets a new token.
+     */
+    public synchronized void restore(String arn, JsonNode held) {
+        for (StorageBackend<String, ObjectNode> store : List.of(ruleGroups, firewallPolicies, firewalls)) {
+            ObjectNode stored = store.get(arn).orElse(null);
+            if (stored != null) {
+                ObjectNode restored = copyObject(held);
+                JsonNode tags = tagHolder(stored).get("Tags");
+                if (tags == null) {
+                    tagHolder(restored).remove("Tags");
+                } else {
+                    tagHolder(restored).set("Tags", tags.deepCopy());
+                }
+                rotateToken(restored);
+                store.put(arn, restored);
+                return;
             }
         }
         throw notFound();
@@ -1091,8 +1097,9 @@ public class NetworkFirewallService {
     private String ruleGroupArn(JsonNode request, String region, String accountId) {
         String type = requiredText(request, "Type");
         requireEnum(type, RULE_GROUP_TYPES, "Type");
-        String prefix = "STATELESS".equals(type) ? "stateless-rulegroup" : "stateful-rulegroup";
-        return arn(region, accountId, prefix, requiredText(request, "RuleGroupName"));
+        NetworkFirewallResourceType resourceType = "STATELESS".equals(type)
+                ? NetworkFirewallResourceType.STATELESS_RULE_GROUP : NetworkFirewallResourceType.STATEFUL_RULE_GROUP;
+        return arn(region, accountId, resourceType, requiredText(request, "RuleGroupName"));
     }
 
     private static void requireEnum(String value, Set<String> allowed, String field) {
@@ -1158,8 +1165,8 @@ public class NetworkFirewallService {
         return region != null && AwsArnUtils.parseIfArnIn(arn, "network-firewall", region).isPresent();
     }
 
-    private static String arn(String region, String accountId, String type, String name) {
-        return AwsArnUtils.Arn.of("network-firewall", region, accountId, type + "/" + name).toString();
+    private static String arn(String region, String accountId, NetworkFirewallResourceType type, String name) {
+        return AwsArnUtils.Arn.of("network-firewall", region, accountId, type.resource(name)).toString();
     }
 
     static String textOrNull(JsonNode request, String field) {

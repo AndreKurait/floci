@@ -13,8 +13,6 @@ import java.util.Map;
 public class Cluster {
     private String clusterIdentifier;
     private String nodeType;
-    private int numberOfNodes = 1;
-    private ResizeStatus lastResize;
     private String masterUsername;
     private String masterPassword;
     private String masterPasswordSecretArn;
@@ -31,10 +29,6 @@ public class Cluster {
     public void setClusterIdentifier(String clusterIdentifier) { this.clusterIdentifier = clusterIdentifier; }
     public String getNodeType() { return nodeType; }
     public void setNodeType(String nodeType) { this.nodeType = nodeType; }
-    public int getNumberOfNodes() { return numberOfNodes <= 0 ? 1 : numberOfNodes; }
-    public void setNumberOfNodes(int numberOfNodes) { this.numberOfNodes = numberOfNodes; }
-    public ResizeStatus getLastResize() { return lastResize; }
-    public void setLastResize(ResizeStatus lastResize) { this.lastResize = lastResize; }
     public String getMasterUsername() { return masterUsername; }
     public void setMasterUsername(String masterUsername) { this.masterUsername = masterUsername; }
     public String getMasterPassword() { return masterPassword; }
@@ -152,6 +146,68 @@ public class Cluster {
 
     public boolean isMultiAZ() { return multiAZ; }
     public void setMultiAZ(boolean multiAZ) { this.multiAZ = multiAZ; }
+
+    // Settings the emulated engine does not act on. They are stored as given and returned by Describe;
+    // null means the request never gave one.
+    private Boolean encrypted;
+    private String kmsKeyId;
+    private String preferredMaintenanceWindow;
+    private Boolean allowVersionUpgrade;
+    private Boolean enhancedVpcRouting;
+    private String availabilityZone;
+    private Boolean availabilityZoneRelocation;
+    private String maintenanceTrackName;
+    private Integer numberOfNodes;
+    private String clusterVersion;
+
+    /** The cluster's latest resize; null for a cluster that was never resized. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private ResizeStatus lastResize;
+
+    public static final String DEFAULT_MAINTENANCE_TRACK = "current";
+    public static final String DEFAULT_CLUSTER_VERSION = "1.0";
+
+    public Boolean getEncrypted() { return encrypted; }
+    public void setEncrypted(Boolean encrypted) { this.encrypted = encrypted; }
+    public String getKmsKeyId() { return kmsKeyId; }
+    public void setKmsKeyId(String kmsKeyId) { this.kmsKeyId = kmsKeyId; }
+    public String getPreferredMaintenanceWindow() { return preferredMaintenanceWindow; }
+    public void setPreferredMaintenanceWindow(String preferredMaintenanceWindow) {
+        this.preferredMaintenanceWindow = preferredMaintenanceWindow;
+    }
+    public Boolean getAllowVersionUpgrade() { return allowVersionUpgrade; }
+    public void setAllowVersionUpgrade(Boolean allowVersionUpgrade) { this.allowVersionUpgrade = allowVersionUpgrade; }
+    public Boolean getEnhancedVpcRouting() { return enhancedVpcRouting; }
+    public void setEnhancedVpcRouting(Boolean enhancedVpcRouting) { this.enhancedVpcRouting = enhancedVpcRouting; }
+    public String getAvailabilityZone() { return availabilityZone; }
+    public void setAvailabilityZone(String availabilityZone) { this.availabilityZone = availabilityZone; }
+    public Boolean getAvailabilityZoneRelocation() { return availabilityZoneRelocation; }
+    public void setAvailabilityZoneRelocation(Boolean availabilityZoneRelocation) {
+        this.availabilityZoneRelocation = availabilityZoneRelocation;
+    }
+    /** A cluster no request put on a track is on the current track, as AWS assigns it. */
+    public String getMaintenanceTrackName() {
+        return maintenanceTrackName == null ? DEFAULT_MAINTENANCE_TRACK : maintenanceTrackName;
+    }
+    public void setMaintenanceTrackName(String maintenanceTrackName) { this.maintenanceTrackName = maintenanceTrackName; }
+    /** A cluster no request gave a node count has one node, as a single-node cluster on AWS does. */
+    public int getNumberOfNodes() {
+        return numberOfNodes == null ? 1 : numberOfNodes;
+    }
+    public void setNumberOfNodes(Integer numberOfNodes) { this.numberOfNodes = numberOfNodes; }
+    public ResizeStatus getLastResize() { return lastResize; }
+    public void setLastResize(ResizeStatus lastResize) { this.lastResize = lastResize; }
+    /** A cluster no request gave a version runs version 1.0, the one version Redshift offers. */
+    public String getClusterVersion() {
+        return clusterVersion == null ? DEFAULT_CLUSTER_VERSION : clusterVersion;
+    }
+    public void setClusterVersion(String clusterVersion) { this.clusterVersion = clusterVersion; }
+
+    /** Private unless a request made it public, as on AWS. A cluster stored without the setting is private too. */
+    private boolean publiclyAccessible = false;
+
+    public boolean isPubliclyAccessible() { return publiclyAccessible; }
+    public void setPubliclyAccessible(boolean publiclyAccessible) { this.publiclyAccessible = publiclyAccessible; }
 
     // Real backend address of this cluster's PostgreSQL container. `endpoint` now points at the
     // auth proxy, not the container, so the container address is kept here for proxy wiring and

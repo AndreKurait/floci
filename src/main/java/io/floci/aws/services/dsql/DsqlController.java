@@ -2,9 +2,12 @@ package io.floci.aws.services.dsql;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.EpochSeconds;
+import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.services.dsql.DsqlService.ClusterSettings;
 import io.floci.aws.services.dsql.model.DsqlCluster;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer.Caller;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
 import jakarta.ws.rs.DELETE;
@@ -18,6 +21,7 @@ import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import jakarta.ws.rs.core.UriInfo;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -47,7 +51,7 @@ public class DsqlController {
 
     @POST
     @Path("/cluster")
-    public Response createCluster(@Context HttpHeaders headers, Map<String, Object> body) {
+    public Response createCluster(@Context HttpHeaders headers, @Context UriInfo uriInfo, Map<String, Object> body) {
         Map<String, Object> request = body == null ? Map.of() : body;
         Map<String, Object> multiRegion = map(request.get("multiRegionProperties"));
         String policy = string(request.get("policy"));
@@ -59,7 +63,8 @@ public class DsqlController {
                 stringMap(request.get("tags")), string(request.get("clientToken")),
                 multiRegion == null ? null : string(multiRegion.get("witnessRegion")),
                 multiRegion == null ? null : strings(multiRegion.get("clusters")), policy,
-                Boolean.TRUE.equals(request.get("bypassPolicyLockoutSafetyCheck")));
+                Boolean.TRUE.equals(request.get("bypassPolicyLockoutSafetyCheck")), settings(request),
+                caller(headers, uriInfo));
         // Measured: the answer reports the cluster being created, however soon it is ACTIVE, and a
         // multi-Region one waiting for its peers.
         Map<String, Object> response = summary(cluster);
@@ -68,6 +73,7 @@ public class DsqlController {
         response.put("encryptionDetails", encryptionDetails(cluster));
         response.put("deletionProtectionEnabled", cluster.isDeletionProtectionEnabled());
         response.put("endpoint", cluster.getEndpoint());
+        putRecovery(response, cluster);
         return Response.ok(response).build();
     }
 
@@ -107,19 +113,21 @@ public class DsqlController {
         }
         response.put("encryptionDetails", encryptionDetails(cluster));
         response.put("endpoint", cluster.getEndpoint());
+        putRecovery(response, cluster);
         return Response.ok(response).build();
     }
 
     @POST
     @Path("/cluster/{identifier}")
-    public Response updateCluster(@Context HttpHeaders headers, @PathParam("identifier") String identifier,
-                                  Map<String, Object> body) {
+    public Response updateCluster(@Context HttpHeaders headers, @Context UriInfo uriInfo,
+                                  @PathParam("identifier") String identifier, Map<String, Object> body) {
         Map<String, Object> request = body == null ? Map.of() : body;
         Map<String, Object> multiRegion = map(request.get("multiRegionProperties"));
         DsqlCluster cluster = service.updateCluster(regionResolver.resolveRegion(headers), identifier,
                 deletionProtection(request.get("deletionProtectionEnabled")), string(request.get("kmsEncryptionKey")),
                 multiRegion == null ? null : string(multiRegion.get("witnessRegion")),
-                multiRegion == null ? null : strings(multiRegion.get("clusters")));
+                multiRegion == null ? null : strings(multiRegion.get("clusters")), settings(request),
+                caller(headers, uriInfo));
         // Measured: the answer reports the update in progress; the cluster is ACTIVE right after.
         Map<String, Object> response = summary(cluster);
         response.put("status", DsqlService.UPDATING);
@@ -169,7 +177,7 @@ public class DsqlController {
     public Response getClusterPolicy(@Context HttpHeaders headers, @PathParam("identifier") String identifier) {
         DsqlCluster cluster = service.getClusterPolicy(regionResolver.resolveRegion(headers), identifier);
         Map<String, Object> response = new LinkedHashMap<>();
-        response.put("policy", service.policyAsKept(cluster));
+        response.put("policy", service.policyOf(cluster));
         response.put("policyVersion", cluster.getPolicyVersion());
         return Response.ok(response).build();
     }
@@ -207,6 +215,54 @@ public class DsqlController {
             multiRegion.put("clusters", cluster.getLinkedClusterArns());
         }
         response.put("multiRegionProperties", multiRegion);
+    }
+
+    /** The metric groups the cluster reports and how far back it can be restored; the service checks the values. */
+    private static void putRecovery(Map<String, Object> response, DsqlCluster cluster) {
+        List<String> groups = cluster.getMetricGroups();
+        if (groups != null && !groups.isEmpty()) {
+            List<Map<String, Object>> metricGroups = new ArrayList<>();
+            groups.forEach(group -> metricGroups.add(Map.of("metricGroup", group)));
+            response.put("metricGroups", metricGroups);
+        }
+        response.put("recoveryDetails", Map.of("recoveryPeriodInDays", cluster.getRecoveryPeriodInDays()));
+    }
+
+    private static ClusterSettings settings(Map<String, Object> request) {
+        return new ClusterSettings(metricGroups(request.get("metricGroups")),
+                recoveryPeriodInDays(request.get("recoveryPeriodInDays")));
+    }
+
+    /** metricGroups as a list of {@code {metricGroup}} members; a member of another kind is refused by the service. */
+    private static List<String> metricGroups(Object value) {
+        if (value == null) {
+            return null;
+        }
+        if (!(value instanceof List<?> list)) {
+            throw serialization("Unexpected token received from parser");
+        }
+        List<String> groups = new ArrayList<>();
+        for (Object item : list) {
+            groups.add(String.valueOf(item instanceof Map<?, ?> member ? member.get("metricGroup") : null));
+        }
+        return groups;
+    }
+
+    /** recoveryPeriodInDays as a number; one beyond the integer range is passed as the nearest bound to be refused. */
+    private static Integer recoveryPeriodInDays(Object value) {
+        if (value == null) {
+            return null;
+        }
+        if (!(value instanceof Number number)) {
+            throw serialization("Unexpected token received from parser");
+        }
+        return (int) Math.max(Integer.MIN_VALUE, Math.min(Integer.MAX_VALUE, number.longValue()));
+    }
+
+    /** Who a request to AWS KMS is made as: whoever signed the one being served. */
+    private static Caller caller(HttpHeaders headers, UriInfo uriInfo) {
+        return Caller.signer(IamEnforcementFilter.requestAuthorization(
+                headers.getHeaderString(HttpHeaders.AUTHORIZATION), uriInfo.getQueryParameters()));
     }
 
     static Map<String, Object> encryptionDetails(DsqlCluster cluster) {

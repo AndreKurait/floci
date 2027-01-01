@@ -1,7 +1,6 @@
 package io.floci.aws.services.apigateway.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
-import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.util.ArrayList;
@@ -28,12 +27,6 @@ public class RestApi {
     /** Resource policy document, stored exactly as the caller sent it. */
     private String policy;
     /**
-     * The unique id the policy keeps each role or user it names by, by the ARN it names it with, as IAM reads them when
-     * the policy is saved. Left out of a stored record when empty.
-     */
-    @JsonInclude(JsonInclude.Include.NON_EMPTY)
-    private Map<String, String> policyPrincipalIds;
-    /**
      * Where a request's API key is read from: {@code HEADER} (the {@code x-api-key} header, AWS's
      * default) or {@code AUTHORIZER} (the {@code usageIdentifierKey} a Lambda authorizer returns).
      */
@@ -43,7 +36,47 @@ public class RestApi {
      * compression is off, which is AWS's default.
      */
     private Integer minimumCompressionSize;
+    /** The caller's version identifier for the API, returned as sent. */
+    private String version;
+    /** Whether clients are barred from the default execute-api endpoint; GetRestApi returns it as sent. */
+    private boolean disableExecuteApiEndpoint;
+    /** The TLS security policy the caller chose for the API's endpoint, returned as sent; null when none was set. */
+    private String securityPolicy;
+    /** {@code BASIC} or {@code STRICT}, returned as sent; null when none was set. */
+    private String endpointAccessMode;
     private List<String> warnings = new ArrayList<>();
+
+    public String getSecurityPolicy() {
+        return securityPolicy;
+    }
+
+    public void setSecurityPolicy(String securityPolicy) {
+        this.securityPolicy = securityPolicy;
+    }
+
+    public String getEndpointAccessMode() {
+        return endpointAccessMode;
+    }
+
+    public void setEndpointAccessMode(String endpointAccessMode) {
+        this.endpointAccessMode = endpointAccessMode;
+    }
+
+    public String getVersion() {
+        return version;
+    }
+
+    public void setVersion(String version) {
+        this.version = version;
+    }
+
+    public boolean isDisableExecuteApiEndpoint() {
+        return disableExecuteApiEndpoint;
+    }
+
+    public void setDisableExecuteApiEndpoint(boolean disableExecuteApiEndpoint) {
+        this.disableExecuteApiEndpoint = disableExecuteApiEndpoint;
+    }
 
     public Integer getMinimumCompressionSize() {
         return minimumCompressionSize;
@@ -80,14 +113,6 @@ public class RestApi {
 
     public void setPolicy(String policy) {
         this.policy = policy;
-    }
-
-    public Map<String, String> getPolicyPrincipalIds() {
-        return policyPrincipalIds;
-    }
-
-    public void setPolicyPrincipalIds(Map<String, String> policyPrincipalIds) {
-        this.policyPrincipalIds = policyPrincipalIds;
     }
 
     public List<String> getBinaryMediaTypes() {

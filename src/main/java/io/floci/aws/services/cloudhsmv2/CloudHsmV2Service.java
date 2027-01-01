@@ -14,7 +14,7 @@ import io.floci.aws.services.cloudhsmv2.model.ClusterState;
 import io.floci.aws.services.cloudhsmv2.model.Hsm;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Subnet;
-import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.StoredPolicyPrincipals;
 import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -71,36 +71,29 @@ public class CloudHsmV2Service {
     private final StorageBackend<String, Backup> backups;
     private final Ec2Service ec2Service;
     private final CertificateGenerator certificateGenerator;
-    /** Keeps the principals a backup's resource policy names by unique id; none outside a running emulator. */
-    private final IamService iamService;
+    private StoredPolicyPrincipals policyPrincipals = StoredPolicyPrincipals.NONE;
 
     @Inject
     public CloudHsmV2Service(StorageFactory storageFactory, Ec2Service ec2Service,
-                             CertificateGenerator certificateGenerator, IamService iamService) {
+                             CertificateGenerator certificateGenerator) {
         this(storageFactory.create("cloudhsmv2", "cloudhsmv2-clusters.json",
                         new TypeReference<Map<String, Cluster>>() {}),
                 storageFactory.create("cloudhsmv2", "cloudhsmv2-backups.json",
                         new TypeReference<Map<String, Backup>>() {}),
-                ec2Service, certificateGenerator, iamService);
-    }
-
-    public CloudHsmV2Service(StorageFactory storageFactory, Ec2Service ec2Service,
-                             CertificateGenerator certificateGenerator) {
-        this(storageFactory, ec2Service, certificateGenerator, null);
+                ec2Service, certificateGenerator);
     }
 
     CloudHsmV2Service(StorageBackend<String, Cluster> clusters, StorageBackend<String, Backup> backups,
                       Ec2Service ec2Service, CertificateGenerator certificateGenerator) {
-        this(clusters, backups, ec2Service, certificateGenerator, null);
-    }
-
-    CloudHsmV2Service(StorageBackend<String, Cluster> clusters, StorageBackend<String, Backup> backups,
-                      Ec2Service ec2Service, CertificateGenerator certificateGenerator, IamService iamService) {
-        this.iamService = iamService;
         this.clusters = clusters;
         this.backups = backups;
         this.ec2Service = ec2Service;
         this.certificateGenerator = certificateGenerator;
+    }
+
+    @Inject
+    void policyPrincipals(StoredPolicyPrincipals policyPrincipals) {
+        this.policyPrincipals = policyPrincipals;
     }
 
     // ──────────────────────────── CreateCluster ────────────────────────────
@@ -131,7 +124,8 @@ public class CloudHsmV2Service {
 
         Backup sourceBackup = null;
         if (sourceBackupId != null && !sourceBackupId.isEmpty()) {
-            sourceBackup = getBackup(extractId(sourceBackupId), region);
+            sourceBackup = getBackup(sourceBackupId.startsWith("backup-")
+                    ? sourceBackupId : backupIdOf(sourceBackupId, region), region);
             if (mode == null && sourceBackup.getMode() != null) {
                 mode = sourceBackup.getMode();
             }
@@ -735,25 +729,15 @@ public class CloudHsmV2Service {
             throw new AwsException("CloudHsmInvalidRequestException",
                     "Policy must be between 1 and 20000 characters.", 400);
         }
-        String id = resourcePolicyBackupId(resourceArn);
+        String id = backupIdOf(resourceArn, region);
         Backup backup = getBackup(id, region);
         if (!"READY".equals(backup.getBackupState())) {
             throw new AwsException("CloudHsmInvalidRequestException",
                     "Backup must be READY to apply a policy", 400);
         }
         backup.setResourcePolicy(policy);
-        backup.setResourcePolicyPrincipalIds(iamService == null || policy == null ? null
-                : iamService.keptPolicyPrincipals(policy));
         backups.put(regionKey(region, id), backup);
-    }
-
-    /**
-     * The resource policy of {@code backup} as it is shown and decided, by the ids it keeps: a role or user deleted
-     * since by its unique id, as the IAM User Guide says "the principal ID appears in resource-based policies".
-     */
-    private String policyAsKept(Backup backup) {
-        return iamService == null || backup.getResourcePolicy() == null ? backup.getResourcePolicy()
-                : iamService.resourcePolicyAsKept(backup.getResourcePolicy(), backup.getResourcePolicyPrincipalIds());
+        policyPrincipals.keep(null, principalsKey(region, id), policy);
     }
 
     /**
@@ -763,51 +747,66 @@ public class CloudHsmV2Service {
      */
     public Optional<String> storedBackupPolicy(String arn) {
         return AwsArnUtils.resourceIfArnFor(arn, "cloudhsm")
-                .filter(resource -> resource.startsWith("backup/backup-"))
+                .filter(resource -> resource.startsWith(CloudHsmResourceType.BACKUP.resource("backup-")))
                 .flatMap(resource -> {
                     AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+                    String id = resource.substring(CloudHsmResourceType.BACKUP.prefix().length());
                     return AccountAwareStorageBackend.readInAccount(backups, parsed.accountId(),
-                            regionKey(parsed.region(), resource.substring("backup/".length())));
-                })
-                .map(this::policyAsKept);
+                                    regionKey(parsed.region(), id))
+                            .map(backup -> policyPrincipals.shown(parsed.accountId(),
+                                    principalsKey(parsed.region(), id), backup.getResourcePolicy()));
+                });
     }
 
     public String getResourcePolicy(String resourceArn, String region) {
-        return policyAsKept(getBackup(resourcePolicyBackupId(resourceArn), region));
+        String id = backupIdOf(resourceArn, region);
+        return policyPrincipals.shown(null, principalsKey(region, id), getBackup(id, region).getResourcePolicy());
     }
 
     public String deleteResourcePolicy(String resourceArn, String region) {
-        String id = resourcePolicyBackupId(resourceArn);
+        String id = backupIdOf(resourceArn, region);
         Backup backup = getBackup(id, region);
-        String oldPolicy = policyAsKept(backup);
+        String oldPolicy = policyPrincipals.shown(null, principalsKey(region, id), backup.getResourcePolicy());
         backup.setResourcePolicy(null);
-        backup.setResourcePolicyPrincipalIds(null);
         backups.put(regionKey(region, id), backup);
+        policyPrincipals.keep(null, principalsKey(region, id), null);
         return oldPolicy;
     }
 
-    private String resourcePolicyBackupId(String resourceArn) {
-        String id = extractId(resourceArn);
-        if (!id.startsWith("backup-")) {
+    /** Of a backup's own Region and id, as the ARN a request names it by may give another account. */
+    private String principalsKey(String region, String id) {
+        return "cloudhsm:" + regionKey(region, id);
+    }
+
+    /** The id of the backup an ARN of the Region names, {@code backup/<id>}, the one form a request gives its ARN in. */
+    private static String backupIdOf(String arn, String region) {
+        String resource = AwsArnUtils.parseIfArnIn(arn, "cloudhsm", region).map(AwsArnUtils.Arn::resource)
+                .orElseThrow(() -> new AwsException("CloudHsmInvalidRequestException", "Invalid ResourceArn format", 400));
+        if (!resource.startsWith(CloudHsmResourceType.BACKUP.resource("backup-"))) {
             throw new AwsException("CloudHsmInvalidRequestException",
                     "AWS CloudHSM resource policies are supported only for backups.", 400);
         }
-        return id;
+        return resource.substring(CloudHsmResourceType.BACKUP.prefix().length());
     }
 
-    private String extractId(String arn) {
-        if (arn == null) {
-            throw new AwsException("CloudHsmInvalidRequestException", "Invalid ResourceArn format", 400);
+    /** What IAM checks a request giving {@code resourceId} on, as a tag call reads it; empty for one not held. */
+    Optional<String> findResource(String resourceId, String region) {
+        return resourceId.startsWith("backup-")
+                ? backups.get(regionKey(region, resourceId)).map(held -> CloudHsmResourceType.BACKUP.resource(resourceId))
+                : clusters.get(regionKey(region, resourceId)).map(held -> CloudHsmResourceType.CLUSTER.resource(resourceId));
+    }
+
+    /** The tags of the cluster or backup a resource of an ARN names in the Region; none for one not held. */
+    Map<String, String> storedTags(String resource, String region) {
+        Optional<Map<String, String>> held = Optional.empty();
+        if (resource.startsWith(CloudHsmResourceType.BACKUP.prefix())) {
+            String id = resource.substring(CloudHsmResourceType.BACKUP.prefix().length());
+            held = backups.get(regionKey(region, id)).map(Backup::getTagList);
+        } else if (resource.startsWith(CloudHsmResourceType.CLUSTER.prefix())) {
+            String id = resource.substring(CloudHsmResourceType.CLUSTER.prefix().length());
+            held = clusters.get(regionKey(region, id)).map(Cluster::getTagList);
         }
-        if (arn.contains("backup/")) {
-            return arn.substring(arn.lastIndexOf('/') + 1);
-        } else if (arn.contains("cluster/")) {
-            return arn.substring(arn.lastIndexOf('/') + 1);
-        }
-        if (arn.startsWith("cluster-") || arn.startsWith("backup-")) {
-            return arn;
-        }
-        throw new AwsException("CloudHsmInvalidRequestException", "Invalid ResourceArn format", 400);
+        return held.orElse(Map.of());
     }
 
     // ──────────────────────────── ModifyCluster ────────────────────────────

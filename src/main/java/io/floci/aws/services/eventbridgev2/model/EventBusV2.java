@@ -1,7 +1,6 @@
 package io.floci.aws.services.eventbridgev2.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
-import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
@@ -24,10 +23,6 @@ public class EventBusV2 {
     private String createRequest;
     private long sequenceNumber;
     private String policyDocument;
-    // The unique id the policy keeps each role or user it names by, by the ARN it names it with, as IAM reads them when
-    // the policy is saved. Left out of a stored record when empty.
-    @JsonInclude(JsonInclude.Include.NON_EMPTY)
-    private Map<String, String> policyPrincipalIds;
     private String policyRevisionId;
 
     public EventBusV2() {
@@ -134,14 +129,6 @@ public class EventBusV2 {
 
     public String getPolicyDocument() {
         return policyDocument;
-    }
-
-    public Map<String, String> getPolicyPrincipalIds() {
-        return policyPrincipalIds;
-    }
-
-    public void setPolicyPrincipalIds(Map<String, String> policyPrincipalIds) {
-        this.policyPrincipalIds = policyPrincipalIds;
     }
 
     public void setPolicyDocument(String policyDocument) {

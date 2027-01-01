@@ -1,7 +1,6 @@
 package io.floci.aws.services.codeartifact.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
-import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.util.ArrayList;
@@ -23,13 +22,9 @@ public class CodeArtifactRepository {
     private List<String> upstreams = new ArrayList<>();
     private List<ExternalConnection> externalConnections = new ArrayList<>();
     private long createdTime;
-    private Map<String, String> tags = new LinkedHashMap<>();
+    private volatile Map<String, String> tags = new LinkedHashMap<>();
     private String policyDocument;
     private String policyRevision;
-    // The unique id the policy keeps each role or user it names by, by the ARN it names it with, as IAM reads them when
-    // the policy is saved. Left out of a stored record when empty.
-    @JsonInclude(JsonInclude.Include.NON_EMPTY)
-    private Map<String, String> policyPrincipalIds;
     /**
      * The sidecar-backed id for each package format this repository has been used through (keyed
      * by format name, e.g. {@code "maven"}), unique per creation so a deleted-and-recreated
@@ -134,14 +129,6 @@ public class CodeArtifactRepository {
 
     public void setPolicyDocument(String policyDocument) {
         this.policyDocument = policyDocument;
-    }
-
-    public Map<String, String> getPolicyPrincipalIds() {
-        return policyPrincipalIds;
-    }
-
-    public void setPolicyPrincipalIds(Map<String, String> policyPrincipalIds) {
-        this.policyPrincipalIds = policyPrincipalIds;
     }
 
     public String getPolicyRevision() {

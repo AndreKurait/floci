@@ -1,5 +1,6 @@
 package io.floci.aws.services.paymentcryptography;
 
+import io.floci.aws.core.common.ArnResourcePrefix;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PaginatedResult;
@@ -9,7 +10,7 @@ import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.acm.CertificateGenerator;
-import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.StoredPolicyPrincipals;
 import io.floci.aws.services.paymentcryptography.crypto.Certificates;
 import io.floci.aws.services.paymentcryptography.crypto.DukptCrypto;
 import io.floci.aws.services.paymentcryptography.model.PaymentCryptographyAlias;
@@ -34,6 +35,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -102,17 +104,9 @@ public class PaymentCryptographyService implements Resettable, StoredResourceArn
     private final PaymentCryptographyRequestContext requestContext;
     /** The service's notion of time, the one every moment it records is taken from. */
     private final Clock clock;
-    // Keeps the principals a key's resource policy names by unique id; none outside a running emulator.
-    private IamService iamService;
+    private StoredPolicyPrincipals policyPrincipals = StoredPolicyPrincipals.NONE;
 
     @Inject
-    public PaymentCryptographyService(StorageFactory storageFactory, RegionResolver regionResolver,
-                                      PaymentCryptographyRequestContext requestContext,
-                                      CertificateGenerator certificates, IamService iamService) {
-        this(storageFactory, regionResolver, requestContext, certificates);
-        this.iamService = iamService;
-    }
-
     public PaymentCryptographyService(StorageFactory storageFactory, RegionResolver regionResolver,
                                       PaymentCryptographyRequestContext requestContext,
                                       CertificateGenerator certificates) {
@@ -129,6 +123,11 @@ public class PaymentCryptographyService implements Resettable, StoredResourceArn
                 requestContext,
                 certificates,
                 Clock.systemUTC());
+    }
+
+    @Inject
+    void policyPrincipals(StoredPolicyPrincipals policyPrincipals) {
+        this.policyPrincipals = policyPrincipals;
     }
 
     PaymentCryptographyService(StorageBackend<String, PaymentCryptographyKey> keyStore,
@@ -286,7 +285,7 @@ public class PaymentCryptographyService implements Resettable, StoredResourceArn
         PaymentCryptographyKey key = new PaymentCryptographyKey();
         key.setKeyId(UUID.randomUUID().toString().replace("-", ""));
         key.setRegion(region);
-        key.setArn(regionResolver.buildArn(SERVICE, region, "key/" + key.getKeyId()));
+        key.setArn(regionResolver.buildArn(SERVICE, region, PaymentCryptographyResourceType.KEY.prefix() + key.getKeyId()));
         key.setKeyAlgorithm(algorithm.name());
         key.setKeyClass(keyClass);
         key.setKeyUsage(usage);
@@ -336,15 +335,15 @@ public class PaymentCryptographyService implements Resettable, StoredResourceArn
     public PaymentCryptographyKey findKey(String region, String identifier) {        if (identifier == null || identifier.isEmpty()) {
             return null;
         }
-        if (identifier.startsWith("alias/")) {
+        if (identifier.startsWith(PaymentCryptographyResourceType.ALIAS.prefix())) {
             return keyOfAlias(region, identifier);
         }
         if (AwsArnUtils.looksLikeArn(identifier)) {
             Optional<String> resource = AwsArnUtils.resourceIfArnFor(identifier, SERVICE);
-            if (resource.isPresent() && resource.get().startsWith("alias/")) {
+            if (resource.isPresent() && resource.get().startsWith(PaymentCryptographyResourceType.ALIAS.prefix())) {
                 // The ARN names the alias in the Region, the account and the partition it was
                 // minted in, so an alias of another one is not this Region's alias.
-                String name = "alias/" + resource.get().substring("alias/".length());
+                String name = PaymentCryptographyResourceType.ALIAS.prefix() + resource.get().substring(PaymentCryptographyResourceType.ALIAS.prefix().length());
                 if (!identifier.equals(aliasArn(region, name))) {
                     return null;
                 }
@@ -867,10 +866,9 @@ public class PaymentCryptographyService implements Resettable, StoredResourceArn
         // A replica is read-only, and the reference attaches a policy to the primary alone.
         requireNotReplica(current, "a policy may only be attached to the primary");
         current.setResourcePolicy(policy);
-        current.setResourcePolicyPrincipalIds(iamService == null || policy == null ? null
-                : iamService.keptPolicyPrincipals(policy));
         storeKey(current);
-        return new ResourcePolicy(current.getArn(), policyAsKept(current));
+        policyPrincipals.keep(current.getArn(), policy);
+        return new ResourcePolicy(current.getArn(), policyOf(current));
     }
 
     /**
@@ -881,21 +879,12 @@ public class PaymentCryptographyService implements Resettable, StoredResourceArn
      */
     public synchronized ResourcePolicy resourcePolicy(PaymentCryptographyKey key) {
         PaymentCryptographyKey current = keyWithPolicy(key);
-        return new ResourcePolicy(current.getArn(), policyAsKept(current));
+        return new ResourcePolicy(current.getArn(), policyOf(current));
     }
 
-    /** Package-private for tests: the IAM that keeps the principals a key's resource policy names by unique id. */
-    void useIamService(IamService iamService) {
-        this.iamService = iamService;
-    }
-
-    /**
-     * The resource policy of {@code key} as it is shown and decided, by the ids it keeps: a role or user deleted since
-     * by its unique id, as the IAM User Guide says "the principal ID appears in resource-based policies".
-     */
-    private String policyAsKept(PaymentCryptographyKey key) {
-        return iamService == null || key.getResourcePolicy() == null ? key.getResourcePolicy()
-                : iamService.resourcePolicyAsKept(key.getResourcePolicy(), key.getResourcePolicyPrincipalIds());
+    /** The resource-based policy of the key as it is shown and evaluated, null for none. */
+    public String policyOf(PaymentCryptographyKey key) {
+        return policyPrincipals.shown(key.getArn(), key.getResourcePolicy());
     }
 
     /**
@@ -906,8 +895,8 @@ public class PaymentCryptographyService implements Resettable, StoredResourceArn
     public synchronized void deleteResourcePolicy(PaymentCryptographyKey key) {
         PaymentCryptographyKey current = keyWithPolicy(key);
         current.setResourcePolicy(null);
-        current.setResourcePolicyPrincipalIds(null);
         storeKey(current);
+        policyPrincipals.keep(current.getArn(), null);
     }
 
     /**
@@ -1466,11 +1455,23 @@ public class PaymentCryptographyService implements Resettable, StoredResourceArn
             return Optional.empty();
         }
         String name = names.getFirst();
-        return switch (type) {
-            case "key" -> Optional.ofNullable(findKey(region, name)).map(PaymentCryptographyKey::getArn);
-            case "alias" -> Optional.of(aliasArn(region, name));
-            default -> Optional.empty();
+        return switch (ArnResourcePrefix.forStem(
+                PaymentCryptographyResourceType.values(), Objects.requireNonNull(type))) {
+            case KEY -> Optional.ofNullable(findKey(region, name)).map(PaymentCryptographyKey::getArn);
+            case ALIAS -> Optional.of(aliasArn(region, name));
+            case null, default -> Optional.empty();
         };
+    }
+
+    /**
+     * The ARN of the Multi-Party Approval team associated with the protected operation a request
+     * gives as its {@code Action}, which it reads or ends the association of; none when no team
+     * is, or for another member.
+     */
+    @Override
+    public List<String> through(String member, String value, String region) {
+        return "Action".equals(member) ? mpaTeamStore.get(storageKey(region, value))
+                .map(PaymentCryptographyMpaTeamAssociation::getMpaTeamArn).stream().toList() : List.of();
     }
 
     /**
@@ -1478,8 +1479,8 @@ public class PaymentCryptographyService implements Resettable, StoredResourceArn
      * alias exists yet, as a create names the alias it makes.
      */
     private String aliasArn(String region, String name) {
-        String alias = name.startsWith("alias/") ? name.substring("alias/".length()) : name;
-        return regionResolver.buildArn(SERVICE, region, "alias/" + alias);
+        String alias = name.startsWith(PaymentCryptographyResourceType.ALIAS.prefix()) ? name.substring(PaymentCryptographyResourceType.ALIAS.prefix().length()) : name;
+        return regionResolver.buildArn(SERVICE, region, PaymentCryptographyResourceType.ALIAS.prefix() + alias);
     }
 
     /**
@@ -1507,7 +1508,7 @@ public class PaymentCryptographyService implements Resettable, StoredResourceArn
      * no policy.
      */
     public Optional<String> storedResourcePolicy(String arn) {
-        return storedKey(arn).filter(key -> key.getResourcePolicy() != null).map(this::policyAsKept);
+        return storedKey(arn).map(this::policyOf);
     }
 
     /**
@@ -1543,10 +1544,10 @@ public class PaymentCryptographyService implements Resettable, StoredResourceArn
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
         String account = parsed.accountId();
-        if (account.isEmpty() || !parsed.resource().startsWith("key/")) {
+        if (account.isEmpty() || !parsed.resource().startsWith(PaymentCryptographyResourceType.KEY.prefix())) {
             return Optional.empty();
         }
-        String keyId = parsed.resource().substring("key/".length());
+        String keyId = parsed.resource().substring(PaymentCryptographyResourceType.KEY.prefix().length());
         return AccountAwareStorageBackend.readInAccount(keyStore, account, storageKey(parsed.region(), keyId))
                 .or(() -> AccountAwareStorageBackend.readInAccount(keyStore, account, keyId))
                 .filter(key -> arn.equals(key.getArn()));
@@ -1567,27 +1568,28 @@ public class PaymentCryptographyService implements Resettable, StoredResourceArn
      *
      * <p>A store written before the region became part of the name holds its keys under
      * their identifier alone, and its aliases under their name alone. A record saved then is
-     * still found here, so a store that was not emptied keeps working.
+     * still found here in its own Region, so a store that was not emptied keeps working.
      *
      * @param store the store to look in
      * @param region the region the key is in
      * @param keyId the key's identifier
-     * @param <T> what the store holds
      * @return the key, or null when the store holds none
      */
-    private static <T> T findKeyRecord(StorageBackend<String, T> store, String region,
-                                       String keyId) {
-        Optional<T> current = store.get(storageKey(region, keyId));
-        if (current.isPresent()) {
-            return current.get();
-        }
-        return store.get(keyId).orElse(null);
+    private static PaymentCryptographyKey findKeyRecord(
+            StorageBackend<String, PaymentCryptographyKey> store, String region, String keyId) {
+        return store.get(storageKey(region, keyId))
+                .or(() -> store.get(keyId).filter(key -> isOf(region, key.getRegion())))
+                .orElse(null);
+    }
+
+    private static boolean isOf(String region, String recorded) {
+        return recorded == null || region.equals(recorded);
     }
 
     /**
      * The alias a store holds under the name it was saved under.
      *
-     * <p>An alias saved before the region became part of the name is still found here.
+     * <p>An alias saved before the region became part of the name is still found here in its own Region.
      *
      * @param region the region the alias is in
      * @param aliasName the alias's name
@@ -1595,7 +1597,8 @@ public class PaymentCryptographyService implements Resettable, StoredResourceArn
      */
     private PaymentCryptographyAlias findAliasRecord(String region, String aliasName) {
         PaymentCryptographyAlias current = aliasStore.get(aliasKey(aliasName, region)).orElse(null);
-        return current != null ? current : aliasStore.get(aliasName).orElse(null);
+        return current != null ? current
+                : aliasStore.get(aliasName).filter(alias -> isOf(region, alias.getRegion())).orElse(null);
     }
 
     /**
@@ -1821,6 +1824,11 @@ public class PaymentCryptographyService implements Resettable, StoredResourceArn
             throw new AwsException("ValidationException",
                     "the request names no region to add to the replication of " + key.getArn(), 400);
         }
+        return replicateInto(key, region, added);
+    }
+
+    /** {@code key}, whose Region is {@code region}, with a replica in each of {@code added}. */
+    private PaymentCryptographyKey replicateInto(PaymentCryptographyKey key, String region, Set<String> added) {
         // A key with a replica is a primary, and says which region it is the primary of.
         key.setMultiRegionKeyType("PRIMARY");
         key.setPrimaryRegion(key.getPrimaryRegion() == null ? region : key.getPrimaryRegion());
@@ -1839,6 +1847,24 @@ public class PaymentCryptographyService implements Resettable, StoredResourceArn
         }
         refreshReplicas(key, added);
         return key;
+    }
+
+    /**
+     * Gives a key the replicas a stack's rollback found before its update. The key may be a disabled one, which no
+     * request may add a Region to.
+     */
+    public synchronized void restoreReplicationRegions(String region, String keyIdentifier, List<String> regions,
+                                                       boolean usingDefaults) {
+        PaymentCryptographyKey key = primaryOf(region, keyIdentifier);
+        List<String> extra = key.getReplicationRegions().stream().filter(held -> !regions.contains(held)).toList();
+        if (!extra.isEmpty()) {
+            key = removeKeyReplicationRegions(region, keyIdentifier, extra);
+        }
+        if (!key.getReplicationRegions().containsAll(regions)) {
+            key = replicateInto(key, region, new LinkedHashSet<>(regions));
+        }
+        key.setUsingDefaultReplicationRegions(usingDefaults);
+        storeKey(key);
     }
 
     /**
@@ -1932,7 +1958,7 @@ public class PaymentCryptographyService implements Resettable, StoredResourceArn
     private PaymentCryptographyKey replicaOf(PaymentCryptographyKey primary, String region) {
         PaymentCryptographyKey replica = new PaymentCryptographyKey();
         replica.setKeyId(primary.getKeyId());
-        replica.setArn(regionResolver.buildArn(SERVICE, region, "key/" + primary.getKeyId()));
+        replica.setArn(regionResolver.buildArn(SERVICE, region, PaymentCryptographyResourceType.KEY.prefix() + primary.getKeyId()));
         replica.setRegion(region);
         replica.setKeyAlgorithm(primary.getKeyAlgorithm());
         replica.setKeyClass(primary.getKeyClass());

@@ -1,5 +1,6 @@
 package io.floci.aws.services.ecr.model;
 
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
@@ -13,6 +14,7 @@ import java.util.Map;
  * it does not replicate or scan images.
  */
 @RegisterForReflection
+@JsonIgnoreProperties(ignoreUnknown = true)
 public class RegistrySettings {
 
     /** One repository filter: a prefix ({@code PREFIX_MATCH}) or a wildcard ({@code WILDCARD}). */
@@ -41,13 +43,9 @@ public class RegistrySettings {
     public record PullTimeUpdateExclusion(String principalArn, Instant createdAt) {}
 
     private List<PullTimeUpdateExclusion> pullTimeUpdateExclusions;
-    private String policyText;
-    /**
-     * The unique id the policy keeps each role or user it names by, by the ARN it names it with, as IAM reads them when
-     * the policy is saved. Left out of a stored record when empty.
-     */
-    @JsonInclude(JsonInclude.Include.NON_EMPTY)
-    private Map<String, String> policyPrincipalIds;
+    private volatile String policyText;
+    /** The unique id of each role, user and role session the registry's policy names, by the ARN it names it by. */
+    private volatile Map<String, String> policyPrincipalIds;
     private List<ReplicationRule> replicationRules;
     private String scanType;
     private List<ScanningRule> scanningRules;
@@ -58,13 +56,14 @@ public class RegistrySettings {
     public List<PullTimeUpdateExclusion> getPullTimeUpdateExclusions() { return pullTimeUpdateExclusions; }
     public void setPullTimeUpdateExclusions(List<PullTimeUpdateExclusion> exclusions) { this.pullTimeUpdateExclusions = exclusions; }
 
+    public String getPolicyText() { return policyText; }
+    public void setPolicyText(String policyText) { this.policyText = policyText; }
+
+    @JsonInclude(JsonInclude.Include.NON_NULL)
     public Map<String, String> getPolicyPrincipalIds() { return policyPrincipalIds; }
     public void setPolicyPrincipalIds(Map<String, String> policyPrincipalIds) {
         this.policyPrincipalIds = policyPrincipalIds;
     }
-
-    public String getPolicyText() { return policyText; }
-    public void setPolicyText(String policyText) { this.policyText = policyText; }
 
     public List<ReplicationRule> getReplicationRules() { return replicationRules; }
     public void setReplicationRules(List<ReplicationRule> replicationRules) { this.replicationRules = replicationRules; }

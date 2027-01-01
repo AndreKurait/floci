@@ -3,9 +3,9 @@ package io.floci.aws.services.opensearch.model;
 import com.fasterxml.jackson.annotation.JsonFormat;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
-import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import io.quarkus.runtime.annotations.RegisterForReflection;
+import tools.jackson.databind.JsonNode;
 
 import java.time.Instant;
 import java.util.HashMap;
@@ -33,19 +33,15 @@ public class Domain {
     @JsonProperty("Region")
     private String region;
 
+    /** The id in the domain's host that the configuration chose, or null for one that Floci takes from the ARN. */
+    @JsonProperty("HostId")
+    private String hostId;
+
     @JsonProperty("EngineVersion")
     private String engineVersion;
 
     @JsonProperty("AccessPolicies")
     private String accessPolicies;
-
-    /**
-     * The unique id the access policy keeps each role or user it names by, by the ARN it names it with, as IAM reads
-     * them when the policy is saved. Left out of a stored record when empty.
-     */
-    @JsonProperty("AccessPolicyPrincipalIds")
-    @JsonInclude(JsonInclude.Include.NON_EMPTY)
-    private Map<String, String> accessPolicyPrincipalIds;
 
     @JsonProperty("Processing")
     private boolean processing = false;
@@ -90,6 +86,13 @@ public class Domain {
 
     @JsonProperty("SoftwareUpdateOptions")
     private SoftwareUpdateOptions softwareUpdateOptions;
+
+    /**
+     * The settings that change nothing about the domain's container, each under its member of {@code CreateDomain} and
+     * in the shape of the API's model.
+     */
+    @JsonProperty("Settings")
+    private Map<String, JsonNode> settings = new HashMap<>();
 
     @JsonProperty("Endpoint")
     private String endpoint = "";
@@ -242,6 +245,14 @@ public class Domain {
         this.region = region;
     }
 
+    public String getHostId() {
+        return hostId;
+    }
+
+    public void setHostId(String hostId) {
+        this.hostId = hostId;
+    }
+
     public String getEngineVersion() {
         return engineVersion;
     }
@@ -256,14 +267,6 @@ public class Domain {
 
     public void setAccessPolicies(String accessPolicies) {
         this.accessPolicies = accessPolicies;
-    }
-
-    public Map<String, String> getAccessPolicyPrincipalIds() {
-        return accessPolicyPrincipalIds;
-    }
-
-    public void setAccessPolicyPrincipalIds(Map<String, String> accessPolicyPrincipalIds) {
-        this.accessPolicyPrincipalIds = accessPolicyPrincipalIds;
     }
 
     public boolean isProcessing() {
@@ -352,6 +355,14 @@ public class Domain {
 
     public void setTags(Map<String, String> tags) {
         this.tags = tags != null ? new HashMap<>(tags) : new HashMap<>();
+    }
+
+    public Map<String, JsonNode> getSettings() {
+        return settings;
+    }
+
+    public void setSettings(Map<String, JsonNode> settings) {
+        this.settings = settings != null ? new HashMap<>(settings) : new HashMap<>();
     }
 
     public String getContainerId() {

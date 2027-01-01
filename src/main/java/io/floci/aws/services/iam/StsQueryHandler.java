@@ -12,7 +12,7 @@ import io.floci.aws.core.common.AwsQueryResponse;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.IamEnforcementFilter;
-import io.floci.aws.core.common.IdentityPoolTokenKeys;
+import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.OidcIssuerKeyLookup;
 import io.floci.aws.core.common.QueryConstraintCheck;
@@ -22,18 +22,23 @@ import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.RequestMfaClaim;
 import io.floci.aws.core.common.ResteasyRequests;
 import io.floci.aws.core.common.SmithyValidationErrors;
+import io.floci.aws.core.common.StsRefusals;
+import io.floci.aws.core.common.StsResourceType;
 import io.floci.aws.core.common.WebIdentityToken;
 import io.floci.aws.core.common.WebIdentityTokenVerifier;
 import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.core.common.auth.SigV4RequestValidator;
 import io.floci.aws.services.apigatewayv2.JwtSignatureVerifier;
+import io.floci.aws.services.cognitoidentity.CognitoIdentityCredentials;
 import io.floci.aws.services.iam.model.DelegationRequest;
 import io.floci.aws.services.iam.model.IamPolicy;
 import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.iam.model.OpenIDConnectProvider;
 import io.floci.aws.services.iam.model.OutboundWebIdentityFederation;
+import io.floci.aws.services.iam.model.SAMLProvider;
 import io.quarkus.vertx.http.runtime.CurrentVertxRequest;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.HttpHeaders;
@@ -52,10 +57,10 @@ import java.time.Instant;
 import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
-import java.util.HashSet;
+import java.util.Arrays;
+import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -64,6 +69,7 @@ import java.util.Set;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.Predicate;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 /**
  * Query-protocol handler for STS (Security Token Service) actions.
@@ -79,6 +85,11 @@ public class StsQueryHandler {
     private static final String ROOT_TASK_POLICY_PATH = "/root-task/";
     /** The session token this emulator has always minted, and the floor a request cannot go under. */
     static final int SESSION_TOKEN_LENGTH = 200;
+    /**
+     * What {@code AssumeRoleWithWebIdentity}'s {@code ProviderId} may name: "currently www.amazon.com and
+     * graph.facebook.com are the only supported identity providers for OAuth 2.0 access tokens".
+     */
+    private static final Set<String> OAUTH_PROVIDERS = Set.of("www.amazon.com", "graph.facebook.com");
     private static final String STS_AUDIENCE = "sts.amazonaws.com"; // partition-literal: web-identity audience; no source outside the commercial partition (P9)
 
     private final IamService iamService;
@@ -89,7 +100,6 @@ public class StsQueryHandler {
     private final WebIdentityTrustPolicyEvaluator webIdentityTrustEvaluator;
     private final WebIdentityTokenVerifier tokenVerifier;
     private final OidcIssuerKeyLookup oidcIssuerKeys;
-    private final IdentityPoolTokenKeys identityPoolKeys;
     private final JwtSignatureVerifier registeredIssuerKeys;
     private final SAMLProviderService samlProviderService;
     private final SAMLTrustPolicyEvaluator samlTrustEvaluator;
@@ -99,9 +109,17 @@ public class StsQueryHandler {
     private final RequestContext requestContext;
     private final CurrentVertxRequest currentRequest;
     private final Clock clock;
+    private final StsSessionTagAuthorizer sessionTagAuthorizer;
+    private final IdentityContexts identityContexts;
 
     /** CSPRNG for session secret keys and session tokens; ordinary IDs keep using {@link ThreadLocalRandom}. */
     private final SecureRandom secureRandom = new SecureRandom();
+
+    @Inject
+    Instance<CognitoIdentityCredentials> cognitoIdentities;
+
+    @Inject
+    RequestContext verifiedRequest;
 
     @Context
     HttpHeaders headers;
@@ -115,19 +133,18 @@ public class StsQueryHandler {
                            WebIdentityTrustPolicyEvaluator webIdentityTrustEvaluator,
                            WebIdentityTokenVerifier tokenVerifier,
                            OidcIssuerKeyLookup oidcIssuerKeys,
-                           IdentityPoolTokenKeys identityPoolKeys,
                            JwtSignatureVerifier registeredIssuerKeys,
                            SAMLProviderService samlProviderService,
                            SAMLTrustPolicyEvaluator samlTrustEvaluator,
                            DelegationRequestService delegationRequestService,
                            CentralRootAccess centralRootAccess,
                            WebIdentityTokenIssuer tokenIssuer,
-                           RequestContext requestContext,
-                           CurrentVertxRequest currentRequest) {
+                           RequestContext requestContext, CurrentVertxRequest currentRequest,
+                           StsSessionTagAuthorizer sessionTagAuthorizer, IdentityContexts identityContexts) {
         this(iamService, accountResolver, regionResolver, config, trustPolicyEvaluator, webIdentityTrustEvaluator,
-                tokenVerifier, oidcIssuerKeys, identityPoolKeys, registeredIssuerKeys, samlProviderService,
-                samlTrustEvaluator, delegationRequestService, centralRootAccess, tokenIssuer, requestContext,
-                currentRequest, Clock.systemUTC());
+                tokenVerifier, oidcIssuerKeys, registeredIssuerKeys, samlProviderService, samlTrustEvaluator,
+                delegationRequestService, centralRootAccess, tokenIssuer, requestContext, currentRequest,
+                sessionTagAuthorizer, identityContexts, Clock.systemUTC());
     }
 
     StsQueryHandler(IamService iamService, AccountResolver accountResolver, RegionResolver regionResolver,
@@ -135,7 +152,6 @@ public class StsQueryHandler {
                     WebIdentityTrustPolicyEvaluator webIdentityTrustEvaluator,
                     WebIdentityTokenVerifier tokenVerifier,
                     OidcIssuerKeyLookup oidcIssuerKeys,
-                    IdentityPoolTokenKeys identityPoolKeys,
                     JwtSignatureVerifier registeredIssuerKeys,
                     SAMLProviderService samlProviderService,
                     SAMLTrustPolicyEvaluator samlTrustEvaluator,
@@ -144,7 +160,7 @@ public class StsQueryHandler {
                     WebIdentityTokenIssuer tokenIssuer,
                     RequestContext requestContext,
                     CurrentVertxRequest currentRequest,
-                    Clock clock) {
+                    StsSessionTagAuthorizer sessionTagAuthorizer, IdentityContexts identityContexts, Clock clock) {
         this.iamService = iamService;
         this.accountResolver = accountResolver;
         this.regionResolver = regionResolver;
@@ -153,7 +169,6 @@ public class StsQueryHandler {
         this.webIdentityTrustEvaluator = webIdentityTrustEvaluator;
         this.tokenVerifier = tokenVerifier;
         this.oidcIssuerKeys = oidcIssuerKeys;
-        this.identityPoolKeys = identityPoolKeys;
         this.registeredIssuerKeys = registeredIssuerKeys;
         this.samlProviderService = samlProviderService;
         this.samlTrustEvaluator = samlTrustEvaluator;
@@ -163,26 +178,12 @@ public class StsQueryHandler {
         this.requestContext = requestContext;
         this.currentRequest = currentRequest;
         this.clock = clock;
+        this.sessionTagAuthorizer = sessionTagAuthorizer;
+        this.identityContexts = identityContexts;
     }
 
     public Response handle(String action, MultivaluedMap<String, String> params) {
         LOG.debugv("STS action: {0}", action);
-
-        // A session policy holding an incomplete ARN is refused by the operations that refuse one, before anything is
-        // measured or minted: the policy is malformed whatever the session would cost.
-        if (StsRequestShapes.hasMember(action, "Policy")) {
-            IamIncompleteArns.checkSessionPolicy(action, params.getFirst("Policy"));
-        }
-
-        // A session whose token will not fit is refused before anything is minted, on every
-        // operation that carries state into the token it mints.
-        if (PACKED_SESSION_OPERATIONS.contains(action)) {
-            AssembledSession session = assembledSession(action, params,
-                    inheritedTransitiveTags(action));
-            if (session.tooLarge()) {
-                return session.refusal();
-            }
-        }
 
         String iamAction = IamAuthorizedActions.actionFor("sts", action);
         return switch (action) {
@@ -203,6 +204,7 @@ public class StsQueryHandler {
     }
 
     private Response handleAssumeRole(String iamAction, MultivaluedMap<String, String> params) {
+        boolean calledWithSession = calledWithSession();
         Response integerMembers = validateIntegerMembers(params, "DurationSeconds", "MinimumSessionTokenSize");
         if (integerMembers != null) {
             return integerMembers;
@@ -215,14 +217,18 @@ public class StsQueryHandler {
         if (policyArns != null) {
             return policyArns;
         }
-        Response duplicateTags = refuseDuplicateTagKeys(params);
-        if (duplicateTags != null) {
-            return duplicateTags;
-        }
         MfaOutcome mfa = authenticateMfa(params, iamAction, getParam(params, "RoleArn"));
         if (mfa.denial() != null) {
             return mfa.denial();
         }
+        List<String> callersUnknownKeys = iamService.unknownKeys(callerAccessKeyId());
+        boolean unknownSourceIdentity = IamService.namesSourceIdentity(callersUnknownKeys);
+        String sourceIdentity = StsSourceIdentity.resolve(getParam(params, SOURCE_IDENTITY),
+                callerSourceIdentity(params), unknownSourceIdentity);
+        Map<String, String> sessionTags = StsSessionTags.read(params);
+        Map<String, String> form = new LinkedHashMap<>();
+        params.keySet().forEach(key -> form.put(key, params.getFirst(key)));
+        List<String> transitiveKeys = StsSessionTags.transitiveKeys(form);
         String roleArn = getParam(params, "RoleArn");
         String sessionName = getParam(params, "RoleSessionName");
         int durationSeconds = durationSeconds("AssumeRole", params);
@@ -233,7 +239,7 @@ public class StsQueryHandler {
         Instant expiration = clock.instant().plusSeconds(durationSeconds);
 
         String roleName = roleArn != null && roleArn.contains("/")
-                ? roleArn.substring(roleArn.lastIndexOf('/') + 1)
+                ? AwsArnUtils.afterLastSlash(roleArn)
                 : "UnknownRole";
         String callerAccountId = regionResolver.getAccountId();
         String accountId = AwsArnUtils.accountOrDefault(roleArn, callerAccountId);
@@ -243,26 +249,19 @@ public class StsQueryHandler {
         // tagging the session for these as well as for the tags the request passes.
         Map<String, String> inheritedTags = inheritedTransitiveTags("AssumeRole");
 
-        // The source identity the session is minted with: the one the request passes, or the one the calling session
-        // carries, which "persists when a role is used to assume another role" and "cannot be changed during the role
-        // session". A chained request passing another is refused before the trust policy is read, as AWS refuses it
-        // even where the target's trust would not allow the value.
-        Optional<IamAuthorizedActions.Companion> sourceIdentityKey = sourceIdentityCompanion();
-        String carriedIdentity = sourceIdentityKey
-                .map(key -> iamService.callerCarriedKeys(callerAccessKeyId()).get(key.carried()))
-                .orElse(null);
-        String passedIdentity = getParam(params, SOURCE_IDENTITY);
-        if (passedIdentity != null && carriedIdentity != null && !passedIdentity.equals(carriedIdentity)) {
-            return AwsQueryResponse.error("ValidationError",
-                    "The source identity is already set for this assume role session", AwsNamespaces.STS, 400);
-        }
-        String sourceIdentity = passedIdentity != null ? passedIdentity : carriedIdentity;
-
         IamRole role = iamService.findRole(accountId, roleName).orElse(null);
         Response trustDenied = enforceTrustPolicy(iamAction, roleArn, role, accountId, params, mfa, inheritedTags,
-                sourceIdentity);
+                sourceIdentity, unknownSourceIdentity);
         if (trustDenied != null) {
             return trustDenied;
+        }
+        // What the session is to carry is read once the caller may assume the role, which AWS is recorded refusing
+        // ahead of a session policy it cannot read, and that policy ahead of a token too large.
+        requireIssuedContexts(params);
+        StsSessionPolicies.checkInline(getParam(params, "Policy"));
+        AssembledSession session = assembledSession("AssumeRole", params, inheritedTags);
+        if (session.tooLarge()) {
+            return session.refusal();
         }
 
         Response roleDurationError = validateMaxSessionDuration(durationSeconds, role);
@@ -289,6 +288,7 @@ public class StsQueryHandler {
             return missingPolicy;
         }
 
+        Map<String, String> effectiveTags = StsSessionTags.inherit(sessionTags, inheritedTags);
         String sessionRoleArn = canonicalRoleArn(role, accountId, roleName);
         String assumedRoleArn = assumedRoleArn(sessionRoleArn, accountId, roleName, sessionName);
         String assumedRoleId = assumedRoleId(role, sessionName);
@@ -298,45 +298,46 @@ public class StsQueryHandler {
         // these temporary credentials to the assumed role's account. The session records the
         // role's own ARN, path included: it is the session's aws:PrincipalArn, and it keeps naming
         // the role that issued the session even if a role of the same name replaces it later.
-        String sessionPolicy = getParam(params, "Policy");
-        iamService.registerSession(
-                accessKeyId, secretKey, sessionToken, sessionRoleArn, expiration, sessionPolicy, callerAccountId,
-                sessionName, assumedRoleId);
-        iamService.recordManagedSessionPolicies(accessKeyId, managedSessionPolicyArns(params));
-        // The tags inherited from the calling session are this session's own from here on, under
-        // the ones the request passes, and the keys they came in under stay transitive so the next
-        // session in the chain inherits them too: in the guide's chain the second session's
-        // inherited tags "continue to be transitive" without the second request naming them.
-        Map<String, String> sessionTags = new LinkedHashMap<>(inheritedTags);
-        sessionTags.putAll(requestTags(params));
-        List<String> transitiveKeys = new ArrayList<>(inheritedTags.keySet());
-        transitiveKeys.addAll(transitiveTagKeys(params));
-        iamService.recordSessionTags(accessKeyId, sessionTags, transitiveKeys);
+        StsSessionPolicies.Resolved sessionPolicy = StsSessionPolicies.resolve(params, sessionRoleArn, iamService);
+        if (calledWithSession && iamService.sessionEnded(callerAccessKeyId())) {
+            return expiredToken();
+        }
+        iamService.registerAssumeRoleSession(
+                accessKeyId, secretKey, sessionToken, sessionRoleArn, expiration, sessionPolicy.inline(), callerAccountId,
+                sessionName, assumedRoleId,
+                !sessionPolicy.managedArns().isEmpty(),
+                VerifiedIamSession.from(requestContext), effectiveTags,
+                StsSessionTags.transitive(sessionTags, transitiveKeys, inheritedTags), sourceIdentity,
+                sessionPolicy.managedArns());
+        List<String> carriedTransitiveKeys = new ArrayList<>(inheritedTags.keySet());
+        carriedTransitiveKeys.addAll(transitiveKeys);
+        iamService.recordSessionTags(accessKeyId, effectiveTags, carriedTransitiveKeys);
+        iamService.passUnknownKeys(callersUnknownKeys, callerAccountId, accessKeyId, accountId);
         if (mfa.authenticatedAt() != null) {
             iamService.recordAssumedWithMfa(accessKeyId);
         }
-        // Its requests carry the source identity as the key the generated table gives it, which a session assumed
-        // from this one carries on.
-        if (sourceIdentity != null) {
-            sourceIdentityKey.ifPresent(key -> iamService.recordCarriedKeys(accessKeyId,
-                    Map.of(key.carried(), sourceIdentity)));
-        }
 
-        String result = new XmlBuilder()
+        XmlBuilder response = new XmlBuilder()
                 .raw(credentialsXml(accessKeyId, secretKey, sessionToken, expiration))
                 .start("AssumedRoleUser")
                   .elem("Arn", assumedRoleArn)
                   .elem("AssumedRoleId", assumedRoleId)
                 .end("AssumedRoleUser")
-                .raw(sessionSizeXml("AssumeRole", assembledSession("AssumeRole", params, inheritedTags)))
-                .elem(SOURCE_IDENTITY, sourceIdentity)
-                .build();
-        return Response.ok(AwsQueryResponse.envelope("AssumeRole", AwsNamespaces.STS, result)).build();
+                .raw(sessionSizeXml("AssumeRole", session));
+        if (sourceIdentity != null) {
+            response.elem(SOURCE_IDENTITY, sourceIdentity);
+        }
+        return Response.ok(AwsQueryResponse.envelope("AssumeRole", AwsNamespaces.STS, response.build())).build();
+    }
+
+    /** The source identity the caller's session carries, which a session it opens carries on, or null for none. */
+    private String callerSourceIdentity(MultivaluedMap<String, String> params) {
+        return iamService.findSourceIdentity(callerAccessKeyId(), callerSessionToken(params));
     }
 
     /**
      * The AssumeRole request member and response member botocore gives a session's source identity, "the source
-     * identity specified by the principal that is calling the AssumeRole operation".
+     * identity specified by the principal that is calling the AssumeRole operation". AssumeRoot answers it too.
      */
     private static final String SOURCE_IDENTITY = "SourceIdentity";
 
@@ -380,20 +381,21 @@ public class StsQueryHandler {
      * botocore's {@code sourceIdentityType}, the shape botocore gives these operations' response member as it does
      * AssumeRole's request member. The two sentences are Floci's own: nothing published says what AWS answers.
      */
-    private static String federatedSourceIdentityValue(List<String> values, String carrier) {
-        if (values.isEmpty()) {
-            return null;
-        }
-        if (values.size() > 1) {
+    private static String samlSourceIdentityValue(List<String> values, String carrier) {
+        if (values.size() != 1) {
             throw new AwsException("InvalidIdentityToken", "The " + carrier
                     + " must carry exactly one value: a session takes a single source identity.", 400);
         }
-        List<String> violations = StsRequestShapes.valueViolations("AssumeRole", SOURCE_IDENTITY, values.getFirst());
+        return federatedSourceIdentityValue(values.getFirst(), carrier);
+    }
+
+    private static String federatedSourceIdentityValue(String value, String carrier) {
+        List<String> violations = StsRequestShapes.valueViolations("AssumeRole", SOURCE_IDENTITY, value);
         if (!violations.isEmpty()) {
             throw new AwsException("InvalidIdentityToken", "The " + carrier + " is not a valid source identity: "
                     + String.join("; ", violations), 400);
         }
-        return values.getFirst();
+        return value;
     }
 
     /**
@@ -411,36 +413,12 @@ public class StsQueryHandler {
         return withIdentity;
     }
 
-    /**
-     * Records the source identity a federated session is minted with under the key {@code key} gives its requests,
-     * which a session assumed from it carries on: it "persists across chained role sessions". Nothing where there is
-     * no source identity or the table gives no key.
-     */
+    /** Records a federated session's source identity under the generated carried-key name. */
     private void recordSourceIdentity(String accessKeyId, IamAuthorizedActions.Companion key,
                                       String sourceIdentity) {
         if (sourceIdentity != null && key != null) {
-            iamService.recordCarriedKeys(accessKeyId, Map.of(key.carried(), sourceIdentity));
+            iamService.recordCarriedKey(accessKeyId, key.carried(), sourceIdentity);
         }
-    }
-
-    /**
-     * An AssumeRole naming a session tag key twice, in any case, is refused as AWS refuses it, with
-     * {@code InvalidParameterValue} and "Duplicate tag keys found. Please note that Tag keys are case insensitive.",
-     * which AWS's own evaluation suite records (behavioral/sts/check_assume_role_duplicate_tag_keys_rejected.py in
-     * aws/aws-emulator-evaluation-suite, verified against sandboxed AWS accounts). The keys are read as
-     * {@link #requestTags} reads them.
-     */
-    private static Response refuseDuplicateTagKeys(MultivaluedMap<String, String> params) {
-        Set<String> keys = new HashSet<>();
-        for (AwsQueryLists.IndexedMember tag : AwsQueryLists.members(params, "Tags", null)) {
-            String key = params.getFirst(tag.prefix() + ".Key");
-            if (key != null && !keys.add(key.toLowerCase(Locale.ROOT))) {
-                return AwsQueryResponse.error("InvalidParameterValue",
-                        "Duplicate tag keys found. Please note that Tag keys are case insensitive.",
-                        AwsNamespaces.STS, 400);
-            }
-        }
-        return null;
     }
 
     /**
@@ -537,9 +515,8 @@ public class StsQueryHandler {
      * GetSessionToken include MFA information, you can check for MFA in individual API operations
      * made by the credentials". A call that names either member is a claim of MFA and has to make
      * it good; what answers a claim that fails is the access denied AWS documents for the case,
-     * "an incorrect MFA code causes the API to return an access denied error", in the two
-     * sentences {@link #mfaRefusal} carries, one for a serial that is not the caller's and one for
-     * a code that does not match the device it names.
+     * "an incorrect MFA code causes the API to return an access denied error", in the sentence AWS
+     * is recorded answering what the claim failed for with ({@link RequestMfaClaim.Failure}).
      *
      * <p>The claim is read through the request's own holder rather than taken here, because the
      * policy for this call was evaluated before the operation ran and had to see the same device,
@@ -556,42 +533,24 @@ public class StsQueryHandler {
                 iamService.requestMfaClaim(requestContext, callerAccessKeyId(), serialNumber, tokenCode);
         if (claim.failed()) {
             logStsRefusal(callerArn(), null, action, "role", roleArn,
-                    mfaFailure(claim.failure(), serialNumber, tokenCode != null));
+                    mfaFailure(claim.failure(), serialNumber));
             return new MfaOutcome(null, AwsQueryResponse.error("AccessDenied",
-                    mfaRefusal(claim.failure()), AwsNamespaces.STS, 403));
+                    claim.failure().message(), AwsNamespaces.STS, 403));
         }
         return new MfaOutcome(claim.authenticatedAt(), null);
     }
 
     /**
-     * The sentence a failed MFA claim earns, which AWS words by which half of the claim failed.
-     * Both are 403 {@code AccessDenied} with a sender fault, both are wholly fixed text, and
-     * neither echoes the serial or the code: a caller is told which half to look at and nothing
-     * about the values it sent. Recorded on {@code GetSessionToken} against a real account, the
-     * serial half on 2026-10-29 and the code half on 2026-11-13, and each carries whitespace AWS
-     * itself emits, two spaces inside the first and a trailing space on the second.
-     *
-     * <p>{@code AssumeRole} takes the same pair through this seam and carries no recording of its
-     * own, so it answers the same two sentences, which is a reading rather than a measurement.
+     * What a log line says of a failed MFA claim: the device it named and what failed, including a half the claim
+     * left out. That a code was sent or was not is all it says of the code.
      */
-    private static String mfaRefusal(RequestMfaClaim.Failure failure) {
-        return failure == RequestMfaClaim.Failure.SERIAL
-                ? "MultiFactorAuthentication failed, unable to validate MFA code.  "
-                        + "Please verify your MFA serial number is valid and associated with this user."
-                : "MultiFactorAuthentication failed with invalid MFA one time pass code. ";
-    }
-
-    /**
-     * What a log line says of a failed MFA claim: the device it named and which half failed, including a half the
-     * claim left out. Whether a code was sent is all it is told of the code.
-     */
-    private static String mfaFailure(RequestMfaClaim.Failure failure, String serialNumber, boolean codeSent) {
-        if (failure == RequestMfaClaim.Failure.CODE) {
-            return codeSent ? "MFA device " + serialNumber + " refused the code"
+    private static String mfaFailure(RequestMfaClaim.Failure failure, String serialNumber) {
+        return switch (failure) {
+            case INCOMPLETE -> serialNumber == null ? "an MFA code naming no device"
                     : "no MFA code for device " + serialNumber;
-        }
-        return serialNumber == null ? "an MFA code naming no device"
-                : "MFA device " + serialNumber + " is not the caller's";
+            case SERIAL -> "MFA device " + serialNumber + " is not the caller's";
+            case CODE -> "MFA device " + serialNumber + " refused the code";
+        };
     }
 
     /** The MFA a call authenticated, or the refusal it earned. */
@@ -632,14 +591,18 @@ public class StsQueryHandler {
      * the account root stand-in, carrying the account id as its {@code aws:userid} and
      * {@code Account} as its {@code aws:PrincipalType}, as that principal does wherever else
      * Floci builds it.
+     *
+     * @param unknownSourceIdentity whether the calling session has a source identity Floci does not know, which the new
+     *                              one gets as well: setting it is asked for, and no condition on it is decided
      */
     private Response enforceTrustPolicy(String iamAction, String roleArn, IamRole role, String roleAccountId,
                                         MultivaluedMap<String, String> params, MfaOutcome mfa,
-                                        Map<String, String> inheritedTags, String sourceIdentity) {
+                                        Map<String, String> inheritedTags, String sourceIdentity,
+                                        boolean unknownSourceIdentity) {
         String callerAccount = regionResolver.getAccountId();
         IamService.CallerArns caller = iamService.resolveCallerArns(callerAccessKeyId())
                 .orElseGet(() -> IamService.CallerArns.accountRoot(
-                                regionResolver.buildGlobalArn("iam", callerAccount, "root"), callerAccount)
+                                regionResolver.buildGlobalArn("iam", callerAccount, IamResourceType.ROOT.prefix()), callerAccount)
                         .withOrganization(iamService.organizationContextOf(callerAccount).orElse(null)));
         if (mfa.authenticatedAt() != null) {
             // A device this call presented is this request's own authentication, which is how a
@@ -664,6 +627,20 @@ public class StsQueryHandler {
         Map<String, List<String>> trustContext = IamConditionContextResolver.withGlobalContext(
                 null, roleArn, regionResolver.getRegion(), callerAccount, roleAccountId, iamAction);
         putConnectionKeys(trustContext, iamAction);
+        if (sourceIdentity != null) {
+            trustContext.put("sts:SourceIdentity", List.of(sourceIdentity));
+        } else if (unknownSourceIdentity) {
+            IamPolicyEvaluator.addUnknownKeys(trustContext, List.of("sts:SourceIdentity"));
+        }
+        boolean setsSourceIdentity = sourceIdentity != null || unknownSourceIdentity;
+        // "Compares the transitive session tag keys in the request with those specified in the
+        // policy", so it is the keys this request names rather than the ones it inherits, and a
+        // request naming none leaves the key absent, which is what the guide's own policy example
+        // tests with a Null condition on it.
+        List<String> requestedTransitiveKeys = transitiveTagKeys(params);
+        if (!requestedTransitiveKeys.isEmpty()) {
+            trustContext.put("sts:TransitiveTagKeys", requestedTransitiveKeys);
+        }
         // A trust policy reads the tags of its own role as aws:ResourceTag: "you can allow the principal
         // to pass session tags only if the role they assume includes the specified tags".
         trustContext = IamConditionContextResolver.withResourceTags(trustContext,
@@ -687,21 +664,20 @@ public class StsQueryHandler {
         }
         List<Map<String, List<String>>> trustContexts = IamConditionContextResolver.requestContextsOfForm(
                 "sts:AssumeRole", params, trustContext);
-        String trustPolicy = iamService.decidedTrustPolicy(role);
         // Setting the source identity needs the trust policy's permission too: "permissions for sts:SetSourceIdentity
         // are required in both the permissions policy of the principal who is assuming the role and in the role trust
         // policy of the target role". It is read before the assume: AWS names sts:SetSourceIdentity when a trust
         // statement allowing both is conditioned on another sts:SourceIdentity, where the assume is not allowed either.
-        if (sourceIdentity != null && sourceIdentityKey.isPresent()) {
+        if (setsSourceIdentity && sourceIdentityKey.isPresent()) {
             String action = sourceIdentityKey.get().action();
             for (Map<String, List<String>> context : trustContexts) {
-                if (!trustPolicyEvaluator.allowsCompanion(action, trustPolicy, caller, callerAccount, context)) {
+                if (!trustPolicyEvaluator.allowsCompanion(action, role, caller, callerAccount, context)) {
                     return trustRefusal(callerArn, action, roleArn);
                 }
             }
         }
         for (Map<String, List<String>> context : trustContexts) {
-            if (!trustPolicyEvaluator.allows(trustPolicy, caller, callerAccount, context)) {
+            if (!trustPolicyEvaluator.allows(role, caller, callerAccount, context)) {
                 return trustRefusal(callerArn, IamAuthorizedActions.actionFor("sts", "AssumeRole"), roleArn);
             }
         }
@@ -711,13 +687,31 @@ public class StsQueryHandler {
         // mints: the guide lists "incoming transitive session tags" among the tags a principal
         // carries, and where a base role's tags are passed on by STS "the trust policy must also
         // allow sts:TagSession", the refusal naming that action as this one does.
-        if (requestTags(params).isEmpty() && inheritedTags.isEmpty()) {
-            return null;
+        boolean hasSessionTags = !requestTags(params).isEmpty() || !inheritedTags.isEmpty();
+        if (hasSessionTags) {
+            List<String> taggingActions = IamConditionContextResolver.taggingActions("sts:AssumeRole");
+            if (taggingActions.isEmpty()) {
+                taggingActions = List.of("sts:TagSession");
+            }
+            for (String tagging : taggingActions) {
+                for (Map<String, List<String>> context : trustContexts) {
+                    boolean allowed = "sts:TagSession".equals(tagging)
+                            ? sessionTagAuthorizer.allows(callerAccessKeyId(), caller, callerAccount, role, context)
+                            : trustPolicyEvaluator.allowsCompanion(tagging, role, caller, callerAccount, context);
+                    if (!allowed) {
+                        return trustPolicyEvaluator.allowsCompanion(tagging, role, caller, callerAccount, context)
+                                ? ownRefusal(callerArn, tagging, roleArn) : trustRefusal(callerArn, tagging, roleArn);
+                    }
+                }
+            }
         }
-        for (String tagging : IamConditionContextResolver.taggingActions("sts:AssumeRole")) {
+        if (setsSourceIdentity) {
             for (Map<String, List<String>> context : trustContexts) {
-                if (!trustPolicyEvaluator.allowsCompanion(tagging, trustPolicy, caller, callerAccount, context)) {
-                    return trustRefusal(callerArn, tagging, roleArn);
+                if (!sessionTagAuthorizer.allowsSourceIdentity(callerAccessKeyId(), caller,
+                        callerAccount, role, context)) {
+                    String action = "sts:SetSourceIdentity";
+                    return trustPolicyEvaluator.allowsCompanion(action, role, caller, callerAccount, context)
+                            ? ownRefusal(callerArn, action, roleArn) : trustRefusal(callerArn, action, roleArn);
                 }
             }
         }
@@ -730,10 +724,21 @@ public class StsQueryHandler {
         return notAuthorized(callerArn, action, roleArn);
     }
 
+    /**
+     * AssumeRole's refusal of {@code callerArn} by its own policies, for {@code action}, which the role's trust policy
+     * allows it, logged.
+     */
+    private static Response ownRefusal(String callerArn, String action, String roleArn) {
+        LOG.infov("IAM enforcement DENY: caller={0} action={1} resource={2}",
+                SigV4RequestValidator.sanitizeForLog(callerArn), action,
+                SigV4RequestValidator.sanitizeForLog(roleArn));
+        return notAuthorized(callerArn, action, roleArn);
+    }
+
     /** AssumeRole's refusal of {@code callerArn} for {@code action} on {@code roleArn}, naming the caller. */
     private static Response notAuthorized(String callerArn, String action, String roleArn) {
-        return AwsQueryResponse.error("AccessDenied",
-                AccessDeniedMessages.notAuthorized(callerArn, action, roleArn, null), AwsNamespaces.STS, 403);
+        return AwsQueryResponse.error("AccessDenied", AccessDeniedMessages.notAuthorized(callerArn, action, roleArn,
+                null), AwsNamespaces.STS, 403);
     }
 
     /**
@@ -743,7 +748,7 @@ public class StsQueryHandler {
     private static Response webIdentityTrustRefusal(String providerArn, String subject, String action,
                                                     String roleArn) {
         logTrustRefusal(providerArn, subject, action, roleArn);
-        return accessDenied(action, roleArn);
+        return accessDenied(action);
     }
 
     /**
@@ -752,7 +757,7 @@ public class StsQueryHandler {
      */
     private static AwsException samlTrustRefusal(String providerArn, String subject, String action, String roleArn) {
         logTrustRefusal(providerArn, subject, action, roleArn);
-        return new AwsException("AccessDenied", federatedRefusal(action, roleArn), 403);
+        return new AwsException("AccessDenied", federatedRefusal(action), 403);
     }
 
     /**
@@ -801,6 +806,11 @@ public class StsQueryHandler {
         return "which does not match the role " + (role.getArn() != null ? role.getArn() : role.getRoleName());
     }
 
+    /** The subject the claims of a web identity token name, null for none. */
+    private static String subjectOf(JsonNode claims) {
+        return claims == null ? null : claimValues(claims.path("sub")).stream().findFirst().orElse(null);
+    }
+
     /** The ARN STS names the caller by, as {@code GetCallerIdentity} reports it. */
     private String callerArn() {
         return CallerIdentityArn.of(iamService, regionResolver, callerAccessKeyId(), regionResolver.getAccountId());
@@ -814,6 +824,18 @@ public class StsQueryHandler {
     private Map<String, List<String>> federatedRequestKeys(String action, String roleArn, String roleAccountId) {
         return IamConditionContextResolver.federatedRequestContext(roleArn, regionResolver.getRegion(),
                 roleAccountId, action);
+    }
+
+    /** The same for a web identity token, with the keys of the connection, or of a service's own call over TLS. */
+    private Map<String, List<String>> webIdentityRequestKeys(String action, String roleArn, String roleAccountId,
+                                                             boolean byService) {
+        Map<String, List<String>> keys = federatedRequestKeys(action, roleArn, roleAccountId);
+        if (byService) {
+            IamConditionContextResolver.putServiceCallTransport(keys);
+        } else {
+            putConnectionKeys(keys, action);
+        }
+        return keys;
     }
 
     /**
@@ -830,7 +852,7 @@ public class StsQueryHandler {
             return role.getArn();
         }
         return regionResolver.buildGlobalArn("iam", accountId,
-                "role" + IamService.normalizePath(role.getPath()) + roleName);
+                IamResourceType.ROLE.resource(IamService.normalizePath(role.getPath()), roleName));
     }
 
     private String callerSessionToken(MultivaluedMap<String, String> params) {
@@ -918,9 +940,8 @@ public class StsQueryHandler {
                 .raw(sessionSizeXml("GetSessionToken", params))
                 .build();
         // No role ARN: the credentials route back to the caller's account and act as the caller.
-        iamService.registerIssuedSession(accessKeyId, secretKey, sessionToken, null, expiration, null,
-                regionResolver.getAccountId(), callerAccessKeyId());
-        recordIssuedSessionMfa(accessKeyId, mfa);
+        iamService.registerVerifiedSessionToken(accessKeyId, secretKey, sessionToken, expiration,
+                regionResolver.getAccountId(), callerAccessKeyId(), mfa.authenticatedAt());
         return Response.ok(AwsQueryResponse.envelope("GetSessionToken", AwsNamespaces.STS, result)).build();
     }
 
@@ -952,6 +973,7 @@ public class StsQueryHandler {
         if (roleArnShape != null) {
             return roleArnShape;
         }
+        StsSessionPolicies.checkInline(getParam(params, "Policy"));
         String roleArn = getParam(params, "RoleArn");
         String sessionName = getParam(params, "RoleSessionName");
         String providerId = getParam(params, "ProviderId");
@@ -962,8 +984,61 @@ public class StsQueryHandler {
         String callerAccountId = regionResolver.getAccountId();
         String accountId = AwsArnUtils.accountOrDefault(roleArn, callerAccountId);
 
+        String tokenIssuer = tokenVerifier.peekIssuer(webIdentityToken).orElse(null);
+        RSAPublicKey issuerKey = tokenIssuer == null ? null : oidcIssuerKeys.findVerificationKey(tokenIssuer).orElse(null);
+        boolean cognitoToken = cognitoIdentities != null && cognitoIdentities.isResolvable()
+                && cognitoIdentities.get().recognizes(webIdentityToken, roleArn, issuerKey != null,
+                        hasRegisteredWebIdentityIssuer(tokenIssuer, roleArn, accountId));
+        // Without IAM enforcement a role that exists takes a token Floci cannot read, whatever provider is named
+        // beside it. Every other request is held to what AWS reads first: the provider it names, then the token, then
+        // the role.
+        if (cognitoToken || config.services().iam().enforcementEnabled()
+                || iamService.findRole(accountId, roleName).filter(found -> IamService.roleArnMatches(roleArn, found))
+                        .isEmpty()) {
+            Response unreadable = unreadableWebIdentity(providerId, webIdentityToken);
+            if (unreadable != null) {
+                return unreadable;
+            }
+        }
+        if (tokenIssuer != null
+                && iamService.isOutboundWebIdentityIssuer(tokenIssuer, AwsArnUtils.parse(roleArn).partition())) {
+            return invalidIdentityToken("AssumeRoleWithWebIdentity with STS-issued tokens is not yet supported.");
+        }
+        if (cognitoToken) {
+            AssembledSession session = assembledSession("AssumeRoleWithWebIdentity", params);
+            if (session.tooLarge()) {
+                return session.refusal();
+            }
+            Response missingPolicy = policyArnRefusal("AssumeRoleWithWebIdentity", params,
+                    arn -> iamService.managedSessionPolicyExists(roleArn, arn));
+            if (missingPolicy != null) {
+                return missingPolicy;
+            }
+            StsSessionPolicies.Resolved policies = StsSessionPolicies.resolve(params, roleArn, iamService);
+            try {
+                CognitoIdentityCredentials.Credentials issued = cognitoIdentities.get().assumeRole(
+                        webIdentityToken, roleArn, sessionName, durationSeconds, policies.inline(),
+                        policies.managedArns(), getIntParam(params, "MinimumSessionTokenSize", 0),
+                        webIdentityRequestKeys(iamAction, roleArn, accountId, byService), byService);
+                String result = new XmlBuilder()
+                        .raw(credentialsXml(issued.accessKeyId(), issued.secretKey(), issued.sessionToken(), issued.expiration()))
+                        .start("AssumedRoleUser").elem("Arn", issued.assumedRoleArn())
+                        .elem("AssumedRoleId", issued.assumedRoleId()).end("AssumedRoleUser")
+                        .raw(sessionSizeXml("AssumeRoleWithWebIdentity", session)).elem("Provider", issued.issuer())
+                        .elem("Audience", issued.audience()).elem("SubjectFromWebIdentityToken", issued.identityId()).build();
+                return Response.ok(AwsQueryResponse.envelope("AssumeRoleWithWebIdentity", AwsNamespaces.STS, result)).build();
+            } catch (AwsException e) {
+                if ("AccessDenied".equals(e.getErrorCode())) {
+                    logStsRefusal(tokenIssuer, subjectOf(tokenVerifier.peekClaims(webIdentityToken).orElse(null)),
+                            iamAction, "role", roleArn, e.getMessage());
+                    return accessDenied(iamAction);
+                }
+                return AwsQueryResponse.error(e.getErrorCode(), e.getMessage(), AwsNamespaces.STS, e.getHttpStatus());
+            }
+        }
+
         WebIdentityOutcome outcome = verifyWebIdentityToken(iamAction, webIdentityToken, roleName, accountId,
-                roleArn, sessionName, byService);
+                roleArn, sessionName, tokenIssuer, issuerKey, byService);
         if (outcome.denial() != null) {
             return outcome.denial();
         }
@@ -983,11 +1058,9 @@ public class StsQueryHandler {
             role = iamService.findRole(accountId, roleName).orElse(null);
             if (role == null || !IamService.roleArnMatches(roleArn, role)) {
                 // A token read unverified names its issuer and subject in claims nothing has checked.
-                logStsRefusal(tokenVerifier.peekIssuer(webIdentityToken).orElse("unknown"),
-                        unverifiedClaims == null ? null
-                                : claimValues(unverifiedClaims.path("sub")).stream().findFirst().orElse(null),
-                        iamAction, "role", roleArn, unmatchedRole(role));
-                return accessDenied(iamAction, roleArn);
+                logStsRefusal(tokenIssuer == null ? "unknown" : tokenIssuer, subjectOf(unverifiedClaims), iamAction,
+                        "role", roleArn, unmatchedRole(role));
+                return accessDenied(iamAction);
             }
         }
 
@@ -996,9 +1069,8 @@ public class StsQueryHandler {
             return roleDurationError;
         }
 
-        // The token's tags are state its session has to carry, measured here because the
-        // pre-dispatch check reads the members a request declares and this operation declares no
-        // Tags member: what the token passed is known once it has been verified.
+        // The token's tags are state its session has to carry, and this operation declares no Tags
+        // member: what the token passed is known once it has been verified.
         Map<String, String> carriedTags = verified != null ? verified.principalTags() : Map.of();
         AssembledSession session = assembledSession("AssumeRoleWithWebIdentity", params, carriedTags);
         if (session.tooLarge()) {
@@ -1025,25 +1097,28 @@ public class StsQueryHandler {
                 : (providerId != null && !providerId.isBlank() ? providerId : "accounts.google.com");
         String audience = verified != null ? verified.audience() : STS_AUDIENCE;
         String subject = verified != null ? verified.subject() : "web-identity-subject";
+        String sourceIdentity = verified != null ? verified.sourceIdentity() : null;
 
-        String sessionPolicy = getParam(params, "Policy");
+        StsSessionPolicies.Resolved sessionPolicy = StsSessionPolicies.resolve(params, sessionRoleArn, iamService);
         iamService.registerSession(
-                accessKeyId, secretKey, sessionToken, sessionRoleArn, expiration, sessionPolicy, callerAccountId,
-                sessionName, assumedRoleId);
-        iamService.recordManagedSessionPolicies(accessKeyId, managedSessionPolicyArns(params));
-        // The token's own claims, this operation declaring no Tags member: a session tag reaches it
-        // "in the JSON Web Token (JWT) when you submit the AssumeRoleWithWebIdentity request", and
-        // the keys to set as transitive arrive in the same namespace.
+                accessKeyId, secretKey, sessionToken, sessionRoleArn, expiration, sessionPolicy.inline(), callerAccountId,
+                sessionName, assumedRoleId, carriedTags,
+                StsSessionTags.transitive(carriedTags,
+                        verified != null ? verified.transitiveTagKeys() : List.of(), Map.of()), sourceIdentity,
+                sessionPolicy.managedArns());
         iamService.recordSessionTags(accessKeyId, carriedTags,
                 verified != null ? verified.transitiveTagKeys() : List.of());
-        String sourceIdentity = verified != null ? verified.sourceIdentity() : null;
         recordSourceIdentity(accessKeyId, federatedSourceIdentity("sts:AssumeRoleWithWebIdentity").orElse(null),
                 sourceIdentity);
-        iamService.recordWebIdentityKeys(accessKeyId, verified != null ? verified.sessionKeys() : Map.of());
+        if (verified != null) {
+            iamService.recordCarriedKey(accessKeyId, IamConditionContextResolver.FEDERATED_PROVIDER_KEY,
+                    verified.oidcProviderArn());
+            iamService.recordIdentityClaims(accessKeyId, verified.sessionKeys());
+        }
         iamService.recordWebIdentityProvider(accessKeyId,
                 webIdentityProvider(verified, provider, sessionRoleArn, accountId));
 
-        String result = new XmlBuilder()
+        XmlBuilder result = new XmlBuilder()
                 .raw(credentialsXml(accessKeyId, secretKey, sessionToken, expiration))
                 .start("AssumedRoleUser")
                   .elem("Arn", assumedRoleArn)
@@ -1052,10 +1127,33 @@ public class StsQueryHandler {
                 .raw(sessionSizeXml("AssumeRoleWithWebIdentity", session))
                 .elem("Provider", provider)
                 .elem("Audience", audience)
-                .elem("SubjectFromWebIdentityToken", subject)
-                .elem(SOURCE_IDENTITY, sourceIdentity)
-                .build();
-        return Response.ok(AwsQueryResponse.envelope("AssumeRoleWithWebIdentity", AwsNamespaces.STS, result)).build();
+                .elem("SubjectFromWebIdentityToken", subject);
+        if (sourceIdentity != null) {
+            result.elem("SourceIdentity", sourceIdentity);
+        }
+        return Response.ok(AwsQueryResponse.envelope("AssumeRoleWithWebIdentity", AwsNamespaces.STS,
+                result.build())).build();
+    }
+
+    /**
+     * AWS's recorded refusal of a web identity it reads no further, or null: a {@code ProviderId} that is not one of
+     * the two OAuth 2.0 providers the member is for, or, where the request names no provider, a token that is no JWT.
+     * A token beside one of the two is that provider's access token, which is no JWT.
+     */
+    private Response unreadableWebIdentity(String providerId, String token) {
+        if (providerId != null && !OAUTH_PROVIDERS.contains(providerId)) {
+            return AwsQueryResponse.error("AccessDenied", "Unrecognized OAuth provider. Do not include a provider"
+                    + " parameter when submitting OpenIDConnect ID tokens", AwsNamespaces.STS, 403);
+        }
+        if (providerId == null && tokenVerifier.peekClaims(token).isEmpty()) {
+            return invalidIdentityToken("The ID Token provided is not a valid JWT."
+                    + " (You may see this error if you sent an Access Token)");
+        }
+        return null;
+    }
+
+    private static Response invalidIdentityToken(String message) {
+        return AwsQueryResponse.error("InvalidIdentityToken", message, AwsNamespaces.STS, 400);
     }
 
     /**
@@ -1074,41 +1172,53 @@ public class StsQueryHandler {
             return provider;
         }
         String issuerName = stripScheme(verified.issuer());
-        if (verified.ofIdentityPool()) {
-            return issuerName;
-        }
         String oidcProviderArn = AwsArnUtils.Arn.global(
                 AwsArnUtils.partitionOrDefault(roleArn, regionResolver.getPartition()),
-                "iam", accountId, "oidc-provider/" + issuerName).toString();
+                "iam", accountId, IamResourceType.OIDC_PROVIDER.resource(issuerName)).toString();
         return iamService.findOpenIDConnectProvider(accountId, oidcProviderArn).isPresent()
                 ? oidcProviderArn : issuerName;
     }
 
+    /**
+     * The refusal of a federated assume whose {@code RoleArn} names no role there could be, or null. AWS is recorded
+     * answering AssumeRoleWithSAML in two sentences, one for a value that is no role's ARN and one for a role's ARN
+     * with a name or path no role can have; Floci answers AssumeRoleWithWebIdentity the same two.
+     */
     private Response validateIamRoleArn(String roleArn) {
         if (!AwsArnUtils.isArn(roleArn)) {
-            return AwsQueryResponse.error("ValidationError", "RoleArn must be a valid IAM role ARN.",
-                    AwsNamespaces.STS, 400);
+            return invalidArn("Request");
         }
         AwsArnUtils.Arn arn = AwsArnUtils.parse(roleArn);
         boolean validRoleArn = arn.partition().matches(AwsArnUtils.PARTITION_REGEX)
                 && "iam".equals(arn.service())
                 && arn.region().isEmpty()
                 && arn.accountId().matches("[0-9]{12}")
-                && arn.resource().startsWith("role/")
-                && arn.resource().length() > "role/".length();
+                && arn.resource().startsWith(IamResourceType.ROLE.prefix())
+                && arn.resource().length() > IamResourceType.ROLE.prefix().length();
         if (!validRoleArn) {
-            return AwsQueryResponse.error("ValidationError", "RoleArn must be a valid IAM role ARN.",
-                    AwsNamespaces.STS, 400);
+            return invalidArn("Request");
         }
-        return null;
+        String name = AwsArnUtils.afterLastSlash(roleArn);
+        String path = arn.resource().substring(IamResourceType.ROLE.stem().length(),
+                arn.resource().length() - name.length());
+        return IamRequestShapes.valueViolations("CreateRole", "RoleName", name).isEmpty()
+                && IamRequestShapes.valueViolations("CreateRole", "Path", path).isEmpty() ? null : invalidArn("Role");
     }
 
-    /** The claims of a token Floci issued and verified, used to fill the response accurately. */
+    /** The validation error AWS answers a federated assume whose {@code named} ARN is not one of its kind. */
+    private static Response invalidArn(String named) {
+        return AwsQueryResponse.error("ValidationError", named + " ARN is invalid", AwsNamespaces.STS, 400);
+    }
+
+    /**
+     * The claims of a token Floci issued and verified, used to fill the response accurately, and the condition keys its
+     * session keeps, by their full names ({@code sessionKeys}).
+     */
     private record VerifiedWebIdentity(String issuer, String subject, String audience,
                                        Map<String, String> principalTags,
                                        List<String> transitiveTagKeys, String sourceIdentity,
                                        String sessionName, Integer sessionDuration,
-                                       Map<String, List<String>> sessionKeys, boolean ofIdentityPool) {}
+                                       String oidcProviderArn, Map<String, List<String>> sessionKeys) {}
 
     private record WebIdentityOutcome(VerifiedWebIdentity verified, IamRole role, Response denial) {
 
@@ -1122,6 +1232,17 @@ public class StsQueryHandler {
         static WebIdentityOutcome deny(Response denial) {
             return new WebIdentityOutcome(null, null, denial);
         }
+    }
+
+    /** Chooses the registered-provider verification path without treating the token as verified. */
+    private boolean hasRegisteredWebIdentityIssuer(String issuer, String roleArn, String accountId) {
+        if (issuer == null || !issuer.startsWith("https://") || !config.services().iam().enforcementEnabled()) {
+            return false;
+        }
+        String providerArn = AwsArnUtils.Arn.global(
+                AwsArnUtils.partitionOrDefault(roleArn, regionResolver.getPartition()),
+                "iam", accountId, IamResourceType.OIDC_PROVIDER.prefix() + stripScheme(issuer)).toString();
+        return iamService.findOpenIDConnectProvider(accountId, providerArn).isPresent();
     }
 
     /**
@@ -1149,17 +1270,6 @@ public class StsQueryHandler {
         return keys;
     }
 
-    /** Those of the token's keys that its session's requests carry on, each under its full name. */
-    private static Map<String, List<String>> sessionKeys(String issuerKeyPrefix,
-                                                         IamAuthorizedActions.WebIdentityClaims mapping,
-                                                         Map<String, List<String>> conditionClaims) {
-        Map<String, List<String>> keys = new LinkedHashMap<>();
-        mapping.keys().stream()
-                .filter(key -> key.session() && conditionClaims.containsKey(key.key()))
-                .forEach(key -> keys.put(issuerKeyPrefix + ":" + key.key(), conditionClaims.get(key.key())));
-        return keys;
-    }
-
     /** A claim's value, or each value of an array claim, as text; none for a claim missing, null or an object. */
     private static List<String> claimValues(JsonNode claim) {
         if (claim.isArray()) {
@@ -1176,69 +1286,62 @@ public class StsQueryHandler {
      */
     private WebIdentityOutcome verifyWebIdentityToken(String iamAction, String token, String roleName,
                                                       String roleAccountId, String roleArn, String sessionName,
+                                                      String tokenIssuer, RSAPublicKey localIssuerKey,
                                                       boolean byService) {
-        Optional<String> issuer = tokenVerifier.peekIssuer(token);
-        if (issuer.isEmpty()) {
+        String issuer = tokenIssuer;
+        if (issuer == null) {
             return config.services().iam().enforcementEnabled()
-                    ? WebIdentityOutcome.deny(AwsQueryResponse.error("InvalidIdentityToken",
-                    "The web identity token does not identify a trusted issuer.", AwsNamespaces.STS, 400))
+                    ? WebIdentityOutcome.deny(invalidIdentityToken(
+                            "The web identity token does not identify a trusted issuer."))
                     : WebIdentityOutcome.unverifiable();
         }
+        // Read before the issuer's provider is looked for: AWS answers the same whether there is one or not. Without
+        // IAM enforcement a token of an issuer Floci doesn't host is taken unverified, one without a signature too.
+        if ((localIssuerKey != null || config.services().iam().enforcementEnabled())
+                && tokenVerifier.isUnsigned(token)) {
+            return WebIdentityOutcome.deny(invalidIdentityToken(StsRefusals.UNSIGNED));
+        }
         Optional<IamRole> role = iamService.findRole(roleAccountId, roleName);
-        String issuerKeyPrefix = stripScheme(issuer.get());
+        String issuerKeyPrefix = stripScheme(issuer);
         // The provider is an IAM resource of the role's account, so it shares the role's partition.
         String oidcProviderArn = AwsArnUtils.Arn.global(
                 AwsArnUtils.partitionOrDefault(role.map(IamRole::getArn).orElse(roleArn),
                         regionResolver.getPartition()),
-                "iam", roleAccountId, "oidc-provider/" + issuerKeyPrefix).toString();
-        // An identity pool's token is trusted as its issuer's name, which AWS provides, and is for that pool.
-        // It is found by the audience, so a token claiming a pool Floci has is never taken unverified.
-        Optional<IdentityPoolTokenKeys.PoolKey> poolKey = identityPoolKey(token, issuer.get());
-        if (poolKey.isPresent() && poolKey.get().key() == null) {
-            return WebIdentityOutcome.deny(AwsQueryResponse.error("InvalidIdentityToken",
-                    "The web identity token signature is invalid", AwsNamespaces.STS, 400));
-        }
-        String federatedPrincipal = poolKey.isPresent() ? issuerKeyPrefix : oidcProviderArn;
-        Optional<RSAPublicKey> key = poolKey.map(IdentityPoolTokenKeys.PoolKey::key)
-                .or(() -> oidcIssuerKeys.findVerificationKey(issuer.get()));
-        List<String> acceptedAudiences = List.of(poolKey.map(IdentityPoolTokenKeys.PoolKey::identityPoolId)
-                .orElse(STS_AUDIENCE));
+                "iam", roleAccountId, IamResourceType.OIDC_PROVIDER.prefix() + issuerKeyPrefix).toString();
+        Optional<RSAPublicKey> key = Optional.ofNullable(localIssuerKey);
+        List<String> acceptedAudiences = List.of(STS_AUDIENCE);
         // IAM stores a provider's URL without its scheme and accepts only https, so only an https
         // issuer names one.
         Optional<OpenIDConnectProvider> provider = key.isPresent() || !config.services().iam().enforcementEnabled()
-                || !issuer.get().startsWith("https://")
+                || !issuer.startsWith("https://")
                 ? Optional.empty() : iamService.findOpenIDConnectProvider(roleAccountId, oidcProviderArn);
         if (provider.isPresent()) {
-            key = FederatedLoginVerifier.publishedKey(tokenVerifier, registeredIssuerKeys, issuer.get(), token);
+            key = FederatedLoginVerifier.publishedKey(tokenVerifier, registeredIssuerKeys, issuer, token);
             if (key.isEmpty()) {
-                return WebIdentityOutcome.deny(AwsQueryResponse.error("InvalidIdentityToken",
-                        "Couldn't retrieve verification key from your identity provider, please reference "
-                                + "AssumeRoleWithWebIdentity documentation for requirements",
-                        AwsNamespaces.STS, 400));
+                return WebIdentityOutcome.deny(invalidIdentityToken(StsRefusals.KEY_NOT_FOUND));
             }
             acceptedAudiences = provider.get().getClientIdList();
         }
         if (key.isEmpty()) {
             return config.services().iam().enforcementEnabled()
-                    ? WebIdentityOutcome.deny(AwsQueryResponse.error("InvalidIdentityToken",
-                    "The web identity token issuer is not trusted.", AwsNamespaces.STS, 400))
+                    ? WebIdentityOutcome.deny(invalidIdentityToken("The web identity token issuer is not trusted."))
                     : WebIdentityOutcome.unverifiable();
         }
 
         IamAuthorizedActions.WebIdentityClaims claimKeys = IamAuthorizedActions.webIdentityClaims();
         WebIdentityToken claims;
         try {
-            claims = tokenVerifier.verify(token, key.get(), issuer.get(), acceptedAudiences, claimKeys.audience());
+            claims = tokenVerifier.verify(token, key.get(), issuer, acceptedAudiences, claimKeys.audience());
         } catch (WebIdentityTokenVerifier.ExpiredTokenException e) {
             LOG.debugv("Rejecting web identity token for role {0}: {1}", roleArn, e.getMessage());
             return WebIdentityOutcome.deny(AwsQueryResponse.error("ExpiredTokenException",
-                    "The web identity token that was passed is expired or is not valid. Get a new "
-                            + "identity token from the identity provider and then retry the request.",
-                    AwsNamespaces.STS, 400));
+                    StsRefusals.EXPIRED, AwsNamespaces.STS, 400));
+        } catch (WebIdentityTokenVerifier.InvalidSignatureException e) {
+            LOG.debugv("Rejecting web identity token for role {0}: {1}", roleArn, e.getMessage());
+            return WebIdentityOutcome.deny(invalidIdentityToken(StsRefusals.NOT_VALIDATED));
         } catch (WebIdentityTokenVerifier.InvalidTokenException e) {
             LOG.debugv("Rejecting web identity token for role {0}: {1}", roleArn, e.getMessage());
-            return WebIdentityOutcome.deny(AwsQueryResponse.error("InvalidIdentityToken",
-                    e.getMessage(), AwsNamespaces.STS, 400));
+            return WebIdentityOutcome.deny(invalidIdentityToken(e.getMessage()));
         }
 
         // The token's claims name the session the trust policy reads as sts:RoleSessionName, limit it, and list the
@@ -1249,9 +1352,9 @@ public class StsQueryHandler {
         String roleAuthorizedByIdp = webIdentityRoleAuthorized(claims.claims(), roleArn);
 
         if (role.isEmpty() || !IamService.roleArnMatches(roleArn, role.get())) {
-            logStsRefusal(federatedPrincipal, claims.subject(), iamAction, "role", roleArn,
+            logStsRefusal(oidcProviderArn, claims.subject(), iamAction, "role", roleArn,
                     unmatchedRole(role.orElse(null)));
-            return WebIdentityOutcome.deny(accessDenied(iamAction, roleArn));
+            return WebIdentityOutcome.deny(accessDenied(iamAction));
         }
 
         // The audience the token was accepted for, the response's Audience, read from the claim the generated table
@@ -1268,68 +1371,49 @@ public class StsQueryHandler {
         IamAuthorizedActions.Companion sourceIdentityKey = federatedSourceIdentity("sts:AssumeRoleWithWebIdentity")
                 .orElse(null);
         String sourceIdentity = sourceIdentityKey == null ? null
-                : tokenSourceIdentity(claims.claims().path(sourceIdentityKey.claim()), sourceIdentityKey.claim());
+                : tokenSourceIdentity(claims.claims().path(sourceIdentityKey.claim()), sourceIdentityKey.claim(),
+                        provider.isPresent());
         // The tags the token passes are request tags of the trust policy too, aws:RequestTag/<key> and aws:TagKeys,
         // as the Service Authorization Reference gives the action, and passing them needs the action the generated
         // table gives the token's tags: "trust policies for all roles connected to the identity provider (IdP)
         // passing tags must have the sts:TagSession permission".
         IamAuthorizedActions.Companion taggingKey = IamAuthorizedActions.sessionTags("sts:AssumeRoleWithWebIdentity")
                 .orElse(null);
-        Map<String, List<String>> requestKeys = federatedRequestKeys(iamAction, roleArn, roleAccountId);
-        if (!byService) {
-            putConnectionKeys(requestKeys, iamAction);
-        }
+        Map<String, List<String>> requestKeys = webIdentityRequestKeys(iamAction, roleArn, roleAccountId, byService);
         requestKeys.putAll(withRequestTags(withSourceIdentity(roleTagKeys(role.get()), sourceIdentityKey,
                 sourceIdentity), claims.principalTags()));
         requestKeys.put(IamAuthorizedActions.webIdentitySession().role().key(), List.of(roleAuthorizedByIdp));
+        requestKeys.put(IamConditionContextResolver.FEDERATED_PROVIDER_KEY, List.of(oidcProviderArn));
+        requestKeys.put(IamConditionContextResolver.ORIGIN_ISSUER_KEY, List.of(issuerKeyPrefix));
         if (sourceIdentity != null && !webIdentityTrustEvaluator.allowsCompanion(sourceIdentityKey.action(),
-                role.get().getAssumeRolePolicyDocument(), federatedPrincipal, issuerKeyPrefix, conditionClaims,
+                role.get().getAssumeRolePolicyDocument(), oidcProviderArn, issuerKeyPrefix, conditionClaims,
                 sessionName, requestKeys)) {
-            return WebIdentityOutcome.deny(webIdentityTrustRefusal(federatedPrincipal, claims.subject(),
+            return WebIdentityOutcome.deny(webIdentityTrustRefusal(oidcProviderArn, claims.subject(),
                     sourceIdentityKey.action(), roleArn));
         }
-        if (!webIdentityTrustEvaluator.allows(role.get().getAssumeRolePolicyDocument(), federatedPrincipal,
-                issuerKeyPrefix, conditionClaims, sessionName, requestKeys,
-                poolKey.map(pool -> crossAccountPoolKeys(pool, roleAccountId, issuerKeyPrefix)).orElse(List.of()))) {
-            return WebIdentityOutcome.deny(webIdentityTrustRefusal(federatedPrincipal, claims.subject(),
+        if (!webIdentityTrustEvaluator.allows(role.get().getAssumeRolePolicyDocument(),
+                oidcProviderArn, issuerKeyPrefix, conditionClaims, sessionName, requestKeys)) {
+            return WebIdentityOutcome.deny(webIdentityTrustRefusal(oidcProviderArn, claims.subject(),
                     IamAuthorizedActions.actionFor("sts", "AssumeRoleWithWebIdentity"), roleArn));
         }
         if (!claims.principalTags().isEmpty() && taggingKey != null
                 && !webIdentityTrustEvaluator.allowsCompanion(taggingKey.action(),
-                        role.get().getAssumeRolePolicyDocument(), federatedPrincipal, issuerKeyPrefix, conditionClaims,
+                        role.get().getAssumeRolePolicyDocument(), oidcProviderArn, issuerKeyPrefix, conditionClaims,
                         sessionName, requestKeys)) {
-            return WebIdentityOutcome.deny(webIdentityTrustRefusal(federatedPrincipal, claims.subject(),
+            return WebIdentityOutcome.deny(webIdentityTrustRefusal(oidcProviderArn, claims.subject(),
                     taggingKey.action(), roleArn));
         }
 
+        Map<String, List<String>> sessionKeys = new LinkedHashMap<>();
+        for (String kept : claimKeys.session()) {
+            if (conditionClaims.containsKey(kept)) {
+                sessionKeys.put(issuerKeyPrefix + ":" + kept, conditionClaims.get(kept));
+            }
+        }
         return WebIdentityOutcome.allow(
                 new VerifiedWebIdentity(claims.issuer(), claims.subject(), audience,
                         claims.principalTags(), claims.transitiveTagKeys(), sourceIdentity, sessionName,
-                        sessionDuration, sessionKeys(issuerKeyPrefix, claimKeys, conditionClaims),
-                        poolKey.isPresent()), role.get());
-    }
-
-    private Optional<IdentityPoolTokenKeys.PoolKey> identityPoolKey(String token, String issuer) {
-        return tokenVerifier.peekClaims(token).stream()
-                .flatMap(claims -> IamAuthorizedActions.webIdentityClaims().audience().stream().map(claims::path))
-                .flatMap(claim -> claimValues(claim).stream())
-                .flatMap(audience -> identityPoolKeys.findSigningKey(issuer, audience).stream())
-                .findFirst();
-    }
-
-    /**
-     * The condition keys a role has to evaluate one of to be assumed with the token of another account's pool: "If AWS
-     * STS determines that the request is cross-account, it checks to see if the role trust policy has an aud condition.
-     * The assume-role call fails if no such condition is present in the role trust policy." (Cognito Developer Guide,
-     * IAM roles). None in the pool's own account, where "AWS STS doesn't enforce this restriction".
-     */
-    private static List<String> crossAccountPoolKeys(IdentityPoolTokenKeys.PoolKey pool, String roleAccountId,
-                                                     String issuerKeyPrefix) {
-        if (roleAccountId.equals(pool.accountId())) {
-            return List.of();
-        }
-        return IamAuthorizedActions.sharedOidcProviderKeys(pool.listedIssuer()).stream()
-                .map(key -> issuerKeyPrefix + key.substring(key.lastIndexOf(':'))).toList();
+                        sessionDuration, oidcProviderArn, sessionKeys), role.get());
     }
 
     /**
@@ -1432,15 +1516,17 @@ public class StsQueryHandler {
      * is a string, and refused with InvalidIdentityToken, in Floci's own sentence, where it is anything else, a session
      * taking a single value.
      */
-    private static String tokenSourceIdentity(JsonNode value, String claim) {
-        if (value.isMissingNode() || value.isNull()) {
+    private static String tokenSourceIdentity(JsonNode value, String claim, boolean registeredProvider) {
+        if (value.isMissingNode()) {
             return null;
         }
         if (!value.isString()) {
             throw new AwsException("InvalidIdentityToken", "The token claim " + claim
                     + " must be a string: a session takes a single source identity.", 400);
         }
-        return federatedSourceIdentityValue(List.of(JsonNodes.asText(value)), "token claim " + claim);
+        // Locally issued tokens have historically used the STS request validation error for malformed text.
+        return registeredProvider ? federatedSourceIdentityValue(JsonNodes.asText(value), "token claim " + claim)
+                : StsSourceIdentity.resolve(JsonNodes.asText(value), null);
     }
 
     /**
@@ -1465,17 +1551,17 @@ public class StsQueryHandler {
      */
     private String assumedRoleArn(String roleArn, String accountId, String roleName, String sessionName) {
         return AwsArnUtils.Arn.global(AwsArnUtils.partitionOrDefault(roleArn, regionResolver.getPartition()),
-                "sts", accountId, "assumed-role/" + roleName + "/" + sessionName).toString();
+                "sts", accountId, StsResourceType.ASSUMED_ROLE.prefix() + roleName + "/" + sessionName).toString();
     }
 
     /** The refusal this operation answers, for the assume itself or for the tagging it also needs. */
-    private static Response accessDenied(String action, String roleArn) {
-        return AwsQueryResponse.error("AccessDenied", federatedRefusal(action, roleArn), AwsNamespaces.STS, 403);
+    private static Response accessDenied(String action) {
+        return AwsQueryResponse.error("AccessDenied", federatedRefusal(action), AwsNamespaces.STS, 403);
     }
 
-    /** The message a federated assume is refused {@code action} on {@code roleArn} with, naming no caller. */
-    private static String federatedRefusal(String action, String roleArn) {
-        return "Not authorized to perform " + action + " on resource: " + roleArn;
+    /** The message AWS refuses a federated assume {@code action} with, naming neither a caller nor the role. */
+    private static String federatedRefusal(String action) {
+        return "Not authorized to perform " + action;
     }
 
     /**
@@ -1503,42 +1589,46 @@ public class StsQueryHandler {
         String roleArn = getParam(params, "RoleArn");
         String principalArn = getParam(params, "PrincipalArn");
         int durationSeconds = durationSeconds("AssumeRoleWithSAML", params);
+        Response roleArnShape = validateIamRoleArn(roleArn);
+        if (roleArnShape != null) {
+            return roleArnShape;
+        }
+        if (!SAMLProviderService.isProviderArn(principalArn)) {
+            return invalidArn("Principal");
+        }
+        StsSessionPolicies.checkInline(getParam(params, "Policy"));
 
-        var provider = samlProviderService.find(principalArn).orElseThrow(() ->
-                new AwsException("InvalidIdentityToken", "The SAML provider is not trusted.", 400));
+        SAMLProvider provider = samlProviderService.find(principalArn).orElseThrow(() ->
+                new AwsException("InvalidIdentityToken", SAMLAssertionVerifier.readerRefusal(
+                        "Specified provider doesn't exist", "AuthSamlManifestNotFoundException"), 400));
         SAMLAssertionVerifier.Verified verified;
         try {
             verified = SAMLAssertionVerifier.verify(getParam(params, "SAMLAssertion"), provider, clock.instant());
         } catch (SAMLAssertionVerifier.InvalidAssertionException e) {
-            throw new AwsException("InvalidIdentityToken", e.awsMessage(), 400);
+            throw e.refusal();
         }
         boolean rolePair = verified.roles().stream().anyMatch(pair ->
                 roleArn.equals(pair.roleArn()) && principalArn.equals(pair.principalArn()));
         if (!rolePair) {
-            throw new AwsException("InvalidIdentityToken",
-                    "The SAML assertion does not contain the requested role and principal.", 400);
+            throw new AwsException("InvalidIdentityToken", SAMLAssertionVerifier.ROLE_NOT_ASSERTED, 400);
         }
 
         String callerAccountId = regionResolver.getAccountId();
         String accountId = AwsArnUtils.accountOrDefault(roleArn, callerAccountId);
-        String roleName = roleArn.contains("/") ? roleArn.substring(roleArn.lastIndexOf('/') + 1) : "UnknownRole";
+        String roleName = roleArn.contains("/") ? AwsArnUtils.afterLastSlash(roleArn) : "UnknownRole";
         IamRole role = iamService.findRole(accountId, roleName).orElse(null);
         if (role == null) {
             logStsRefusal(principalArn, verified.subject(), iamAction, "role", roleArn, unmatchedRole(role));
-            throw new AwsException("AccessDenied", federatedRefusal(iamAction, roleArn), 403);
+            throw new AwsException("AccessDenied", federatedRefusal(iamAction), 403);
         }
         // "AssumeRoleWithSAML will not work on AWS IAM Identity Center managed roles", whatever their trust policy
         // says: only Identity Center gives their sessions, to the users assigned the permission set.
         if (roleName.startsWith(RoleTrustPolicies.identityCenterRolePrefix())) {
             logStsRefusal(principalArn, verified.subject(), iamAction, "role", roleArn,
                     "which IAM Identity Center manages");
-            throw new AwsException("AccessDenied", federatedRefusal(iamAction, roleArn), 403);
+            throw new AwsException("AccessDenied", federatedRefusal(iamAction), 403);
         }
-        Map<String, List<String>> assertionClaims = Map.of(
-                "aud", List.of(verified.recipient()),
-                "iss", List.of(verified.issuer()),
-                "sub", List.of(verified.subject()),
-                "namequalifier", List.of(verified.nameQualifier()));
+        Map<String, List<String>> assertionClaims = verified.keys().values();
         // The source identity the assertion sets, which the generated table says it carries in an attribute of its
         // own: "to set a SAML attribute for source identity, include the Attribute element with the Name attribute
         // set to https://aws.amazon.com/SAML/Attributes/SourceIdentity". The trust policy reads it as
@@ -1546,9 +1636,12 @@ public class StsQueryHandler {
         // connected to an identity provider (IdP) must have the sts:SetSourceIdentity permission".
         IamAuthorizedActions.Companion sourceIdentityKey = federatedSourceIdentity("sts:AssumeRoleWithSAML")
                 .orElse(null);
-        String sourceIdentity = sourceIdentityKey == null ? null : federatedSourceIdentityValue(
-                verified.attributes().getOrDefault(sourceIdentityKey.attribute(), List.of()),
-                "SAML attribute " + sourceIdentityKey.attribute());
+        String sourceIdentity = null;
+        if (sourceIdentityKey != null && verified.attributes().containsKey(sourceIdentityKey.attribute())) {
+            String carrier = "SAML attribute " + sourceIdentityKey.attribute();
+            List<String> values = verified.attributes().get(sourceIdentityKey.attribute());
+            sourceIdentity = samlSourceIdentityValue(values, carrier);
+        }
         // The tags the assertion passes are request tags of the trust policy too, aws:RequestTag/<key> and
         // aws:TagKeys, as the Service Authorization Reference gives the action and the IAM user guide's SAML ABAC
         // tutorial's trust policy reads them, and passing them needs the action the generated table gives the
@@ -1560,6 +1653,9 @@ public class StsQueryHandler {
         putConnectionKeys(requestKeys, iamAction);
         requestKeys.putAll(withRequestTags(withSourceIdentity(roleTagKeys(role), sourceIdentityKey, sourceIdentity),
                 verified.principalTags()));
+        requestKeys.put(IamConditionContextResolver.ORIGIN_ISSUER_KEY, List.of(verified.signingKeyHash()));
+        requestKeys.merge(IamPolicyEvaluator.UNKNOWN_KEYS, verified.keys().unknownKeys(),
+                (held, added) -> Stream.concat(held.stream(), added.stream()).toList());
         if (sourceIdentity != null && !samlTrustEvaluator.allowsCompanion(sourceIdentityKey.action(),
                 role.getAssumeRolePolicyDocument(), principalArn, assertionClaims, verified.roleSessionName(),
                 requestKeys)) {
@@ -1576,6 +1672,7 @@ public class StsQueryHandler {
             throw samlTrustRefusal(principalArn, verified.subject(), taggingKey.action(), roleArn);
         }
 
+
         Response roleDurationError = validateMaxSessionDuration(durationSeconds, role);
         if (roleDurationError != null) {
             return roleDurationError;
@@ -1590,9 +1687,8 @@ public class StsQueryHandler {
                 sessionName = sessionName.substring(0, 64);
             }
         }
-        // The assertion's tags are state the token has to carry, and they are known only here:
-        // the pre-dispatch check reads the members a request declares, and this operation declares
-        // no Tags member, so what the assertion passed is measured once it has been verified.
+        // The assertion's tags are state the token has to carry, and this operation declares no Tags
+        // member: what the assertion passed is known once it has been verified.
         AssembledSession session = assembledSession("AssumeRoleWithSAML", params, verified.principalTags());
         if (session.tooLarge()) {
             return session.refusal();
@@ -1603,8 +1699,11 @@ public class StsQueryHandler {
             return missingPolicy;
         }
 
+        // "Your role session lasts for the duration that you specify, or until the time specified in the SAML
+        // authentication response's SessionNotOnOrAfter value, whichever is shorter."
         Instant requestedExpiration = clock.instant().plusSeconds(durationSeconds);
-        Instant expiration = verified.expiration().isBefore(requestedExpiration) ? verified.expiration() : requestedExpiration;
+        Instant expiration = verified.sessionEnd() != null && verified.sessionEnd().isBefore(requestedExpiration)
+                ? verified.sessionEnd() : requestedExpiration;
         String accessKeyId = "ASIA" + randomId(16);
         String secretKey = randomSecret(40);
         String sessionToken = sessionToken(params);
@@ -1612,22 +1711,47 @@ public class StsQueryHandler {
         String assumedRoleArn = assumedRoleArn(sessionRoleArn, accountId, roleName, sessionName);
         String assumedRoleId = assumedRoleId(role, sessionName);
 
+        StsSessionPolicies.Resolved sessionPolicy = StsSessionPolicies.resolve(params, sessionRoleArn, iamService);
         iamService.registerSession(accessKeyId, secretKey, sessionToken, sessionRoleArn, expiration,
-                getParam(params, "Policy"), callerAccountId, sessionName, assumedRoleId);
-        iamService.recordManagedSessionPolicies(accessKeyId, managedSessionPolicyArns(params));
-        // The assertion's own attributes, this operation declaring no Tags member either, the
-        // keys to set as transitive arriving as an attribute of their own beside the tags.
-        iamService.recordSessionTags(accessKeyId, verified.principalTags(),
-                verified.transitiveTagKeys());
-        recordSourceIdentity(accessKeyId, sourceIdentityKey, sourceIdentity);
-        String result = new XmlBuilder()
+                sessionPolicy.inline(), callerAccountId, sessionName, assumedRoleId, verified.principalTags(),
+                StsSessionTags.transitive(verified.principalTags(), verified.transitiveTagKeys(), Map.of()),
+                sourceIdentity, sessionPolicy.managedArns());
+        iamService.recordSessionTags(accessKeyId, verified.principalTags(), verified.transitiveTagKeys());
+        // "Some SAML-based federation condition keys can be used in subsequent requests to authorize AWS operations in
+        // other services and AssumeRole calls", by its role's own policies too: "The following example shows a
+        // permission policy that uses the preceding keys" (id_roles_providers_saml.html).
+        iamService.recordCarriedKeys(accessKeyId, verified.keys().ofSession());
+        XmlBuilder result = new XmlBuilder()
                 .raw(credentialsXml(accessKeyId, secretKey, sessionToken, expiration))
                 .start("AssumedRoleUser").elem("Arn", assumedRoleArn).elem("AssumedRoleId", assumedRoleId).end("AssumedRoleUser")
                 .raw(sessionSizeXml("AssumeRoleWithSAML", session)).elem("Issuer", verified.issuer())
-                .elem("Audience", "urn:amazon:webservices")
-                .elem("NameQualifier", verified.nameQualifier()).elem("SubjectType", verified.subjectType()).elem("Subject", verified.subject())
-                .elem(SOURCE_IDENTITY, sourceIdentity).build();
-        return Response.ok(AwsQueryResponse.envelope("AssumeRoleWithSAML", AwsNamespaces.STS, result)).build();
+                // "The value of the Recipient attribute of the SubjectConfirmationData element of the SAML assertion."
+                .elem("Audience", verified.recipient())
+                .elem("NameQualifier", verified.keys().value("namequalifier"))
+                .elem("SubjectType", verified.keys().value("sub_type"))
+                .elem("Subject", verified.subject());
+        if (sourceIdentity != null) {
+            result.elem("SourceIdentity", sourceIdentity);
+        }
+        return Response.ok(AwsQueryResponse.envelope("AssumeRoleWithSAML", AwsNamespaces.STS, result.build())).build();
+    }
+
+    /**
+     * Whether this request is signed with a session, for an operation that opens another from it. IAM enforcement lets
+     * no temporary key in that names none, so with it on, one that has ended by now was a session's too. The operation
+     * asks {@link IamService#sessionEnded} right before it opens the new session, behind all it has read of the
+     * caller's: a trust policy would be decided for the account root in place of a session that ended, and the new one
+     * would be without its source identity and tags.
+     */
+    private boolean calledWithSession() {
+        String accessKeyId = callerAccessKeyId();
+        return IamService.isTemporaryAccessKey(accessKeyId)
+                && (config.services().iam().enforcementEnabled() || !iamService.sessionEnded(accessKeyId));
+    }
+
+    private static Response expiredToken() {
+        return AwsQueryResponse.error("ExpiredTokenException", IamEnforcementFilter.EXPIRED_TOKEN, AwsNamespaces.STS,
+                403);
     }
 
     /** The access key that signed this request, in the header or presigned in the query. */
@@ -1682,6 +1806,11 @@ public class StsQueryHandler {
         if (policyArns != null) {
             return policyArns;
         }
+        StsSessionPolicies.checkFederatedInline(getParam(params, "Policy"));
+        AssembledSession session = assembledSession("GetFederationToken", params);
+        if (session.tooLarge()) {
+            return session.refusal();
+        }
         String name = getParam(params, "Name");
         int durationSeconds = longTermTokenDuration("GetFederationToken", params);
         Response missingPolicy = policyArnRefusal("GetFederationToken", params,
@@ -1696,14 +1825,13 @@ public class StsQueryHandler {
         Instant expiration = clock.instant().plusSeconds(durationSeconds);
         String accountId = regionResolver.getAccountId();
         String federatedUserId = accountId + ":" + name;
-        String federatedUserArn = regionResolver.buildGlobalArn("sts", accountId, "federated-user/" + name);
+        String federatedUserArn = regionResolver.buildGlobalArn("sts", accountId, StsResourceType.FEDERATED_USER.prefix() + name);
 
-        String sessionPolicy = getParam(params, "Policy");
+        StsSessionPolicies.Resolved sessionPolicy = StsSessionPolicies.resolve(params, null, iamService);
         // The session is scoped by its session policy within the permissions of the caller that
         // minted it, so the caller is recorded with it.
         iamService.registerIssuedSession(accessKeyId, secretKey, sessionToken, federatedUserArn, expiration,
-                sessionPolicy, accountId, callerAccessKeyId());
-        iamService.recordManagedSessionPolicies(accessKeyId, managedSessionPolicyArns(params));
+                sessionPolicy.inline(), accountId, callerAccessKeyId(), sessionPolicy.managedArns());
         // None of them is transitive: this operation declares no TransitiveTagKeys member, and the
         // guide says why, that "you can't set session tags as transitive when you use
         // GetFederationToken, because you can't use the temporary credentials" it returns to
@@ -1716,7 +1844,7 @@ public class StsQueryHandler {
                   .elem("FederatedUserId", federatedUserId)
                   .elem("Arn", federatedUserArn)
                 .end("FederatedUser")
-                .raw(sessionSizeXml("GetFederationToken", params))
+                .raw(sessionSizeXml("GetFederationToken", session))
                 .build();
         return Response.ok(AwsQueryResponse.envelope("GetFederationToken", AwsNamespaces.STS, result)).build();
     }
@@ -1787,17 +1915,17 @@ public class StsQueryHandler {
      * enabled for the organization, and the target must be a member account other than the
      * management account, privileged tasks being what the management account does to members. Both
      * credentials this emulator reads as the account root are refused, so the caller is an IAM
-     * user or role of that account. The
-     * task policy is held to the five AWS publishes for it, by the {@code /root-task/} path of an
-     * AWS managed policy rather than by a list of names, and anything else is a
-     * {@code ValidationError}: no source gives a code for that one, so it is the shape every other
-     * member violation answers here.
+     * user or role of that account. Ahead of all four, as AWS is recorded answering them, the target
+     * has to name an account and the task policy has to be one of the five AWS publishes for it, by
+     * the {@code /root-task/} path of an AWS managed policy rather than by a list of names; anything
+     * else is a {@code ValidationError}.
      *
      * <p>The global endpoint is refused when the request arrives on it, "The global endpoint is
      * not supported for AssumeRoot. You must send this request to a Regional AWS STS endpoint." A
      * request to a local host carries no such name, so there is nothing to refuse there.
      */
     private Response handleAssumeRoot(String iamAction, MultivaluedMap<String, String> params) {
+        boolean calledWithSession = calledWithSession();
         if (arrivedOnTheGlobalEndpoint()) {
             return AwsQueryResponse.error("ValidationError", "The global endpoint is not supported for"
                     + " AssumeRoot. You must send this request to a Regional AWS STS endpoint.",
@@ -1812,6 +1940,17 @@ public class StsQueryHandler {
             return validation;
         }
         String targetPrincipal = getParam(params, "TargetPrincipal");
+        String targetAccountId = accountOf(targetPrincipal);
+        if (targetAccountId == null) {
+            return AwsQueryResponse.error("ValidationError", "Request must contain a valid target principal",
+                    AwsNamespaces.STS, 400);
+        }
+        String taskPolicyArn = getParam(params, "TaskPolicyArn.arn");
+        IamPolicy taskPolicy = rootTaskPolicy(taskPolicyArn);
+        if (taskPolicy == null) {
+            return AwsQueryResponse.error("ValidationError",
+                    "Request must contain valid AWS managed task policy ARN", AwsNamespaces.STS, 400);
+        }
         String callerAccountId = regionResolver.getAccountId();
         if (rootCredentials(callerAccountId)) {
             return assumeRootRefusal(iamAction, targetPrincipal, "Root user credentials cannot call sts:AssumeRoot."
@@ -1826,20 +1965,12 @@ public class StsQueryHandler {
             }
             throw e;
         }
-        String targetAccountId = accountOf(targetPrincipal);
-        if (targetAccountId == null || !organization.memberAccountIds().contains(targetAccountId)
+        if (!organization.memberAccountIds().contains(targetAccountId)
                 || organization.isManagementAccount(targetAccountId)) {
             return assumeRootRefusal(iamAction, targetPrincipal, "User: " + callerAccountId + " is not authorized to"
                     + " perform: sts:AssumeRoot on " + targetPrincipal + " because it is not a member account"
                     + " of the organization.");
         }
-        String taskPolicyArn = getParam(params, "TaskPolicyArn.arn");
-        if (!namesARootTaskPolicy(taskPolicyArn)) {
-            return AwsQueryResponse.error("ValidationError", "The task policy "
-                    + taskPolicyArn + " cannot scope a privileged session. Use one of the AWS managed"
-                    + " policies under " + ROOT_TASK_POLICY_PATH + ".", AwsNamespaces.STS, 400);
-        }
-        IamPolicy taskPolicy = iamService.getPolicy(taskPolicyArn);
 
         int durationSeconds = durationSeconds("AssumeRoot", params);
         Instant expiration = clock.instant().plusSeconds(durationSeconds);
@@ -1848,16 +1979,30 @@ public class StsQueryHandler {
         String sessionToken = sessionToken(params);
         // The session is the member account's root user, bounded by the task policy. The origin is
         // the member account too: the privileged task is performed there, not where it was asked for.
+        String taskDocument = taskPolicy.getDefaultDocument();
+        if (taskDocument == null) {
+            // Never a session without the policy that bounds it.
+            return AwsQueryResponse.error("ServiceFailure", "The task policy " + taskPolicyArn
+                    + " has no default version.", AwsNamespaces.STS, 500);
+        }
+        // "You can use the aws:SourceIdentity condition key to control access based on the value of source
+        // identity", which is the caller's: the request names none.
+        String sourceIdentity = callerSourceIdentity(params);
+        List<String> callersUnknownKeys = iamService.unknownKeys(callerAccessKeyId());
+        if (calledWithSession && iamService.sessionEnded(callerAccessKeyId())) {
+            return expiredToken();
+        }
         iamService.registerSession(accessKeyId, secretKey, sessionToken,
-                regionResolver.buildGlobalArn("iam", targetAccountId, "root"), expiration,
-                taskPolicy.getVersions().get(taskPolicy.getDefaultVersionId()).getDocument(),
-                targetAccountId);
+                regionResolver.buildGlobalArn("iam", targetAccountId, IamResourceType.ROOT.prefix()), expiration,
+                taskDocument, targetAccountId, null, null, Map.of(), Map.of(), sourceIdentity);
+        iamService.passUnknownKeys(callersUnknownKeys, callerAccountId, accessKeyId, targetAccountId);
         LOG.debugv("Privileged session for {0} opened by {1} under {2}", targetAccountId, callerAccountId,
                 taskPolicy.getArn());
 
         String result = new XmlBuilder()
                 .raw(credentialsXml(accessKeyId, secretKey, sessionToken, expiration))
                 .raw(sessionSizeXml("AssumeRoot", params))
+                .elem(SOURCE_IDENTITY, sourceIdentity)
                 .build();
         return Response.ok(AwsQueryResponse.envelope("AssumeRoot", AwsNamespaces.STS, result)).build();
     }
@@ -1874,15 +2019,22 @@ public class StsQueryHandler {
         if (!AwsManagedPolicies.isManagedPolicyArn(arn) || !AwsArnUtils.isArn(arn)) {
             return false;
         }
-        return AwsArnUtils.parse(arn).resource().startsWith("policy" + ROOT_TASK_POLICY_PATH);
+        return AwsArnUtils.parse(arn).resource().startsWith(IamResourceType.POLICY.stem() + ROOT_TASK_POLICY_PATH);
     }
 
-    /** The account a {@code TargetPrincipal} names, whether it is an account id or a principal ARN. */
+    /** The AWS managed policy of that name a privileged session may be scoped by, or null where there is none. */
+    private IamPolicy rootTaskPolicy(String arn) {
+        return namesARootTaskPolicy(arn) ? iamService.findPolicy(arn).orElse(null) : null;
+    }
+
+    /**
+     * The account a {@code TargetPrincipal} names, whether it is an account id or a principal ARN, or null where it
+     * names none.
+     */
     private static String accountOf(String targetPrincipal) {
-        if (targetPrincipal.matches("\\d{12}")) {
-            return targetPrincipal;
-        }
-        return AwsArnUtils.isArn(targetPrincipal) ? AwsArnUtils.parse(targetPrincipal).accountId() : null;
+        String account = AwsArnUtils.isArn(targetPrincipal) ? AwsArnUtils.parse(targetPrincipal).accountId()
+                : targetPrincipal;
+        return account.matches("\\d{12}") ? account : null;
     }
 
     /**
@@ -1921,20 +2073,53 @@ public class StsQueryHandler {
         return name.equalsIgnoreCase("sts." + AwsRegions.dnsSuffixFor(regionResolver.getRegion()));
     }
 
+    /**
+     * Refuses every message, in AWS's recorded answer to one it did not issue: Floci encodes no authorization failure,
+     * so none it is handed is one it could decode.
+     */
     private Response handleDecodeAuthorizationMessage(MultivaluedMap<String, String> params) {
         Response validation = validateDeclaredConstraints("DecodeAuthorizationMessage", params);
         if (validation != null) {
             return validation;
         }
-        String encodedMessage = getParam(params, "EncodedMessage");
-        String result = new XmlBuilder().elem("DecodedMessage", encodedMessage).build();
-        return Response.ok(AwsQueryResponse.envelope("DecodeAuthorizationMessage", AwsNamespaces.STS, result)).build();
+        return AwsQueryResponse.error("InvalidAuthorizationMessageException", "Message is not valid: "
+                + Arrays.toString(decodedMessage(getParam(params, "EncodedMessage"))), AwsNamespaces.STS, 400);
+    }
+
+    /**
+     * The bytes of an encoded message, which AWS answers one it did not issue with. AWS's messages come in the
+     * URL-safe Base64 alphabet and either alphabet is read. A character of neither is passed over, which is Floci's
+     * choice as nothing records AWS's answer to one, and so is a last character that gives no whole byte.
+     */
+    private static byte[] decodedMessage(String encodedMessage) {
+        String digits = encodedMessage.replace('+', '-').replace('/', '_').replaceAll("[^A-Za-z0-9_-]", "");
+        return Base64.getUrlDecoder().decode(digits.length() % 4 == 1 ? digits.substring(0, digits.length() - 1)
+                : digits);
+    }
+
+    /**
+     * Refuses a context the request provides that is not one IAM Identity Center issued, in AWS's recorded answers: a
+     * provider other than Identity Center's, and an assertion of another make. An issued one is taken and gives its
+     * session nothing further yet.
+     */
+    private void requireIssuedContexts(MultivaluedMap<String, String> params) {
+        List<String> prefixes = AwsQueryLists.members(params, "ProvidedContexts", null).stream()
+                .map(AwsQueryLists.IndexedMember::prefix).toList();
+        String identityCenter = AwsArnUtils.Arn.global(regionResolver.getPartition(), "iam", "aws",
+                IamResourceType.CONTEXT_PROVIDER.resource("IdentityCenter")).toString();
+        if (!prefixes.stream().allMatch(prefix -> identityCenter.equals(params.getFirst(prefix + ".ProviderArn")))) {
+            throw new AwsException("ValidationError", "Invalid ProviderArn.", 400);
+        }
+        if (!prefixes.stream().allMatch(prefix ->
+                identityContexts.issued(params.getFirst(prefix + ".ContextAssertion")))) {
+            throw new AwsException("InvalidContextAssertion", "Invalid context assertion.", 400);
+        }
     }
 
     private static Response validateMaxSessionDuration(int durationSeconds, IamRole role) {
         if (durationSeconds > role.getMaxSessionDuration()) {
             return AwsQueryResponse.error("ValidationError",
-                    "The requested DurationSeconds exceeds the MaxSessionDuration set for this role.",
+                    StsRefusals.LONGER_THAN_THE_ROLE_ALLOWS,
                     AwsNamespaces.STS, 400);
         }
         return null;
@@ -1950,14 +2135,7 @@ public class StsQueryHandler {
      */
     private static Response validateDeclaredConstraints(String action,
                                                         MultivaluedMap<String, String> params) {
-        return validateDeclaredConstraints(action, params, Map.of());
-    }
-
-    /** The same, with a constraint the reference documents where the model declares none. */
-    private static Response validateDeclaredConstraints(String action,
-                                                        MultivaluedMap<String, String> params,
-                                                        Map<String, String> documented) {
-        List<String> violations = StsRequestShapes.violations(action, params, documented);
+        List<String> violations = StsRequestShapes.violations(action, params);
         if (violations.isEmpty()) {
             return null;
         }
@@ -2008,16 +2186,15 @@ public class StsQueryHandler {
      * {@code DurationSeconds} is 60 to 3600 and defaults to 300, and {@code Tags} is at most 50
      * tags whose keys and values carry their own lengths and pattern. A member sent empty is a
      * member that is present, so it breaks its length rather than reading as absent. Every
-     * violation is reported together, in the order the model lists the members, with the two
-     * signing algorithms the reference names reported in that member's own place. A
+     * violation is reported together, in the order the model lists the members. The model publishes
+     * no enum for {@code SigningAlgorithm}, so a five character value that is neither {@code RS256}
+     * nor {@code ES384} is refused after them, as AWS is recorded refusing it, and before what the
+     * reference asks of {@code Scope}. A
      * {@code DurationSeconds} that is no number at all is this file's own
      * {@code InvalidParameterValue}, answered before the constraints: the model declares the range,
      * not what counts as a number.
      *
-     * <p>Three things here are readings rather than published behaviour, and the docs say so. The
-     * model publishes no enum for {@code SigningAlgorithm}, only the fixed length, so a five
-     * character value that is neither {@code RS256} nor {@code ES384} is answered with the enum
-     * violation this package renders for a value outside a documented set. The global endpoint is
+     * <p>Two things here are readings rather than published behaviour, and the docs say so. The global endpoint is
      * refused because the Reference says "The GetWebIdentityToken API is not available on the STS
      * Global endpoint" without giving the refusal, so it borrows the wording AWS publishes for
      * {@code AssumeRoot}, and a request to a local host names no such endpoint and is not
@@ -2033,11 +2210,14 @@ public class StsQueryHandler {
      * gone does not get one that speaks for the account. An unknown long-term key keeps the
      * stand-in, which is what {@code GetCallerIdentity} answers it.
      */
+    /** What AWS is recorded refusing a {@code Scope} with where the token's subject is not the origin identity. */
+    private static final String SCOPE_NEEDS_ORIGIN_IDENTITY =
+            "Scope can be specified only when SubjectMode is OriginIdentity.";
     /**
      * The refusals the GetWebIdentityToken reference states for its two subject members, in its own
      * sentences: AWS's answer is a validation error, and no recording gives its text.
      */
-    private static final String SCOPE_NEEDS_ORIGIN_IDENTITY = "You can specify Scope only when SubjectMode is"
+    private static final String SCOPE_NEEDS_ONE_AUDIENCE = "You can specify Scope only when SubjectMode is"
             + " OriginIdentity and you request exactly one audience.";
     private static final String ORIGIN_IDENTITY_NEEDS_CONTEXT = "To use OriginIdentity, the trusted identity"
             + " propagation context of the calling session must contain the aws:OriginIdentity/Subject key and"
@@ -2053,14 +2233,18 @@ public class StsQueryHandler {
         if (integerMembers != null) {
             return integerMembers;
         }
-        Response validation = validateDeclaredConstraints("GetWebIdentityToken", params,
-                documentedAlgorithms(params));
+        Response validation = validateDeclaredConstraints("GetWebIdentityToken", params);
         if (validation != null) {
             return validation;
         }
+        if (!WebIdentityTokenIssuer.Algorithm.names().contains(params.getFirst("SigningAlgorithm"))) {
+            return AwsQueryResponse.error("ValidationError", "Requested SigningAlgorithm is not supported. See the"
+                    + " GetWebIdentityToken documentation for supported algorithms", AwsNamespaces.STS, 400);
+        }
         boolean originIdentity = "OriginIdentity".equals(params.getFirst("SubjectMode"));
         if (params.getFirst("Scope") != null && (!originIdentity || audiences(params).size() != 1)) {
-            return AwsQueryResponse.error("ValidationError", SCOPE_NEEDS_ORIGIN_IDENTITY, AwsNamespaces.STS, 400);
+            return AwsQueryResponse.error("ValidationError",
+                    originIdentity ? SCOPE_NEEDS_ONE_AUDIENCE : SCOPE_NEEDS_ORIGIN_IDENTITY, AwsNamespaces.STS, 400);
         }
 
         String accessKeyId = callerAccessKeyId();
@@ -2068,8 +2252,7 @@ public class StsQueryHandler {
                 ? Optional.empty()
                 : iamService.findSessionExpiration(accessKeyId);
         if (sessionEnds.isEmpty() && IamService.isTemporaryAccessKey(accessKeyId)) {
-            return AwsQueryResponse.error("ExpiredTokenException",
-                    IamEnforcementFilter.EXPIRED_TOKEN, AwsNamespaces.STS, 403);
+            return expiredToken();
         }
         if (originIdentity) {
             // The mode reads the aws:OriginIdentity/Subject key of the calling session's trusted identity
@@ -2099,8 +2282,12 @@ public class StsQueryHandler {
         }
         // "For a role session, this is the ARN of the role": the principal's ARN, path included,
         // rather than the assumed-role session ARN
-        String subject = iamService.resolvePrincipalArn(accessKeyId).orElseGet(() ->
-                regionResolver.buildGlobalArn("iam", regionResolver.getAccountId(), "root"));
+        Optional<String> principal = iamService.resolvePrincipalArn(accessKeyId);
+        if (principal.isEmpty() && iamService.sessionEnded(accessKeyId)) {
+            return expiredToken();
+        }
+        String subject = principal.orElseGet(() ->
+                regionResolver.buildGlobalArn("iam", regionResolver.getAccountId(), IamResourceType.ROOT.prefix()));
         String token = tokenIssuer.mint(
                 WebIdentityTokenIssuer.Algorithm.valueOf(params.getFirst("SigningAlgorithm")),
                 federation.get().getIssuerIdentifier(), subject, audiences(params),
@@ -2148,7 +2335,7 @@ public class StsQueryHandler {
     }
 
     /** The ARNs of the managed session policies the request names, whether or not a policy has them. */
-    private static List<String> managedSessionPolicyArns(MultivaluedMap<String, String> params) {
+    static List<String> managedSessionPolicyArns(MultivaluedMap<String, String> params) {
         return memberValues(params, "PolicyArns", ".arn");
     }
 
@@ -2236,21 +2423,6 @@ public class StsQueryHandler {
         return null;
     }
 
-    /**
-     * {@code jwtAlgorithmType} publishes a fixed length of 5 and no enum, and the reference names
-     * the two values that length is for, so the value set is documented where the length is
-     * declared. It is read against a value the model's own length accepts, and reported in that
-     * member's place rather than after the members the model lists below it.
-     */
-    private static Map<String, String> documentedAlgorithms(MultivaluedMap<String, String> params) {
-        String algorithm = params.getFirst("SigningAlgorithm");
-        if (algorithm == null || WebIdentityTokenIssuer.Algorithm.names().contains(algorithm)) {
-            return Map.of();
-        }
-        return Map.of("SigningAlgorithm", SmithyValidationErrors.notInEnum(algorithm,
-                "signingAlgorithm", WebIdentityTokenIssuer.Algorithm.names()));
-    }
-
     private String credentialsXml(String accessKeyId, String secretKey, String sessionToken, Instant expiration) {
         return new XmlBuilder()
                 .start("Credentials")
@@ -2283,8 +2455,9 @@ public class StsQueryHandler {
         }
     }
 
+    /** A time in whole seconds, as STS writes one: {@code <Expiration>2019-11-09T13:34:41Z</Expiration>}. */
     private String isoDate(Instant instant) {
-        return DateTimeFormatter.ISO_INSTANT.format(instant.truncatedTo(ChronoUnit.MILLIS));
+        return DateTimeFormatter.ISO_INSTANT.format(instant.truncatedTo(ChronoUnit.SECONDS));
     }
 
     static String randomId(int length) {
