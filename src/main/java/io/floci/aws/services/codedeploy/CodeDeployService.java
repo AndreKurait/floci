@@ -756,11 +756,13 @@ public class CodeDeployService {
         app.setCreateTime(EpochSeconds.fromInstant(clock.instant()));
         app.setLinkedToGitHub(false);
         app.setComputePlatform(computePlatform != null ? computePlatform : "Server");
+        String arn = applicationArn(region, name);
+        // A new application has the tags of its request alone.
+        this.tags.remove(arn);
         store.put(name, app);
         persistRegion(applications, region);
 
         if (tags != null && !tags.isEmpty()) {
-            String arn = applicationArn(region, name);
             tagResource(arn, tags);
         }
         return app;
@@ -831,10 +833,7 @@ public class CodeDeployService {
     }
 
     private void moveTags(String fromArn, String toArn) {
-        Map<String, String> moved = tags.remove(fromArn);
-        if (moved != null) {
-            tags.put(toArn, moved);
-        }
+        restoreEntry(tags, toArn, tags.remove(fromArn));
     }
 
     public synchronized void deleteApplication(String region, String name) {
@@ -924,7 +923,8 @@ public class CodeDeployService {
             group.setComputePlatform(application.getComputePlatform());
             applyGroupFields(group, fields);
             String groupArn = deploymentGroupArn(region, appName, groupName);
-            Map<String, String> previousTags = copyGroupTags(groupArn);
+            // A new group has the tags of its request alone.
+            this.tags.remove(groupArn);
             if (launchHooks != null) {
                 launchHooks.configure(region, null, group);
             }
@@ -937,7 +937,7 @@ public class CodeDeployService {
             } catch (RuntimeException failure) {
                 groupStore.remove(groupName, group);
                 compensateGroupWrite(region, failure);
-                compensateGroupChange(failure, () -> restoreEntry(this.tags, groupArn, previousTags));
+                compensateGroupChange(failure, () -> this.tags.remove(groupArn));
                 if (launchHooks != null) {
                     compensateGroupChange(failure, () -> {
                         List<Map<String, Object>> remaining = launchHooks.delete(region, group);
@@ -1039,10 +1039,7 @@ public class CodeDeployService {
                 try {
                     persistRegion(deploymentGroups, region);
                     if (!name.equals(currentGroupName)) {
-                        Map<String, String> groupTags = tags.remove(previousArn);
-                        if (groupTags != null) {
-                            tags.put(updatedArn, groupTags);
-                        }
+                        moveTags(previousArn, updatedArn);
                     }
                 } catch (RuntimeException failure) {
                     groupStore.remove(name, group);

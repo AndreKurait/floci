@@ -5737,9 +5737,12 @@ account key carries no identity policies of its own.
   `arn:aws:sqs:us-east-1`, stands for everything that the fields it leaves out leave open. The user guide
   [says so](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference-arns.html): "AWS automatically completes the ARN
   by adding wildcard characters (*) to all missing fields." It holds for `Resource` and `NotResource`, in an `Allow` and
-  in a `Deny`, and for permissions boundaries and managed session policies. Floci reads a service control policy the
-  same way, whose syntax AWS calls similar. An inline session policy may not have such an ARN; see
-  [STS](sts.md#session-token-and-federation-token-permissions). The ARN of a resource-based policy, of an IoT policy
+  in a `Deny`, and for permissions boundaries and managed session policies. The guide says it of no other kind of
+  policy. In a service control policy Floci completes such an ARN only where that refuses more, in the `Resource` of a
+  `Deny` and the `NotResource` of an `Allow`, and matches it as it is written elsewhere: an `Allow` on `arn:aws:sqs`
+  allows no queue there, so write all six fields. An inline session policy given to STS may not have such an ARN; see
+  [STS](sts.md#session-token-and-federation-token-permissions). The one an EKS Pod Identity association or an EMR
+  Serverless job run has is read as a service control policy is. The ARN of a resource-based policy, of an IoT policy
   and of the policy a Lambda authorizer returns is matched as it is written.
 - **Conditions**: support for `Condition` blocks with multiple operators.
 - **Policy variables**: `${...}` placeholders in a `Resource` pattern or a `Condition` value,

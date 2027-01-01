@@ -49,12 +49,8 @@ public class RedshiftServerlessRuntime {
     public record AdminCredentials(String username, String password) {
     }
 
-    /**
-     * The roles of the workgroup's namespace, which a COPY or UNLOAD may name.
-     *
-     * @param defaultRoleArn the one {@code IAM_ROLE default} stands for, null for none
-     */
-    public record NamespaceRoles(List<String> roleArns, String defaultRoleArn) {
+    /** The roles of the namespace, and the one {@code IAM_ROLE default} stands for; null when it has no default. */
+    public record IamRoles(List<String> arns, String defaultArn) {
     }
 
     /** Where the workgroup's PostgreSQL container listens. */
@@ -107,15 +103,15 @@ public class RedshiftServerlessRuntime {
      */
     public Backend start(String accountId, String region, String workgroupName, String masterUsername,
                          String masterPassword, String dbName, Endpoint endpoint, boolean adopt,
-                         Supplier<Optional<AdminCredentials>> admin, String workgroupArn, NamespaceRoles roles) {
+                         Supplier<Optional<AdminCredentials>> admin, IamRoles roles, String workgroupArn) {
         return start(accountId, region, workgroupName, masterUsername, masterPassword, dbName, endpoint, adopt, admin,
-                workgroupArn, roles, null);
+                roles, workgroupArn, null);
     }
 
     /** As above; a new container gets the database that is saved in {@code data} before anybody can connect. */
     public Backend start(String accountId, String region, String workgroupName, String masterUsername,
                          String masterPassword, String dbName, Endpoint endpoint, boolean adopt,
-                         Supplier<Optional<AdminCredentials>> admin, String workgroupArn, NamespaceRoles roles,
+                         Supplier<Optional<AdminCredentials>> admin, IamRoles roles, String workgroupArn,
                          Path data) {
         String backendId = backendId(region, workgroupName);
         try {
@@ -131,8 +127,8 @@ public class RedshiftServerlessRuntime {
                     handle.getHost(), handle.getPort(), endpoint.getAddress(),
                     masterUsername, masterPassword, dbName,
                     PasswordValidator.in(() -> workgroupVpcs.of(accountId, region, workgroupName),
-                            validator(accountId, backendId, masterUsername, admin)),
-                    roles.roleArns(), roles.defaultRoleArn(), workgroupArn);
+                            validator(accountId, backendId, masterUsername, admin)), roles.arns(), roles.defaultArn(),
+                    workgroupArn);
             return new Backend(handle.getHost(), handle.getPort());
         } catch (RuntimeException e) {
             rollback(accountId, backendId);
@@ -429,10 +425,10 @@ public class RedshiftServerlessRuntime {
         }
     }
 
-    /** Replaces the roles the workgroup was started with; a connection that is open keeps those it has. */
-    public void updateIamRoles(String accountId, String region, String workgroupName, NamespaceRoles roles) {
-        proxyManager.updateIamRoles(relayKey(accountId, backendId(region, workgroupName)), roles.roleArns(),
-                roles.defaultRoleArn());
+    /** Has new connections use {@code roles}; a connection that is open keeps those it started with. */
+    public void updateIamRoles(String accountId, String region, String workgroupName, IamRoles roles) {
+        proxyManager.updateIamRoles(relayKey(accountId, backendId(region, workgroupName)), roles.arns(),
+                roles.defaultArn());
     }
 
     public TempCredential issueCredential(String accountId, String region, String workgroupName,

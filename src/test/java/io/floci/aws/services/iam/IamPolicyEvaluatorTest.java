@@ -19,6 +19,7 @@ import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -411,7 +412,7 @@ class IamPolicyEvaluatorTest {
                 List.of(ALLOW_ALL, onResource("Deny", "Resource", other)))));
     }
 
-    /** A boundary and a managed session policy are identity-based policies too, and an SCP is written like one. */
+    /** A boundary and a managed session policy are identity-based policies too, and an SCP's Deny is completed too. */
     @Test
     void anIncompleteArnIsCompletedInEveryPolicyThatLimitsTheCaller() {
         String allowQueues = onResource("Allow", "Resource", "arn:aws:sqs");
@@ -425,6 +426,51 @@ class IamPolicyEvaluatorTest {
         assertReaches(false, all.withBoundaryPolicy("{\"Version\":\"2012-10-17\",\"Statement\":["
                 + "{\"Effect\":\"Allow\",\"Action\":\"*\",\"Resource\":\"*\"},"
                 + "{\"Effect\":\"Deny\",\"Action\":\"*\",\"Resource\":\"arn:aws:sqs\"}]}"));
+    }
+
+    /**
+     * The guide completes identity-based policies alone, so an SCP and an inline session policy have the ARN completed
+     * where that refuses more, and as it is written where it would allow more.
+     */
+    @Test
+    void anIncompleteArnAllowsNothingMoreInAnScpOrAnInlineSessionPolicy() {
+        String allow = onResource("Allow", "Resource", "arn:aws:sqs");
+        String deny = onResource("Deny", "Resource", "arn:aws:sqs");
+        String allowOthers = onResource("Allow", "NotResource", "arn:aws:sqs");
+        String denyOthers = onResource("Deny", "NotResource", "arn:aws:sqs");
+        assertReaches(true, CallerContext.of(List.of(allow)));
+
+        List<Function<List<String>, CallerContext>> ceilings = List.of(
+                documents -> CallerContext.of(List.of(ALLOW_ALL)).withScpLevels(List.of(documents)),
+                documents -> new CallerContext(List.of(ALLOW_ALL), joined(documents), null));
+        for (Function<List<String>, CallerContext> ceiling : ceilings) {
+            assertDecisions(Decision.DENY, Decision.DENY, ceiling.apply(List.of(allow)));
+            assertDecisions(Decision.DENY, Decision.ALLOW, ceiling.apply(List.of(ALLOW_ALL, deny)));
+            assertDecisions(Decision.DENY, Decision.ALLOW, ceiling.apply(List.of(allowOthers)));
+            assertDecisions(Decision.DENY, Decision.DENY, ceiling.apply(List.of(ALLOW_ALL, denyOthers)));
+            assertDecisions(Decision.ALLOW, Decision.DENY, ceiling.apply(List.of(
+                    onResource("Allow", "Resource", "arn:aws:sqs:*:*:*"))));
+        }
+    }
+
+    /** One text is read by the kind of policy it is used as, whichever is read first. */
+    @Test
+    void oneDocumentIsReadByTheKindOfPolicyItIs() {
+        String allow = onResource("Allow", "Resource", "arn:aws:sqs");
+        CallerContext identity = CallerContext.of(List.of(allow));
+        CallerContext limited = CallerContext.of(List.of(ALLOW_ALL)).withManagedSessionPolicies(List.of(allow));
+
+        assertDecisions(Decision.DENY, Decision.DENY, identity.withScpLevels(List.of(List.of(allow))));
+        assertReaches(true, identity);
+        assertReaches(true, limited);
+        assertDecisions(Decision.DENY, Decision.DENY, limited.withScpLevels(List.of(List.of(allow))));
+    }
+
+    /** The documents' statements in one document, since a session has one inline policy. */
+    private static String joined(List<String> documents) {
+        return documents.stream().map(document -> document.substring(document.indexOf('[') + 1,
+                document.lastIndexOf(']'))).collect(Collectors.joining(",",
+                "{\"Version\":\"2012-10-17\",\"Statement\":[", "]}"));
     }
 
     /** A * matches colons as well, so a pattern of fewer fields that reaches the queue by its own goes on to. */
@@ -460,8 +506,12 @@ class IamPolicyEvaluatorTest {
 
     /** The caller may use the queue, or else a topic, and not the other. */
     private void assertReaches(boolean queue, CallerContext caller) {
-        assertEquals(queue ? Decision.ALLOW : Decision.DENY, onTheQueue(caller));
-        assertEquals(queue ? Decision.DENY : Decision.ALLOW, evaluator.evaluate(caller, List.of(), "sns:Publish",
+        assertDecisions(queue ? Decision.ALLOW : Decision.DENY, queue ? Decision.DENY : Decision.ALLOW, caller);
+    }
+
+    private void assertDecisions(Decision queue, Decision topic, CallerContext caller) {
+        assertEquals(queue, onTheQueue(caller));
+        assertEquals(topic, evaluator.evaluate(caller, List.of(), "sns:Publish",
                 "arn:aws:sns:us-east-1:123456789012:orders", null));
     }
 

@@ -44,6 +44,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Function;
 import java.util.function.IntPredicate;
 import java.util.function.Predicate;
 import java.util.regex.Matcher;
@@ -323,7 +324,7 @@ public class IamPolicyEvaluator {
     /**
      * Present in the request context of a policy that is no identity-based policy of IAM's though it is evaluated as
      * one, an IoT policy or a Lambda authorizer's: an ARN of its {@code Resource} or {@code NotResource} that leaves
-     * out fields is matched as it is written, where {@link #completed} is for IAM's own. It is no condition key.
+     * out fields is matched as it is written ({@link Reading#AS_WRITTEN}). It is no condition key.
      */
     public static final String RESOURCES_AS_WRITTEN = "floci-resources-as-written";
 
@@ -343,6 +344,8 @@ public class IamPolicyEvaluator {
     private final ObjectMapper objectMapper;
     private final ServicePrincipalMemberships servicePrincipalMemberships;
     private final ConcurrentHashMap<String, CachedDocument> cachedDocuments = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, CachedDocument> identityDocuments = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, CachedDocument> ceilingDocuments = new ConcurrentHashMap<>();
 
     public IamPolicyEvaluator(ObjectMapper objectMapper) {
         this(objectMapper, new ServicePrincipalMemberships());
@@ -650,16 +653,11 @@ public class IamPolicyEvaluator {
                                     Map<String, List<String>> conditionCtx) {
         Map<String, List<String>> ctx = resourceContext(verifiedContext(caller, conditionCtx), resource);
         String loweredAction = lowercase(action);
-        if (!scpWalk(caller.scpLevels(), loweredAction, resource, ctx).allows()) {
-            return true;
-        }
-        List<PolicyStatement> sessionStmts = caller.sessionPolicyDocuments().isEmpty()
-                ? null : parseAll(caller.sessionPolicyDocuments());
-        List<PolicyStatement> boundaryStmts = caller.boundaryPolicyDocument() == null
-                ? null : parseAll(List.of(caller.boundaryPolicyDocument()));
-        return anyExplicitDeny(parseAll(caller.identityPolicies()), loweredAction, resource, ctx)
-                || (sessionStmts != null && anyExplicitDeny(sessionStmts, loweredAction, resource, ctx))
-                || (boundaryStmts != null && anyExplicitDeny(boundaryStmts, loweredAction, resource, ctx));
+        SimulatedPolicies policies = simulatedPolicies(caller, loweredAction, resource, ctx);
+        return !policies.scp().allows()
+                || anyMatch(policies.identity(), true, loweredAction, resource, ctx)
+                || (policies.session() != null && anyMatch(policies.session(), true, loweredAction, resource, ctx))
+                || (policies.boundary() != null && anyMatch(policies.boundary(), true, loweredAction, resource, ctx));
     }
 
     /**
@@ -903,13 +901,23 @@ public class IamPolicyEvaluator {
         // action must be allowed at every level and explicitly denied at none, before the input
         // policies are consulted. explain and simulate both decide over this one parse and walk, so
         // a simulation cannot answer differently from the request it models.
+        // A managed policy is identity-based wherever it is read, the boundary and a session's managed policies too.
+        Reading identity = ctx.containsKey(RESOURCES_AS_WRITTEN) ? Reading.AS_WRITTEN : Reading.IDENTITY_BASED;
         return new SimulatedPolicies(
-                parseEach(caller.identityPolicies()),
-                caller.sessionPolicyDocuments().isEmpty()
-                        ? null : parseEach(caller.sessionPolicyDocuments()),
+                parseEach(caller.identityPolicies(), identity),
+                caller.sessionPolicyDocuments().isEmpty() ? null : sessionDocuments(caller),
                 caller.boundaryPolicyDocument() == null
-                        ? null : parseEach(List.of(caller.boundaryPolicyDocument())),
+                        ? null : parseEach(List.of(caller.boundaryPolicyDocument()), Reading.IDENTITY_BASED),
                 scpWalk(caller.scpLevels(), action, resource, ctx));
+    }
+
+    /** The session's managed policies, then its inline one, as {@link CallerContext#sessionPolicyDocuments} has it. */
+    private List<CachedDocument> sessionDocuments(CallerContext caller) {
+        List<CachedDocument> documents = parseEach(caller.managedSessionPolicyDocuments(), Reading.IDENTITY_BASED);
+        if (caller.sessionPolicyDocument() != null) {
+            documents.add(parseDocument(caller.sessionPolicyDocument(), Reading.CEILING));
+        }
+        return documents;
     }
 
     /** Whether any statement of these documents denies (or allows) the request. */
@@ -1329,7 +1337,7 @@ public class IamPolicyEvaluator {
         List<List<PolicyStatement>> allowLevels = new ArrayList<>();
         List<PolicyStatement> denials = new ArrayList<>();
         for (List<String> level : scpLevels) {
-            ParsedDocuments parsed = parseAllTracked(level);
+            ParsedDocuments parsed = parseAllTracked(level, Reading.CEILING);
             if (parsed.anyFailed()) {
                 return List.of();
             }
@@ -1529,7 +1537,7 @@ public class IamPolicyEvaluator {
         boolean allows = true;
         Refusal refusal = null;
         for (int level = 0; level < scpLevels.size(); level++) {
-            ParsedDocuments parsed = parseAllTracked(scpLevels.get(level));
+            ParsedDocuments parsed = parseAllTracked(scpLevels.get(level), Reading.CEILING);
             DecidingStatement deny = firstMatch(PolicyLayer.SERVICE_CONTROL, level, parsed.documents(), true,
                     action, resource, ctx);
             if (deny != null) {
@@ -1681,7 +1689,7 @@ public class IamPolicyEvaluator {
 
     /**
      * The index of the first statement whose Effect is Deny (or Allow) and which matches the
-     * request, or -1. The one loop behind {@link #firstMatch}, {@link #anyExplicitDeny} and
+     * request, or -1. The one loop behind {@link #firstMatch}, {@link #anyMatch} and
      * {@link #anyExplicitAllow}.
      */
     private int indexOfMatch(List<PolicyStatement> stmts, boolean deny, String action, String resource,
@@ -1693,11 +1701,6 @@ public class IamPolicyEvaluator {
             }
         }
         return -1;
-    }
-
-    private boolean anyExplicitDeny(List<PolicyStatement> stmts, String action, String resource,
-                                     Map<String, List<String>> ctx) {
-        return indexOfMatch(stmts, true, action, resource, ctx) >= 0;
     }
 
     private boolean anyExplicitAllow(List<PolicyStatement> stmts, String action, String resource,
@@ -1818,7 +1821,7 @@ public class IamPolicyEvaluator {
             return false;
         }
         return matchesAction(stmt, action)
-                && matchesResource(stmt, false, action, resource, ctx)
+                && matchesResource(stmt, action, resource, ctx)
                 && matchesConditions(stmt.getConditions(), ctx, policyVariables(stmt), stmt.isDeny());
     }
 
@@ -1855,7 +1858,7 @@ public class IamPolicyEvaluator {
         PrincipalMatch match = principalMatch(stmt, principal, resource, narrowed);
         if (match == PrincipalMatch.NONE
                 || !matchesAction(stmt, action)
-                || !matchesResource(stmt, false, action, resource, ctx)) {
+                || !matchesResource(stmt, action, resource, ctx)) {
             return PrincipalMatch.NONE;
         }
         Map<String, Map<String, List<String>>> services =
@@ -2117,7 +2120,7 @@ public class IamPolicyEvaluator {
     private boolean matchesStatement(PolicyStatement stmt, String action, String resource,
                                       Map<String, List<String>> ctx) {
         return matchesAction(stmt, action)
-                && matchesResource(stmt, !ctx.containsKey(RESOURCES_AS_WRITTEN), action, resource, ctx)
+                && matchesResource(stmt, action, resource, ctx)
                 && matchesConditions(stmt.getConditions(), ctx, policyVariables(stmt), stmt.isDeny());
     }
 
@@ -2137,18 +2140,12 @@ public class IamPolicyEvaluator {
         return false;
     }
 
-    /**
-     * Resource: matches if any Resource pattern matches; NotResource: matches if NO pattern matches. The patterns of
-     * an {@code identityBased} policy are {@link #completed} first.
-     */
-    private boolean matchesResource(PolicyStatement stmt, boolean identityBased, String action, String resource,
+    /** Resource: matches if any Resource pattern matches; NotResource: matches if NO pattern matches. */
+    private boolean matchesResource(PolicyStatement stmt, String action, String resource,
                                      Map<String, List<String>> ctx) {
         List<String> patterns = stmt.getResources() != null ? stmt.getResources() : stmt.getNotResources();
         if (patterns == null) {
             return false;
-        }
-        if (identityBased) {
-            patterns = completed(patterns);
         }
         ListedKeys unknown = policyVariables(stmt) ? ListedKeys.unknown(ctx) : ListedKeys.NONE;
         if (!unknown.isEmpty()) {
@@ -2180,26 +2177,6 @@ public class IamPolicyEvaluator {
         boolean matched = matchesAnyResource(patterns, resource, ctx, policyVariables(stmt))
                 || other != null && matchesAnyResource(patterns, other, ctx, policyVariables(stmt));
         return stmt.getResources() != null ? matched : !matched;
-    }
-
-    /**
-     * The patterns with each incomplete ARN among them completed: "When you specify an incomplete ARN (one with fewer
-     * than the standard six fields) in an identity-based policy, AWS automatically completes the ARN by adding
-     * wildcard characters (*) to all missing fields" (IAM User Guide, "Identify AWS resources with Amazon Resource
-     * Names (ARNs)"). The pattern as it is written stays beside it, since a {@code *} of its own can span fields.
-     */
-    private static List<String> completed(List<String> patterns) {
-        List<String> completed = patterns;
-        for (String pattern : patterns) {
-            String whole = AwsArnUtils.withEveryField(pattern);
-            if (!whole.equals(pattern)) {
-                if (completed == patterns) {
-                    completed = new ArrayList<>(patterns);
-                }
-                completed.add(whole);
-            }
-        }
-        return completed;
     }
 
     /**
@@ -2929,18 +2906,18 @@ public class IamPolicyEvaluator {
     }
 
     /** Each document's parse, in order and position for position, so a statement can be located. */
-    private List<CachedDocument> parseEach(List<String> documents) {
+    private List<CachedDocument> parseEach(List<String> documents, Reading reading) {
         List<CachedDocument> result = new ArrayList<>();
         if (documents != null) {
             for (String doc : documents) {
-                result.add(parseDocument(doc));
+                result.add(parseDocument(doc, reading));
             }
         }
         return result;
     }
 
     private List<PolicyStatement> parseAll(List<String> documents) {
-        return parseAllTracked(documents).statements();
+        return parseAllTracked(documents, Reading.AS_WRITTEN).statements();
     }
 
     /**
@@ -2949,8 +2926,8 @@ public class IamPolicyEvaluator {
      * broken document use {@link #parseAll}; SCP evaluation reads {@code anyFailed} so the ceiling
      * can fail closed, and keeps the documents so a statement can be located.
      */
-    private ParsedDocuments parseAllTracked(List<String> documents) {
-        List<CachedDocument> parsed = parseEach(documents);
+    private ParsedDocuments parseAllTracked(List<String> documents, Reading reading) {
+        List<CachedDocument> parsed = parseEach(documents, reading);
         List<PolicyStatement> statements = new ArrayList<>();
         boolean anyFailed = false;
         for (CachedDocument document : parsed) {
@@ -2964,20 +2941,81 @@ public class IamPolicyEvaluator {
                                    boolean anyFailed) {
     }
 
+    /**
+     * What a policy's kind makes of an incomplete ARN in a {@code Resource} or {@code NotResource}: "When you specify
+     * an incomplete ARN (one with fewer than the standard six fields) in an identity-based policy, AWS automatically
+     * completes the ARN by adding wildcard characters (*) to all missing fields" (IAM User Guide, "Identify AWS
+     * resources with Amazon Resource Names (ARNs)").
+     */
+    private enum Reading {
+        /** Matched as it is written. */
+        AS_WRITTEN,
+        /** Completed. */
+        IDENTITY_BASED,
+        /**
+         * A service control policy or an inline session policy, of which the guide says nothing of the kind: completed
+         * only where that refuses more, in a Deny's {@code Resource} and an Allow's {@code NotResource}.
+         */
+        CEILING
+    }
+
     private CachedDocument parseDocument(String document) {
+        return parseDocument(document, Reading.AS_WRITTEN);
+    }
+
+    /** The document as {@code reading} has it, made from its one parse, since a document can be of two kinds. */
+    private CachedDocument parseDocument(String document, Reading reading) {
         if (document == null) {
             return parseUncached(null);
         }
-        CachedDocument cached = cachedDocuments.get(document);
+        CachedDocument parsed = cached(cachedDocuments, document, this::parseUncached);
+        return switch (reading) {
+            case AS_WRITTEN -> parsed;
+            case IDENTITY_BASED -> cached(identityDocuments, document, text -> completed(parsed, false));
+            case CEILING -> cached(ceilingDocuments, document, text -> completed(parsed, true));
+        };
+    }
+
+    private static CachedDocument cached(ConcurrentHashMap<String, CachedDocument> cache, String document,
+                                         Function<String, CachedDocument> reading) {
+        CachedDocument cached = cache.get(document);
         if (cached != null) {
             return cached;
         }
-        CachedDocument parsed = parseUncached(document);
-        if (cachedDocuments.size() >= MAX_CACHED_DOCUMENTS) {
-            cachedDocuments.clear();
+        CachedDocument read = reading.apply(document);
+        if (cache.size() >= MAX_CACHED_DOCUMENTS) {
+            cache.clear();
         }
-        cachedDocuments.put(document, parsed);
-        return parsed;
+        cache.put(document, read);
+        return read;
+    }
+
+    /** {@code parsed} with its incomplete ARNs completed, for {@code ceiling} only those that refuse more by it. */
+    private static CachedDocument completed(CachedDocument parsed, boolean ceiling) {
+        List<PolicyStatement> statements = new ArrayList<>();
+        for (PolicyStatement statement : parsed.statements()) {
+            List<String> resources = statement.getResources();
+            List<String> notResources = statement.getNotResources();
+            statements.add(statement.withResources(
+                    ceiling && !statement.isDeny() ? resources : completed(resources),
+                    ceiling && statement.isDeny() ? notResources : completed(notResources)));
+        }
+        return new CachedDocument(List.copyOf(statements), parsed.positions(), parsed.failed());
+    }
+
+    /** The patterns as written and each incomplete one completed beside it, since its own {@code *} can span fields. */
+    private static List<String> completed(List<String> patterns) {
+        if (patterns == null) {
+            return null;
+        }
+        List<String> completed = new ArrayList<>(patterns);
+        for (String pattern : patterns) {
+            String whole = AwsArnUtils.withEveryField(pattern);
+            if (!whole.equals(pattern)) {
+                completed.add(whole);
+            }
+        }
+        return completed;
     }
 
     private CachedDocument parseUncached(String document) {

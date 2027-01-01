@@ -212,6 +212,39 @@ class CodeDeployServiceTest {
     }
 
     @Test
+    void whatIsMadeUnderANameHasNoTagsButItsOwn() {
+        List<Map<String, String>> found = List.of(Map.of("Key", "team", "Value", "core"));
+        String appArn = service.applicationArn(REGION, "own-app");
+        String groupArn = service.deploymentGroupArn(REGION, "own-app", "group");
+        service.tagResource(appArn, found);
+        service.tagResource(groupArn, found);
+
+        service.createApplication(REGION, "own-app", "Server", List.of(Map.of("Key", "env", "Value", "test")));
+        service.createDeploymentGroup(REGION, "own-app", "group", null, ROLE_ARN, Map.of(), null);
+
+        assertEquals(List.of(Map.of("Key", "env", "Value", "test")), service.listTagsForResource(appArn));
+        assertEquals(List.of(), service.listTagsForResource(groupArn));
+    }
+
+    @Test
+    void whatGetsANewNameHasNoTagsButItsOwn() {
+        List<Map<String, String>> found = List.of(Map.of("Key", "team", "Value", "core"));
+        String appArn = service.applicationArn(REGION, "renamed-app");
+        String groupArn = service.deploymentGroupArn(REGION, "renamed-app", "group");
+        String renamedGroupArn = service.deploymentGroupArn(REGION, "renamed-app", "renamed-group");
+        service.createApplication(REGION, "first-app", "Server", null);
+        service.createDeploymentGroup(REGION, "first-app", "group", null, ROLE_ARN, Map.of(), null);
+        List.of(appArn, groupArn, renamedGroupArn).forEach(arn -> service.tagResource(arn, found));
+
+        service.updateApplication(REGION, "first-app", "renamed-app");
+
+        assertEquals(List.of(), service.listTagsForResource(appArn));
+        assertEquals(List.of(), service.listTagsForResource(groupArn));
+        service.updateDeploymentGroup(REGION, "renamed-app", "group", "renamed-group", null, null, null);
+        assertEquals(List.of(), service.listTagsForResource(renamedGroupArn));
+    }
+
+    @Test
     void replacingDeploymentGroupSettingsClearsWhatTheNewSettingsLeaveOut() {
         service.createApplication(REGION, "replaced-app", "Server", null);
         String id = service.createDeploymentGroup(REGION, "replaced-app", "group", "CodeDeployDefault.AllAtOnce",
