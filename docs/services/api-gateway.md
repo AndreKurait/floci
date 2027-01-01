@@ -7,8 +7,8 @@ as path-based endpoints. For example, `/files/a%25b` reaches an HTTP backend wit
 
 A REST or HTTP API has one path for a request: its route, the route's authorization and the address of its
 HTTP integration come from it. A path whose dot segments can be read in more than one way is answered with `400`
-`{"message":"Bad Request"}` before an API is looked up. An encoded or a repeated slash or a `;` without a dot segment
-is served.
+`{"message":"Bad Request"}` before a route is matched or an authorizer is asked. An encoded or a repeated slash or a `;`
+without a dot segment is served.
 
 ## REST Lambda integration permissions
 
