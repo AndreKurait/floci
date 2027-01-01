@@ -275,11 +275,12 @@ the training job's ARN for a job, and `arn:aws:sagemaker:<region>:<account>:*`, 
 
 ## Logs under IAM enforcement
 
-With IAM enforcement on, a training job's output goes to `/aws/sagemaker/TrainingJobs` as its `RoleArn`, whose
-[execution role permissions](https://docs.aws.amazon.com/sagemaker/latest/dg/sagemaker-roles.html) include
+With IAM enforcement on, a training job's output goes to `/aws/sagemaker/TrainingJobs` as its `RoleArn`, and an
+endpoint's to `/aws/sagemaker/Endpoints/<EndpointName>` as the `ExecutionRoleArn` of its model. The
+[execution role permissions](https://docs.aws.amazon.com/sagemaker/latest/dg/sagemaker-roles.html) of both include
 `logs:CreateLogGroup`, `logs:CreateLogStream` and `logs:PutLogEvents`. Floci asks for `logs:CreateLogGroup` only while
-the log group does not exist. A job whose role may not write its logs still trains, and its output is in Floci's own log
-alone. AWS documents no failure for such a job, and what AWS does was not measured.
+the log group does not exist. A job whose role may not write its logs still trains and such an endpoint still serves, and
+the output is in Floci's own log alone. AWS documents no failure for either, and what AWS does was not measured.
 
 ## Endpoint hosting
 
@@ -296,6 +297,10 @@ An endpoint whose configuration has an `AsyncInferenceConfig` takes `InvokeEndpo
 - `MaxConcurrentInvocationsPerInstance` limits how many invocations run at once, 4 when it is not set. An invocation that waits longer than `RequestTTLSeconds` or runs longer than `InvocationTimeoutSeconds` fails. A failed invocation is not retried.
 - An endpoint keeps the `AsyncInferenceConfig` it was created or last updated with, whatever happens to its endpoint configuration afterwards. A request that waits while `UpdateEndpoint` restarts the container is sent once the endpoint is `InService` again, under the new limit, and fails when the endpoint is no longer asynchronous. Requests still waiting are lost when the endpoint is deleted or Floci restarts.
 - S3 locations are read as `s3://` only. Floci does not publish the CloudWatch metrics or the data log of an asynchronous endpoint.
+
+Endpoint container stdout and stderr are forwarded to CloudWatch Logs in the endpoint's account and Region.
+The log group is `/aws/sagemaker/Endpoints/<EndpointName>`, with the hosted variant and local container ID
+forming the stream name `<VariantName>/<ContainerId>`.
 
 Endpoint containers are CPU-only for now; the `gpu` settings above apply to training jobs.
 

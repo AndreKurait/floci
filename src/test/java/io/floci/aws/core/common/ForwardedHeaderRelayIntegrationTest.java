@@ -30,7 +30,10 @@ class ForwardedHeaderRelayIntegrationTest {
     @RegisterExtension
     final PartitionCleanup cleanup = new PartitionCleanup();
 
-    /** A route ahead of it sees the relay's header in place of the ones it carries. This one reads no header. */
+    /**
+     * A route ahead of it sees the relay's header in place of the ones it carries. This one only answers 400 or passes
+     * the request on.
+     */
     @Test
     void onlyTheCheckOfTheTargetRunsAheadOfIt() {
         List<String> flocis = router.getRoutes().stream().map(Object::toString)

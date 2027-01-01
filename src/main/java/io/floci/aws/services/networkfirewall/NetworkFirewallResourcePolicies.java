@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.iam.PolicyDocument;
 import io.floci.aws.services.iam.StoredPolicyForm;
+import io.floci.aws.services.iam.StoredPolicyPrincipals;
 import io.floci.core.storage.StorageBackend;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.DeserializationFeature;
@@ -22,23 +23,30 @@ import java.util.Optional;
 final class NetworkFirewallResourcePolicies {
 
     private final StorageBackend<String, String> policies;
+    private final StoredPolicyPrincipals principals;
     private final ObjectReader reader;
 
-    NetworkFirewallResourcePolicies(StorageBackend<String, String> policies, ObjectMapper objectMapper) {
+    NetworkFirewallResourcePolicies(StorageBackend<String, String> policies, StoredPolicyPrincipals principals,
+                                    ObjectMapper objectMapper) {
         this.policies = policies;
+        this.principals = principals;
         this.reader = objectMapper.reader().with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
     }
 
     void put(String resourceArn, String policy) {
-        policies.put(resourceArn, normalized(policy, AwsArnUtils.parse(resourceArn).partition()));
+        String normalized = normalized(policy, AwsArnUtils.parse(resourceArn).partition());
+        policies.put(resourceArn, normalized);
+        principals.keep(resourceArn, normalized);
     }
 
+    /** The policy of the resource as it is shown, with a role or user deleted since named by its unique id. */
     Optional<String> get(String resourceArn) {
-        return policies.get(resourceArn);
+        return policies.get(resourceArn).map(policy -> principals.shown(resourceArn, policy));
     }
 
     void delete(String resourceArn) {
         policies.delete(resourceArn);
+        principals.keep(resourceArn, null);
     }
 
     /** The policy as AWS returns it, with an account ID principal written as the ARN of that account. */

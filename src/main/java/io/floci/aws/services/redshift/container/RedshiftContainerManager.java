@@ -32,6 +32,7 @@ import java.nio.channels.Channels;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.PosixFilePermission;
 import java.nio.file.attribute.PosixFilePermissions;
@@ -275,6 +276,7 @@ public class RedshiftContainerManager {
                 containerBuilder.resolveDockerNetwork(config.services().redshift().dockerNetwork()));
         RedshiftContainerHandle handle = initializeAndRegisterHandle(info, accountId, clusterIdentifier, masterUsername,
                 containerName, enginePort, effectiveDb, bootstrap);
+        migrateDatePartFunctions(existingId, masterUsername, effectiveDb);
         takeBackCatalogPrivileges(existingId, clusterIdentifier, masterUsername, effectiveDb);
         return handle;
     }
@@ -518,25 +520,31 @@ public class RedshiftContainerManager {
             $floci$;
             """;
 
+    static final String CATALOG_PRIVILEGES_SCRIPT = inEveryDatabase(CATALOG_PRIVILEGES_SQL);
+
     /**
-     * Runs {@link #CATALOG_PRIVILEGES_SQL} in every database of a container that may be an earlier version's, those
-     * users made too: each has rights of its own. One that is closed to connections is left for the next time. The
+     * Runs {@code sql} in every database of a container that may be an earlier version's, those users made too: each
+     * has catalog rights and functions of its own. One that is closed to connections is left for the next time. The
      * names are NUL-delimited, and libpq takes one from its variable as it is.
      */
-    static final String CATALOG_PRIVILEGES_SCRIPT = """
+    static String inEveryDatabase(String sql) {
+        return """
             set -e
-            CATALOG_PRIVILEGES_SQL=$(cat <<'SQL'
-            """ + CATALOG_PRIVILEGES_SQL + """
+            DATABASE_SQL=$(cat <<'SQL'
+            """ + sql + """
+
             SQL
             )
-            export CATALOG_PRIVILEGES_SQL
+            export DATABASE_SQL
             psql -h 127.0.0.1 -X -A -t -0 -z -v ON_ERROR_STOP=1 -U "$1" -d "$2" \
               -o /tmp/catalog-databases \
               -c "SELECT datname FROM pg_catalog.pg_database WHERE datallowconn AND datconnlimit <> -2"
             xargs -0 -n 1 sh -c '
-              PGDATABASE="$1" psql -h 127.0.0.1 -X -q -v ON_ERROR_STOP=1 -U "$0" -c "$CATALOG_PRIVILEGES_SQL"
+              PGDATABASE="$1" psql -h 127.0.0.1 -X -q -v ON_ERROR_STOP=1 -U "$0" -c "$DATABASE_SQL" \
+                || { echo "in database $1" >&2; exit 1; }
               ' "$1" < /tmp/catalog-databases
             """;
+    }
 
     /** Schema {@code bootstrap-catalog.sql} owns; the catalog views read it, so snapshots leave it alone. */
     public static final String BOOTSTRAP_SCHEMA = "floci_internal";
@@ -1034,6 +1042,52 @@ public class RedshiftContainerManager {
             }
         } catch (Exception e) {
             LOG.warnv(e, "Error bootstrapping Redshift catalog views for container {0}", containerId);
+        }
+    }
+
+    private static final String PGDATE_PART_START = "-- floci:pgdate_part-start";
+    private static final String PGDATE_PART_END = "-- floci:pgdate_part-end";
+
+    static String datePartMigrationSql() {
+        try (InputStream in = RedshiftContainerManager.class.getResourceAsStream("/redshift/bootstrap-catalog.sql")) {
+            if (in == null) {
+                return "";
+            }
+            String full = new String(in.readAllBytes(), StandardCharsets.UTF_8);
+            int start = full.indexOf(PGDATE_PART_START);
+            int end = full.indexOf(PGDATE_PART_END);
+            if (start < 0 || end <= start) {
+                return "";
+            }
+            String body = full.substring(start + PGDATE_PART_START.length(), end).strip();
+            return "CREATE SCHEMA IF NOT EXISTS floci_internal;\n"
+                    + "GRANT USAGE ON SCHEMA floci_internal TO PUBLIC;\n"
+                    + body;
+        } catch (IOException e) {
+            LOG.warnv(e, "Failed to read pgdate_part migration SQL from bootstrap-catalog.sql");
+            return "";
+        }
+    }
+
+    /**
+     * Gives every database of a container that may be an earlier version's {@code pgdate_part}, which the proxy calls
+     * for {@code DATE_PART}, and its helpers. A cluster where that fails comes up without them, with a warning.
+     */
+    void migrateDatePartFunctions(String containerId, String username, String dbName) {
+        String migrationSql = datePartMigrationSql();
+        if (migrationSql.isEmpty()) {
+            return;
+        }
+        String[] cmd = {"sh", "-c", inEveryDatabase(migrationSql), "sh", userOrDefault(username),
+                databaseOrDefault(dbName)};
+        try {
+            ContainerExec.Result result = execInContainer(containerId, cmd, 30);
+            if (result.exitCode() != 0) {
+                LOG.warnv("pgdate_part migration in container {0} exited with code {1}: {2}", containerId,
+                        result.exitCode(), result.stderr());
+            }
+        } catch (Exception e) {
+            LOG.warnv(e, "Error migrating pgdate_part functions in container {0}", containerId);
         }
     }
 

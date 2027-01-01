@@ -896,9 +896,9 @@ class IamListPaginationIntegrationTest {
         }
     }
 
-    /** IAM leaves the refused value out of its sentence, except in the two policy simulators, which quote it. */
+    /** IAM leaves the refused value out of its sentence, except for SimulatePrincipalPolicy, which quotes it. */
     private static String valueNamedBy(String action, int value) {
-        return action.startsWith("Simulate") ? "Value '" + value + "'" : "Value";
+        return "SimulatePrincipalPolicy".equals(action) ? "Value '" + value + "'" : "Value";
     }
 
     @Test

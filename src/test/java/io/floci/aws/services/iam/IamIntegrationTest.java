@@ -575,6 +575,7 @@ class IamIntegrationTest {
     @Test
     @Order(88)
     void aPolicySourceArnUnderItsDeclaredLengthIsAValidationError() {
+        // Both operations write the value beside the member, as AWS's evaluation suite records them doing.
         String expected = "1 validation error detected: Value '%s' at 'policySourceArn' failed to "
                 + "satisfy constraint: Member must have length greater than or equal to 20";
 

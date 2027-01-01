@@ -8704,7 +8704,7 @@ public class Ec2QueryHandler {
             xml.elem("creationTimestamp", ISO_FMT.format(endpoint.getCreationTimestamp()));
         }
         if (endpoint.getPolicyDocument() != null) {
-            xml.elem("policyDocument", endpoint.getPolicyDocument());
+            xml.elem("policyDocument", service.endpointPolicyAsKept(endpoint));
         }
         if (endpoint.getServiceRegion() != null) {
             xml.elem("serviceRegion", endpoint.getServiceRegion());

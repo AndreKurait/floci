@@ -1362,6 +1362,33 @@ class ApiGatewayV2CfnProvisionerTest {
         verify(apiGatewayV2Service, never()).deleteStage(any(), any(), any());
     }
 
+    @Test
+    void stageDeleteToleratesOnlyAStageAlreadyGone() throws Exception {
+        StackResource stage = provisioner.provision("Stage", "AWS::ApiGatewayV2::Stage",
+                mapper.readTree("{\"ApiId\": \"api-123\", \"StageName\": \"prod\"}"), engine(), REGION,
+                "000000000000", "test-stack", null, Map.of());
+        doThrow(new AwsException("NotFoundException", "Invalid stage identifier specified", 404))
+                .when(apiGatewayV2Service).deleteStage(REGION, API_ID, "prod");
+
+        assertDoesNotThrow(() -> provisioner.delete(stage, REGION));
+
+        AwsException throttled = new AwsException("TooManyRequestsException", "Too Many Requests", 429);
+        doThrow(throttled).when(apiGatewayV2Service).deleteStage(REGION, API_ID, "prod");
+        assertSame(throttled, assertThrows(AwsException.class, () -> provisioner.delete(stage, REGION)));
+    }
+
+    @Test
+    void aStageWithoutItsRecordedApiIsNotDeleted() {
+        StackResource stage = new StackResource();
+        stage.setResourceType("AWS::ApiGatewayV2::Stage");
+        stage.setPhysicalId("prod");
+
+        AwsException refused = assertThrows(AwsException.class, () -> provisioner.delete(stage, REGION));
+
+        assertEquals("Cannot delete AWS::ApiGatewayV2::Stage without its recorded ApiId", refused.getMessage());
+        verify(apiGatewayV2Service, never()).deleteStage(any(), any(), any());
+    }
+
     private static final String INTEGRATION_PROPERTIES = """
             {"ApiId":"api-123","IntegrationType":"HTTP_PROXY","IntegrationUri":"http://backend",
              "IntegrationMethod":"ANY","PayloadFormatVersion":"1.0","TimeoutInMillis":"15000",

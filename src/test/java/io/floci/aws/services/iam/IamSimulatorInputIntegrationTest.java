@@ -160,7 +160,7 @@ class IamSimulatorInputIntegrationTest {
     @Test
     void aContextEntrysTypeIsOneAwsLists() {
         refused(simulateWithContext("ecs:cluster", "c").formParam("ContextEntries.member.1.ContextKeyType", "String"),
-                400, "ValidationError", "1 validation error detected: Value 'String' at"
+                400, "ValidationError", "1 validation error detected: Value at"
                         + " 'contextEntries.1.member.contextKeyType' failed to satisfy constraint: Member must satisfy"
                         + " enum value set: [binary, ipList, booleanList, ip, boolean, numericList, dateList, numeric,"
                         + " date, stringList, string, binaryList]");

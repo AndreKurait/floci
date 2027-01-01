@@ -1,5 +1,5 @@
 {
-  "_source": {"generator": "tools/aws/regen_cfn_property_types.py", "schemas": "https://schema.cloudformation.us-east-1.amazonaws.com/CloudformationSchema.zip", "retrieved": "2026-12-28", "note": "make cfn-property-types-verify checks the file against AWS."},
+  "_source": {"generator": "tools/aws/regen_cfn_property_types.py", "schemas": "https://schema.cloudformation.us-east-1.amazonaws.com/CloudformationSchema.zip", "retrieved": "2027-01-01", "note": "make cfn-property-types-verify checks the file against AWS."},
   "operations": {
     "AWS::ApiGateway::Deployment": "AWS::ApiGateway::Deployment",
     "AWS::ApiGateway::DomainName": "AWS::ApiGateway::DomainName",

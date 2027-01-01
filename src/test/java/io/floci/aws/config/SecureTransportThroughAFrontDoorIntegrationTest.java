@@ -83,6 +83,8 @@ class SecureTransportThroughAFrontDoorIntegrationTest {
             overrides.put("floci.services.iam.enforcement-enabled", "true");
             overrides.put("quarkus.http.proxy.proxy-address-forwarding", "true");
             overrides.put("quarkus.http.proxy.allow-forwarded", "true");
+            overrides.put("quarkus.http.proxy.allow-x-forwarded", "true");
+            overrides.put("quarkus.http.proxy.enable-forwarded-host", "true");
             overrides.put("quarkus.http.proxy.trusted-proxies", FRONT_DOOR + "," + FLOCI);
             return overrides;
         }
@@ -133,6 +135,27 @@ class SecureTransportThroughAFrontDoorIntegrationTest {
         assertEquals(200, RawHttpResponse.get(httpPort, "wss://localhost" + page, webSocket).status());
         assertEquals(400, RawHttpResponse.get(httpPort, "http://localhost" + page, webSocket).status());
         assertEquals(400, RawHttpResponse.get(httpPort, page, "Forwarded: proto=\"http://x/?\"").status());
+    }
+
+    /** With a port or without, and nothing of a path. A client's own header names none. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', value = {"x-forwarded-host|%s", "forwarded|host=\"%s\""})
+    void theFrontDoorMayNameAnotherHostButOnlyAHost(String header, String form) throws Exception {
+        List<Executable> checks = new ArrayList<>();
+        for (String host : List.of("front.example", "front.example:19443", "[::1]", "[::1]:19443")) {
+            checks.add(() -> assertEquals(200, healthNaming(FRONT_DOOR, header, form.formatted(host)), host));
+        }
+        for (String other : List.of("front.example/a", "front.example/a?x=", "front.example/a:19443",
+                "front.example?x=", "front.example#a", "front.example\\a", "user@front.example")) {
+            checks.add(() -> assertEquals(400, healthNaming(FRONT_DOOR, header, form.formatted(other)), other));
+            checks.add(() -> assertEquals(200, healthNaming(CLIENT, header, form.formatted(other)), other));
+        }
+        assertAll(checks);
+    }
+
+    private int healthNaming(String from, String header, String value) throws Exception {
+        return PlainHttp2.get(from, httpPort, PlainHttp2.Start.PRIOR_KNOWLEDGE, "http", "localhost:" + httpPort,
+                "/_floci/health", Map.of(header, value)).status();
     }
 
     @ParameterizedTest

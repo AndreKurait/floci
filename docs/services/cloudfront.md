@@ -1169,7 +1169,8 @@ X-Forwarded-Port: 19443
 A non-default external port needs `X-Forwarded-Port`, even when the proxy preserves `Host`.
 Applying `X-Forwarded-Proto` resets Quarkus' port, so preserving `Host` alone rebuilds the URL
 without `:19443` and fails the signature check. Alternatively, send `X-Forwarded-Host` with
-the external hostname **and port**; the forwarded-host setting above enables its use.
+the external hostname **and port**; the forwarded-host setting above enables its use. A
+request whose forwarded host is more than a host and a port is answered `400`.
 
 The proxy must replace client-supplied forwarded headers, and the trusted-proxy list should cover
 only its actual peers. See [Quarkus reverse-proxy configuration](https://quarkus.io/version/3.40/guides/http-reference/#running-behind-a-reverse-proxy)

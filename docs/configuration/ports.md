@@ -66,9 +66,10 @@ aws sqs list-queues --endpoint-url http://localhost:4566
 aws lambda list-functions --endpoint-url http://localhost:4566
 ```
 
-A request's target is a path, or a whole URI of the request's own scheme, as a client sends it to a proxy
-([RFC 9112 section 3.2](https://www.rfc-editor.org/rfc/rfc9112#section-3.2)). Another whole URI and a target with a
-fragment (`#`) are answered `400`, and a target without a path `404`.
+A request's target is a path, or a whole URI as a client sends it to a proxy
+([RFC 9112 section 3.2](https://www.rfc-editor.org/rfc/rfc9112#section-3.2)): the request's own scheme in lower case, a
+host, and a path or nothing. Another whole URI and a target with a fragment (`#`) are answered `400`, and any other
+target, such as `*`, `404`.
 
 ## Ports 6379–6399 — ElastiCache
 
