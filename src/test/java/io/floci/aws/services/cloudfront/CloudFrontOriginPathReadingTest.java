@@ -97,6 +97,21 @@ class CloudFrontOriginPathReadingTest {
         assertEquals(expected, answers(served, distribution, expected));
     }
 
+    /** Presigned S3 and a Web Function get the viewer's dot segments, the other origins the page the path names. */
+    @ParameterizedTest
+    @EnumSource
+    void anEncodedDotBehindAnEncodedSlashNamesNoOtherPage(Served served) throws Exception {
+        Distribution distribution = distribution(served);
+        String answer = served == Served.PRESIGNED_S3 || served == Served.WEB_FUNCTION ? REFUSED : "404";
+
+        Map<String, String> expected = new LinkedHashMap<>();
+        for (String path : List.of("/pub/x%2Fy/../%2e/../private/page.html",
+                "/pub/x%2fy/../%2E/../private/page.html")) {
+            expected.put(path, answer);
+        }
+        assertEquals(expected, answers(served, distribution, expected));
+    }
+
     @ParameterizedTest
     @EnumSource
     void aRestrictedPageNeedsItsSignatureUnderEveryPathThatNamesIt(Served served) throws Exception {

@@ -230,7 +230,8 @@ class CloudFrontVpcOriginServingIntegrationTest {
             assertEquals("GET " + path + " ", raw(domain, path).body());
         }
         seen.set(null);
-        for (String path : List.of("/a%2Fx/../live", "/a/%2E%2e/live", "/a//../live", "/a%2F..%2Flive")) {
+        for (String path : List.of("/a%2Fx/../live", "/a/%2E%2e/live", "/a//../live", "/a%2F..%2Flive",
+                "/a/b%2Fc/../%2e/../live")) {
             assertEquals(400, raw(domain, path).status(), path);
         }
         WebSocketClient client = vertx.createWebSocketClient();
