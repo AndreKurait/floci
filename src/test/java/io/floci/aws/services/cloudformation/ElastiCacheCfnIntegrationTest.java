@@ -14,17 +14,22 @@ import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.elasticache.ElastiCacheClient;
 import software.amazon.awssdk.services.elasticache.model.CacheCluster;
+import software.amazon.awssdk.services.elasticache.model.CacheClusterNotFoundException;
 import software.amazon.awssdk.services.elasticache.model.CacheParameterGroupNotFoundException;
 import software.amazon.awssdk.services.elasticache.model.CacheSubnetGroupNotFoundException;
 import software.amazon.awssdk.services.elasticache.model.ElastiCacheException;
 import software.amazon.awssdk.services.elasticache.model.Endpoint;
+import software.amazon.awssdk.services.elasticache.model.LogDeliveryConfiguration;
 import software.amazon.awssdk.services.elasticache.model.Parameter;
 import software.amazon.awssdk.services.elasticache.model.ReplicationGroup;
 import software.amazon.awssdk.services.elasticache.model.ReplicationGroupNotFoundException;
+import software.amazon.awssdk.services.elasticache.model.Snapshot;
 import software.amazon.awssdk.services.elasticache.model.Tag;
 import software.amazon.awssdk.services.elasticache.model.UserGroupNotFoundException;
 
 import java.net.URI;
+import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
@@ -49,6 +54,12 @@ class ElastiCacheCfnIntegrationTest {
             "AWS4-HMAC-SHA256 Credential=test/20260903/us-east-1/cloudformation/aws4_request";
     private static final String METADATA_STACK = "elasticache-cfn-metadata-it";
     private static final String DATA_STACK = "elasticache-cfn-data-it";
+    /**
+     * Creating or deleting a cache cluster or replication group starts or stops its containers
+     * and proxies inside the stack's own operation, so a busy host can take longer than the ten
+     * seconds of a stack of metadata. The wait ends at the status, so a quick host waits no longer.
+     */
+    private static final Duration STACK_WAIT = Duration.ofSeconds(60);
 
     private static final String METADATA_TEMPLATE = """
         {
@@ -92,6 +103,7 @@ class ElastiCacheCfnIntegrationTest {
             "Cluster": {"Type": "AWS::ElastiCache::CacheCluster",
                         "Properties": {"ClusterName": "cfn-it-cluster", "Engine": "redis",
                                        "CacheNodeType": "cache.t3.micro", "NumCacheNodes": 1,
+                                       "AutoMinorVersionUpgrade": false,
                                        "CacheSubnetGroupName": {"Ref": "SubnetGroup"}}}
           },
           "Outputs": {
@@ -159,7 +171,7 @@ class ElastiCacheCfnIntegrationTest {
                     .userGroups().getFirst().userIds().size());
 
             cloudFormation(METADATA_STACK, "DeleteStack", null);
-            CfnStackWaits.awaitStackDeleted(METADATA_STACK);
+            awaitDeleted(METADATA_STACK);
 
             assertThrows(UserGroupNotFoundException.class,
                     () -> client.describeUserGroups(r -> r.userGroupId("cfn-it-users")));
@@ -193,7 +205,7 @@ class ElastiCacheCfnIntegrationTest {
         }
 
         cloudFormation(stack, "DeleteStack", null);
-        CfnStackWaits.awaitStackDeleted(stack);
+        awaitDeleted(stack);
     }
 
     @Test
@@ -219,7 +231,7 @@ class ElastiCacheCfnIntegrationTest {
         }
 
         cloudFormation(stack, "DeleteStack", null);
-        CfnStackWaits.awaitStackDeleted(stack);
+        awaitDeleted(stack);
     }
 
     @Test
@@ -319,7 +331,7 @@ class ElastiCacheCfnIntegrationTest {
         }
 
         cloudFormation(stack, "DeleteStack", null);
-        CfnStackWaits.awaitStackDeleted(stack);
+        awaitDeleted(stack);
     }
 
     @Test
@@ -337,12 +349,427 @@ class ElastiCacheCfnIntegrationTest {
                     .cacheClusters().getFirst();
             assertEquals(outputValue(stacks, "ClusterPort"),
                     String.valueOf(cluster.cacheNodes().getFirst().endpoint().port()));
+            assertEquals(Boolean.FALSE, cluster.autoMinorVersionUpgrade());
         }
 
         cloudFormation(DATA_STACK, "DeleteStack", null);
-        CfnStackWaits.awaitStackDeleted(DATA_STACK);
+        awaitDeleted(DATA_STACK);
     }
 
+    @Test
+    void cacheClusterAppliesTheTopicLogDeliveryAndNodeZones() {
+        String stack = "elasticache-cfn-placement-it";
+        String topic = "arn:aws:sns:us-east-1:000000000000:cfn-it-alerts";
+        cloudFormation(stack, "CreateStack", """
+            {
+              "Resources": {
+                "Placed": {"Type": "AWS::ElastiCache::CacheCluster",
+                           "Properties": {"ClusterName": "cfn-it-placed", "Engine": "memcached",
+                                          "CacheNodeType": "cache.t3.micro", "NumCacheNodes": 2,
+                                          "AZMode": "cross-az",
+                                          "PreferredAvailabilityZones": ["us-east-1c", "us-east-1a"],
+                                          "NotificationTopicArn": "%s"}},
+                "Logged": {"Type": "AWS::ElastiCache::CacheCluster",
+                           "Properties": {"ClusterName": "cfn-it-logged", "Engine": "redis",
+                                          "CacheNodeType": "cache.t3.micro", "NumCacheNodes": 1,
+                                          "NotificationTopicArn": "%s",
+                                          "LogDeliveryConfigurations": [
+                                            {"LogType": "slow-log", "LogFormat": "json",
+                                             "DestinationType": "kinesis-firehose",
+                                             "DestinationDetails": {"KinesisFirehoseDetails":
+                                               {"DeliveryStream": "cfn-it-stream"}}}]}}
+              }
+            }
+            """.formatted(topic, topic));
+        describeStacks(stack, "CREATE_COMPLETE");
+
+        try (ElastiCacheClient client = client()) {
+            CacheCluster placed = client.describeCacheClusters(
+                    r -> r.cacheClusterId("cfn-it-placed").showCacheNodeInfo(true)).cacheClusters().getFirst();
+            assertEquals(topic, placed.notificationConfiguration().topicArn());
+            assertEquals("Multiple", placed.preferredAvailabilityZone());
+            assertEquals(List.of("us-east-1c", "us-east-1a"), placed.cacheNodes().stream()
+                    .map(node -> node.customerAvailabilityZone()).toList());
+
+            CacheCluster logged = client.describeCacheClusters(r -> r.cacheClusterId("cfn-it-logged"))
+                    .cacheClusters().getFirst();
+            assertEquals(topic, logged.notificationConfiguration().topicArn());
+            LogDeliveryConfiguration delivery = logged.logDeliveryConfigurations().getFirst();
+            assertEquals("slow-log", delivery.logTypeAsString());
+            assertEquals("cfn-it-stream", delivery.destinationDetails().kinesisFirehoseDetails().deliveryStream());
+        }
+
+        cloudFormation(stack, "DeleteStack", null);
+        awaitDeleted(stack);
+    }
+
+    @Test
+    void replicationGroupAppliesDataTieringAndTheNodeZones() {
+        String stack = "elasticache-cfn-tiered-it";
+        cloudFormation(stack, "CreateStack", """
+            {
+              "Resources": {
+                "Tiered": {"Type": "AWS::ElastiCache::ReplicationGroup",
+                           "Properties": {"ReplicationGroupId": "cfn-it-tiered",
+                                          "ReplicationGroupDescription": "cache", "Engine": "redis",
+                                          "CacheNodeType": "cache.r6gd.xlarge", "NumCacheClusters": 2,
+                                          "DataTieringEnabled": true,
+                                          "PreferredCacheClusterAZs": ["us-east-1b", "us-east-1c"]}}
+              }
+            }
+            """);
+        describeStacks(stack, "CREATE_COMPLETE");
+
+        try (ElastiCacheClient client = client()) {
+            ReplicationGroup group = client.describeReplicationGroups(r -> r.replicationGroupId("cfn-it-tiered"))
+                    .replicationGroups().getFirst();
+            assertEquals("enabled", group.dataTieringAsString());
+            assertEquals(List.of("us-east-1b", "us-east-1c"), group.nodeGroups().getFirst().nodeGroupMembers()
+                    .stream().map(member -> member.preferredAvailabilityZone()).toList());
+        }
+
+        cloudFormation(stack, "DeleteStack", null);
+        awaitDeleted(stack);
+    }
+
+    @Test
+    void replicationGroupNodeGroupConfigurationSizesAndPlacesTheNodes() {
+        String stack = "elasticache-cfn-nodegroup-it";
+        cloudFormation(stack, "CreateStack", """
+            {
+              "Resources": {
+                "Shaped": {"Type": "AWS::ElastiCache::ReplicationGroup",
+                           "Properties": {"ReplicationGroupId": "cfn-it-shaped",
+                                          "ReplicationGroupDescription": "cache", "Engine": "redis",
+                                          "CacheNodeType": "cache.t3.micro",
+                                          "NodeGroupConfiguration": [
+                                            {"ReplicaCount": 2, "PrimaryAvailabilityZone": "us-east-1a",
+                                             "ReplicaAvailabilityZones": ["us-east-1c", "us-east-1b"]}]}}
+              }
+            }
+            """);
+        describeStacks(stack, "CREATE_COMPLETE");
+
+        try (ElastiCacheClient client = client()) {
+            ReplicationGroup group = client.describeReplicationGroups(r -> r.replicationGroupId("cfn-it-shaped"))
+                    .replicationGroups().getFirst();
+            assertEquals(3, group.memberClusters().size());
+            assertEquals(List.of("us-east-1a", "us-east-1c", "us-east-1b"),
+                    group.nodeGroups().getFirst().nodeGroupMembers().stream()
+                            .map(member -> member.preferredAvailabilityZone()).toList());
+        }
+
+        cloudFormation(stack, "DeleteStack", null);
+        awaitDeleted(stack);
+    }
+
+    @Test
+    void clusterModeReplicationGroupServesTheSlotsOfEachNodeGroupConfiguration() throws Exception {
+        Assumptions.assumeTrue(DockerAvailability.isAvailable(), "Docker is required for the cache data plane");
+        String stack = "elasticache-cfn-shards-it";
+        cloudFormation(stack, "CreateStack", """
+            {
+              "Resources": {
+                "Sharded": {"Type": "AWS::ElastiCache::ReplicationGroup",
+                            "Properties": {"ReplicationGroupId": "cfn-it-sharded",
+                                           "ReplicationGroupDescription": "cache", "Engine": "redis",
+                                           "CacheNodeType": "cache.t3.micro", "NumNodeGroups": 2,
+                                           "NodeGroupConfiguration": [
+                                             {"NodeGroupId": "0001", "Slots": "0-4095", "ReplicaCount": 0},
+                                             {"NodeGroupId": "0002", "Slots": "4096-16383", "ReplicaCount": 1,
+                                              "PrimaryAvailabilityZone": "us-east-1a",
+                                              "ReplicaAvailabilityZones": ["us-east-1b"]}]}}
+              }
+            }
+            """);
+        describeStacks(stack, "CREATE_COMPLETE");
+
+        try (ElastiCacheClient client = client()) {
+            ReplicationGroup group = client.describeReplicationGroups(r -> r.replicationGroupId("cfn-it-sharded"))
+                    .replicationGroups().getFirst();
+            assertEquals(List.of("0001", "0002"), group.nodeGroups().stream().map(ng -> ng.nodeGroupId()).toList());
+            assertEquals(List.of("0-4095", "4096-16383"), group.nodeGroups().stream().map(ng -> ng.slots()).toList());
+            assertEquals(List.of(1, 2),
+                    group.nodeGroups().stream().map(ng -> ng.nodeGroupMembers().size()).toList());
+            assertEquals(List.of("us-east-1a", "us-east-1b"), group.nodeGroups().get(1).nodeGroupMembers().stream()
+                    .map(member -> member.preferredAvailabilityZone()).toList());
+        }
+
+        cloudFormation(stack, "DeleteStack", null);
+        awaitDeleted(stack);
+    }
+
+    @Test
+    void aReplicationGroupTakesTheUserGroupsSnapshotSettingsAndReplicasOfAnUpdateOrKeepsItsOwnWhenItFails() {
+        String stack = "elasticache-cfn-group-update-it";
+        String before = "\"UserGroupIds\": [{\"Ref\": \"Readers\"}], \"SnapshotRetentionLimit\": 1,"
+                + " \"NumCacheClusters\": 2";
+        String after = "\"UserGroupIds\": [{\"Ref\": \"Writers\"}], \"SnapshotRetentionLimit\": 5,"
+                + " \"NumCacheClusters\": 3";
+        cloudFormation(stack, "CreateStack", groupTemplate(before, false));
+        describeStacks(stack, "CREATE_COMPLETE");
+        try (ElastiCacheClient client = client()) {
+            assertUpdatedGroup(client, List.of("cfn-it-readers"), 1, 2);
+
+            cloudFormation(stack, "UpdateStack", groupTemplate(after, true));
+            describeStacks(stack, "UPDATE_ROLLBACK_COMPLETE");
+            assertUpdatedGroup(client, List.of("cfn-it-readers"), 1, 2);
+
+            cloudFormation(stack, "UpdateStack", groupTemplate(after, false));
+            describeStacks(stack, "UPDATE_COMPLETE");
+            assertUpdatedGroup(client, List.of("cfn-it-writers"), 5, 3);
+
+            cloudFormation(stack, "UpdateStack", groupTemplate("\"NumCacheClusters\": 3", false));
+            describeStacks(stack, "UPDATE_COMPLETE");
+            assertUpdatedGroup(client, List.of(), 0, 3);
+        }
+
+        cloudFormation(stack, "DeleteStack", null);
+        awaitDeleted(stack);
+    }
+
+    /** A replication group with {@code properties}, and beside it a cluster that cannot be created if it is to fail. */
+    private static String groupTemplate(String properties, boolean fails) {
+        return """
+            {
+              "Resources": {
+                "Readers": {"Type": "AWS::ElastiCache::UserGroup",
+                            "Properties": {"UserGroupId": "cfn-it-readers", "Engine": "redis",
+                                           "UserIds": ["default"]}},
+                "Writers": {"Type": "AWS::ElastiCache::UserGroup",
+                            "Properties": {"UserGroupId": "cfn-it-writers", "Engine": "redis",
+                                           "UserIds": ["default"]}},
+                "Group": {"Type": "AWS::ElastiCache::ReplicationGroup", "DependsOn": ["Readers", "Writers"],
+                          "Properties": {"ReplicationGroupId": "cfn-it-updated", "Engine": "redis",
+                                         "ReplicationGroupDescription": "cache", "CacheNodeType": "cache.t3.micro",
+                                         "TransitEncryptionEnabled": true, @@PROPERTIES@@}}@@FAILING@@
+              }
+            }
+            """.replace("@@PROPERTIES@@", properties).replace("@@FAILING@@", fails ? """
+            ,
+                "Failing": {"Type": "AWS::ElastiCache::CacheCluster", "DependsOn": "Group",
+                            "Properties": {"ClusterName": "cfn-it-failing", "Engine": "redis", "NumCacheNodes": 1,
+                                           "CacheNodeType": "cache.t3.micro",
+                                           "CacheSubnetGroupName": "cfn-it-no-such-group"}}""" : "");
+    }
+
+    private static void assertUpdatedGroup(ElastiCacheClient client, List<String> userGroups, int retention,
+                                           int nodes) {
+        ReplicationGroup group = client.describeReplicationGroups(r -> r.replicationGroupId("cfn-it-updated"))
+                .replicationGroups().getFirst();
+        assertEquals(userGroups, group.userGroupIds());
+        assertEquals(retention, group.snapshotRetentionLimit());
+        assertEquals(nodes, group.memberClusters().size());
+    }
+
+    @Test
+    void aReplicationGroupUsesTheParameterGroupOfItsStackAndIsDeletedBeforeIt() {
+        String stack = "elasticache-cfn-parameters-it";
+        String template = """
+            {
+              "Resources": {
+                "Params": {"Type": "AWS::ElastiCache::ParameterGroup",
+                           "Properties": {"CacheParameterGroupFamily": "valkey8", "Description": "cache parameters",
+                                          "Properties": {"maxmemory-policy": "allkeys-lru"}}},
+                "Cache": {"Type": "AWS::ElastiCache::ReplicationGroup",
+                          "Properties": {"ReplicationGroupId": "cfn-it-params", "ReplicationGroupDescription": "cache",
+                                         "Engine": "valkey", "CacheNodeType": "cache.t4g.small",
+                                         "NumCacheClusters": 1, "AutomaticFailoverEnabled": false,
+                                         "CacheParameterGroupName": {"Ref": "Params"}}}
+              },
+              "Outputs": {"Params": {"Value": {"Ref": "Params"}}}
+            }
+            """;
+        cloudFormation(stack, "CreateStack", template);
+        String name = outputValue(describeStacks(stack, "CREATE_COMPLETE"), "Params");
+        try (ElastiCacheClient client = client()) {
+            assertParameterGroupOfTheCache(client, name, "allkeys-lru");
+
+            cloudFormation(stack, "UpdateStack", template.replace("allkeys-lru", "volatile-lru"));
+            assertEquals(name, outputValue(describeStacks(stack, "UPDATE_COMPLETE"), "Params"));
+            assertParameterGroupOfTheCache(client, name, "volatile-lru");
+
+            // A parameter group that a cache still uses cannot be deleted, so the other order fails the deletion.
+            cloudFormation(stack, "DeleteStack", null);
+            awaitDeleted(stack);
+            assertThrows(ReplicationGroupNotFoundException.class,
+                    () -> client.describeReplicationGroups(r -> r.replicationGroupId("cfn-it-params")));
+            assertThrows(CacheParameterGroupNotFoundException.class,
+                    () -> client.describeCacheParameterGroups(r -> r.cacheParameterGroupName(name)));
+        }
+    }
+
+    private static void assertParameterGroupOfTheCache(ElastiCacheClient client, String name, String policy) {
+        String member = client.describeReplicationGroups(r -> r.replicationGroupId("cfn-it-params"))
+                .replicationGroups().getFirst().memberClusters().getFirst();
+        assertEquals(name, client.describeCacheClusters(r -> r.cacheClusterId(member)).cacheClusters().getFirst()
+                .cacheParameterGroup().cacheParameterGroupName());
+        assertEquals(List.of(policy), client.describeCacheParameters(r -> r.cacheParameterGroupName(name))
+                .parameters().stream().map(parameter -> parameter.parameterValue()).toList());
+    }
+
+    @Test
+    void cacheClusterWithAnUnknownSnapshotNameRollsTheStackBackAndCreatesNothing() {
+        String stack = "elasticache-cfn-nosnapshot-it";
+        cloudFormation(stack, "CreateStack", """
+            {
+              "Resources": {
+                "Restored": {"Type": "AWS::ElastiCache::CacheCluster",
+                             "Properties": {"ClusterName": "cfn-it-nosnapshot", "Engine": "redis",
+                                            "CacheNodeType": "cache.t3.micro", "NumCacheNodes": 1,
+                                            "SnapshotName": "cfn-it-no-such-snapshot"}}
+              }
+            }
+            """);
+        describeStacks(stack, "ROLLBACK_COMPLETE");
+
+        try (ElastiCacheClient client = client()) {
+            assertThrows(CacheClusterNotFoundException.class,
+                    () -> client.describeCacheClusters(r -> r.cacheClusterId("cfn-it-nosnapshot")));
+        }
+
+        cloudFormation(stack, "DeleteStack", null);
+        awaitDeleted(stack);
+    }
+
+    @Test
+    void aStackDeleteUnderSnapshotKeepsACacheThatCannotBeSnapshot() throws Exception {
+        String stack = "elasticache-cfn-final-refused-it";
+        cloudFormation(stack, "CreateStack", """
+            {
+              "Resources": {
+                "Cache": {"Type": "AWS::ElastiCache::CacheCluster", "DeletionPolicy": "Snapshot",
+                          "Properties": {"ClusterName": "cfn-it-final-memcached", "Engine": "memcached",
+                                         "CacheNodeType": "cache.t3.micro", "NumCacheNodes": 1}}
+              }
+            }
+            """);
+        describeStacks(stack, "CREATE_COMPLETE");
+
+        cloudFormation(stack, "DeleteStack", null);
+        describeStacks(stack, "DELETE_FAILED");
+
+        given()
+            .contentType("application/x-www-form-urlencoded")
+            .header("Authorization", CFN_AUTH)
+            .formParam("Action", "DescribeStackEvents")
+            .formParam("StackName", stack)
+        .when().post("/").then().statusCode(200)
+            .body(containsString("ElastiCache cache cluster cfn-it-final-memcached, so it was not deleted: Cache cluster"
+                    + " cfn-it-final-memcached runs Memcached, of which there are no snapshots."));
+        try (ElastiCacheClient client = client()) {
+            assertEquals(1, client.describeCacheClusters(r -> r.cacheClusterId("cfn-it-final-memcached"))
+                    .cacheClusters().size());
+            client.deleteCacheCluster(r -> r.cacheClusterId("cfn-it-final-memcached"));
+        }
+        cloudFormation(stack, "DeleteStack", null);
+        awaitDeleted(stack);
+    }
+
+    @Test
+    void aStackDeleteUnderSnapshotLeavesSnapshotsOfTheCachesItDeletes() throws Exception {
+        Assumptions.assumeTrue(DockerAvailability.isAvailable(), "Docker is required for the cache data plane");
+        String stack = "elasticache-cfn-final-snapshot-it";
+        cloudFormation(stack, "CreateStack", """
+            {
+              "Resources": {
+                "Group": {"Type": "AWS::ElastiCache::ReplicationGroup", "DeletionPolicy": "Snapshot",
+                          "Properties": {"ReplicationGroupId": "cfn-it-final-group",
+                                         "ReplicationGroupDescription": "cache", "Engine": "redis",
+                                         "CacheNodeType": "cache.t3.micro", "NumCacheClusters": 1}},
+                "Cluster": {"Type": "AWS::ElastiCache::CacheCluster", "DeletionPolicy": "Snapshot",
+                            "Properties": {"ClusterName": "cfn-it-final-cluster", "Engine": "redis",
+                                           "CacheNodeType": "cache.t3.micro", "NumCacheNodes": 1}}
+              }
+            }
+            """);
+        describeStacks(stack, "CREATE_COMPLETE");
+
+        cloudFormation(stack, "DeleteStack", null);
+        awaitDeleted(stack);
+
+        try (ElastiCacheClient client = client()) {
+            List<Snapshot> snapshots = new ArrayList<>(client.describeSnapshots(
+                    r -> r.replicationGroupId("cfn-it-final-group")).snapshots());
+            snapshots.addAll(client.describeSnapshots(r -> r.cacheClusterId("cfn-it-final-cluster")).snapshots());
+            assertEquals(2, snapshots.size());
+            snapshots.forEach(snapshot -> client.deleteSnapshot(r -> r.snapshotName(snapshot.snapshotName())));
+        }
+    }
+
+    @Test
+    void anUpdateLeavesASnapshotOfTheCacheItReplacesUnderSnapshot() throws Exception {
+        Assumptions.assumeTrue(DockerAvailability.isAvailable(), "Docker is required for the cache data plane");
+        String stack = "elasticache-cfn-replaced-snapshot-it";
+        String template = """
+            {
+              "Resources": {
+                "Cluster": {"Type": "AWS::ElastiCache::CacheCluster", "UpdateReplacePolicy": "Snapshot",
+                            "Properties": {"ClusterName": "cfn-it-replaced-cluster", "Engine": "redis",
+                                           "CacheNodeType": "cache.t3.micro", "NumCacheNodes": 1}}
+              }
+            }
+            """;
+        cloudFormation(stack, "CreateStack", template);
+        describeStacks(stack, "CREATE_COMPLETE");
+
+        cloudFormation(stack, "UpdateStack", template.replace("cfn-it-replaced-cluster", "cfn-it-replacing-cluster"));
+        describeStacks(stack, "UPDATE_COMPLETE");
+
+        try (ElastiCacheClient client = client()) {
+            assertThrows(CacheClusterNotFoundException.class,
+                    () -> client.describeCacheClusters(r -> r.cacheClusterId("cfn-it-replaced-cluster")));
+            List<Snapshot> snapshots = client.describeSnapshots(r -> r.cacheClusterId("cfn-it-replaced-cluster"))
+                    .snapshots();
+            assertEquals(1, snapshots.size());
+            client.deleteSnapshot(r -> r.snapshotName(snapshots.getFirst().snapshotName()));
+        }
+        cloudFormation(stack, "DeleteStack", null);
+        awaitDeleted(stack);
+    }
+
+    @Test
+    void cacheClusterIsRestoredFromTheSnapshotItNames() throws Exception {
+        Assumptions.assumeTrue(DockerAvailability.isAvailable(), "Docker is required for the cache data plane");
+        String source = "elasticache-cfn-snapsource-it";
+        String restored = "elasticache-cfn-snaprestored-it";
+        cloudFormation(source, "CreateStack", """
+            {
+              "Resources": {
+                "Source": {"Type": "AWS::ElastiCache::ReplicationGroup",
+                           "Properties": {"ReplicationGroupId": "cfn-it-snapsource",
+                                          "ReplicationGroupDescription": "cache", "Engine": "redis",
+                                          "CacheNodeType": "cache.t3.micro", "NumCacheClusters": 1}}
+              }
+            }
+            """);
+        describeStacks(source, "CREATE_COMPLETE");
+
+        try (ElastiCacheClient client = client()) {
+            client.createSnapshot(r -> r.snapshotName("cfn-it-snap").replicationGroupId("cfn-it-snapsource"));
+            cloudFormation(restored, "CreateStack", """
+                {
+                  "Resources": {
+                    "Restored": {"Type": "AWS::ElastiCache::CacheCluster",
+                                 "Properties": {"ClusterName": "cfn-it-snaprestored", "Engine": "redis",
+                                                "CacheNodeType": "cache.t3.micro", "NumCacheNodes": 1,
+                                                "SnapshotName": "cfn-it-snap"}}
+                  }
+                }
+                """);
+            describeStacks(restored, "CREATE_COMPLETE");
+
+            assertEquals("cfn-it-snaprestored", client.describeCacheClusters(r -> r.cacheClusterId("cfn-it-snaprestored"))
+                    .cacheClusters().getFirst().cacheClusterId());
+
+            cloudFormation(restored, "DeleteStack", null);
+            awaitDeleted(restored);
+            client.deleteSnapshot(r -> r.snapshotName("cfn-it-snap"));
+        }
+
+        cloudFormation(source, "DeleteStack", null);
+        awaitDeleted(source);
+    }
 
     @Test
     void replicationGroupWithBuiltInDefaultUserExposesEndpoints() throws Exception {
@@ -403,7 +830,7 @@ class ElastiCacheCfnIntegrationTest {
             assertTrue(group.transitEncryptionEnabled());
 
             cloudFormation(stack, "DeleteStack", null);
-            CfnStackWaits.awaitStackDeleted(stack);
+            awaitDeleted(stack);
 
             assertThrows(ReplicationGroupNotFoundException.class,
                     () -> client.describeReplicationGroups(r -> r.replicationGroupId("cfn-it-rg")));
@@ -422,8 +849,12 @@ class ElastiCacheCfnIntegrationTest {
         request.when().post("/").then().statusCode(200);
     }
 
+    private static void awaitDeleted(String stack) {
+        CfnStackWaits.awaitStackDeleted(stack, null, STACK_WAIT);
+    }
+
     private static String describeStacks(String stack, String expectedStatus) {
-        assertEquals(expectedStatus, CfnStackWaits.awaitTerminal(stack, CFN_AUTH).status());
+        CfnStackWaits.awaitStatusWithin(stack, expectedStatus, CFN_AUTH, STACK_WAIT);
         return given()
             .contentType("application/x-www-form-urlencoded")
             .header("Authorization", CFN_AUTH)

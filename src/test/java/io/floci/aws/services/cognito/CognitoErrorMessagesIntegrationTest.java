@@ -9,6 +9,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 
+import java.util.List;
+
 import static io.floci.aws.services.cognito.CognitoRestAssuredUtils.cognitoAction;
 import static io.floci.aws.services.cognito.CognitoRestAssuredUtils.cognitoJson;
 import static org.hamcrest.Matchers.contains;
@@ -63,6 +65,7 @@ class CognitoErrorMessagesIntegrationTest {
 
     private static void assertError(Response response, String code, String message) {
         response.then().statusCode(400)
+                .header("x-amzn-ErrorType", equalTo(code + ":"))
                 .body("__type", equalTo(code))
                 .body("message", equalTo(message));
     }
@@ -177,6 +180,44 @@ class CognitoErrorMessagesIntegrationTest {
         assertError(cognitoAction("ResendConfirmationCode", """
                 {"ClientId":"%s","Username":"nobody"}
                 """.formatted(clientId)), "UserNotFoundException", pair);
+    }
+
+    @Test
+    void aPoolThatSendsNoCodeLeavesTheConfirmationToAnAdministrator() {
+        String user = """
+                {"UserPoolId":"%s","Username":"carol"}
+                """.formatted(poolId);
+        cognitoAction("SignUp", """
+                {"ClientId":"%s","Username":"carol","Password":"%s"}
+                """.formatted(clientId, PASSWORD)).then().statusCode(200);
+
+        assertError(cognitoAction("ConfirmSignUp", """
+                {"ClientId":"%s","Username":"carol","ConfirmationCode":"000000"}
+                """.formatted(clientId)), "ExpiredCodeException",
+                "Invalid code provided, please request a code again.");
+        for (String username : List.of("carol", "alice")) {
+            assertError(cognitoAction("ResendConfirmationCode", """
+                    {"ClientId":"%s","Username":"%s"}
+                    """.formatted(clientId, username)), "NotAuthorizedException",
+                    "Cannot resend codes. Auto verification not turned on.");
+        }
+        cognitoAction("AdminGetUser", user).then().statusCode(200).body("UserStatus", equalTo("UNCONFIRMED"));
+
+        cognitoAction("AdminConfirmSignUp", user).then().statusCode(200);
+        cognitoAction("AdminGetUser", user).then().statusCode(200).body("UserStatus", equalTo("CONFIRMED"));
+    }
+
+    @Test
+    void anAppClientCannotNameAScopeOrProviderThatDoesNotExist() {
+        String client = """
+                {"UserPoolId":"%s","ClientName":"unknown","AllowedOAuthFlowsUserPoolClient":true,
+                 "AllowedOAuthFlows":["client_credentials"],"GenerateSecret":true,"AllowedOAuthScopes":["%s"],
+                 "SupportedIdentityProviders":["COGNITO","%s"]}""";
+        assertError(cognitoAction("CreateUserPoolClient", client.formatted(poolId, "notes/read", "COGNITO")),
+                "ScopeDoesNotExistException", "Invalid scope requested: notes/read");
+        assertError(cognitoAction("CreateUserPoolClient", client.formatted(poolId, "openid", "NoSuchProvider")),
+                "InvalidParameterException",
+                "The provider NoSuchProvider does not exist for User Pool " + poolId + ".");
     }
 
     @Test
