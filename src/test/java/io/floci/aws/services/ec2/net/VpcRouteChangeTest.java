@@ -348,7 +348,7 @@ class VpcRouteChangeTest {
     @Test
     void aScriptOfManyArgumentsIsPutTogetherWithoutAChild() throws Exception {
         String script = "set -eu\n: '" + "x".repeat(11 * VpcRoutingCommands.ARGUMENT_LENGTH) + "'\nnft -f - <<EOF\nrule\nEOF\n";
-        String[] command = VpcRoutingCommands.shell(script);
+        String[] command = VpcRoutingCommands.shell("", script);
 
         assertEquals("eval \"${1}${2}${3}${4}${5}${6}${7}${8}${9}${10}${11}${12}\"", command[2]);
         assertEquals(script, String.join("", List.of(command).subList(4, command.length)));
@@ -415,7 +415,7 @@ class VpcRouteChangeTest {
                     command read "$@"
                 }
                 """;
-        ProcessBuilder builder = new ProcessBuilder(VpcRoutingCommands.shell(stubs + script))
+        ProcessBuilder builder = new ProcessBuilder(VpcRoutingCommands.shell("", stubs + script))
                 .redirectErrorStream(true).redirectOutput(directory.resolve("output").toFile());
         builder.environment().put("FLOCI_TEST_CALLS", calls.toString());
         builder.environment().put("FLOCI_TEST_ROUTES", routes);

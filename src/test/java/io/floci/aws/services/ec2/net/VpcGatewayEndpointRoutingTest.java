@@ -125,8 +125,8 @@ class VpcGatewayEndpointRoutingTest {
         when(docker.execCreateCmd(HELPER)).thenReturn(create);
         doAnswer(invocation -> {
             String[] argv = (String[]) invocation.getRawArguments()[0];
-            if (argv.length == 3 && "sh".equals(argv[0])) {
-                scripts.add(argv[2]);
+            if ("sh".equals(argv[0])) {
+                scripts.add(argv[argv.length - 1]);
             }
             return create;
         }).when(create).withCmd(any(String[].class));
@@ -490,8 +490,8 @@ class VpcGatewayEndpointRoutingTest {
         when(docker.execCreateCmd(helper)).thenReturn(create);
         doAnswer(invocation -> {
             String[] argv = (String[]) invocation.getRawArguments()[0];
-            if (argv.length == 3 && "sh".equals(argv[0])) {
-                scripts.add(argv[2]);
+            if ("sh".equals(argv[0])) {
+                scripts.add(argv[argv.length - 1]);
             }
             return create;
         }).when(create).withCmd(any(String[].class));
