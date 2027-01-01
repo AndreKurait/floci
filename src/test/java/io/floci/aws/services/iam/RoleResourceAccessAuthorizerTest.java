@@ -70,6 +70,9 @@ class RoleResourceAccessAuthorizerTest {
     private static final String INVOKE_ANYTHING = """
             {"Version":"2012-10-17","Statement":[
               {"Effect":"Allow","Action":"lambda:InvokeFunction","Resource":"*"}]}""";
+    private static final String INVOKE_INCOMPLETE_ARN = """
+            {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"lambda:InvokeFunction",
+            "Resource":"arn:aws:lambda"}]}""";
     private static final String INVOKE_ONLY_OVER_TLS = """
             {"Version":"2012-10-17","Statement":[
               {"Effect":"Allow","Action":"lambda:InvokeFunction","Resource":"*",
@@ -729,6 +732,31 @@ class RoleResourceAccessAuthorizerTest {
         Optional<String> refusal = authorizer.refusal(ROLE, ACTION, OWN_FUNCTION, "us-east-1", Map.of());
 
         assertThat(refusal.orElseThrow(), containsString(reason));
+    }
+
+    /** An SCP's Allow reads an incomplete ARN as it is written, so the SCP is what refuses, and the refusal says so. */
+    @Test
+    void anScpThatAllowsAnIncompleteArnIsTheRefusalsReason() {
+        when(iamService.effectiveScpLevels(ACCOUNT)).thenReturn(List.of(List.of(INVOKE_INCOMPLETE_ARN)));
+
+        Optional<String> refusal = authorizer.refusal(ROLE, ACTION, OWN_FUNCTION, "us-east-1", Map.of());
+
+        assertThat(refusal.orElseThrow(), containsString("because no service control policy allows the " + ACTION));
+    }
+
+    /** The same ARN is completed in the role's own policy, its boundary and a managed session policy, not inline. */
+    @Test
+    void anInlineSessionPolicyThatAllowsAnIncompleteArnIsTheRefusalsReason() {
+        CallerContext limited = CallerContext.of(List.of(INVOKE_INCOMPLETE_ARN))
+                .withBoundaryPolicy(INVOKE_INCOMPLETE_ARN);
+        when(iamService.resolvePrincipalContext(anyString()))
+                .thenReturn(limited.withManagedSessionPolicies(List.of(INVOKE_INCOMPLETE_ARN)));
+        assertThat(authorizer.refusal(ROLE, ACTION, OWN_FUNCTION, "us-east-1", Map.of()), equalTo(Optional.empty()));
+
+        when(iamService.resolvePrincipalContext(anyString())).thenReturn(new CallerContext(limited.identityPolicies(),
+                INVOKE_INCOMPLETE_ARN, limited.boundaryPolicyDocument()));
+        assertThat(authorizer.refusal(ROLE, ACTION, OWN_FUNCTION, "us-east-1", Map.of()).orElseThrow(),
+                containsString("because no session policy allows the " + ACTION));
     }
 
     /**

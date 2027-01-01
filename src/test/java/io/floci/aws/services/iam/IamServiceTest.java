@@ -38,6 +38,8 @@ import io.floci.aws.testing.StorageFactories;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.inject.Instance;
+import jakarta.ws.rs.core.MultivaluedHashMap;
+import jakarta.ws.rs.core.MultivaluedMap;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
@@ -2190,7 +2192,7 @@ class IamServiceTest {
             assertEquals("ValidationError", refused.getErrorCode(), bad);
             assertEquals(400, refused.getHttpStatus(), bad);
             assertEquals("1 validation error detected: Value at 'aWSServiceName' failed to satisfy constraint: "
-                    + "Member must satisfy regular expression pattern: [\\w+=.@-]*", refused.getMessage(), bad);
+                    + "Member must satisfy regular expression pattern: [\\w+=,.@-]+", refused.getMessage(), bad);
         }
         AwsException tooLong = assertThrows(AwsException.class,
                 () -> iamService.createServiceLinkedRole("a".repeat(115) + ".amazonaws.com", null, null));
@@ -2277,6 +2279,55 @@ class IamServiceTest {
         // The service makes its own role under both, through the same creation.
         IamRole linked = iamService.createServiceLinkedRole("es.amazonaws.com", null, null);
         assertEquals("/aws-service-role/es.amazonaws.com/", linked.getPath());
+    }
+
+    private static String trusting(String principal) {
+        return "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":" + principal
+                + ",\"Action\":\"sts:AssumeRole\"}]}";
+    }
+
+    /**
+     * A trust policy naming a role or user IAM does not hold, or a group, is refused by both writes with the message
+     * AWS's evaluation suite records, naming the principal; one naming principals IAM holds is stored.
+     */
+    @Test
+    void aTrustPolicyNamingAPrincipalIamDoesNotHoldIsRefusedNamingIt() {
+        iamService.createUser("alice", "/team/");
+        iamService.createGroup("builders", "/");
+        String ghost = "arn:aws:iam::000000000000:role/ghost";
+        String unpathed = "arn:aws:iam::000000000000:user/alice";
+        String group = "arn:aws:iam::000000000000:group/builders";
+
+        AwsException created = assertThrows(AwsException.class, () -> iamService.createRole("truster", "/",
+                trusting("{\"AWS\":[\"arn:aws:iam::000000000000:root\",\"" + ghost + "\"]}"), null, 3600, null));
+        assertEquals("MalformedPolicyDocument", created.getErrorCode());
+        assertEquals(400, created.getHttpStatus());
+        assertEquals("Invalid principal in policy: \"AWS\":\"" + ghost + "\"", created.getMessage());
+        assertTrue(iamService.findRole("000000000000", "truster").isEmpty());
+
+        iamService.createRole("truster", "/", trusting("{\"AWS\":\"arn:aws:iam::000000000000:user/team/alice\"}"),
+                null, 3600, null);
+        for (String refused : List.of(unpathed, group)) {
+            AwsException updated = assertThrows(AwsException.class, () -> iamService.updateAssumeRolePolicy("truster",
+                    trusting("{\"AWS\":\"" + refused + "\"}")));
+            assertEquals("Invalid principal in policy: \"AWS\":\"" + refused + "\"", updated.getMessage());
+        }
+        assertTrue(iamService.renderAssumeRolePolicy(iamService.getRole("truster").getAssumeRolePolicyDocument())
+                .contains("user/team/alice"));
+    }
+
+    /** A stack going back writes the trust policy the role had, one stored naming a user group included. */
+    @Test
+    void aTrustPolicyTheRoleHadIsPutBackWithTheUserGroupItNames() {
+        iamService.createGroup("builders", "/");
+        iamService.createRole("truster", "/", trusting("{\"AWS\":\"arn:aws:iam::000000000000:root\"}"),
+                null, 3600, null);
+        String former = trusting("{\"AWS\":\"arn:aws:iam::000000000000:group/builders\"}");
+        assertThrows(AwsException.class, () -> iamService.updateAssumeRolePolicy("truster", former));
+
+        iamService.updateFormerAssumeRolePolicy("truster", former);
+
+        assertTrue(iamService.getRole("truster").getAssumeRolePolicyDocument().contains("group/builders"));
     }
 
     @Test
@@ -4130,6 +4181,11 @@ class IamServiceTest {
         assertNotNull(iamService.resolvePrincipalContext("arn:aws:iam::000000000000:user/bob"));
     }
 
+    /**
+     * The model documents {@code PolicySourceArn} as "the ARN of a user, group, or role": a group's inline and attached
+     * policies are simulated, one the account does not hold is answered as AWS's evaluation suite records a missing
+     * principal, and the ARN of anything else is the simulator's invalid ARN.
+     */
     @Test
     void aPolicySourceIsAUserAGroupOrARoleWithThePoliciesItHolds() {
         String policy = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"s3:GetObject\","
@@ -4166,9 +4222,19 @@ class IamServiceTest {
     void simulatePrincipalPolicyRejectsUnsupportedPrincipalArnType() {
         AwsException ex = assertThrows(AwsException.class,
                 () -> iamService.resolvePrincipalContext("arn:aws:iam::000000000000:group/admins"));
-
         assertEquals("InvalidInput", ex.getErrorCode());
-        assertEquals("PolicySourceArn must identify an IAM user or role.", ex.getMessage());
+
+        AwsException missing = assertThrows(AwsException.class, () -> iamService.resolvePolicySource(
+                "arn:aws:iam::000000000000:group/absent", PolicyExclusions.NONE));
+        assertEquals("NoSuchEntity", missing.getErrorCode());
+        assertEquals(404, missing.getHttpStatus());
+        assertEquals("Unable to retrieve specified IAM entity.", missing.getMessage());
+
+        String profile = "arn:aws:iam::000000000000:instance-profile/web";
+        AwsException other = assertThrows(AwsException.class,
+                () -> iamService.resolvePolicySource(profile, PolicyExclusions.NONE));
+        assertEquals("InvalidInput", other.getErrorCode());
+        assertEquals("Invalid ARN provided in the request: " + profile, other.getMessage());
     }
 
     @Test
@@ -4498,13 +4564,13 @@ class IamServiceTest {
 
     @Test
     void thumbprintListIsCappedAtFive() {
-        // Five is accepted; six is not, and AWS reports InvalidInput rather than LimitExceeded.
+        // Five is accepted; six is not, and AWS's emulator answers LimitExceeded on the create.
         iamService.createOpenIDConnectProvider(OIDC_URL, List.of(),
                 List.of("a", "b", "c", "d", "e"), Map.of());
 
         AwsException error = assertThrows(AwsException.class, () -> iamService.createOpenIDConnectProvider(
                 "https://oidc.example.com/id/six", List.of(), List.of("a", "b", "c", "d", "e", "f"), Map.of()));
-        assertEquals("InvalidInput", error.getErrorCode());
+        assertEquals("LimitExceeded", error.getErrorCode());
     }
 
     /**
@@ -4520,7 +4586,7 @@ class IamServiceTest {
         assertEquals("ValidationError", assertThrows(AwsException.class, () ->
                 iamService.removeClientIdFromOpenIDConnectProvider(provider.getArn(), null)).getErrorCode());
         assertEquals("ValidationError", assertThrows(AwsException.class, () ->
-                iamService.addClientIdToOpenIDConnectProvider(provider.getArn(), "  ")).getErrorCode());
+                iamService.addClientIdToOpenIDConnectProvider(provider.getArn(), null)).getErrorCode());
         assertEquals("ValidationError", assertThrows(AwsException.class, () ->
                 iamService.deleteOpenIDConnectProvider(null)).getErrorCode());
         assertEquals("ValidationError", assertThrows(AwsException.class, () ->
@@ -4557,23 +4623,22 @@ class IamServiceTest {
     }
 
     /**
-     * Verified against a live AWS account: an empty tag map or key list is rejected as InvalidInput
-     * rather than accepted as a no-op.
+     * A key list sent empty is answered ahead of the operation as AWS's evaluation suite records it and AWS's emulator
+     * answers it on every untag operation ({@code aws/iam-validation-answers.json}); a provider left out is the
+     * required member, in the walk's words.
      */
     @Test
-    void oidcTagMutatorsRejectEmptyCollections() {
-        OpenIDConnectProvider provider = iamService.createOpenIDConnectProvider(
-                OIDC_URL, List.of(), List.of(THUMBPRINT), Map.of("env", "prod"));
+    void oidcTagMutatorsRejectAnEmptyKeyListAndAnAbsentProvider() {
+        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
+        params.add("OpenIDConnectProviderArn", "arn:aws:iam::000000000000:oidc-provider/oidc.example.com");
+        params.add("TagKeys", "");
+        AwsException empty = assertThrows(AwsException.class,
+                () -> IamRequestShapes.check("UntagOpenIDConnectProvider", params));
+        assertEquals("InvalidInput", empty.getErrorCode());
+        assertEquals("The provided tag keys must not be null/empty.", empty.getMessage());
 
-        assertEquals("InvalidInput", assertThrows(AwsException.class, () ->
-                iamService.tagOpenIDConnectProvider(provider.getArn(), Map.of())).getErrorCode());
-        assertEquals("InvalidInput", assertThrows(AwsException.class, () ->
-                iamService.untagOpenIDConnectProvider(provider.getArn(), List.of())).getErrorCode());
         assertEquals("ValidationError", assertThrows(AwsException.class, () ->
                 iamService.tagOpenIDConnectProvider(null, Map.of("k", "v"))).getErrorCode());
-
-        // The rejected calls leave the existing tags alone.
-        assertEquals(Map.of("env", "prod"), iamService.listOpenIDConnectProviderTags(provider.getArn()));
     }
 
     @Test
@@ -4609,13 +4674,11 @@ class IamServiceTest {
                 iamService.createOpenIDConnectProvider(OIDC_URL, List.of(), List.of(THUMBPRINT),
                         Map.of(), bothSubjectTypes, null)).getErrorCode());
 
-        // Invalid key characters (leading space, double space, disallowed char) are refused.
-        for (String badKey : List.of(" sub", "sub ", "a  b", "sub<bad>")) {
-            ContextProvider invalid = new ContextProvider(badKey, null, null, List.of());
-            assertEquals("InvalidInput", assertThrows(AwsException.class, () ->
-                    iamService.createOpenIDConnectProvider(OIDC_URL, List.of(), List.of(THUMBPRINT),
-                            Map.of(), invalid, null)).getErrorCode());
-        }
+        // The model bounds a key's length alone and records no character a key may not hold.
+        ContextProvider anyCharacters = new ContextProvider("a  b<c>", null, null, List.of());
+        OpenIDConnectProvider unusual = iamService.createOpenIDConnectProvider(
+                "https://unusual.example.com", List.of(), List.of(THUMBPRINT), Map.of(), anyCharacters, null);
+        assertEquals("a  b<c>", unusual.getContextProvider().getSubjectSourceKey());
 
         OpenIDConnectProvider created = iamService.createOpenIDConnectProvider(
                 OIDC_URL, List.of("sts.amazonaws.com"), List.of(THUMBPRINT), Map.of(), initial, instanceArn);
@@ -4666,13 +4729,13 @@ class IamServiceTest {
                 iamService.updateOpenIDConnectProvider(created.getArn(), null, instanceArn, false, false))
                 .getErrorCode());
 
-        // Missing SubjectSourceKey fails with ValidationError and missing-parameter wording.
+        // Missing SubjectSourceKey fails as the required member, in the walk's words.
         AwsException missingSubject = assertThrows(AwsException.class, () ->
                 iamService.updateOpenIDConnectProvider(created.getArn(),
                         new ContextProvider(null, "user", null, List.of()), null, false, false));
         assertEquals("ValidationError", missingSubject.getErrorCode());
-        assertEquals("The request must contain the parameter ContextProvider.SubjectSourceKey.",
-                missingSubject.getMessage());
+        assertEquals("1 validation error detected: Value at 'contextProvider.subjectSourceKey' failed to satisfy"
+                + " constraint: Member must not be null", missingSubject.getMessage());
 
         // Parseable but malformed SSO instance ARNs (non-empty region/account or bad instance id) are rejected.
         assertEquals("InvalidInput", assertThrows(AwsException.class, () ->

@@ -16,8 +16,6 @@ import io.floci.aws.services.iam.model.IamUser;
 import io.floci.aws.services.iam.model.LoginProfile;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
-import jakarta.ws.rs.core.MultivaluedHashMap;
-import jakarta.ws.rs.core.MultivaluedMap;
 import org.jboss.logging.Logger;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
@@ -209,10 +207,15 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
                 changeBoundary(snapshot, resolvedUserName, permissionsBoundary);
             }
 
+            List<String> groupsToLeave = previousGroups.stream().filter(group -> !groups.contains(group)).toList();
             for (String groupName : leavesGroups ? List.<String>of() : groups) {
                 iamService.withUser(resolvedUserName, current -> {
                     if (!current.getGroupNames().contains(groupName)) {
-                        iamService.addUserToGroup(groupName, resolvedUserName);
+                        if (ctx.takesFormerValues()) {
+                            iamService.restoreUserInGroup(groupName, resolvedUserName);
+                        } else {
+                            iamService.addUserToGroup(groupName, resolvedUserName, groupsToLeave);
+                        }
                         groupsAddedByThisAttempt.add(groupName);
                     }
                     return current;
@@ -277,8 +280,8 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
                     });
                 }
             }
-            for (String stale : previousGroups) {
-                if (!leavesGroups && !groups.contains(stale)) {
+            for (String stale : groupsToLeave) {
+                if (!leavesGroups) {
                     iamService.withUser(resolvedUserName, current -> {
                         if (current.getGroupNames().contains(stale)) {
                             iamService.removeUserFromGroup(stale, resolvedUserName);
@@ -493,9 +496,8 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
         Boolean resetRequired = ctx.resolveOptionalBoolean(declared, "PasswordResetRequired");
         Integer signinLimit = ctx.resolveOptionalInt(declared, "MaxSigninSessionDuration");
         if (signinLimit != null) {
-            MultivaluedMap<String, String> request = new MultivaluedHashMap<>();
-            request.putSingle("MaxSigninSessionDuration", Integer.toString(signinLimit));
-            IamRequestShapes.check("UpdateLoginProfile", request);
+            IamRequestShapes.checkMember("UpdateLoginProfile", "MaxSigninSessionDuration",
+                    Integer.toString(signinLimit));
         }
         return new LoginProfileSetting(password, Boolean.TRUE.equals(resetRequired), signinLimit);
     }
@@ -778,7 +780,7 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
             return false;
         }
 
-        undo.addRemoved("groups", liveGroups, groupName -> iamService.addUserToGroup(groupName, userName));
+        undo.addRemoved("groups", liveGroups, groupName -> iamService.restoreUserInGroup(groupName, userName));
         undo.addRemoved("managed", liveArns, policyArn -> reattach.getOrDefault(policyArn,
                 () -> iamService.attachUserPolicy(userName, policyArn)).run());
         inlineChanges(snapshot).forEach((name, change) -> {

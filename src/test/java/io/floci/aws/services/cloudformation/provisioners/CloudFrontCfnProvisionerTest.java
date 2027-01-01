@@ -1727,6 +1727,31 @@ class CloudFrontCfnProvisionerTest {
     }
 
     @Test
+    void rollingBackTheTagsOfAGroupThatWasDeletedSinceFailsAndWritesNone() throws Exception {
+        ConnectionGroup group = connectionGroup("cg_prior", ETAG);
+        group.setName("edge-group");
+        group.setArn("arn:aws:cloudfront::000000000000:connection-group/cg_prior");
+        when(cloudFront.getConnectionGroup("cg_prior")).thenReturn(group);
+        when(cloudFront.listTagsForResource(group.getArn())).thenReturn(Map.of("team", "blue"));
+        JsonNode after = json("""
+                {"Name": "edge-group", "Tags": [{"Key": "team", "Value": "red"}]}
+                """);
+        StackResource r = resource(CONNECTION_GROUP_TYPE, "cg_prior", Map.of("Id", "cg_prior"));
+        provisioner.provision(r, after, ProvisionContexts.changing(CONNECTION_GROUP_TYPE, "cg_prior", json("""
+                {"Name": "edge-group", "Tags": [{"Key": "team", "Value": "blue"}]}
+                """), after));
+        verify(cloudFront).tagResource(group.getArn(), Map.of("team", "red"));
+        when(cloudFront.listTagsForResource(group.getArn())).thenReturn(Map.of());
+        when(cloudFront.getConnectionGroup("cg_prior"))
+                .thenThrow(new AwsException("EntityNotFound", "The connection group does not exist.", 404));
+
+        AwsException gone = assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(r));
+
+        assertEquals("EntityNotFound", gone.getErrorCode());
+        verify(cloudFront, never()).tagResource(group.getArn(), Map.of("team", "blue"));
+    }
+
+    @Test
     void deleteOfAnEnabledGroupDisablesItFirstAndDeletesWithTheNewEtag() {
         ConnectionGroup group = connectionGroup(ID, ETAG);
         group.setEnabled(true);

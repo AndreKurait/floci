@@ -574,10 +574,13 @@ public class CodeDeployCfnProvisioner implements CfnResourceProvisioner {
         }
     }
 
+    /** Puts back the tags {@code snapshot} has. Fails for an application that was deleted since, and tags nothing. */
     private void restoreTags(JsonNode snapshot) {
-        String arn = codeDeployService.applicationArn(JsonNodes.asText(snapshot.path("region")),
-                JsonNodes.asText(snapshot.path("name")));
-        reconcileTags(arn, Ec2Tags.touchedKeys(snapshot), CfnRollback.snapshotTags(snapshot));
+        String region = JsonNodes.asText(snapshot.path("region"));
+        String name = JsonNodes.asText(snapshot.path("name"));
+        codeDeployService.getApplication(region, name);
+        reconcileTags(codeDeployService.applicationArn(region, name), Ec2Tags.touchedKeys(snapshot),
+                CfnRollback.snapshotTags(snapshot));
     }
 
     private void reconcileTags(String arn, Collection<String> managedKeys, Map<String, String> desired) {

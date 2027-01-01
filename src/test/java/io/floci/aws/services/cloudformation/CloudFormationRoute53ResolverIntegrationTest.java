@@ -138,16 +138,16 @@ class CloudFormationRoute53ResolverIntegrationTest {
         return "old".equals(stage) ? "Do53" : "DoH";
     }
 
-    private static void assertEndpoint(String id, String stage, List<String> addresses) {
+    private void assertEndpoint(String id, String stage, List<String> addresses) {
         JsonPath endpoint = call("GetResolverEndpoint", "ResolverEndpointId", id, 200);
         assertEquals(stage, endpoint.getString("ResolverEndpoint.Name"));
         assertEquals(List.of(protocol(stage)), endpoint.getList("ResolverEndpoint.Protocols"));
         assertEquals(addresses, call("ListResolverEndpointIpAddresses", "ResolverEndpointId", id, 200)
                 .getList("IpAddresses.Ip", String.class).stream().sorted().toList());
-        assertTags(endpoint.getString("ResolverEndpoint.Arn"), stage);
+        assertTags(endpoint.getString("ResolverEndpoint.Arn"), "Endpoint", stage);
     }
 
-    private static void assertRule(String id, String stage, String domain, String endpoint) {
+    private void assertRule(String id, String stage, String domain, String endpoint) {
         JsonPath rule = call("GetResolverRule", "ResolverRuleId", id, 200);
         assertEquals(stage, rule.getString("ResolverRule.Name"));
         assertEquals(domain, rule.getString("ResolverRule.DomainName"));
@@ -155,12 +155,13 @@ class CloudFormationRoute53ResolverIntegrationTest {
         assertEquals(List.of("old".equals(stage) ? "10.93.2.10" : "10.93.2.20"),
                 rule.getList("ResolverRule.TargetIps.Ip"));
         assertEquals(List.of(5353), rule.getList("ResolverRule.TargetIps.Port"));
-        assertTags(rule.getString("ResolverRule.Arn"), stage);
+        assertTags(rule.getString("ResolverRule.Arn"), "Rule", stage);
     }
 
-    private static void assertTags(String arn, String stage) {
-        assertEquals(Map.of("stage", stage, "kept", "1"), call("ListTagsForResource", "ResourceArn", arn, 200)
-                .getMap("Tags.collectEntries { [it.Key, it.Value] }"));
+    private void assertTags(String arn, String logicalId, String stage) {
+        assertEquals(stack.withOwnTags(logicalId, Map.of("stage", stage, "kept", "1")),
+                call("ListTagsForResource", "ResourceArn", arn, 200)
+                        .getMap("Tags.collectEntries { [it.Key, it.Value] }"));
     }
 
     private static String validation(String vpc) {

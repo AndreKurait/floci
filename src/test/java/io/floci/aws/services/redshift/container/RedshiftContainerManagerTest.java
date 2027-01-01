@@ -31,6 +31,7 @@ import io.floci.aws.services.redshift.RedshiftDbIdentityProvisioner;
 import io.floci.aws.services.redshift.TempGroupGrantTracker;
 import io.floci.aws.services.redshift.TempRolePasswordTracker;
 import io.floci.aws.services.redshift.model.Cluster;
+import io.floci.aws.testutil.LogCapture;
 import io.floci.aws.testutil.SharedDaemon;
 import io.floci.core.docker.ContainerDetector;
 import io.floci.core.docker.DockerHostResolver;
@@ -1370,5 +1371,59 @@ class RedshiftContainerManagerTest {
         assertEquals(Optional.of(handle), manager.getContainer(ACCOUNT_ID, "owned"));
         manager.stop(ACCOUNT_ID, "owned");
         assertTrue(manager.getContainer(ACCOUNT_ID, "owned").isEmpty());
+    }
+
+    @Test
+    void datePartMigrationSqlExtractsFunctionOnlyMigrationWithoutDrops() {
+        String sql = RedshiftContainerManager.datePartMigrationSql();
+
+        assertFalse(sql.isBlank());
+        assertTrue(sql.contains("CREATE SCHEMA IF NOT EXISTS floci_internal;"));
+        assertTrue(sql.contains("CREATE OR REPLACE FUNCTION floci_internal.unsupported_datepart(part text)"));
+        assertTrue(sql.contains("CREATE OR REPLACE FUNCTION floci_internal.normalize_datepart(part text)"));
+        assertTrue(sql.contains("CREATE OR REPLACE FUNCTION floci_internal.date_part_field(part text)"));
+        assertTrue(sql.contains("CREATE OR REPLACE FUNCTION floci_internal.redshift_date_part("));
+        assertTrue(sql.contains("CREATE OR REPLACE FUNCTION pg_catalog.pgdate_part("));
+        assertFalse(sql.toUpperCase().contains("DROP "));
+    }
+
+    /** Before the catalog is closed, which looks at what the databases have. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void anAdoptedContainerGetsPgdatePartInEveryDatabase(boolean resumed) {
+        when(lifecycleManager.flociCreatedContainerId(anyString(), any())).thenReturn(Optional.of("original"));
+        when(lifecycleManager.adopt(eq("original"), eq(List.of(5432)), any())).thenReturn(
+                new ContainerInfo("original", Map.of(5432, new EndpointInfo("localhost", 5433))));
+        List<List<String>> commands = ContainerExecStubs.completeEveryExec(dockerClient, "original", 0, "", "");
+
+        if (resumed) {
+            manager.resume(ACCOUNT_ID, "warehouse", "admin", "analytics");
+            verify(dockerClient, never()).copyArchiveToContainerCmd(anyString());
+        } else {
+            manager.adoptOrStart(ACCOUNT_ID, "warehouse", "admin", "pass");
+        }
+
+        String database = resumed ? "analytics" : "dev";
+        assertEquals(List.of(
+                List.of("sh", "-c", RedshiftContainerManager.inEveryDatabase(
+                        RedshiftContainerManager.datePartMigrationSql()), "sh", "admin", database),
+                List.of("sh", "-c", RedshiftContainerManager.CATALOG_PRIVILEGES_SCRIPT, "sh", "admin", database)),
+                commands.subList(commands.size() - 2, commands.size()));
+    }
+
+    @Test
+    void aClusterWithoutPgdatePartComesUpWithAWarning() {
+        when(lifecycleManager.flociCreatedContainerId(anyString(), any())).thenReturn(Optional.of("original"));
+        when(lifecycleManager.adopt(eq("original"), eq(List.of(5432)), any())).thenReturn(
+                new ContainerInfo("original", Map.of(5432, new EndpointInfo("localhost", 5433))));
+        // The first command waits for the server, the second brings the functions.
+        ContainerExecStubs.completeEveryExec(dockerClient, "original", List.of(0L, 123L, 0L), "",
+                "ERROR:  permission denied\nin database analytics");
+
+        List<String> logged = LogCapture.formattedFromThisThread(RedshiftContainerManager.class, () -> assertEquals(
+                "original", manager.resume(ACCOUNT_ID, "warehouse", "admin", "dev").getContainerId()));
+
+        assertTrue(logged.stream().anyMatch(line -> line.contains("pgdate_part migration in container original")
+                && line.contains("in database analytics")), logged.toString());
     }
 }

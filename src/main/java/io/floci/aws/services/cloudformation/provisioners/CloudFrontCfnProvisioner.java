@@ -180,6 +180,9 @@ public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
             connectionGroupAttributes(resource, cloudFrontService.restoreConnectionGroup(
                     MAPPER.convertValue(snapshot, ConnectionGroup.class)));
             resource.getAttributes().remove(CfnRollback.CONNECTION_GROUP_UPDATE_SNAPSHOT_ATTR);
+        } else if (MovedTags.recorded(resource)) {
+            // Fails for a group that was deleted since, whose ARN still takes tags.
+            cloudFrontService.getConnectionGroup(resource.getPhysicalId());
         }
         MovedTags.restore(resource, this::tagCalls);
         return true;

@@ -250,6 +250,28 @@ class IamGroupCfnProvisionerTest {
         assertEquals(List.of(), iam.getGroup("one").getUserNames());
     }
 
+    /** A user is in ten groups at most: one the update moves from a group to another stays within them. */
+    @Test
+    void anUpdateMovesAUserOfTenGroupsFromOneToAnother() {
+        members("one");
+        members("two");
+        for (int number = 1; number < 10; number++) {
+            members("other" + number, "ann");
+        }
+        String before = "{'GroupName':'one','Users':['ann']}";
+        StackResource addition = createdAddition(before);
+
+        StackResource updated = updated(additions, addition, before, "{'GroupName':'two','Users':['ann']}");
+
+        assertEquals(List.of("ann"), iam.getGroup("two").getUserNames());
+        assertEquals(10, iam.getUser("ann").getGroupNames().size());
+        assertTrue(additions.rollbackUpdate(updated));
+        assertEquals(List.of("ann"), iam.getGroup("one").getUserNames());
+        assertEquals(List.of(), iam.getGroup("two").getUserNames());
+        assertEquals("LimitExceeded", assertThrows(AwsException.class,
+                () -> createdAddition("{'GroupName':'two','Users':['ann']}")).getErrorCode());
+    }
+
     @Test
     void anUnknownUserOrGroupLeavesNoMembership() {
         members("one");

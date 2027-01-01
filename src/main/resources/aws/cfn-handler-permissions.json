@@ -1,5 +1,5 @@
 {
-  "_source": {"generator": "tools/aws/regen_cfn_handler_permissions.py", "schemas": "https://schema.cloudformation.us-east-1.amazonaws.com/CloudformationSchema.zip", "retrieved": "2026-12-31", "note": "make cfn-handler-permissions-verify checks the file against AWS."},
+  "_source": {"generator": "tools/aws/regen_cfn_handler_permissions.py", "schemas": "https://schema.cloudformation.us-east-1.amazonaws.com/CloudformationSchema.zip", "retrieved": "2027-01-01", "note": "make cfn-handler-permissions-verify checks the file against AWS."},
   "types": {
     "AWS::ACMPCA::Certificate": {
       "identifier": ["Arn", "CertificateAuthorityArn"],
@@ -4257,7 +4257,7 @@
         "list": ["codedeploy:ListApplications"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["codedeploy:TagResource", "codedeploy:UntagResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
+      "tags": {"property": "/properties/Tags", "form": "list"}
     },
     "AWS::CodeDeploy::DeploymentConfig": {
       "identifier": ["DeploymentConfigName"],
@@ -17440,7 +17440,7 @@
         "list": ["route53resolver:ListResolverEndpoints"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["route53resolver:TagResource", "route53resolver:UntagResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
+      "tags": {"property": "/properties/Tags", "form": "list"}
     },
     "AWS::Route53Resolver::ResolverQueryLoggingConfig": {
       "identifier": ["Id"],
@@ -17472,7 +17472,7 @@
         "list": ["route53resolver:ListResolverRules"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["route53resolver:TagResource", "route53resolver:UntagResource"]},
-      "tags": {"property": "/properties/Tags", "form": "list", "system": false}
+      "tags": {"property": "/properties/Tags", "form": "list"}
     },
     "AWS::Route53Resolver::ResolverRuleAssociation": {
       "identifier": ["ResolverRuleAssociationId"],
