@@ -1,13 +1,18 @@
 package io.floci.aws.services.cloudwatch.metrics;
 
+import io.floci.aws.services.cloudwatch.metrics.MetricKeyIndex.Day;
 import io.floci.aws.services.cloudwatch.metrics.MetricKeyIndex.Hour;
+import io.floci.aws.services.cloudwatch.metrics.MetricKeyIndex.Oldest;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.ToIntBiFunction;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -44,6 +49,10 @@ class MetricKeyIndexTest {
 
     private static final String ACCOUNT = "000000000000";
     private static final String SERIES = "us-east-1::AWS/SQS::NumberOfMessagesSent::QueueName=orders::";
+    private static final ToIntBiFunction<String, String> NO_DAYS =
+            (account, key) -> fail("Only a packed day has hours: " + key);
+    private static final int DAY = 86_400;
+    private static final int HOUR = 3_600;
 
     private static String key(String series, long timestamp, String id) {
         return series + MetricKeyIndex.timestampSegment(timestamp) + "::" + id;
@@ -145,7 +154,7 @@ class MetricKeyIndexTest {
         MetricKeyIndex index = new MetricKeyIndex();
         String key = key(SERIES, 60, "a");
         List<Runnable> removals = List.of(() -> index.remove(ACCOUNT, key),
-                () -> index.removeBefore("AWS/SQS", 3_600), () -> index.removeOldest("AWS/SQS", 0, 0));
+                () -> index.removeBefore("AWS/SQS", 3_600), () -> index.removeOldest("AWS/SQS", 0, 0, NO_DAYS));
         for (Runnable removal : removals) {
             index.add(ACCOUNT, key);
             assertEquals(1, index.seriesCount(ACCOUNT));
@@ -168,7 +177,7 @@ class MetricKeyIndexTest {
         }
         index.add("111111111111", key(SERIES, 5, "g"));
 
-        Map<String, Set<String>> removed = index.removeOldest("AWS/SQS", 4, 3);
+        Map<String, Set<String>> removed = index.removeOldest("AWS/SQS", 4, 3, NO_DAYS).removed();
 
         assertEquals(Map.of(ACCOUNT, Set.of(key(SERIES, 10, "a"), key(received, 20, "b"))), removed);
         assertEquals(List.of(key(SERIES, 30, "c"), key(SERIES, 50, "e")), index.keysBetween(ACCOUNT, SERIES, 0, 120));
@@ -183,7 +192,112 @@ class MetricKeyIndexTest {
         index.add(ACCOUNT, key(SERIES, 10, "a"));
         index.add(ACCOUNT, key(SERIES, 20, "b"));
 
-        assertEquals(Map.of(), index.removeOldest("AWS/SQS", 2, 1));
+        assertEquals(Map.of(), index.removeOldest("AWS/SQS", 2, 1, NO_DAYS).removed());
         assertEquals(2, index.keysBetween(ACCOUNT, SERIES, 0, 120).size());
+    }
+
+    /** A day under way waits for three hours that have something to add, one that is over for anything to add up. */
+    @Test
+    void daysArePackedFewTimesWhileTheyLastAndOnceTheyAreOver() {
+        MetricKeyIndex index = new MetricKeyIndex();
+        addAll(index, "us-east-1::A::Two::::", DAY, DAY + 10, DAY + HOUR);
+        addAll(index, "us-east-1::A::Three::::", DAY, DAY + HOUR, DAY + 5 * HOUR - 1, DAY + 5 * HOUR);
+        addAll(index, "us-east-1::A::OverWithOne::::", 50, DAY);
+        addAll(index, "us-east-1::A::OverWithTwo::::", 50, 60, DAY);
+        addAll(index, "us-east-1::A::OverAndPacked::::", 50, DAY);
+        addAll(index, MetricKeyIndex.DAYS + "us-east-1::A::OverAndPacked::::", 0);
+        addAll(index, MetricKeyIndex.DAYS + "us-east-1::A::OverWithOne::::", DAY);
+
+        Map<String, List<Day>> days = new HashMap<>();
+        index.eachDayToPack(DAY + 5 * HOUR, 1_000, 1_000,
+                part -> part.forEach(day -> days.computeIfAbsent(day.series(), series -> new ArrayList<>()).add(day)));
+
+        assertEquals(Map.of(
+                "us-east-1::A::Three::::",
+                List.of(day("us-east-1::A::Three::::", DAY, DAY, DAY + HOUR, DAY + 5 * HOUR - 1)),
+                "us-east-1::A::OverWithTwo::::", List.of(day("us-east-1::A::OverWithTwo::::", 0, 50, 60)),
+                "us-east-1::A::OverAndPacked::::", List.of(day("us-east-1::A::OverAndPacked::::", 0, 50))), days);
+    }
+
+    /** One for each unit: they have the same timestamp, and are nothing that hours are joined of. */
+    @Test
+    void packedDaysAreNoHoursToJoin() {
+        MetricKeyIndex index = new MetricKeyIndex();
+        index.add(ACCOUNT, key(MetricKeyIndex.DAYS + SERIES, 0, "Count"));
+        index.add(ACCOUNT, key(MetricKeyIndex.DAYS + SERIES, 0, "Bytes"));
+
+        index.eachHourWithSeveral(DAY, 1_000, hours -> fail("Packed days: " + hours));
+        index.eachDayToPack(2 * DAY, 1_000, 1_000, days -> fail("Packed days: " + days));
+    }
+
+    @Test
+    void aRoundOfPackingEndsWithTheKeysItMayTake() {
+        MetricKeyIndex index = new MetricKeyIndex();
+        for (int metric = 0; metric < 10; metric++) {
+            addAll(index, "us-east-1::A::M" + metric + "::::", 1, 2, 3);
+        }
+
+        for (int[] sizes : new int[][] {
+                {6, 1_000, 6, 6, 6, 6, 6}, {1_000, 12, 12}, {6, 10, 6, 6}, {1_000, 1_000, 30}}) {
+            List<Integer> parts = new ArrayList<>();
+            index.eachDayToPack(DAY, sizes[0], sizes[1],
+                    part -> parts.add(part.stream().mapToInt(day -> day.keys().size()).sum()));
+            assertEquals(Arrays.stream(sizes).skip(2).boxed().toList(), parts);
+        }
+    }
+
+    /** Its key has the day's first second, and the last of its datapoints can be a day younger. */
+    @Test
+    void aPackedDayIsOldOnceItsLastSecondIs() {
+        for (boolean ofANamespace : new boolean[] {true, false}) {
+            MetricKeyIndex index = new MetricKeyIndex();
+            addAll(index, SERIES, 0, 2 * DAY - HOUR);
+            addAll(index, MetricKeyIndex.DAYS + SERIES, 0, DAY);
+            for (int[] cutoffAndLeft : new int[][] {{DAY - 1, 3}, {DAY, 2}, {2 * DAY - 1, 2}, {2 * DAY, 0}}) {
+                if (ofANamespace) {
+                    index.removeBefore("AWS/SQS", cutoffAndLeft[0]);
+                } else {
+                    index.eachBefore(cutoffAndLeft[0], 1_000, keys -> keys.forEach(
+                            (account, old) -> old.forEach(key -> index.remove(account, key))));
+                }
+                assertEquals(cutoffAndLeft[1], index.keysBetween(ACCOUNT, SERIES, 0, 5 * DAY).size()
+                        + index.keysBetween(ACCOUNT, MetricKeyIndex.DAYS + SERIES, 0, 5 * DAY).size());
+            }
+        }
+    }
+
+    @Test
+    void removeOldest_countsTheHoursOfAPackedDayAndTakesThemOneByOne() {
+        String received = "us-east-1::AWS/SQS::NumberOfMessagesReceived::QueueName=orders::";
+        MetricKeyIndex index = new MetricKeyIndex();
+        addAll(index, MetricKeyIndex.DAYS + SERIES, 0);
+        addAll(index, MetricKeyIndex.DAYS + received, 0);
+        addAll(index, received, HOUR, 5 * HOUR);
+        String sentDay = key(MetricKeyIndex.DAYS + SERIES, 0, "a");
+        String receivedDay = key(MetricKeyIndex.DAYS + received, 0, "a");
+        // Hours 0, 2 and 4 of the one and 0 of the other: six entries with the two of an hour each.
+        ToIntBiFunction<String, String> hours = (account, key) -> key.equals(sentDay) ? 0b10101 : 0b1;
+
+        assertEquals(new Oldest(Map.of(), Map.of()), index.removeOldest("AWS/SQS", 6, 1, hours));
+
+        assertEquals(new Oldest(Map.of(ACCOUNT, Set.of(receivedDay, key(received, HOUR, "a"))),
+                        Map.of(ACCOUNT, Map.of(sentDay, 3L * HOUR))),
+                index.removeOldest("AWS/SQS", 5, 2, hours));
+        assertTrue(index.contains(ACCOUNT, sentDay));
+        assertFalse(index.contains(ACCOUNT, receivedDay));
+
+        assertEquals(new Oldest(Map.of(ACCOUNT, Set.of(sentDay)), Map.of(ACCOUNT, Map.of())),
+                index.removeOldest("AWS/SQS", 1, 1, (account, key) -> 0b10000));
+        assertEquals(1, index.seriesCount(ACCOUNT));
+    }
+
+    private static void addAll(MetricKeyIndex index, String series, long... timestamps) {
+        for (long timestamp : timestamps) {
+            index.add(ACCOUNT, key(series, timestamp, "a"));
+        }
+    }
+
+    private static Day day(String series, long start, long... timestamps) {
+        return new Day(ACCOUNT, series, start, Arrays.stream(timestamps).mapToObj(at -> key(series, at, "a")).toList());
     }
 }

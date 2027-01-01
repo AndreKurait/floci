@@ -6,6 +6,7 @@ import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 
 @RegisterForReflection
@@ -27,7 +28,7 @@ public class MetricDatum {
     /** The samples of a record that holds several: the value of each, or a statistic set's minimum, and its count. */
     private double[] sampleValues;
     private double[] sampleWeights;
-    /** The seconds from {@code timestamp} to each sample. Null when all were taken then. */
+    /** The seconds from {@code timestamp} to each sample. Null when all were taken then. Alone, it is a packed day. */
     private int[] sampleOffsets;
     /** The sum and the maximum of each sample. Null when none is a statistic set: both follow from its value then. */
     private double[] sampleSums;
@@ -94,6 +95,11 @@ public class MetricDatum {
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public int[] getSampleOffsets() { return sampleOffsets == null ? null : sampleOffsets.clone(); }
     public void setSampleOffsets(int[] offsets) { sampleOffsets = offsets == null ? null : offsets.clone(); }
+    public boolean hasSampleOffsets() { return sampleOffsets != null; }
+    /** The first of them, and no more than {@code count}, without a copy of all. */
+    public int[] firstSampleOffsets(int count) {
+        return sampleOffsets == null ? new int[0] : Arrays.copyOf(sampleOffsets, Math.min(count, sampleOffsets.length));
+    }
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public double[] getSampleSums() { return sampleSums == null ? null : sampleSums.clone(); }
@@ -105,6 +111,8 @@ public class MetricDatum {
 
     @JsonIgnore
     public boolean hasPackedSamples() { return sampleValues != null || sampleWeights != null; }
+    /** How many samples have a value here, without a copy of them. */
+    public int sampleValueCount() { return sampleValues == null ? 0 : sampleValues.length; }
 
     public String getUnit() { return unit; }
     public void setUnit(String unit) { this.unit = unit; }

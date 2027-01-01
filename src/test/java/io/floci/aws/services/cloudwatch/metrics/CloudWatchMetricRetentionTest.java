@@ -40,7 +40,7 @@ class CloudWatchMetricRetentionTest {
             for (String namespace : NAMESPACES) {
                 put(service, account, namespace, start);
                 put(service, account, namespace, start.plusSeconds(3_599));
-                put(service, account, namespace, start.plusSeconds(3_600));
+                put(service, account, namespace, start.plus(Duration.ofDays(1)));
             }
         }
         clock.advance(Duration.ofHours(3));
@@ -56,7 +56,7 @@ class CloudWatchMetricRetentionTest {
 
         assertEquals(5, store.keys().size());
         for (String namespace : NAMESPACES) {
-            assertEquals(List.of(start.plusSeconds(3_600)), timestamps(service, namespace));
+            assertEquals(List.of(start.plus(Duration.ofDays(1))), timestamps(service, namespace));
         }
     }
 
