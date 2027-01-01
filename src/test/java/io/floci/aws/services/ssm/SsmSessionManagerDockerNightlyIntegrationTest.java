@@ -510,15 +510,17 @@ class SsmSessionManagerDockerNightlyIntegrationTest {
                 done
                 """;
         String arguments = String.join(" ", Stream.of(payloads).map(SsmSessionFixture::quote).toList());
-        return fixture.successfulExec(session.clientContainer(),
-                "LC_ALL=C timeout 8s bash -ec " + SsmSessionFixture.quote(probe) + " echo-probe " + arguments);
+        ContainerExec.Result result = fixture.exec(session.clientContainer(),
+                "LC_ALL=C timeout 8s bash -ec " + SsmSessionFixture.quote(probe) + " echo-probe " + arguments, 15);
+        assertEquals(0L, result.exitCode(), () -> result.summary() + "\n" + session.programLogs());
+        return result.stdout();
     }
 
     /**
      * psql's connect timeout covers the whole handshake (SSL probe, startup, SCRAM), each message of which
      * crosses plugin, agent and database. A first connection that stalls inside it is retried on a fresh
-     * connection, which opens a new stream; a forwarder that never carries a query fails with psql's output
-     * and the plugin's log.
+     * connection, which opens a new stream; a forwarder that never carries a query fails with psql's output,
+     * the plugin's and both programs' logs.
      */
     private String queryPostgresThroughForwarder(SsmSessionFixture.Session session) {
         AtomicReference<String> output = new AtomicReference<>();
@@ -526,7 +528,8 @@ class SsmSessionManagerDockerNightlyIntegrationTest {
             ContainerExec.Result result = fixture.exec(session.clientContainer(),
                     "PGPASSWORD=session-test PGCONNECT_TIMEOUT=5 psql -h 127.0.0.1 -p 15432 "
                             + "-U postgres -d session_test -Atc 'select inet_client_addr(), 6 * 7'", 15);
-            assertEquals(0L, result.exitCode(), () -> result.summary() + "\nplugin log:\n" + session.output());
+            assertEquals(0L, result.exitCode(), () -> result.summary() + "\nplugin output:\n" + session.output()
+                    + "\n" + session.programLogs());
             output.set(result.stdout());
         });
         return output.get();
