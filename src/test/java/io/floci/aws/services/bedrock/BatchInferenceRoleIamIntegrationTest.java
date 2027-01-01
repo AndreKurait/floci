@@ -165,11 +165,11 @@ class BatchInferenceRoleIamIntegrationTest {
             AwsServiceException refused = AwsSdkErrors.assertAwsError("AccessDeniedException", 403,
                     () -> create(caller, role, r -> r.modelId(model)));
             assertTrue(refused.getMessage().contains("on resource: " + model), refused.getMessage());
-            create(caller, role, r -> { });
+            ended(create(caller, role, r -> { }));
 
             iam.putUserPolicy(r -> r.userName(name).policyName("p")
                     .policyDocument(policyOf(others + "," + statement("Allow", create, model))));
-            create(caller, role, r -> r.modelId(model));
+            ended(create(caller, role, r -> r.modelId(model)));
         }
     }
 
@@ -264,7 +264,11 @@ class BatchInferenceRoleIamIntegrationTest {
 
     /** The job of {@code role} once it has ended: over this test's bucket and its model, unless changed. */
     private GetModelInvocationJobResponse run(String role, Consumer<CreateModelInvocationJobRequest.Builder> change) {
-        String arn = create(bedrock, role, change);
+        return ended(create(bedrock, role, change));
+    }
+
+    /** The job once it has ended: until then it can still write to the bucket, which the clean-up empties. */
+    private GetModelInvocationJobResponse ended(String arn) {
         return await("Batch inference job " + arn)
                 .pollDelay(Duration.ZERO)
                 .pollInterval(Duration.ofMillis(20))
