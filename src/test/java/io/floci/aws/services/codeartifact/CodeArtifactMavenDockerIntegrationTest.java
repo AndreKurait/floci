@@ -29,10 +29,12 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Stream;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.startsWith;
+import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -868,6 +870,31 @@ class CodeArtifactMavenDockerIntegrationTest {
         assertTrue(packageNames.contains("depcheck-parent"));
         assertTrue(dependencyTypes.contains("test"), "expected a test-scoped entry among " + dependencyTypes);
         assertTrue(packageNames.contains("depcheck-dep"));
+    }
+
+    /**
+     * The directory {@code com/example/outer} is that of {@code com.example:outer} and holds the one of {@code
+     * com.example.outer:inner}, as its version's directory holds a version of {@code com.example.outer:2.0.0}.
+     */
+    @Test
+    @Order(26)
+    void deletingAPackageKeepsThePackagesBelowItsDirectory() {
+        String maven = "/codeartifact/maven/" + DOMAIN + "/" + REPO + "/com/example/outer/";
+        String outer = "domain=" + DOMAIN + "&repository=" + REPO + "&format=maven&namespace=com.example&package=outer";
+        String own = "2.0.0/outer-2.0.0.jar";
+        List<String> others = List.of("inner/1.0.0/inner-1.0.0.jar", "2.0.0/7/2.0.0-7.jar");
+        Stream.concat(Stream.of(own), others.stream()).forEach(path -> given()
+                .header("Authorization", "Bearer " + bearerToken).body(path.getBytes(StandardCharsets.UTF_8))
+                .put(maven + path).then().statusCode(200));
+        given().header("Authorization", AUTH).post("/v1/package/versions?" + outer)
+                .then().statusCode(200).body("versions.version", equalTo(List.of("2.0.0")));
+
+        given().header("Authorization", AUTH).delete("/v1/package?" + outer).then().statusCode(200);
+
+        assertAll(others.stream().map(path -> () -> given().header("Authorization", "Bearer " + bearerToken)
+                .get(maven + path).then().statusCode(200)));
+        given().header("Authorization", "Bearer " + bearerToken).get(maven + own).then().statusCode(404);
+        given().header("Authorization", AUTH).get("/v1/package?" + outer).then().statusCode(404);
     }
 
     /**

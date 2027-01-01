@@ -254,7 +254,7 @@ public class CodeArtifactMavenController {
         return packages;
     }
 
-    private static boolean isMavenMetadataFile(String filename) {
+    static boolean isMavenMetadataFile(String filename) {
         return filename.equals("maven-metadata.xml") || filename.startsWith("maven-metadata.xml.");
     }
 
