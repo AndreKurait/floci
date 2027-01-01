@@ -634,6 +634,11 @@ These operations store what they are given and return it, so code that manages t
   responses. The request reaches Floci with the origin's domain as its `Host`, and dot segments cannot
   leave the origin path. A forwarded viewer `Host` is a 502, since it would route the request back to the
   distribution. The same hosts on any other port are still refused unless allowlisted.
+- An origin that Floci serves itself (this Floci by its own address, an execute-api or Web Function endpoint, or S3
+  for a presigned request) is asked only for the page whose path chose the cache behavior, which is the viewer's path
+  decoded and normalized. A path whose dot segments can be read in more than one way is a 400, and a viewer with a
+  custom policy gets a 403 unless the policy names the URL as sent or also covers the path without its dot segments. An
+  origin outside Floci is sent the path as the viewer sent it, as on AWS.
 - A custom origin whose domain is an execute-api endpoint (`{apiId}.execute-api.{region}.amazonaws.com`) of an
   HTTP or REST API that exists in this Floci is served by Floci itself, at the address the viewer reached,
   through the same host routing as a direct call. The origin path names the stage, as on AWS. Neither DNS nor

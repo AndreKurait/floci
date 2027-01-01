@@ -56,7 +56,30 @@ public class ApiGatewayExecuteRouteContext {
                 context != null ? RequestConnection.headerKeys(context.request()) : Map.of());
     }
 
-    String receivedPath() {
+    /**
+     * Keeps the path of the request, from which the route is chosen, authorizers and policies are asked and an
+     * integration's address is built, or answers false for one that can name different pages ({@link ExecuteApiPath}).
+     */
+    boolean receivePath(String decoded, UriInfo uriInfo) {
+        requestPath = ExecuteApiPath.of(decoded, uriInfo == null ? null : sentPath(uriInfo), receivedPath())
+                .orElse(null);
+        return requestPath != null;
+    }
+
+    ExecuteApiPath requestPath() {
+        return requestPath;
+    }
+
+    /** The request's path in Floci's own form, still encoded: the one kept, or before that the one sent. */
+    String encodedPath(UriInfo uriInfo) {
+        return requestPath != null ? requestPath.encoded() : sentPath(uriInfo);
+    }
+
+    private String sentPath(UriInfo uriInfo) {
+        return rewrittenRequestPath != null ? rewrittenRequestPath : uriInfo.getRequestUri().getRawPath();
+    }
+
+    private String receivedPath() {
         RoutingContext context = currentVertxRequest != null ? currentVertxRequest.getCurrent() : null;
         return context != null ? context.request().path() : null;
     }
@@ -107,6 +130,7 @@ public class ApiGatewayExecuteRouteContext {
     private boolean restApiRoute;
     private String signedRequestPath;
     private String rewrittenRequestPath;
+    private ExecuteApiPath requestPath;
     private ApiGatewayService.CustomDomainRoute mappedDomain;
 
     void routeToMappedApi(ApiGatewayService.CustomDomainRoute domain, boolean restApi) {

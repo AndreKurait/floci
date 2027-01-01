@@ -531,6 +531,10 @@ public class ApiGatewayExecuteController {
 
     Response dispatch(String httpMethod, String apiId, String stageName,
                               String proxy, HttpHeaders headers, UriInfo uriInfo, byte[] body) {
+        // Before an API is looked up: a path with more than one reading is no API's.
+        if (!routeContext.receivePath("/" + (proxy == null ? "" : proxy), uriInfo)) {
+            return Response.status(400).entity(jsonMessage("Bad Request")).type(MediaType.APPLICATION_JSON).build();
+        }
         String region = regionResolver.resolveRegion(headers);
         ApiGatewayService.CustomDomainRoute mappedDomain = routeContext.mappedDomain();
         if (mappedDomain != null) {
@@ -546,7 +550,7 @@ public class ApiGatewayExecuteController {
                 applyApiOwnerContext(owner.get());
                 httpApiRegion = owner.get().region();
             }
-            return dispatchV2(httpMethod, apiId, stageName, proxy, headers, uriInfo, body, httpApiRegion);
+            return dispatchV2(httpMethod, apiId, stageName, headers, uriInfo, body, httpApiRegion);
         }
 
         String preferredRegion = region;
@@ -580,13 +584,13 @@ public class ApiGatewayExecuteController {
             Optional<ApiGatewayV2Service.ApiOwner> owner = apiGatewayV2Service.findApiOwner(apiId);
             if (owner.isPresent()) {
                 applyApiOwnerContext(owner.get());
-                return dispatchV2(httpMethod, apiId, stageName, proxy, headers, uriInfo, body, owner.get().region());
+                return dispatchV2(httpMethod, apiId, stageName, headers, uriInfo, body, owner.get().region());
             }
 
             String v2Region = apiGatewayV2Service.resolveApiRegion(preferredRegion, apiId);
             try {
                 apiGatewayV2Service.getApi(v2Region, apiId);
-                return dispatchV2(httpMethod, apiId, stageName, proxy, headers, uriInfo, body, v2Region);
+                return dispatchV2(httpMethod, apiId, stageName, headers, uriInfo, body, v2Region);
             } catch (AwsException ignored) {
                 routeContext.routeToRestApi();
                 return Response.status(restApiError.getHttpStatus())
@@ -606,7 +610,7 @@ public class ApiGatewayExecuteController {
         }
         Stage stage = resolved.stage();
 
-        String path = "/" + (proxy == null ? "" : proxy);
+        String path = routeContext.requestPath().decoded();
         GatewayResponseScope scope = new GatewayResponseScope(region, apiId, stageName, stage, httpMethod, path,
                 null, headers, uriInfo, body, null, null);
 
@@ -734,7 +738,7 @@ public class ApiGatewayExecuteController {
         }
 
         Response response = switch (integrationType.toUpperCase(Locale.ROOT)) {
-            case "AWS_PROXY" -> invokeProxy(scope, region, apiId, httpMethod, path, proxy, stageName,
+            case "AWS_PROXY" -> invokeProxy(scope, region, apiId, httpMethod, path, stageName,
                     matched, stage, integration, headers, uriInfo, body, authorizerResult, resolvedApiKey,
                     iamIdentity, verifiedCredential);
             case "AWS" -> invokeAwsIntegration(scope, region, httpMethod, path, stageName,
@@ -800,8 +804,7 @@ public class ApiGatewayExecuteController {
     // ──────────────────────────── AWS_PROXY ────────────────────────────
 
     private Response invokeProxy(GatewayResponseScope scope, String region, String apiId, String httpMethod,
-                                 String path, String proxy,
-                                 String stageName, ApiGatewayResource resource,
+                                 String path, String stageName, ApiGatewayResource resource,
                                  Stage stage,
                                  Integration integration, HttpHeaders headers,
                                  UriInfo uriInfo, byte[] body,
@@ -3193,7 +3196,7 @@ public class ApiGatewayExecuteController {
     }
 
     private Response dispatchV2(String httpMethod, String apiId, String stageName,
-                                String proxy, HttpHeaders headers, UriInfo uriInfo,
+                                HttpHeaders headers, UriInfo uriInfo,
                                 byte[] body, String region) {
         // disableExecuteApiEndpoint is enforced here rather than in the caller because both the
         // host-based route (*.execute-api.localhost.*, already rejected by ApiGatewayExecuteApiHostFilter)
@@ -3211,7 +3214,7 @@ public class ApiGatewayExecuteController {
                     apiId, region);
         }
 
-        String path = "/" + (proxy == null ? "" : proxy);
+        String path = routeContext.requestPath().decoded();
         Api.Cors cors = api == null ? null : api.getCorsConfiguration();
 
         Route route = apiGatewayV2Service.findMatchingRoute(region, apiId, httpMethod, path);
@@ -3670,7 +3673,8 @@ public class ApiGatewayExecuteController {
             literalStart = parameters.end();
         }
         regex.append(Pattern.quote(template.substring(literalStart))).append('$');
-        return new CompiledRouteTemplate(Pattern.compile(regex.toString()), List.copyOf(parameterNames));
+        return new CompiledRouteTemplate(Pattern.compile(regex.toString(), Pattern.DOTALL),
+                List.copyOf(parameterNames));
     }
 
     private record CompiledRouteTemplate(Pattern pattern, List<String> parameterNames) {}
@@ -4952,12 +4956,11 @@ public class ApiGatewayExecuteController {
     }
 
     String rawRequestPath(UriInfo uriInfo) {
-        String rewrittenPath = routeContext.rewrittenRequestPath();
-        return rewrittenPath != null ? rewrittenPath : uriInfo.getRequestUri().getRawPath();
+        return routeContext.encodedPath(uriInfo);
     }
 
     private String restoreGreedyPathValue(String routed, String rawValue) {
-        String received = routeContext.receivedPath();
+        String received = routeContext.requestPath().received();
         if (routed == null || received == null || !received.contains("//")) {
             return rawValue;
         }

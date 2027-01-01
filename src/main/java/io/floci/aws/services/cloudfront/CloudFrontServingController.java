@@ -7,6 +7,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.RequestHost;
 import io.floci.aws.core.common.RequestSourceAddress;
+import io.floci.aws.core.common.UriPaths;
 import io.floci.aws.core.common.auth.SigV4SignedRequest;
 import io.floci.aws.services.apigateway.ApiGatewayExecuteApiHostFilter;
 import io.floci.aws.services.apigateway.ApiGatewayService;
@@ -73,6 +74,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
+import java.util.function.Predicate;
 
 /**
  * Serves viewer requests routed to a CloudFront distribution (via {@link CloudFrontDistributionFilter})
@@ -359,17 +361,20 @@ public class CloudFrontServingController {
 
         List<String> trustedKeyGroups =
                 CloudFrontRequestRouter.trustedKeyGroupsFor(config, normalized);
+        Predicate<String> signedFor = path -> true;
         if (!trustedKeyGroups.isEmpty()) {
+            HttpServerRequest viewer = currentVertxRequest.getCurrent().request();
             CloudFrontSignatureVerifier.Result verdict = verifySignedRequest(
-                    dist, currentVertxRequest.getCurrent().request(), rawViewerPath, trustedKeyGroups);
+                    dist, viewer, rawViewerPath, trustedKeyGroups);
             if (!verdict.allowed()) {
                 LOG.debugv("CloudFront denied a request for distribution {0}, path {1}: {2}",
                         dist.getId(), rawViewerPath, verdict.reason());
                 return textError(403, "Access denied: " + verdict.reason());
             }
+            signedFor = path -> verdict.covers(buildResourceUrl(dist, viewer, path));
         }
 
-        OriginResponse origin = route(dist, normalized, rawViewerPath, decodedViewerPath,
+        OriginResponse origin = route(dist, normalized, rawViewerPath, decodedViewerPath, signedFor,
                 viewerScheme, viewerAuthorization, method, viewerOrigin,
                 accessControlRequestMethod, accessControlRequestHeaders, viewerBody);
 
@@ -514,6 +519,7 @@ public class CloudFrontServingController {
     /** Selects an origin with the normalized path, then forwards the original viewer path. */
     private OriginResponse route(Distribution distribution, String normalized,
                                  String rawViewerPath, String decodedViewerPath,
+                                 Predicate<String> signedFor,
                                  String viewerScheme, String viewerAuthorization,
                                  String method, String viewerOrigin,
                                  String accessControlRequestMethod,
@@ -549,8 +555,8 @@ public class CloudFrontServingController {
                     // an expired URL, or a tampered one when S3 verifies signatures, is refused there
                     // rather than served from here. The raw path is kept, repeated slashes included: it
                     // names the key the signature covers.
-                    String forwardPath = CloudFrontRequestRouter.resolveForwardUri(
-                            origin.getOriginPath(), rawViewerPath, config.getDefaultRootObject());
+                    OriginPath originPath =
+                            OriginPath.of(origin, rawViewerPath, config.getDefaultRootObject(), signedFor);
                     CloudFrontOriginRequestBuilder.OriginRequest toS3 = new CloudFrontOriginRequestBuilder.OriginRequest(
                             originRequest.headers().stream()
                                     .filter(header -> !ROUTING_HINT_HEADERS.contains(
@@ -558,7 +564,7 @@ public class CloudFrontServingController {
                                     .toList(),
                             originRequest.rawQuery());
                     return fetchFromOrigin(origin, toS3, method, viewerBody,
-                            local -> s3PresignedTarget(origin, forwardPath, toS3, local));
+                            local -> s3PresignedTarget(origin, originPath, toS3, local));
                 }
             }
             if (BODY_METHODS.contains(method)) {
@@ -574,14 +580,13 @@ public class CloudFrontServingController {
             return fetchFromS3(distribution, origin, key, viewerAuthorization, !"HEAD".equals(method),
                     new ViewerRange(viewer.getHeader("Range"), viewer.getHeader("If-Range")));
         }
-        String forwardUri = CloudFrontRequestRouter.resolveForwardUri(
-                origin.getOriginPath(), rawViewerPath, config.getDefaultRootObject());
+        OriginPath originPath = OriginPath.of(origin, rawViewerPath, config.getDefaultRootObject(), signedFor);
         CloudFrontOriginRequestBuilder.OriginRequest originRequest =
                 CloudFrontOriginRequestBuilder.build(
                         viewerRequest(currentVertxRequest.getCurrent().request(), method, viewerScheme),
                         forwarding(config, normalized), distribution.getDomainName());
         return fetchFromCustomOrigin(
-                distribution, origin, forwardUri, originRequest, viewerScheme, method, viewerBody);
+                distribution, origin, originPath, originRequest, viewerScheme, method, viewerBody);
     }
 
     /** The live viewer request, with CloudFront's signing parameters removed from its query. */
@@ -875,14 +880,53 @@ public class CloudFrontServingController {
     }
 
     /**
-     * Fetches from a custom (non-S3) origin. {@code forwardUri} already includes the origin path;
+     * The path of a request to an origin: the origin path without its last slash, the path as the viewer sent it, or
+     * the default root object's, and whether the viewer's signature also covers another path.
+     */
+    private record OriginPath(String prefix, String viewerPath, Predicate<String> signedFor) {
+
+        static OriginPath of(Origin origin, String rawPath, String defaultRootObject, Predicate<String> signedFor) {
+            String directory = CloudFrontRequestRouter.joinPath(origin.getOriginPath(), "");
+            return new OriginPath(directory.substring(0, directory.length() - 1),
+                    CloudFrontRequestRouter.resolveForwardUri(null, rawPath, defaultRootObject), signedFor);
+        }
+
+        String forwardUri() {
+            return prefix + viewerPath;
+        }
+
+        /**
+         * The path an origin that Floci's REST services answer for is asked for. CloudFront sends the viewer's path to
+         * the origin as it came, but Floci's listener resolves dot segments, so they would climb out of the bucket or
+         * API stage the origin path names. Resolving them within the viewer's part first keeps the request inside it.
+         */
+        String resolved() {
+            return UriPaths.semicolonsEncoded(CloudFrontRequestRouter.normalizePath(
+                    prefix + CloudFrontRequestRouter.normalizePath(rawPath(viewerPath))));
+        }
+
+        /** The path the viewer is to get: the one the cache behavior was chosen by, behind the origin path. */
+        String chosen() {
+            return CloudFrontRequestRouter.normalizePath(decodedViewerPath("/" + prefix)
+                    + CloudFrontRequestRouter.normalizePath(decodedViewerPath(viewerPath)));
+        }
+
+        /** Whether the viewer's signature, checked against the path as sent, covers it without its dot segments too. */
+        boolean signed() {
+            return UriPaths.withoutDotSegments(viewerPath).equals(viewerPath)
+                    || signedFor.test(CloudFrontRequestRouter.normalizePath(viewerPath));
+        }
+    }
+
+    /**
+     * Fetches from a custom (non-S3) origin. {@code originPath} already includes the origin path;
      * {@code originRequest} carries the forwarded query and headers.
      */
-    private OriginResponse fetchFromCustomOrigin(Distribution distribution, Origin origin, String forwardUri,
+    private OriginResponse fetchFromCustomOrigin(Distribution distribution, Origin origin, OriginPath originPath,
                                                  CloudFrontOriginRequestBuilder.OriginRequest originRequest,
                                                  String viewerScheme, String method, ViewerBody viewerBody) {
         return fetchFromOrigin(origin, originRequest, method, viewerBody,
-                local -> customOriginTarget(distribution, origin, forwardUri, originRequest, viewerScheme, local));
+                local -> customOriginTarget(distribution, origin, originPath, originRequest, viewerScheme, local));
     }
 
     /**
@@ -949,7 +993,7 @@ public class CloudFrontServingController {
         }
     }
 
-    private CustomOriginTarget customOriginTarget(Distribution distribution, Origin origin, String forwardUri,
+    private CustomOriginTarget customOriginTarget(Distribution distribution, Origin origin, OriginPath originPath,
                                                   CloudFrontOriginRequestBuilder.OriginRequest originRequest,
                                                   String viewerScheme, SocketAddress localAddress) {
         // Floci serves its own Web Function and execute-api endpoints, whatever port and protocol the origin names.
@@ -964,17 +1008,12 @@ public class CloudFrontServingController {
             LOG.debugv("CloudFront forwards the viewer Host to in-process origin {0}", origin.getId());
             return CustomOriginTarget.refused(OriginResponse.error(502, "Bad Gateway."));
         }
-        // Dot segments would be resolved after the host filter's check and escape the API's stage.
-        String originPath = executeApiHost != null ? CloudFrontRequestRouter.normalizePath(rawPath(forwardUri))
-                : selfHost != null ? selfOriginPath(origin, rawPath(forwardUri)) : forwardUri;
-        if (executeApiHost != null && !executeApiHostFilter.routes(executeApiHost, originPath)) {
+        String path = executeApiHost != null || selfHost != null ? originPath.resolved() : originPath.forwardUri();
+        if (executeApiHost != null && !executeApiHostFilter.routes(executeApiHost, path)) {
             byte[] notFound = ApiGatewayExecuteApiHostFilter.NOT_FOUND_BODY.getBytes(StandardCharsets.UTF_8);
             return CustomOriginTarget.refused(
                     new OriginResponse(404, MediaType.APPLICATION_JSON, notFound, notFound.length, Map.of()));
         }
-        URI target = inProcess
-                ? flociListenerUri(localAddress, originPath, originRequest.rawQuery())
-                : buildCustomOriginUri(origin, viewerScheme, forwardUri, originRequest.rawQuery());
         Map<String, String> originHeaders = originCustomHeaders(origin);
         if (executeApiHost != null) {
             originHeaders.put("Host", executeApiHost);
@@ -988,7 +1027,31 @@ public class CloudFrontServingController {
                 originHeaders.putAll(lambdaWebIamAuth.cloudFrontSignature(distribution.getArn()));
             }
         }
-        return new CustomOriginTarget(target, inProcess ? flociClient : httpClient, originHeaders, null);
+        return inProcess
+                ? flociTarget(origin, originPath, path, originRequest.rawQuery(), originHeaders, localAddress)
+                : new CustomOriginTarget(buildCustomOriginUri(origin, viewerScheme, path, originRequest.rawQuery()),
+                        httpClient, originHeaders, null);
+    }
+
+    /**
+     * A request for {@code path} to Floci's own listener, for an origin Floci serves itself. The cache behavior, and
+     * with it who may have the page, was chosen by the viewer's path decoded and normalized. An origin outside Floci
+     * reads the path it is sent for itself, but here the page is Floci's own: it is asked for only when the path names
+     * the one the behavior was chosen by however it is read, and when a custom policy the viewer came with, compared
+     * with the path as sent, covers it without its dot segments too.
+     */
+    private CustomOriginTarget flociTarget(Origin origin, OriginPath originPath, String path, String rawQuery,
+                                           Map<String, String> originHeaders, SocketAddress localAddress) {
+        if (UriPaths.singleReading(path).filter(originPath.chosen()::equals).isEmpty()) {
+            LOG.debugv("The path of a request to origin {0} names another page than its cache behavior was chosen by",
+                    origin.getId());
+            return CustomOriginTarget.refused(OriginResponse.error(400, "Bad Request."));
+        }
+        if (!originPath.signed()) {
+            return CustomOriginTarget.refused(OriginResponse.error(
+                    403, "Access denied: " + CloudFrontSignatureVerifier.RESOURCE_MISMATCH));
+        }
+        return new CustomOriginTarget(flociListenerUri(localAddress, path, rawQuery), flociClient, originHeaders, null);
     }
 
     /**
@@ -1016,7 +1079,7 @@ public class CloudFrontServingController {
      * name as {@code Host}, which is the host S3 verifies the presigned signature against. A forwarded
      * viewer {@code Host} would route the request back to the distribution, so it is refused.
      */
-    private CustomOriginTarget s3PresignedTarget(Origin origin, String forwardPath,
+    private CustomOriginTarget s3PresignedTarget(Origin origin, OriginPath originPath,
                                              CloudFrontOriginRequestBuilder.OriginRequest originRequest,
                                              SocketAddress localAddress) {
         if (originRequest.headers().stream().anyMatch(header -> "Host".equalsIgnoreCase(header.name()))) {
@@ -1040,8 +1103,8 @@ public class CloudFrontServingController {
         originHeaders.put(S3PresignRelay.HEADER, presignRelay.token());
         Integer viewerPort = viewerPort();
         originHeaders.put(S3PresignRelay.VIEWER_PORT_HEADER, viewerPort == null ? "" : viewerPort.toString());
-        return new CustomOriginTarget(flociListenerUri(localAddress, forwardPath, originRequest.rawQuery()),
-                flociClient, originHeaders, null);
+        return flociTarget(origin, originPath, UriPaths.semicolonsEncoded(originPath.forwardUri()),
+                originRequest.rawQuery(), originHeaders, localAddress);
     }
 
     /**
@@ -1129,9 +1192,14 @@ public class CloudFrontServingController {
                 return null;
             }
             List<String> trustedKeyGroups = CloudFrontRequestRouter.trustedKeyGroupsFor(config, normalized);
-            if (!trustedKeyGroups.isEmpty()
-                    && !verifySignedRequest(dist, request, rawViewerPath, trustedKeyGroups).allowed()) {
-                return null;
+            Predicate<String> signedFor = path -> true;
+            if (!trustedKeyGroups.isEmpty()) {
+                CloudFrontSignatureVerifier.Result verdict =
+                        verifySignedRequest(dist, request, rawViewerPath, trustedKeyGroups);
+                if (!verdict.allowed()) {
+                    return null;
+                }
+                signedFor = path -> verdict.covers(buildResourceUrl(dist, request, path));
             }
             Origin origin = CloudFrontRequestRouter.findOrigin(config,
                     CloudFrontRequestRouter.matchTargetOriginId(config, normalized));
@@ -1139,12 +1207,11 @@ public class CloudFrontServingController {
                 return null;
             }
             String viewerScheme = request.scheme();
-            String forwardUri = CloudFrontRequestRouter.resolveForwardUri(
-                    origin.getOriginPath(), rawViewerPath, config.getDefaultRootObject());
+            OriginPath originPath = OriginPath.of(origin, rawViewerPath, config.getDefaultRootObject(), signedFor);
             CloudFrontOriginRequestBuilder.OriginRequest originRequest =
                     CloudFrontOriginRequestBuilder.build(viewerRequest(request, "GET", viewerScheme),
                             forwarding(config, normalized), dist.getDomainName());
-            CustomOriginTarget target = customOriginTarget(dist, origin, forwardUri, originRequest,
+            CustomOriginTarget target = customOriginTarget(dist, origin, originPath, originRequest,
                     viewerScheme, request.localAddress());
             if (target.refusal() != null) {
                 return null;
@@ -1198,18 +1265,6 @@ public class CloudFrontServingController {
         int port = buildCustomOriginUri(origin, viewerScheme, "/", null).getPort();
         return port == flociPort || port == httpServer.getPort() || tlsProxyServer.reservesPort(port)
                 ? origin.getDomainName().trim() : null;
-    }
-
-    /**
-     * The path a self origin is asked for. CloudFront sends the viewer's path to the origin as it
-     * came, but Floci's listener resolves dot segments, so they would climb out of the bucket the
-     * origin path names. Resolving them within the viewer's part first keeps the request inside it.
-     */
-    private static String selfOriginPath(Origin origin, String forwardPath) {
-        String prefix = CloudFrontRequestRouter.joinPath(origin.getOriginPath(), "");
-        prefix = prefix.substring(0, prefix.length() - 1);
-        String viewerPath = forwardPath.substring(prefix.length());
-        return CloudFrontRequestRouter.normalizePath(prefix + CloudFrontRequestRouter.normalizePath(viewerPath));
     }
 
     /**
@@ -1469,9 +1524,9 @@ public class CloudFrontServingController {
             page = fetchFromS3(
                     distribution, errOrigin, key, viewerAuthorization, includeBody, ViewerRange.NONE);
         } else {
-            String forwardUri = CloudFrontRequestRouter.resolveForwardUri(errOrigin.getOriginPath(), errNormalized, null);
+            OriginPath errPath = OriginPath.of(errOrigin, errNormalized, null, path -> true);
             page = fetchFromCustomOrigin(
-                    distribution, errOrigin, forwardUri, CloudFrontOriginRequestBuilder.OriginRequest.empty(),
+                    distribution, errOrigin, errPath, CloudFrontOriginRequestBuilder.OriginRequest.empty(),
                     viewerScheme, includeBody ? "GET" : "HEAD", null);
         }
         if (page.status() >= 400) {

@@ -299,7 +299,16 @@ class CloudFrontSignatureVerifierTest {
                 "Signature", signCfBase64(policyJson, "SHA1withRSA"),
                 "Key-Pair-Id", KEY_ID);
 
-        assertTrue(CloudFrontSignatureVerifier.verify(RESOURCE, query, Map.of(), null, trusted(), now).allowed());
+        CloudFrontSignatureVerifier.Result result =
+                CloudFrontSignatureVerifier.verify(RESOURCE, query, Map.of(), null, trusted(), now);
+        assertTrue(result.allowed());
+        assertTrue(result.covers("https://d123.cloudfront.net/private/other.jpg"));
+        assertFalse(result.covers("https://d123.cloudfront.net/public/other.jpg"));
+    }
+
+    @Test
+    void aDeniedRequestCoversNothing() {
+        assertFalse(CloudFrontSignatureVerifier.Result.deny("expired").covers(RESOURCE));
     }
 
     @Test

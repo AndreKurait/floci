@@ -49,6 +49,10 @@ class CloudFrontRequestRouterTest {
         assertTrue(CloudFrontRequestRouter.pathPatternMatches("/images/*", "/images/a.png"));
         // '*' (default behavior) matches everything
         assertTrue(CloudFrontRequestRouter.pathPatternMatches("*", "/anything/at/all"));
+        for (String lineBreak : List.of("\n", "\r", "\r\n", "\u0085", "\u2028", "\u2029")) {
+            assertTrue(CloudFrontRequestRouter.pathPatternMatches("/images/*", "/images/a" + lineBreak + "b"));
+        }
+        assertTrue(CloudFrontRequestRouter.pathPatternMatches("a?.jpg", "/a\n.jpg"));
         // dot in the pattern is literal, not a regex wildcard
         assertFalse(CloudFrontRequestRouter.pathPatternMatches("a.jpg", "/axjpg"));
     }

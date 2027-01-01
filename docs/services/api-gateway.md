@@ -5,6 +5,11 @@ Floci supports both API Gateway v1 (REST APIs) and API Gateway v2 (HTTP APIs).
 HTTP integrations preserve path encoding through custom domains and `execute-api` hosts as well
 as path-based endpoints. For example, `/files/a%25b` reaches an HTTP backend with `%25` intact.
 
+A REST or HTTP API has one path for a request: its route, the route's authorization and the address of its
+HTTP integration come from it. A path whose dot segments can be read in more than one way is answered with `400`
+`{"message":"Bad Request"}` before an API is looked up. An encoded or a repeated slash or a `;` without a dot segment
+is served.
+
 ## JWT issuer network policy
 
 HTTP API JWT authorizers fetch the configured issuer's OIDC discovery document and JWKS. Floci

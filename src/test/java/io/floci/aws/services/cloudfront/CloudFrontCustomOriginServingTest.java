@@ -766,6 +766,32 @@ class CloudFrontCustomOriginServingTest {
     }
 
     @Test
+    void aSignedBehaviorHoldsForEveryPathBelowItsPattern() throws Exception {
+        AtomicInteger hits = new AtomicInteger();
+        startRecordingOrigin(new AtomicReference<>(), hits);
+        CacheBehavior signed = new CacheBehavior();
+        signed.setPathPattern("/private/*");
+        signed.setTargetOriginId("custom-origin");
+        signed.setViewerProtocolPolicy("allow-all");
+        signed.setTrustedKeyGroups(List.of(createTrustedKey().keyGroupId()));
+        DistributionConfig config = customOriginDistribution(defaultBehavior("custom-origin")).getConfig();
+        config.setCacheBehaviors(List.of(signed));
+        Distribution distribution = new Distribution();
+        distribution.setConfig(config);
+        Distribution created = createDistribution(distribution);
+
+        for (String path : List.of("/private/page", "/private/%0Apage", "/private/a%0D%0A/page", "/private/%C2%85page",
+                "/private/page%E2%80%A8", "/%70rivate/%E2%80%A9page")) {
+            given().urlEncodingEnabled(false).header("Host", created.getDomainName())
+                    .when().get(path).then().statusCode(403);
+        }
+        assertEquals(0, hits.get());
+        given().urlEncodingEnabled(false).header("Host", created.getDomainName())
+                .when().get("/public/%0Apage").then().statusCode(200);
+        assertEquals(1, hits.get());
+    }
+
+    @Test
     void signedBehaviorsRequireASignatureForWriteMethods() throws Exception {
         AtomicReference<ReceivedRequest> received = new AtomicReference<>();
         AtomicInteger hits = new AtomicInteger();

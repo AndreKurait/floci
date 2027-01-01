@@ -225,7 +225,8 @@ public final class CloudFrontRequestRouter {
                 String eldest = PATTERN_CACHE.keySet().iterator().next();
                 PATTERN_CACHE.remove(eldest);
             }
-            compiled = Pattern.compile(wildcardToRegex(pattern));
+            // A wildcard stands for a line break too: the path is decoded, so it can hold one.
+            compiled = Pattern.compile(wildcardToRegex(pattern), Pattern.DOTALL);
             PATTERN_CACHE.put(pattern, compiled);
             return compiled;
         }
