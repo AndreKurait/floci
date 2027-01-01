@@ -291,7 +291,8 @@ abstract class InPlaceCfnLifecycle implements CfnResourceProvisioner {
 
     /**
      * Puts back what the update found, for a failure of the update itself as for a rollback. After an update of the
-     * tags alone, whoever undoes it is asked for the tags alone, so the definition stays as it is by then.
+     * tags alone, whoever undoes it is asked for the tags alone, so the definition stays as it is by then. That undo
+     * fails as well where the resource was deleted since: its service may take tags for an ARN that names nothing.
      */
     void undo(StackResource r) {
         JsonNode snapshot = CfnRollback.updateSnapshot(r, SNAPSHOT_ATTR);
@@ -304,6 +305,8 @@ abstract class InPlaceCfnLifecycle implements CfnResourceProvisioner {
             restore(r.getResourceType(), r.getPhysicalId(), snapshot.path("held"), region);
         } else if (arn == null) {
             restoreTags(r.getResourceType(), r.getPhysicalId(), snapshot.path("held"), region);
+        } else {
+            release(MAPPER.valueToTree(heldOf(r, region)));
         }
         if (arn != null) {
             retag(arn, region, CfnRollback.snapshotTagKeys(snapshot), CfnRollback.snapshotTags(snapshot));

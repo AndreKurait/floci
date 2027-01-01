@@ -31,6 +31,7 @@ class InPlaceCfnLifecycleTest {
     private final Map<String, String> tags = new TreeMap<>();
     private String description = "before";
     private boolean failsInTheChange;
+    private boolean deleted;
     /** What somebody does once the update has failed, before the stack is rolled back. */
     private Runnable meanwhile = () -> { };
 
@@ -75,13 +76,37 @@ class InPlaceCfnLifecycleTest {
         assertEquals("outside", description);
     }
 
+    @Test
+    void theTagsOfAResourceThatWasDeletedSinceAreNotPutBack() throws Exception {
+        meanwhile = () -> {
+            deleted = true;
+            tags.clear();
+        };
+
+        assertEquals("UPDATE_ROLLBACK_FAILED", statusAfterAFailedUpdate(new Retagged(), "before", "new"));
+
+        assertEquals(List.of("before", "tag new"), written);
+        assertEquals(Map.of(), tags);
+    }
+
+    @Test
+    void thoseOfOneThatIsThereAre() throws Exception {
+        updateInVain(new Retagged(), "before", "new");
+
+        assertEquals(List.of("before", "tag new", "tag old"), written);
+    }
+
     /** Creates a stack, fails its update to {@code member} and {@code tag}, and has that rolled back. */
     private void updateInVain(CfnResourceProvisioner provisioner, String member, String tag) throws Exception {
+        assertEquals("UPDATE_ROLLBACK_COMPLETE", statusAfterAFailedUpdate(provisioner, member, tag));
+    }
+
+    private String statusAfterAFailedUpdate(CfnResourceProvisioner provisioner, String member, String tag)
+            throws Exception {
         CloudFormationService service = CloudFormationServiceFixture.create(provisioner);
         run(service, "CREATE", "before", "old");
         run(service, "UPDATE", member, tag);
-        assertEquals("UPDATE_ROLLBACK_COMPLETE",
-                service.describeStacks("stack", REGION, "000000000000").getFirst().getStatus());
+        return service.describeStacks("stack", REGION, "000000000000").getFirst().getStatus();
     }
 
     private static void run(CloudFormationService service, String kind, String member, String tag) throws Exception {
@@ -101,7 +126,7 @@ class InPlaceCfnLifecycleTest {
     }
 
     /** Fails each update, in the change or once that is done. */
-    private final class InPlace extends InPlaceCfnLifecycle {
+    private class InPlace extends InPlaceCfnLifecycle {
 
         @Override
         public Set<String> resourceTypes() {
@@ -164,6 +189,39 @@ class InPlaceCfnLifecycleTest {
 
         @Override
         public void delete(String resourceType, String physicalId, String region) {
+        }
+    }
+
+    /** As {@link InPlace}, with tags that it moves itself. Its service takes tags for what is deleted, too. */
+    private final class Retagged extends InPlace {
+
+        @Override
+        public void provision(StackResource resource, JsonNode properties, ProvisionContext ctx) {
+            if (!ctx.isUpdate()) {
+                super.provision(resource, properties, ctx);
+                return;
+            }
+            change(resource, "one", ctx.resolveTags(properties, "Tags"), ctx, () -> { });
+            throw notRead();
+        }
+
+        @Override
+        Object held(String resourceType, String physicalId, String region) {
+            if (deleted) {
+                throw new AwsException("NotFoundException", "Cannot find the group", 404);
+            }
+            return super.held(resourceType, physicalId, region);
+        }
+
+        @Override
+        Map<String, String> heldTags(String arn, String region) {
+            return Map.copyOf(tags);
+        }
+
+        @Override
+        void tag(String arn, Map<String, String> given, String region) {
+            tags.putAll(given);
+            written.add("tag " + given.get("stage"));
         }
     }
 
