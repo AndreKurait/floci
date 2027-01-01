@@ -27,7 +27,7 @@ public class MetricDatum {
     /** The samples of a record that holds several: the value of each, or a statistic set's minimum, and its count. */
     private double[] sampleValues;
     private double[] sampleWeights;
-    /** The seconds from {@code timestamp} to each sample. Null when all were taken then. */
+    /** The seconds from {@code timestamp} to each sample. Null when all were taken then. Alone, it is a packed day. */
     private int[] sampleOffsets;
     /** The sum and the maximum of each sample. Null when none is a statistic set: both follow from its value then. */
     private double[] sampleSums;

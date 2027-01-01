@@ -5,6 +5,7 @@ import com.sun.net.httpserver.HttpsServer;
 import io.floci.aws.config.ContainerCaBundle;
 import io.floci.aws.config.FlociCertificateAuthority;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.ForwardedHeaderRelay;
 import io.floci.aws.services.eventbridge.EventBridgeInvoker;
 import io.floci.aws.services.eventbridge.EventBridgeInvoker.ConnectionHttpParameters;
 import io.floci.aws.services.eventbridge.model.Connection;
@@ -22,6 +23,8 @@ import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 
 import java.io.IOException;
+import java.net.InetAddress;
+import java.net.URI;
 import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
@@ -37,6 +40,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -125,6 +129,49 @@ class ConfluentSchemaRegistryTest {
     }
 
     @Test
+    void aForwardingHeaderOfTheConnectionGoesThroughTheRelayToFlociItself() throws Exception {
+        reply(200, "{\"schema\":\"\\\"string\\\"\"}");
+        ForwardedHeaderRelay relay = forwarding();
+        when(relay.reaches(InetAddress.getByName("127.0.0.1"), URI.create(uri + "/schemas/ids/7"))).thenReturn(true);
+
+        assertEquals("AVRO", relaying(relay, Duration.ofSeconds(10)).fetch(uri, connection, 7).format());
+
+        Map<String, List<String>> sent = headers.get(0);
+        assertEquals(List.of("carried"), sent.get("X-floci-forwarded"));
+        assertNull(sent.get("X-forwarded-for"));
+        assertEquals(List.of("secret"), sent.get("X-api-key"));
+    }
+
+    /** The limits of an answer hold for the client that sends such a header as well. */
+    @Test
+    void aForwardingHeaderChangesNoLimitOfTheAnswer() {
+        ForwardedHeaderRelay relay = forwarding();
+        reply(200, "{\"schema\":\"" + "x".repeat(ConfluentSchemaRegistry.MAX_ANSWER_BYTES) + "\"}");
+        assertEquals("InternalException", assertThrows(AwsException.class,
+                () -> relaying(relay, Duration.ofSeconds(10)).fetch(uri, connection, 1)).getErrorCode());
+
+        stall = true;
+        assertEquals("InternalException", assertThrows(AwsException.class,
+                () -> relaying(relay, Duration.ofMillis(500)).fetch(uri, connection, 1)).getErrorCode());
+        assertEquals(List.of("192.0.2.7"), headers.get(0).get("X-forwarded-for"));
+    }
+
+    /** A relay that has the connection's {@code X-Forwarded-For} to carry, to Floci itself alone. */
+    private ForwardedHeaderRelay forwarding() {
+        when(invoker.connectionHttpParameters(connection)).thenReturn(new ConnectionHttpParameters(
+                Map.of("x-api-key", "secret", "X-Forwarded-For", "192.0.2.7"), Map.of(), Map.of()));
+        ForwardedHeaderRelay relay = mock(ForwardedHeaderRelay.class);
+        when(relay.carriesAny(any())).thenReturn(true);
+        when(relay.carries("X-Forwarded-For")).thenReturn(true);
+        when(relay.carried("X-Forwarded-For", "192.0.2.7")).thenReturn("carried");
+        return relay;
+    }
+
+    private ConfluentSchemaRegistry relaying(ForwardedHeaderRelay relay, Duration timeout) {
+        return new ConfluentSchemaRegistry(invoker, client, timeout, relay);
+    }
+
+    @Test
     void aSchemaWithoutATypeIsAvro() {
         reply(200, "{\"schema\":\"\\\"string\\\"\"}");
 
@@ -203,7 +250,7 @@ class ConfluentSchemaRegistryTest {
     @Test
     void anAnswerThatStopsAfterItsHeadersFailsTheWholeRequestAtTheDeadline() {
         stall = true;
-        ConfluentSchemaRegistry impatient = new ConfluentSchemaRegistry(invoker, client, Duration.ofMillis(500));
+        ConfluentSchemaRegistry impatient = new ConfluentSchemaRegistry(invoker, client, Duration.ofMillis(500), null);
         long started = System.nanoTime();
 
         AwsException thrown = assertThrows(AwsException.class, () -> impatient.fetch(uri, connection, 1));

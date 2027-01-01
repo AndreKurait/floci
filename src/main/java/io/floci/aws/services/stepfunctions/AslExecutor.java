@@ -6,6 +6,7 @@ import com.jayway.jsonpath.JsonPath;
 import com.jayway.jsonpath.PathNotFoundException;
 import io.floci.aws.config.ContainerCaBundle;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.config.NetworkExposureGuard;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsException;
@@ -14,6 +15,7 @@ import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.CsvParser;
 import io.floci.aws.core.common.CustomResourceLiveness;
 import io.floci.aws.core.common.EpochSeconds;
+import io.floci.aws.core.common.ForwardedHeaderRelay;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.JsonPaths;
 import io.floci.aws.core.common.PassedRoleLookups;
@@ -313,6 +315,8 @@ public class AslExecutor {
     private final Instance<StepFunctionsService> sfnService;
     private final WebClient webClient;
     private final HostResolver hostResolver;
+    /** Carries the forwarding headers of a request to Floci itself, or null. */
+    private final ForwardedHeaderRelay forwardedHeaders;
     private final ApiGatewayTaskInvoker apiGatewayTaskInvoker;
     private final EmrTaskInvoker emrTaskInvoker;
     private final EmrServerlessTaskInvoker emrServerlessTaskInvoker;
@@ -422,7 +426,8 @@ public class AslExecutor {
                 eventBridgeInvoker,
                 regionResolver,
                 Clock.systemUTC(),
-                passedRoleLookups);
+                passedRoleLookups,
+                null);
     }
 
     AslExecutor(
@@ -528,7 +533,7 @@ public class AslExecutor {
                        SageMakerTaskInvoker sageMakerTaskInvoker,
                        SdkManagementTaskInvoker sdkManagementTaskInvoker, SdkActionTaskInvoker sdkActionTaskInvoker,
                        EventBridgeInvoker eventBridgeInvoker, RegionResolver regionResolver, Clock clock,
-                       PassedRoleLookups passedRoleLookups) {
+                       PassedRoleLookups passedRoleLookups, ForwardedHeaderRelay forwardedHeaders) {
         this(lambdaExecutor, targetResolver, dynamoDb, dynamoDbJsonHandler,
                 sqsJsonHandler, snsJsonHandler, cloudFormationHandler,
                 ec2Service, s3Service, ecsService, ecsJsonHandler,
@@ -537,7 +542,8 @@ public class AslExecutor {
                 clock, TimeUnit.NANOSECONDS::sleep, null, redshiftDataHandler, serviceRegistry,
                 nestedTaskCredentials, lambdaTaskAuthorizer, null, null, apiGatewayTaskInvoker, emrTaskInvoker,
                 emrServerlessTaskInvoker, sageMakerTaskInvoker, sdkManagementTaskInvoker, sdkActionTaskInvoker, null,
-                eventBridgeInvoker, regionResolver, null, passedRoleLookups, InetAddress::getAllByName);
+                eventBridgeInvoker, regionResolver, null, passedRoleLookups, InetAddress::getAllByName,
+                forwardedHeaders);
     }
 
     AslExecutor(LambdaExecutorService lambdaExecutor, LambdaTargetResolver targetResolver,
@@ -568,7 +574,8 @@ public class AslExecutor {
                 redshiftDataHandler, serviceRegistry, nestedTaskCredentials, lambdaTaskAuthorizer,
                 expressMaxExecutionTimeOverride, nanoTimeOverride, apiGatewayTaskInvoker, emrTaskInvoker,
                 emrServerlessTaskInvoker, sageMakerTaskInvoker, sdkManagementTaskInvoker, sdkActionTaskInvoker,
-                nestedWaiter, eventBridgeInvoker, regionResolver, waits, passedRoleLookups, InetAddress::getAllByName);
+                nestedWaiter, eventBridgeInvoker, regionResolver, waits, passedRoleLookups, InetAddress::getAllByName,
+                null);
     }
 
     AslExecutor(LambdaExecutorService lambdaExecutor, LambdaTargetResolver targetResolver,
@@ -590,7 +597,8 @@ public class AslExecutor {
                 EmrServerlessTaskInvoker emrServerlessTaskInvoker, SageMakerTaskInvoker sageMakerTaskInvoker,
                 SdkManagementTaskInvoker sdkManagementTaskInvoker, SdkActionTaskInvoker sdkActionTaskInvoker,
                 NestedWaiter nestedWaiter, EventBridgeInvoker eventBridgeInvoker, RegionResolver regionResolver,
-                BoundedWaits waits, PassedRoleLookups passedRoleLookups, HostResolver hostResolver) {
+                BoundedWaits waits, PassedRoleLookups passedRoleLookups, HostResolver hostResolver,
+                ForwardedHeaderRelay forwardedHeaders) {
         this.apiGatewayTaskInvoker = apiGatewayTaskInvoker;
         this.passedRoleLookups = Objects.requireNonNull(passedRoleLookups);
         this.emrTaskInvoker = emrTaskInvoker;
@@ -639,6 +647,7 @@ public class AslExecutor {
                 ? expressMaxExecutionTimeOverride
                 : EXPRESS_MAX_EXECUTION_TIME;
         this.hostResolver = Objects.requireNonNull(hostResolver, "hostResolver");
+        this.forwardedHeaders = forwardedHeaders;
         hostLookups.allowCoreThreadTimeOut(true);
         if (vertx != null) {
             HttpClientOptions options = new HttpClientOptions();
@@ -671,7 +680,7 @@ public class AslExecutor {
                 objectMapper, jsonataEvaluator, sfnService, config, vertx, customResourceLiveness,
                 Clock.systemUTC(), TimeUnit.NANOSECONDS::sleep, null, null, null, null, null, null, null, null, null,
                 null, null, null, null, null, null, null, null,
-                new PassedRoleLookups(null, List.of()), InetAddress::getAllByName);
+                new PassedRoleLookups(null, List.of()), InetAddress::getAllByName, null);
     }
 
     // Kept for tests that do not exercise the Redshift Data API integration.
@@ -694,7 +703,7 @@ public class AslExecutor {
                 objectMapper, jsonataEvaluator, sfnService, config, vertx, customResourceLiveness,
                 clock, sleeper, maxWaitSecondsOverride, null, null, null, null, null, null, null, null, null, null,
                 null, null, null, null, null, null,
-                new PassedRoleLookups(null, List.of()), InetAddress::getAllByName);
+                new PassedRoleLookups(null, List.of()), InetAddress::getAllByName, null);
     }
 
     AslExecutor(LambdaExecutorService lambdaExecutor, LambdaFunctionStore functionStore,
@@ -6258,6 +6267,9 @@ public class AslExecutor {
             if (sendMillis <= 0) {
                 throw new FailStateException("States.Http.Socket", "The timeout period of " + timeoutMillis
                         + "ms has been exceeded while resolving the ApiEndpoint host");
+            }
+            if (forwardedHeaders != null && forwardedHeaders.reaches(NetworkExposureGuard.connectedTo(target), uri)) {
+                forwardedHeaders.carry(requestHeaders);
             }
             HttpRequest<Buffer> request = webClient.requestAbs(HttpMethod.valueOf(method),
                         SocketAddress.inetSocketAddress(port, target.getHostAddress()), rawUri)

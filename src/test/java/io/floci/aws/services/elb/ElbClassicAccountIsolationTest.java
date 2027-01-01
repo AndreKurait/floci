@@ -9,6 +9,7 @@ import io.floci.aws.services.elb.model.ClassicHealthCheck;
 import io.floci.aws.services.elb.model.ClassicListener;
 import io.floci.aws.services.elb.model.ClassicLoadBalancer;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testing.VertxFutures;
 import io.floci.core.storage.InMemoryStorage;
 import io.vertx.core.Vertx;
 import io.vertx.core.http.HttpServer;
@@ -87,8 +88,8 @@ class ElbClassicAccountIsolationTest {
     }
 
     @AfterEach
-    void tearDown() {
-        vertx.close().toCompletionStage().toCompletableFuture().join();
+    void tearDown() throws Exception {
+        VertxFutures.close(vertx);
     }
 
     @Test

@@ -2,6 +2,7 @@ package io.floci.aws.services.stepfunctions;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.CustomResourceLiveness;
+import io.floci.aws.core.common.ForwardedHeaderRelay;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PassedRoleLookups;
 import io.floci.aws.core.common.ServiceRegistry;
@@ -172,6 +173,7 @@ final class AslExecutorFixture {
         private EventBridgeInvoker eventBridgeInvoker;
         private BoundedWaits waits;
         private AslExecutor.HostResolver hostResolver;
+        private ForwardedHeaderRelay forwardedHeaders;
 
         private Builder() {
         }
@@ -366,6 +368,11 @@ final class AslExecutorFixture {
             return this;
         }
 
+        Builder forwardedHeaders(ForwardedHeaderRelay forwardedHeaders) {
+            this.forwardedHeaders = forwardedHeaders;
+            return this;
+        }
+
         AslExecutor build() {
             // With a Vertx, the constructor reads the TLS settings for the HTTP Task client; a plain mock has none.
             if (vertx != null && config.tls() == null) {
@@ -384,7 +391,7 @@ final class AslExecutorFixture {
                     expressMaxExecutionTime,
                     nanoTime, null, emrTaskInvoker, emrServerlessTaskInvoker, sageMakerTaskInvoker, null, null,
                     nestedWaiter, eventBridgeInvoker, null, waits, new PassedRoleLookups(null, List.of()),
-                    hostResolver != null ? hostResolver : InetAddress::getAllByName);
+                    hostResolver != null ? hostResolver : InetAddress::getAllByName, forwardedHeaders);
         }
     }
 }

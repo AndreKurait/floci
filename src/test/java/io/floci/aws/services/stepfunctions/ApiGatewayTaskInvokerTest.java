@@ -4,6 +4,7 @@ import com.sun.net.httpserver.HttpServer;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.TlsProxyServer;
 import io.floci.aws.core.common.Digests;
+import io.floci.aws.core.common.ForwardedHeaderRelay;
 import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PassedRoleLookups;
@@ -81,6 +82,7 @@ class ApiGatewayTaskInvokerTest {
     // Quarkus and the JDK test server share the HttpServer simple name.
     private final io.quarkus.vertx.http.HttpServer listener = mock(io.quarkus.vertx.http.HttpServer.class);
     private final TlsProxyServer proxy = mock(TlsProxyServer.class);
+    private final ForwardedHeaderRelay relay = mock(ForwardedHeaderRelay.class);
     private HttpServer server;
     private StateMachine machine;
     private ObjectNode request;
@@ -104,7 +106,7 @@ class ApiGatewayTaskInvokerTest {
                 new PassedRoleLookups(iam, List.of()));
         LambdaTaskAuthorizer authorizer = new LambdaTaskAuthorizer(iam, policies, trust, resourcePolicies, access);
         when(config.services().iam().enforcementEnabled()).thenReturn(true);
-        invoker = new ApiGatewayTaskInvoker(api, iam, trust, authorizer, config, mapper, listener, proxy);
+        invoker = new ApiGatewayTaskInvoker(api, iam, trust, authorizer, config, mapper, listener, proxy, relay);
         machine = new StateMachine();
         machine.setStateMachineArn("arn:aws:states:eu-west-1:" + ACCOUNT + ":stateMachine:Owned");
         machine.setRoleArn(ROLE);
@@ -233,6 +235,19 @@ class ApiGatewayTaskInvokerTest {
         assertEquals(List.of("preserved"), receivedHeaders.get());
         assertEquals(null, serverFailure.get());
         verify(iam).unregisterSession(ACCOUNT, credentials.get()[0]);
+    }
+
+    /** It is signed under its own name, which the relay gives back before the API reads the request. */
+    @Test
+    void aForwardingHeaderGoesThroughTheRelay() throws Exception {
+        when(relay.carries("forwarded")).thenReturn(true);
+        when(relay.carried("forwarded", "for=192.0.2.7")).thenReturn("carried");
+        observedHeader.set(ForwardedHeaderRelay.HEADER);
+        ((ObjectNode) request.get("Headers")).putArray("Forwarded").add("for=192.0.2.7");
+
+        invoker.invoke(request, machine, null);
+
+        assertEquals(List.of("carried"), receivedHeaders.get());
     }
 
     @ParameterizedTest

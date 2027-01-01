@@ -3797,10 +3797,19 @@ public interface EmulatorConfig extends FlociCoreConfig {
          * They are held in memory and written out whole, and those services add some for each resource
          * every minute, so without a bound the store could outgrow the heap before the 15 days AWS keeps
          * one-minute data. The oldest are dropped first once exceeded; 0 or less keeps them all. Other
-         * namespaces, where only a client's PutMetricData writes, are never cut back.
+         * namespaces, where only a client's PutMetricData writes, have no such bound.
          */
         @WithDefault("100000")
         int maxStoredDatapoints();
+
+        /**
+         * How many days each datapoint is kept, whoever wrote it. AWS keeps one-hour data for 455 days. What services
+         * publish by themselves goes after 15 days, and sooner when this is less. Must be at least 1.
+         *
+         * Env var: FLOCI_SERVICES_CLOUDWATCHMETRICS_RETENTION_DAYS
+         */
+        @WithDefault("455")
+        int retentionDays();
 
         /**
          * Whether a datapoint that a client sends with several {@code Values} is one entry in the store, as those that
