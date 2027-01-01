@@ -3060,10 +3060,21 @@ class VpcPublicPeerRoutingTest {
         admit("first", 2, true);
         admit("second", 3, true);
         refuses("first", script -> true);
+        // Its worker stops it while the other one works: a mock stubbed then can give the stub to the other's call.
+        AtomicBoolean ended = new AtomicBoolean();
+        when(docker.inspectContainerCmd("first").exec().getState().getRunning())
+                .thenAnswer(invocation -> !ended.get());
+        ExecCreateCmd running = docker.execCreateCmd("first");
+        when(docker.execCreateCmd("first")).thenAnswer(invocation -> {
+            if (ended.get()) {
+                throw new ConflictException("container is not running");
+            }
+            return running;
+        });
         StopContainerCmd stop = mock(StopContainerCmd.class, RETURNS_SELF);
         when(docker.stopContainerCmd("first")).thenReturn(stop);
         when(stop.exec()).thenAnswer(invocation -> {
-            stopped("first");
+            ended.set(true);
             return null;
         });
         routes.addFirst(route("172.18.0.9/32", "igw", "blackhole"));

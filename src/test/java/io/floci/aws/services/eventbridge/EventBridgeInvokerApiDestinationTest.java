@@ -1,9 +1,11 @@
 package io.floci.aws.services.eventbridge;
 
+import com.sun.net.httpserver.HttpServer;
 import com.sun.net.httpserver.HttpsServer;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.FlociCertificateAuthority;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.ForwardedHeaderRelay;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.eventbridge.model.ApiDestination;
 import io.floci.aws.services.eventbridge.model.Connection;
@@ -20,7 +22,11 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -39,6 +45,7 @@ import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -182,6 +189,66 @@ class EventBridgeInvokerApiDestinationTest {
         }
     }
 
+    /** Such a request has a client of its own, which trusts what the other one does. */
+    @Test
+    void aRequestWithAForwardingHeaderTrustsTheSameCas(@TempDir Path dir) throws Exception {
+        FlociCertificateAuthority privateCa = FlociCertificateAuthority.loadOrCreate(dir.resolve("private-ca"));
+        AtomicInteger delivered = new AtomicInteger();
+        HttpsServer server = LocalHttpsServer.hook(privateCa, exchange -> delivered.incrementAndGet());
+        try {
+            AwsException refused = assertThrows(AwsException.class,
+                    () -> forwarding(hookUrl(server), Optional.empty())
+                            .invokeTarget(apiDestinationTarget(), "{}", REGION));
+            assertTrue(refused.getMessage().contains("SSLHandshakeException"), refused.getMessage());
+            assertEquals(0, delivered.get());
+
+            forwarding(hookUrl(server), Optional.of(privateCa.certificatePath().toString()))
+                    .invokeTarget(apiDestinationTarget(), "{}", REGION);
+            assertEquals(1, delivered.get());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void anErrorAnswersARequestWithAForwardingHeaderAsAnyOther() throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", exchange -> {
+            byte[] body = "gesperrt für heute".getBytes(StandardCharsets.ISO_8859_1);
+            exchange.getResponseHeaders().set("Content-Type", "text/plain; charset=ISO-8859-1");
+            exchange.getResponseHeaders().set("Retry-After", "7");
+            exchange.sendResponseHeaders(503, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+        server.start();
+        try {
+            EventBridgeInvoker invoker = forwarding("http://127.0.0.1:" + server.getAddress().getPort() + "/",
+                    Optional.empty());
+
+            EventBridgeInvoker.EndpointAnswerException failed = assertThrows(
+                    EventBridgeInvoker.EndpointAnswerException.class,
+                    () -> invoker.invokeTarget(apiDestinationTarget(), "{}", REGION));
+
+            assertEquals("ApiDestination returned HTTP status 503 with payload: gesperrt für heute",
+                    failed.getMessage());
+            assertEquals(Duration.ofSeconds(7), failed.retryAfter(Instant.EPOCH));
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    // An invoker each of whose requests has a header for the relay, none of them to Floci itself.
+    private static EventBridgeInvoker forwarding(String endpoint, Optional<String> extraCaPath) {
+        ForwardedHeaderRelay relay = mock(ForwardedHeaderRelay.class);
+        when(relay.carriesAny(any())).thenReturn(true);
+        EmulatorConfig config = ExtraCaConfigs.config(false, extraCaPath);
+        return new EventBridgeInvoker(mock(LambdaService.class), mock(SqsService.class), mock(SnsService.class),
+                null, null, null, destinations(endpoint), null, null, null, null,
+                allowing(RedshiftTargetAuthorizer.class), null, null, JacksonConfig.jsonMapper(), config, null, null,
+                EventBridgeTargetAccess.withoutIam(config), relay);
+    }
+
     // Asserts that delivering to endpoint fails the TLS handshake, so the endpoint never sees a request.
     private static void assertRefused(String endpoint, Optional<String> extraCaPath, AtomicInteger delivered) {
         AwsException refused = assertThrows(AwsException.class, () -> deliver(endpoint, extraCaPath));
@@ -197,14 +264,19 @@ class EventBridgeInvokerApiDestinationTest {
     // An invoker built the way CDI builds it, its API destination pointing at endpoint, with TLS off.
     private static EventBridgeInvoker invoker(String endpoint, Optional<String> extraCaPath) {
         EmulatorConfig config = ExtraCaConfigs.config(false, extraCaPath);
+        return new EventBridgeInvoker(mock(LambdaService.class), mock(SqsService.class), mock(SnsService.class),
+                null, null, destinations(endpoint), null, null, null, null, allowing(RedshiftTargetAuthorizer.class),
+                null, null, JacksonConfig.jsonMapper(), config,
+                (AppSyncTargetInvoker) null);
+    }
+
+    // The one API destination there is, at endpoint, with a connection that adds nothing to a request.
+    private static EventBridgeService destinations(String endpoint) {
         EventBridgeService eventBridgeService = mock(EventBridgeService.class);
         when(eventBridgeService.findApiDestinationByArn(DESTINATION_ARN, REGION)).thenReturn(
                 new ApiDestination("tls", DESTINATION_ARN, CONNECTION_ARN, endpoint, "POST", null, null));
         when(eventBridgeService.findConnectionByArn(CONNECTION_ARN, REGION)).thenReturn(new Connection());
-        return new EventBridgeInvoker(mock(LambdaService.class), mock(SqsService.class), mock(SnsService.class),
-                null, null, eventBridgeService, null, null, null, null, allowing(RedshiftTargetAuthorizer.class), null,
-                null, JacksonConfig.jsonMapper(), config,
-                (AppSyncTargetInvoker) null);
+        return eventBridgeService;
     }
 
     private static Target apiDestinationTarget() {

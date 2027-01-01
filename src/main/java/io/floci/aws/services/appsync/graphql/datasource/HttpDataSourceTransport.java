@@ -1,17 +1,20 @@
 package io.floci.aws.services.appsync.graphql.datasource;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.ForwardedHeaderRelay;
 import io.floci.aws.core.common.OutboundHttpClient;
+import io.floci.aws.core.common.RelayingRequestExecutor;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.inject.Inject;
 import org.apache.hc.client5.http.DnsResolver;
 import org.apache.hc.client5.http.SystemDefaultDnsResolver;
 import org.apache.hc.client5.http.classic.methods.HttpUriRequestBase;
 import org.apache.hc.client5.http.config.RequestConfig;
 import org.apache.hc.client5.http.impl.classic.CloseableHttpClient;
 import org.apache.hc.client5.http.impl.io.PoolingHttpClientConnectionManagerBuilder;
-import org.apache.hc.core5.http.ContentType;
 import org.apache.hc.core5.http.Header;
+import org.apache.hc.core5.http.impl.io.HttpRequestExecutor;
 import org.apache.hc.core5.http.io.entity.ByteArrayEntity;
 import org.apache.hc.core5.io.CloseMode;
 import org.apache.hc.core5.util.Timeout;
@@ -20,8 +23,6 @@ import org.jboss.logging.Logger;
 import javax.net.ssl.SSLContext;
 import java.io.IOException;
 import java.io.InputStream;
-import java.nio.charset.Charset;
-import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Map;
 import java.util.TreeMap;
@@ -49,8 +50,9 @@ class HttpDataSourceTransport implements AutoCloseable {
         return thread;
     });
 
-    HttpDataSourceTransport() {
-        this(client(SystemDefaultDnsResolver.INSTANCE));
+    @Inject
+    HttpDataSourceTransport(ForwardedHeaderRelay relay) {
+        this(client(SystemDefaultDnsResolver.INSTANCE, null, relay));
     }
 
     HttpDataSourceTransport(CloseableHttpClient client) {
@@ -67,9 +69,15 @@ class HttpDataSourceTransport implements AutoCloseable {
     }
 
     static CloseableHttpClient client(DnsResolver resolver, SSLContext sslContext) {
+        return client(resolver, sslContext, null);
+    }
+
+    private static CloseableHttpClient client(DnsResolver resolver, SSLContext sslContext,
+                                              ForwardedHeaderRelay relay) {
         PoolingHttpClientConnectionManagerBuilder pool = PoolingHttpClientConnectionManagerBuilder.create()
                 .setMaxConnTotal(32).setMaxConnPerRoute(8);
         return OutboundHttpClient.builder(pool, resolver, sslContext, Timeout.ofSeconds(30))
+                .setRequestExecutor(relay == null ? new HttpRequestExecutor() : new RelayingRequestExecutor(relay))
                 .setDefaultRequestConfig(RequestConfig.custom()
                         .setConnectionRequestTimeout(Timeout.ofSeconds(5)).setResponseTimeout(Timeout.ofSeconds(30)).build())
                 .build();
@@ -134,16 +142,8 @@ class HttpDataSourceTransport implements AutoCloseable {
                 }
             }
             return Map.of("statusCode", response.getCode(), "headers", headers, "body",
-                    new String(bytes, responseCharset(headers.get("content-type"))));
+                    new String(bytes, OutboundHttpClient.charset(headers.get("content-type"))));
         });
-    }
-
-    private static Charset responseCharset(String contentType) {
-        try {
-            return ContentType.getCharset(ContentType.parseLenient(contentType), StandardCharsets.UTF_8);
-        } catch (IllegalArgumentException e) {
-            return StandardCharsets.UTF_8;
-        }
     }
 
     @Override

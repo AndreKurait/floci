@@ -176,7 +176,7 @@ class EventBridgeKinesisKeyTest {
                 null, firehose, kinesis, null, null, null, null, mock(RedshiftDataService.class),
                 allowing(RedshiftTargetAuthorizer.class),
                 mock(ServiceRegistry.class), mock(RegionResolver.class), JacksonConfig.jsonMapper(), config, null, null,
-                targetAccess);
+                targetAccess, null);
     }
 
     private static Target target() {

@@ -242,6 +242,8 @@ connection that `ConfluentPublicRegistryConfiguration.ConnectionArn` names, as A
 - Floci gets the schema with `GET <RegistryUri>/schemas/ids/<id>`. It sends the connection's authorization and
   its header parameters, but not its query string parameters, as AWS does. Schema references are not fetched, so a
   type or an import that one would supply leaves the schema malformed, as on AWS.
+- A registry URL that leads to Floci itself is treated as an
+  [API destination's](eventbridge.md#api-destination-targets) is.
 - The record becomes JSON as with Glue. `SystemMetadata` gains `aws:SchemaId`, the id in decimal, and
   `aws:RegistryType`, `Confluent`.
 - With IAM enforcement on, the caller needs `events:RetrieveConnectionCredentials` on the connection, and
