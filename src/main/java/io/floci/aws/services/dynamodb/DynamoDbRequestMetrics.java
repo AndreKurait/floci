@@ -185,6 +185,11 @@ public class DynamoDbRequestMetrics {
         } else if (error.endsWith("ConditionalCheckFailedException")) {
             tables(call).forEach(table ->
                     add(call.scope(), "ConditionalCheckFailedRequests", COUNT, 1, List.of(table)));
+        } else if (error.endsWith("ProvisionedThroughputExceededException") || error.endsWith("ThrottlingException")) {
+            // A batch fails only when all of its items are throttled, which is when AWS counts it.
+            for (Dimension table : tables(call)) {
+                add(call.scope(), "ThrottledRequests", COUNT, 1, List.of(table, operation(call).getFirst()));
+            }
         } else {
             add(call.scope(), "UserErrors", COUNT, 1, List.of());
         }

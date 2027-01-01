@@ -5205,7 +5205,7 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
         return findParameterGroup(name, regionResolver.getRegion());
     }
 
-    /** As above; in {@code region}, the Region of the create naming the group. */
+    /** As above; in {@code region}, the Region of the create or modify naming the group. */
     private Optional<CacheParameterGroup> findParameterGroup(String name, String region) {
         return parameterGroups.get(parameterGroupKey(region, name))
                 .or(() -> defaultParameterGroups().stream()

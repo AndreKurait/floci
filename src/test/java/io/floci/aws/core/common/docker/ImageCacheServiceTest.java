@@ -19,6 +19,8 @@ import com.github.dockerjava.api.model.PullResponseItem;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.testutil.LogCapture;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
 import java.text.MessageFormat;
@@ -875,6 +877,7 @@ class ImageCacheServiceTest {
         final List<AuthConfig> pullCredentials = new ArrayList<>();
         boolean offline;
         boolean limited;
+        String digestTaken = "cannot overwrite digest";
 
         FakeDaemon() {
             when(client.inspectImageCmd(anyString())).thenAnswer(invocation -> {
@@ -924,7 +927,7 @@ class ImageCacheServiceTest {
                     }
                     if (reference.contains("@") && local.containsKey(reference)) {
                         // The registry has another platform's image for it by now.
-                        throw new DockerClientException("Could not pull image: cannot overwrite digest "
+                        throw new DockerClientException("Could not pull image: " + digestTaken + " "
                                 + reference.substring(reference.indexOf('@') + 1));
                     }
                     store(reference, image);
@@ -1046,9 +1049,12 @@ class ImageCacheServiceTest {
         assertEquals(1, daemon.pulls.get());
     }
 
-    @Test
-    void theSecondPlatformOfAPinnedImageComesByItsTag() throws Exception {
+    /** The second spelling is that of Docker 23. */
+    @ParameterizedTest
+    @ValueSource(strings = {"cannot overwrite digest", "Cannot overwrite digest"})
+    void theSecondPlatformOfAPinnedImageComesByItsTag(String digestTaken) throws Exception {
         FakeDaemon daemon = new FakeDaemon();
+        daemon.digestTaken = digestTaken;
         daemon.registry.put(PINNED_IMAGE, image("sha256:amd64", "registry@" + PINNED_DIGEST));
         daemon.registry.put("registry:2", image("sha256:arm64").withArch("arm64"));
         daemon.registryDigests.put("registry:2", PINNED_DIGEST);
@@ -1081,9 +1087,11 @@ class ImageCacheServiceTest {
         assertEquals(1, records.stream().filter(record -> record.getMessage().contains("another version")).count());
     }
 
-    @Test
-    void theSecondPlatformOfAnImageWithoutATagIsNotToBeHad() {
+    @ParameterizedTest
+    @ValueSource(strings = {"cannot overwrite digest", "Cannot overwrite digest"})
+    void theSecondPlatformOfAnImageWithoutATagIsNotToBeHad(String digestTaken) {
         FakeDaemon daemon = new FakeDaemon();
+        daemon.digestTaken = digestTaken;
         String untagged = "registry@" + PINNED_DIGEST;
         daemon.registry.put(untagged, image("sha256:amd64", untagged));
         ImageCacheService service = newService(daemon.client);
@@ -1092,8 +1100,13 @@ class ImageCacheServiceTest {
         DockerClientException failure = assertThrows(DockerClientException.class,
                 () -> service.ensureImageExists(untagged, "linux/arm64"));
 
-        assertTrue(failure.getMessage().contains("cannot overwrite digest"), failure.getMessage());
+        assertTrue(failure.getMessage().contains(digestTaken), failure.getMessage());
         assertEquals(2, daemon.pulls.get(), "a repetition would fail the same way");
+        AuthConfig credentials = new AuthConfig().withRegistryAddress("docker.io");
+        failure = assertThrows(DockerClientException.class,
+                () -> service.ensureImageExistsWithCredentials(untagged, "linux/arm64", () -> credentials));
+        assertTrue(ImageCacheService.digestTaken(failure), failure.getMessage());
+        assertEquals(3, daemon.pulls.get(), "nor does it change with credentials");
     }
 
     @Test

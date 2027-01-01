@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PostgresWire;
 import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.core.common.S3Uri;
 import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.s3.S3ConditionKeys;
@@ -19,6 +20,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.PushbackInputStream;
+import java.io.UncheckedIOException;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -29,6 +31,7 @@ import java.util.Map;
 import java.util.concurrent.Semaphore;
 import java.util.function.Function;
 import java.util.function.IntConsumer;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.zip.GZIPOutputStream;
 
@@ -63,6 +66,8 @@ public final class S3CopySimulator {
     static long UNLOAD_MAX_TOTAL_BYTES = 256L * 1024 * 1024;
     /** Decompressed size ceiling for one object when a COPY field-content option forces it into heap. */
     static long COPY_TRANSFORM_MAX_OBJECT_BYTES = 64L * 1024 * 1024;
+    /** One expression per column of a table takes far less. */
+    static final int JSON_PATHS_MAX_BYTES = 4 * 1024 * 1024;
     /** Shared across every connection: a transform holds the input plus about two further copies of it. */
     static final Semaphore COPY_TRANSFORM_HEAP_MIB = new Semaphore(192);
     private static final int COPY_TRANSFORM_HEAP_FACTOR = 3;
@@ -89,25 +94,31 @@ public final class S3CopySimulator {
     /** {@code account} is the one the statement's S3 requests are made in ({@link #statementAccount}). */
     record CopyInput(CopyStatementParser.S3CopyFrom spec, List<String> keys, S3Service s3,
                      IamService iamService, String account, RedshiftRoleAccess.RoleSession roleSession,
-                     String expectedETag, String versionId) {
+                     String expectedETag, String versionId, JsonPaths jsonPaths) {
         S3Object readObject(String key) {
-            S3Object object;
-            try {
-                object = RedshiftRoleAccess.asSession(roleSession, account, () -> versionId != null
-                        ? s3.getObject(spec.bucket(), key, versionId)
-                        : s3.getObject(spec.bucket(), key));
-            } catch (AwsException e) {
-                if (!isAccessDenied(e)) {
-                    throw e;
-                }
-                throw new S3TransferException(SQLSTATE_INSUFFICIENT_PRIVILEGE,
-                        "S3 access denied for s3://" + spec.bucket() + "/" + key + ": " + e.getMessage(), e);
-            }
+            S3Object object = readAsSession(s3, account, roleSession, spec.bucket(), key, versionId);
             if (expectedETag != null && (object == null || !expectedETag.equals(object.getETag()))) {
                 throw new S3TransferException(SQLSTATE_INTERNAL,
                         "S3 object s3://" + spec.bucket() + "/" + key + " changed during COPY", null);
             }
             return object;
+        }
+    }
+
+    /**
+     * The JSONPaths file of a COPY job, read with the first data file of a run. The others get the same mapping, so a
+     * file replaced meanwhile counts from the next run on.
+     */
+    static final class JobJsonPaths {
+        private boolean read;
+        private JsonPaths paths;
+
+        private JsonPaths get(Supplier<JsonPaths> file) {
+            if (!read) {
+                paths = file.get();
+                read = true;
+            }
+            return paths;
         }
     }
 
@@ -124,7 +135,7 @@ public final class S3CopySimulator {
         void close();
     }
 
-    public static final class S3TransferException extends RuntimeException {
+    public static class S3TransferException extends RuntimeException {
         private final String sqlState;
         private final Map<Character, String> fields;
 
@@ -152,6 +163,11 @@ public final class S3CopySimulator {
         }
     }
 
+    static S3TransferException transformedRecordTooLarge() {
+        return new S3TransferException(SQLSTATE_PROGRAM_LIMIT_EXCEEDED,
+                "COPY transformed record exceeds the size limit", null);
+    }
+
     static CopyInput prepareCopy(CopyStatementParser.S3CopyFrom spec, S3Service s3, IamService iamService) {
         return prepareCopy(spec, s3, iamService, (String) null);
     }
@@ -165,26 +181,27 @@ public final class S3CopySimulator {
                                  RedshiftRoleCaller caller) {
         String account = statementAccount(spec.iamRoleArn(), spec.accessKeys(), s3, iamService, caller.accountId());
         return RequestScopes.callAs(account, () -> prepareCopyScoped(spec, s3, iamService, caller, account,
-                false, null, null));
+                false, null, null, new JobJsonPaths()));
     }
 
     static CopyInput prepareObjectCopy(CopyStatementParser.S3CopyFrom spec, S3Service s3, IamService iamService,
                                        RedshiftRoleCaller caller) {
-        return prepareObjectCopy(spec, s3, iamService, caller, null, null);
+        return prepareObjectCopy(spec, s3, iamService, caller, null, null, new JobJsonPaths());
     }
 
     static CopyInput prepareObjectCopy(CopyStatementParser.S3CopyFrom spec, S3Service s3, IamService iamService,
                                        RedshiftRoleCaller caller,
-                                       String expectedETag, String versionId) {
+                                       String expectedETag, String versionId, JobJsonPaths jsonPaths) {
         String account = statementAccount(spec.iamRoleArn(), spec.accessKeys(), s3, iamService, caller.accountId());
         return RequestScopes.callAs(account, () -> prepareCopyScoped(spec, s3, iamService, caller, account,
-                true, expectedETag, versionId));
+                true, expectedETag, versionId, jsonPaths));
     }
 
     private static CopyInput prepareCopyScoped(CopyStatementParser.S3CopyFrom spec, S3Service s3,
                                                IamService iamService, RedshiftRoleCaller caller, String account,
                                                boolean exactObject,
-                                               String expectedETag, String versionId) {
+                                               String expectedETag, String versionId,
+                                               JobJsonPaths jobJsonPaths) {
         requireDefaultIamRole(spec);
         RedshiftRoleAccess.RoleSession roleSession = resolveS3Session(spec.iamRoleArn(), spec.accessKeys(), s3,
                 iamService, caller);
@@ -204,8 +221,7 @@ public final class S3CopySimulator {
                     }
                 }
             } catch (AwsException e) {
-                throw new S3TransferException(SQLSTATE_INSUFFICIENT_PRIVILEGE,
-                        "S3 access denied for s3://" + spec.bucket() + "/" + spec.keyOrPrefix(), e);
+                throw accessDenied(spec.bucket(), spec.keyOrPrefix(), e);
             }
 
             List<String> keys;
@@ -228,14 +244,76 @@ public final class S3CopySimulator {
                     authorizeCopyObject(spec, s3, iamService, roleSession, key);
                 }
             } catch (AwsException e) {
-                throw new S3TransferException(SQLSTATE_INSUFFICIENT_PRIVILEGE,
-                        "S3 access denied for s3://" + spec.bucket() + "/" + spec.keyOrPrefix(), e);
+                throw accessDenied(spec.bucket(), spec.keyOrPrefix(), e);
             }
+            JsonPaths jsonPaths = spec.jsonPaths() == null ? null
+                    : jobJsonPaths.get(() -> readJsonPaths(spec, s3, iamService, account, roleSession));
             return new CopyInput(spec, List.copyOf(keys), s3, iamService, account, roleSession, expectedETag,
-                    versionId);
+                    versionId, jsonPaths);
         } catch (RuntimeException e) {
             RedshiftRoleAccess.releaseRoleSession(roleSession, spec.iamRoleArn(), iamService);
             throw e;
+        }
+    }
+
+    /** An object as the statement's session reads it, which also needs the use of the key it is encrypted with. */
+    private static S3Object readAsSession(S3Service s3, String account, RedshiftRoleAccess.RoleSession roleSession,
+                                          String bucket, String key, String versionId) {
+        return readAsSession(account, roleSession, bucket, key, () -> versionId != null
+                ? s3.getObject(bucket, key, versionId) : s3.getObject(bucket, key));
+    }
+
+    private static <T> T readAsSession(String account, RedshiftRoleAccess.RoleSession roleSession, String bucket,
+                                       String key, Supplier<T> read) {
+        try {
+            return RedshiftRoleAccess.asSession(roleSession, account, read);
+        } catch (AwsException e) {
+            if (!isAccessDenied(e)) {
+                throw e;
+            }
+            throw new S3TransferException(SQLSTATE_INSUFFICIENT_PRIVILEGE,
+                    "S3 access denied for s3://" + bucket + "/" + key + ": " + e.getMessage(), e);
+        }
+    }
+
+    private static S3TransferException accessDenied(String bucket, String key, AwsException cause) {
+        return new S3TransferException(SQLSTATE_INSUFFICIENT_PRIVILEGE,
+                "S3 access denied for s3://" + bucket + "/" + key, cause);
+    }
+
+    /** The JSONPaths file of the statement, read as the data files are; null when it has no {@code jsonpaths} key. */
+    private static JsonPaths readJsonPaths(CopyStatementParser.S3CopyFrom spec, S3Service s3, IamService iamService,
+                                           String account, RedshiftRoleAccess.RoleSession roleSession) {
+        S3Uri file = spec.jsonPaths();
+        String location = "s3://" + file.bucket() + "/" + file.key();
+        try {
+            authorizeGetObject(spec.iamRoleArn(), s3, iamService, roleSession, file.bucket(), file.key());
+        } catch (AwsException e) {
+            throw accessDenied(file.bucket(), file.key(), e);
+        }
+        byte[] content;
+        try {
+            content = readAsSession(account, roleSession, file.bucket(), file.key(), () -> readJsonPathsFile(s3, file));
+        } catch (AwsException | UncheckedIOException e) {
+            throw JsonPaths.invalidFile("S3 COPY could not read " + location, e);
+        }
+        if (content.length > JSON_PATHS_MAX_BYTES) {
+            throw JsonPaths.invalidFile("The JSONPaths file " + location + " exceeds the " + JSON_PATHS_MAX_BYTES
+                    + "-byte limit", null);
+        }
+        JsonPaths jsonPaths = JsonPaths.parse(content).orElse(null);
+        if (jsonPaths != null && spec.columns() != null && !spec.columns().isEmpty()) {
+            jsonPaths.requireOnePerColumn(spec.columns().size());
+        }
+        return jsonPaths;
+    }
+
+    /** The bytes of a JSONPaths file, one more than it can have when it is longer. */
+    private static byte[] readJsonPathsFile(S3Service s3, S3Uri file) {
+        try (S3Service.ObjectRead object = s3.openObject(file.bucket(), file.key(), null)) {
+            return object.body().readNBytes(JSON_PATHS_MAX_BYTES + 1);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
         }
     }
 
@@ -502,6 +580,14 @@ public final class S3CopySimulator {
                 }
                 if (discoverForJson) {
                     discoveredColumns = catalog.stream().map(ColumnInfo::name).toList();
+                    if (input.jsonPaths() != null) {
+                        try {
+                            input.jsonPaths().requireOnePerColumn(discoveredColumns.size());
+                        } catch (S3TransferException e) {
+                            sendError(client, backend, e.sqlState(), e.getMessage(), txStatus, onStatusChange);
+                            return true;
+                        }
+                    }
                 }
                 if (truncate) {
                     columnMaxBytes = alignMaxBytes(spec, catalog);
@@ -643,12 +729,17 @@ public final class S3CopySimulator {
 
     static void authorizeCopyObject(CopyStatementParser.S3CopyFrom spec, S3Service s3, IamService iamService,
                                     RedshiftRoleAccess.RoleSession roleSession, String key) {
+        authorizeGetObject(spec.iamRoleArn(), s3, iamService, roleSession, spec.bucket(), key);
+    }
+
+    private static void authorizeGetObject(String iamRoleArn, S3Service s3, IamService iamService,
+                                           RedshiftRoleAccess.RoleSession roleSession, String bucket, String key) {
         if (roleSession != null) {
-            RedshiftRoleAccess.authorizeSessionAction(s3, iamService, roleSession, spec.iamRoleArn(),
-                    GET_OBJECT, s3ObjectArn(spec.iamRoleArn(), spec.bucket(), s3, key));
-            s3.authorizeSignedGetObject(roleSession.accessKeyId(), roleSession.sessionToken(), spec.bucket(), key);
+            RedshiftRoleAccess.authorizeSessionAction(s3, iamService, roleSession, iamRoleArn,
+                    GET_OBJECT, s3ObjectArn(iamRoleArn, bucket, s3, key));
+            s3.authorizeSignedGetObject(roleSession.accessKeyId(), roleSession.sessionToken(), bucket, key);
         } else {
-            s3.authorizeAnonymousGetObject(spec.bucket(), key);
+            s3.authorizeAnonymousGetObject(bucket, key);
         }
     }
 
@@ -698,9 +789,8 @@ public final class S3CopySimulator {
             InputStream rawIn = new ByteArrayInputStream(data);
             try (PushbackInputStream in = new PushbackInputStream(CopySourceInputStream.open(rawIn, spec.gzip()), 1)) {
                 if (spec.jsonAuto()) {
-                    List<String> targetCols = jsonColumns(spec, discoveredColumns);
                     CopyDataOutputStream copyDataOut = new CopyDataOutputStream(backendOut);
-                    JsonLinesToCsvConverter.convert(in, targetCols, copyDataOut, spec.jsonAutoIgnoreCase());
+                    JsonLinesToCsvConverter.convert(in, JsonMapping.of(input, discoveredColumns), copyDataOut);
                     copyDataOut.flush();
                 } else {
                     // Every object has its own header, as in a parallel load of several files.

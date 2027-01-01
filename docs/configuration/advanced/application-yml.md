@@ -181,6 +181,8 @@ floci:
     dynamodb:
       enabled: true
       transaction-conflicts-enabled: false    # reject requests that reach a transaction's busy items, as AWS does (native only)
+      partition-write-units-per-second: 0     # throttles writes to hot partition keys, 0 is off (native only)
+      partition-read-units-per-second: 0      # the same for reads
       backend: native                         # native | local (forward calls to DynamoDB Local)
       # local-endpoint: http://dynamodb-local:8000  # DynamoDB Local base URL, required when backend is local
       local-connect-timeout-seconds: 2        # Seconds to wait for a connection to DynamoDB Local
@@ -292,7 +294,7 @@ floci:
     cloudwatchlogs:
       enabled: true
       max-events-per-query: 10000
-      max-stored-events: 20000   # per account; oldest events are evicted once the store exceeds this
+      max-stored-events: 20000   # per account; beyond it the oldest events go, each log group keeps its newest
       cloudwatch-metrics-enabled: true   # Publish the AWS/Logs metrics of the log groups to CloudWatch once a minute
 
     cloudwatchmetrics:

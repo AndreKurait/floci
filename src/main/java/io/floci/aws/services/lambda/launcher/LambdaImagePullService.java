@@ -8,6 +8,7 @@ import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
 import io.floci.aws.services.ecr.registry.EcrWorkloadImagePull;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
+import io.floci.aws.services.lambda.LambdaFunctionStore;
 import io.floci.aws.services.lambda.LambdaResourceType;
 import io.floci.aws.services.lambda.model.LambdaFunction;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -54,7 +55,18 @@ public class LambdaImagePullService {
         if (refusal.isPresent()) {
             throw denied(refusal.get());
         }
-        return pulls.withLambdaPull(imageUri, roleArn, functionArn, operation);
+        return pulls.withLambdaPull(imageUri, roleArn, functionArn, function.getResolvedImageUri(), operation);
+    }
+
+    /** {@link EcrWorkloadImagePull#platformImage}. */
+    public Optional<String> platformImage(String imageUri, String platform) {
+        return pulls.platformImage(imageUri, platform);
+    }
+
+    /** {@link EcrWorkloadImagePull#untaggedImage}. */
+    public Optional<String> untaggedImage(LambdaFunctionStore.DeployedImage deployed, String imageUri,
+                                          RuntimeException failure) {
+        return pulls.untaggedImage(imageUri, deployed.imageUri(), deployed.resolvedImageUri(), failure);
     }
 
     private static AwsException denied(String reason) {

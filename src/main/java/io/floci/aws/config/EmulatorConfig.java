@@ -2278,6 +2278,22 @@ public interface EmulatorConfig extends FlociCoreConfig {
         boolean transactionConflictsEnabled();
 
         /**
+         * The write units each partition key of a table or a global secondary index can use per second. A write to a
+         * key with none left is throttled as on AWS, whose limit is 1000 per partition. 0 turns the limit off. The
+         * native backend only.
+         * Env: FLOCI_SERVICES_DYNAMODB_PARTITION_WRITE_UNITS_PER_SECOND.
+         */
+        @WithDefault("0")
+        int partitionWriteUnitsPerSecond();
+
+        /**
+         * The same for reads. AWS allows 3000 read units per second and partition.
+         * Env: FLOCI_SERVICES_DYNAMODB_PARTITION_READ_UNITS_PER_SECOND.
+         */
+        @WithDefault("0")
+        int partitionReadUnitsPerSecond();
+
+        /**
          * Whether the operations that AWS answers in a new order on each call do the same: the
          * ReturnValues of PutItem, UpdateItem and DeleteItem, the Item of a failed condition check,
          * TransactGetItems and the Item of a TransactWriteItems cancellation reason. Map keys and
@@ -3747,7 +3763,8 @@ public interface EmulatorConfig extends FlociCoreConfig {
          * Upper bound on log events kept across all groups. The store is compacted into one JSON
          * document on every flush (under persistent mode it is journaled in between), so an
          * unbounded store turns a chatty or retrying Lambda into a sustained multi-hundred-MB/s
-         * disk writer. Oldest events are evicted first once exceeded.
+         * disk writer. Once exceeded the oldest events are evicted, but each group keeps its newest
+         * ones, an equal share of half this number.
          */
         @WithDefault("20000")
         int maxStoredEvents();

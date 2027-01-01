@@ -144,6 +144,28 @@ public final class CidrCanonicalizer {
     }
 
     /**
+     * {@code held} while {@code written} names the same IPv6 blocks, {@code written} otherwise; either may list several
+     * of them, separated by commas. For blocks that are kept and compared as text: EC2 writes {@code 2001:db8::/64},
+     * and CloudFormation's {@code Fn::Cidr} the same block as {@code 2001:db8:0:0:0:0:0:0/64}.
+     */
+    public static String keepingIpv6Text(String held, String written) {
+        if (held == null || written == null || !held.contains(":")) {
+            return written;
+        }
+        String[] before = held.split(",", -1);
+        String[] now = written.split(",", -1);
+        boolean same = before.length == now.length;
+        for (int i = 0; same && i < now.length; i++) {
+            int slash = before[i].indexOf('/');
+            int other = now[i].indexOf('/');
+            same = slash > 0 && other > 0 && before[i].substring(slash).equals(now[i].substring(other))
+                    && before[i].contains(":")
+                    && sameAddress(before[i].substring(0, slash), now[i].substring(0, other));
+        }
+        return same ? held : written;
+    }
+
+    /**
      * Parses a literal address. {@link InetAddress#ofLiteral(String)} never resolves a hostname:
      * a non-literal input throws instead of falling through to DNS, which is exactly what a
      * malformed address must do.

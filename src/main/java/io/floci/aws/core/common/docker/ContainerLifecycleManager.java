@@ -580,7 +580,16 @@ public class ContainerLifecycleManager implements ContainerTeardown {
     }
 
     public String createWithCredentials(ContainerSpec spec, String platform, Supplier<AuthConfig> credentials) {
-        String resolvedImage = imageProvider.ensureImageExistsWithCredentials(spec.image(), platform, credentials);
+        return createFromImage(spec, spec.image(), platform, credentials);
+    }
+
+    /**
+     * Creates a container from {@code image}, another reference of the image that the specification names.
+     *
+     * @param credentials authorizes the pull, or null for one that needs no credentials of the caller's
+     */
+    public String createFromImage(ContainerSpec spec, String image, String platform, Supplier<AuthConfig> credentials) {
+        String resolvedImage = imageProvider.ensureImageExistsWithCredentials(image, platform, credentials);
         return create(spec, resolvedImage, platform);
     }
 

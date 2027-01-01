@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.CidrCanonicalizer;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ec2.Ec2IpamService;
 import io.floci.aws.services.ec2.Ec2Service;
@@ -51,9 +52,9 @@ public class Ec2SubnetCidrBlockCfnProvisioner implements CfnResourceProvisioner 
             ReplacementCleanup.endRollbackRetry(r);
         }
         String prior = ctx.isUpdate() ? ctx.priorPhysicalId() : null;
-        VpcIpv6CidrBlockAssociation association = prior == null || ctx.changes(TYPE, props).requiresReplacement()
-                ? null : held(ctx.region(), subnetId, prior);
-        if (association == null) {
+        VpcIpv6CidrBlockAssociation association = prior == null ? null : held(ctx.region(), subnetId, prior);
+        if (association == null || ctx.changes(TYPE, props).requiresReplacement()
+                && (block.ofPool() || !CidrCanonicalizer.sameBlock(association.getIpv6CidrBlock(), block.cidr()))) {
             ctx.requireCreate(r, props);
             association = block.ofPool() ? ipams.associateSubnetCidrBlock(ctx.region(), subnetId, block)
                     : ec2.associateSubnetCidrBlock(ctx.region(), subnetId, block.cidr());

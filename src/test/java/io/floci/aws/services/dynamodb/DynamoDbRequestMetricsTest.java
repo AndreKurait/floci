@@ -105,6 +105,8 @@ class DynamoDbRequestMetricsTest {
     @ParameterizedTest
     @CsvSource({
             "400, ConditionalCheckFailedException, ConditionalCheckFailedRequests TableName=orders: 1",
+            "400, ProvisionedThroughputExceededException, ThrottledRequests TableName=orders Operation=PutItem: 1",
+            "400, ThrottlingException, ThrottledRequests TableName=orders Operation=PutItem: 1",
             "400, ResourceNotFoundException, UserErrors: 1",
             "500, InternalServerError, SystemErrors TableName=orders Operation=PutItem: 1"})
     void aRefusedRequestCountsByItsKind(int status, String error, String metric) throws Exception {

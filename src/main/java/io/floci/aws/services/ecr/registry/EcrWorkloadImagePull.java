@@ -9,6 +9,7 @@ import io.floci.aws.services.ecr.model.Repository;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.context.control.ActivateRequestContext;
 import jakarta.inject.Inject;
+import org.jboss.logging.Logger;
 
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -20,6 +21,8 @@ import java.util.function.Supplier;
 /** Authorizes an explicitly resolved workload role before entering the image cache. */
 @ApplicationScoped
 public class EcrWorkloadImagePull {
+    private static final Logger LOG = Logger.getLogger(EcrWorkloadImagePull.class);
+
     private final EcrService ecr;
     private final EcrRegistryAuthorization authorization;
 
@@ -42,10 +45,80 @@ public class EcrWorkloadImagePull {
         return withRolePull(imageUri, roleArn, sourceArn, pull, true, false);
     }
 
+    /**
+     * A function keeps the image it was deployed with. Where the registry no longer has an image that is named by its
+     * digest and the Docker host still does, the same permissions are checked and the host's image is used: the digest
+     * names the content, so it is the image the registry would have given. A refused pull stays refused.
+     *
+     * @param deployed the function's recorded image, its reference by digest, or null for none. The host's image is
+     *                 used for that digest only.
+     */
     @ActivateRequestContext
-    public <T> T withLambdaPull(String imageUri, String roleArn, String sourceArn,
+    public <T> T withLambdaPull(String imageUri, String roleArn, String sourceArn, String deployed,
                                 Function<Supplier<AuthConfig>, T> pull) {
-        return withRolePull(imageUri, roleArn, sourceArn, pull, false, true);
+        return withRolePull(imageUri, roleArn, sourceArn, credentials -> {
+            try {
+                return pull.apply(credentials);
+            } catch (RuntimeException failure) {
+                if (credentials == null || !manifestMissing(failure) || !isOnlyOnDockerHost(imageUri, deployed)) {
+                    throw failure;
+                }
+                LOG.warnv("Floci''s ECR no longer has image {0}. Using the one on the Docker host.", imageUri);
+                return pull.apply(null);
+            }
+        }, false, true);
+    }
+
+    private boolean isOnlyOnDockerHost(String imageUri, String deployed) {
+        return recordedImage(imageUri, deployed).filter(image -> ecr.isOnlyOnDockerHost(image, imageUri)).isPresent();
+    }
+
+    private Optional<EcrRegistryManager.EcrImage> recordedImage(String imageUri, String deployed) {
+        return EcrRegistryManager.ecrImage(imageUri, authorization.config())
+                .filter(image -> image.digest() != null && deployed != null && deployed.endsWith("@" + image.digest()));
+    }
+
+    /**
+     * The function's recorded image by its ID, where the registry no longer has it and the Docker host has it without a
+     * name. Docker's containerd image store uses the digest of an image as its ID, and that is all it keeps of an image
+     * whose tag names another one now. The classic store keeps the name with the digest, and its IDs are other hashes.
+     * An ID names no repository. So this is for a function whose ImageUri names a tag, whose digest Floci's registry gave
+     * for that tag, and the caller checks the permissions for {@code imageUri}.
+     *
+     * @param functionImage the function's ImageUri, read as one pair with {@code deployed}
+     * @param failure       what Docker answered for {@code imageUri}
+     */
+    @ActivateRequestContext
+    public Optional<String> untaggedImage(String imageUri, String functionImage, String deployed,
+                                          RuntimeException failure) {
+        boolean namesTag = EcrRegistryManager.ecrImage(functionImage, authorization.config())
+                .filter(image -> image.digest() == null).isPresent();
+        if (!namesTag || !manifestMissing(failure)) {
+            return Optional.empty();
+        }
+        Optional<String> id = recordedImage(imageUri, deployed)
+                .filter(image -> ecr.isOnlyOnDockerHost(image, image.digest()))
+                .map(EcrRegistryManager.EcrImage::digest);
+        id.ifPresent(_ -> LOG.warnv("Floci''s ECR no longer has image {0}. Using the one on the Docker host.", imageUri));
+        return id;
+    }
+
+    /**
+     * The reference of the image that an index, named by its digest, has for {@code platform}: the same repository with
+     * the digest of that platform's own manifest. Empty where Floci's registry does not say.
+     */
+    @ActivateRequestContext
+    public Optional<String> platformImage(String imageUri, String platform) {
+        return EcrRegistryManager.ecrImage(imageUri, authorization.config())
+                .filter(image -> image.digest() != null)
+                .flatMap(image -> ecr.platformDigest(image, platform))
+                .map(digest -> imageUri.substring(0, imageUri.indexOf('@') + 1) + digest);
+    }
+
+    /** Docker's word for a manifest that the registry does not have, and not for a pull that it refused. */
+    private static boolean manifestMissing(RuntimeException failure) {
+        String said = failure instanceof AwsException || failure.getMessage() == null ? "" : failure.getMessage();
+        return (said.contains("manifest unknown") || said.contains("not found")) && !said.contains("denied");
     }
 
     @ActivateRequestContext
