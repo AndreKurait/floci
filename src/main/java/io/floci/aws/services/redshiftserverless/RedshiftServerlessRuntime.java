@@ -49,6 +49,14 @@ public class RedshiftServerlessRuntime {
     public record AdminCredentials(String username, String password) {
     }
 
+    /**
+     * The roles of the workgroup's namespace, which a COPY or UNLOAD may name.
+     *
+     * @param defaultRoleArn the one {@code IAM_ROLE default} stands for, null for none
+     */
+    public record NamespaceRoles(List<String> roleArns, String defaultRoleArn) {
+    }
+
     /** Where the workgroup's PostgreSQL container listens. */
     public record Backend(String host, int port) {
     }
@@ -99,15 +107,16 @@ public class RedshiftServerlessRuntime {
      */
     public Backend start(String accountId, String region, String workgroupName, String masterUsername,
                          String masterPassword, String dbName, Endpoint endpoint, boolean adopt,
-                         Supplier<Optional<AdminCredentials>> admin, String workgroupArn) {
+                         Supplier<Optional<AdminCredentials>> admin, String workgroupArn, NamespaceRoles roles) {
         return start(accountId, region, workgroupName, masterUsername, masterPassword, dbName, endpoint, adopt, admin,
-                workgroupArn, null);
+                workgroupArn, roles, null);
     }
 
     /** As above; a new container gets the database that is saved in {@code data} before anybody can connect. */
     public Backend start(String accountId, String region, String workgroupName, String masterUsername,
                          String masterPassword, String dbName, Endpoint endpoint, boolean adopt,
-                         Supplier<Optional<AdminCredentials>> admin, String workgroupArn, Path data) {
+                         Supplier<Optional<AdminCredentials>> admin, String workgroupArn, NamespaceRoles roles,
+                         Path data) {
         String backendId = backendId(region, workgroupName);
         try {
             RedshiftContainerHandle handle = adopt
@@ -122,7 +131,8 @@ public class RedshiftServerlessRuntime {
                     handle.getHost(), handle.getPort(), endpoint.getAddress(),
                     masterUsername, masterPassword, dbName,
                     PasswordValidator.in(() -> workgroupVpcs.of(accountId, region, workgroupName),
-                            validator(accountId, backendId, masterUsername, admin)), List.of(), null, workgroupArn);
+                            validator(accountId, backendId, masterUsername, admin)),
+                    roles.roleArns(), roles.defaultRoleArn(), workgroupArn);
             return new Backend(handle.getHost(), handle.getPort());
         } catch (RuntimeException e) {
             rollback(accountId, backendId);
@@ -417,6 +427,12 @@ public class RedshiftServerlessRuntime {
             }
             throw e;
         }
+    }
+
+    /** Replaces the roles the workgroup was started with; a connection that is open keeps those it has. */
+    public void updateIamRoles(String accountId, String region, String workgroupName, NamespaceRoles roles) {
+        proxyManager.updateIamRoles(relayKey(accountId, backendId(region, workgroupName)), roles.roleArns(),
+                roles.defaultRoleArn());
     }
 
     public TempCredential issueCredential(String accountId, String region, String workgroupName,

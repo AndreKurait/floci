@@ -83,7 +83,7 @@ class RedshiftCfnFailedCreateTest {
         RedshiftServerlessEndpoints endpoints = mock(RedshiftServerlessEndpoints.class);
         when(endpoints.allocate()).thenReturn(new Endpoint("localhost", 7100));
         RedshiftServerlessRuntime runtime = mock(RedshiftServerlessRuntime.class);
-        when(runtime.start(any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any(), any()))
+        when(runtime.start(any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any(), any(), any()))
                 .thenReturn(new RedshiftServerlessRuntime.Backend("127.0.0.1", 5432));
         serverless = watched(RedshiftServerlessService.class, new RedshiftServerlessService(
                 new InMemoryStorageFactory(ACCOUNT), regions, endpoints, runtime, config));

@@ -10,6 +10,7 @@ import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.net.URI;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
@@ -148,6 +149,7 @@ class ApiGatewayStageMetricsTest extends RestExecuteFixture {
     }
 
     private int get(String proxy) {
+        when(uri.getRequestUri()).thenReturn(URI.create("http://localhost/execute-api/api/prod/" + proxy));
         try (Response response = controller().dispatch("GET", "api", "prod", proxy, headers, uri, new byte[0])) {
             return response.getStatus();
         }

@@ -61,7 +61,8 @@ class RedshiftServerlessRenamedAdminLoginTest {
                 .thenReturn(new RedshiftContainerHandle("container-id", backendId, "localhost", 5432));
         new RedshiftServerlessRuntime(containers, proxies, broker).start(ACCOUNT, REGION, "wg", "admin", "Changed123",
                 "dev", new Endpoint("localhost", 7100), false,
-                () -> Optional.of(new RedshiftServerlessRuntime.AdminCredentials("chief", "Changed123")), "arn");
+                () -> Optional.of(new RedshiftServerlessRuntime.AdminCredentials("chief", "Changed123")), "arn",
+                new RedshiftServerlessRuntime.NamespaceRoles(List.of(), null));
         ArgumentCaptor<PasswordValidator> validator = ArgumentCaptor.forClass(PasswordValidator.class);
         verify(proxies).startProxy(any(), anyInt(), any(), anyInt(), any(), any(), any(), any(), validator.capture(),
                 any(), any(), any());

@@ -397,6 +397,7 @@ class IamRestRoutesTest {
     void aGreedyLabelTakesTheRestOfThePath() {
         assertEquals(Optional.of("GetPart"), get("/things/web/parts/a/b/c"));
         assertEquals(Optional.of("GetPart"), get("/things/web/parts/a"));
+        assertEquals(Optional.of("GetPart"), get("/things/web/parts/a\n\u0085b"));
         assertEquals(Optional.of("ListParts"), get("/things/web/parts/list"));
         assertEquals(Optional.empty(), get("/things/web/parts"));
     }

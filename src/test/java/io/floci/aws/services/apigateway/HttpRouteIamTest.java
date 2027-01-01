@@ -125,7 +125,7 @@ class HttpRouteIamTest extends HttpExecuteFixture {
     void transportConditionsReachTheDecision(boolean secure) {
         allow();
         when(uri.getRequestUri()).thenReturn(URI.create((secure ? "https" : "http")
-                + "://localhost/execute-api/api/prod/"));
+                + "://localhost/execute-api/api/prod/items"));
         assertEquals(200, invoke());
         ArgumentCaptor<Map<String, List<String>>> conditions = ArgumentCaptor.forClass(Map.class);
         verify(enforcement).signedCallerRefusalWithoutResourcePolicy(eq(VERIFIED), eq("execute-api:Invoke"),

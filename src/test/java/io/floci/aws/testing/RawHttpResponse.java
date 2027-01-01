@@ -35,14 +35,14 @@ public record RawHttpResponse(String statusLine, List<String> headerLines, Strin
     }
 
     /**
-     * Sends {@code request} as it stands to the loopback {@code port}, and reads the response until the server
+     * Sends {@code request} as it stands, one byte a character, to the loopback {@code port}, and reads the response until the server
      * closes the connection or thirty seconds pass without a byte.
      */
     public static RawHttpResponse exchange(int port, String request) throws IOException {
         try (Socket socket = new Socket("127.0.0.1", port)) {
             socket.setSoTimeout(30_000);
             OutputStream out = socket.getOutputStream();
-            out.write(request.getBytes(StandardCharsets.US_ASCII));
+            out.write(request.getBytes(StandardCharsets.ISO_8859_1));
             out.flush();
             ByteArrayOutputStream received = new ByteArrayOutputStream();
             InputStream in = socket.getInputStream();
