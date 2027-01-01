@@ -3030,6 +3030,39 @@ class ContainerLauncherTest {
         }
     }
 
+    /** With enforcement the permissions are asked again for the function's own image, as an ID names no repository. */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void anImageThatTheDockerHostHasWithoutANameStartsByItsId(boolean enforced) {
+        when(config.services().iam().enforcementEnabled()).thenReturn(enforced);
+        when(config.services().lambda().honourArchitectures()).thenReturn(true);
+        LambdaImagePullService pulls = mock(LambdaImagePullService.class);
+        Supplier<AuthConfig> credentialSource = enforced ? AuthConfig::new : null;
+        LambdaFunction function = deployedFromAnIndex("arm64");
+        NotFoundException missing = new NotFoundException("manifest unknown");
+        if (enforced) {
+            doAnswer(invocation -> invocation.<Function<Supplier<AuthConfig>, String>>getArgument(2).apply(credentialSource))
+                    .when(pulls).pull(any(), anyString(), any());
+            when(lifecycleManager.createWithCredentials(any(), eq("linux/arm64"), eq(credentialSource))).thenThrow(missing);
+        } else {
+            when(lifecycleManager.create(any(), eq("linux/arm64"))).thenThrow(missing);
+        }
+        String id = INDEX.substring(INDEX.indexOf('@') + 1);
+        when(pulls.untaggedImage(new LambdaFunctionStore.DeployedImage(function.getImageUri(), INDEX), INDEX, missing))
+                .thenReturn(Optional.of(id));
+        when(lifecycleManager.createFromImage(any(), eq(id), eq("linux/arm64"), eq(credentialSource))).thenReturn("container-123");
+
+        ContainerLauncher authorized = launcherWith(pulls);
+        try {
+            authorized.launch(function);
+            verify(lifecycleManager).startCreated(eq("container-123"), any());
+            verify(pulls, times(enforced ? 2 : 0)).pull(eq(function), eq(INDEX), any());
+            verify(pulls, never()).platformImage(any(), any());
+        } finally {
+            authorized.shutdown();
+        }
+    }
+
     @Test
     void anotherFailureAndAnIndexTheRegistryCannotGiveStayTheFirstFailure() {
         when(config.services().lambda().honourArchitectures()).thenReturn(true);

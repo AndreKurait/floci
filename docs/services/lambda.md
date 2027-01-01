@@ -2444,9 +2444,10 @@ With the `kubernetes` executor a pod runs what `ImageUri` names, because the clu
 registry. A tag that has moved there changes what the next pod runs.
 
 A function keeps its image when the registry loses it: Floci starts the container from the image with that digest on the Docker
-host. With IAM enforcement on, the repository must still exist and allow the pull. If neither the registry nor the Docker host
-has the image, an invocation fails with an error that names the digest. Call `UpdateFunctionCode` with the `ImageUri` to deploy
-the image that the tag names now. A published version keeps its digest: publish another one after that.
+host, for an `ImageUri` with a tag also where that tag names another image by now. With IAM enforcement on, the repository must
+still exist and allow the pull. If neither the registry nor the Docker host has the image, an invocation fails with an error that
+names the digest. Call `UpdateFunctionCode` with the `ImageUri` to deploy the image that the tag names now. A published version
+keeps its digest: publish another one after that.
 
 A tag can name an image index with an image for each architecture. The digest is that of the index then, and each function starts
 the image of the platform it runs on. Where the Docker host can hold only one of them under the digest of the index, as Docker's

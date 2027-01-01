@@ -70,9 +70,37 @@ public class EcrWorkloadImagePull {
     }
 
     private boolean isOnlyOnDockerHost(String imageUri, String deployed) {
+        return recordedImage(imageUri, deployed).filter(image -> ecr.isOnlyOnDockerHost(image, imageUri)).isPresent();
+    }
+
+    private Optional<EcrRegistryManager.EcrImage> recordedImage(String imageUri, String deployed) {
         return EcrRegistryManager.ecrImage(imageUri, authorization.config())
-                .filter(image -> image.digest() != null && deployed != null && deployed.endsWith("@" + image.digest())
-                        && ecr.isOnlyOnDockerHost(image, imageUri)).isPresent();
+                .filter(image -> image.digest() != null && deployed != null && deployed.endsWith("@" + image.digest()));
+    }
+
+    /**
+     * The function's recorded image by its ID, where the registry no longer has it and the Docker host has it without a
+     * name. Docker's containerd image store uses the digest of an image as its ID, and that is all it keeps of an image
+     * whose tag names another one now. The classic store keeps the name with the digest, and its IDs are other hashes.
+     * An ID names no repository. So this is for a function whose ImageUri names a tag, whose digest Floci's registry gave
+     * for that tag, and the caller checks the permissions for {@code imageUri}.
+     *
+     * @param functionImage the function's ImageUri, read as one pair with {@code deployed}
+     * @param failure       what Docker answered for {@code imageUri}
+     */
+    @ActivateRequestContext
+    public Optional<String> untaggedImage(String imageUri, String functionImage, String deployed,
+                                          RuntimeException failure) {
+        boolean namesTag = EcrRegistryManager.ecrImage(functionImage, authorization.config())
+                .filter(image -> image.digest() == null).isPresent();
+        if (!namesTag || !manifestMissing(failure)) {
+            return Optional.empty();
+        }
+        Optional<String> id = recordedImage(imageUri, deployed)
+                .filter(image -> ecr.isOnlyOnDockerHost(image, image.digest()))
+                .map(EcrRegistryManager.EcrImage::digest);
+        id.ifPresent(_ -> LOG.warnv("Floci''s ECR no longer has image {0}. Using the one on the Docker host.", imageUri));
+        return id;
     }
 
     /**

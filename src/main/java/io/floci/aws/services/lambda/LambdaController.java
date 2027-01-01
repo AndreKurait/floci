@@ -124,22 +124,11 @@ public class LambdaController {
         root.set("Configuration", objectMapper.valueToTree(buildReadConfiguration(fn, effectiveQualifier,
                 access(headers, uriInfo), "GetFunction")));
         ObjectNode code = root.putObject("Code");
-        // Read as a pair under the lock UpdateFunctionCode writes it under (see LambdaFunctionStore).
-        String imageUri;
-        String resolvedImageUri;
-        if ("Image".equals(fn.getPackageType())) {
-            synchronized (lambdaService.lockForImageUriPair(fn.getFunctionArn())) {
-                imageUri = fn.getImageUri();
-                resolvedImageUri = fn.getResolvedImageUri();
-            }
-        } else {
-            imageUri = null;
-            resolvedImageUri = null;
-        }
-        if ("Image".equals(fn.getPackageType()) && imageUri != null) {
+        LambdaFunctionStore.DeployedImage image = lambdaService.deployedImage(fn);
+        if ("Image".equals(fn.getPackageType()) && image.imageUri() != null) {
             code.put("RepositoryType", "ECR");
-            code.put("ImageUri", imageUri);
-            code.put("ResolvedImageUri", resolvedImageUri != null ? resolvedImageUri : imageUri);
+            code.put("ImageUri", image.imageUri());
+            code.put("ResolvedImageUri", image.resolvedImageUri() != null ? image.resolvedImageUri() : image.imageUri());
         } else {
             String base = uriInfo.getBaseUri().toString();
             if (base.endsWith("/")) {

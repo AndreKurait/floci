@@ -141,8 +141,14 @@ public class LambdaIssuedIdentityVerifier {
         return matches.getFirst();
     }
 
-    /** Whether Docker knows the image that the container itself runs by that digest. A tag decides nothing: it can have moved. */
+    /**
+     * Whether Docker knows the image that the container itself runs by that digest. A tag decides nothing: it can have
+     * moved. In Docker's containerd image store the digest is the image's ID, and an image without a tag has no more.
+     */
     private boolean runsImage(InspectContainerResponse container, String digest) {
+        if (("sha256:" + digest).equals(container.getImageId())) {
+            return true;
+        }
         List<String> known = containers.getDockerClient().inspectImageCmd(container.getImageId()).exec().getRepoDigests();
         return known != null && known.stream().anyMatch(name -> name.endsWith(LambdaFunction.IMAGE_DIGEST + digest));
     }

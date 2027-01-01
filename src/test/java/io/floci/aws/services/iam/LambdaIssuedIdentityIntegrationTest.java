@@ -482,6 +482,22 @@ class LambdaIssuedIdentityIntegrationTest {
         verify(credentials, Instant.now()).statusCode(403);
     }
 
+    /** As in Docker's containerd image store, for an image that no tag names any more. */
+    @Test
+    void anImageWithoutANameIsKnownByItsIdWhereThatIsItsDigest() throws Exception {
+        asImage(DIGEST);
+        containerOf("sha256:" + DIGEST);
+        verify(credentials, Instant.now()).statusCode(200).body("lambda.codeSha256", equalTo(DIGEST));
+        for (String id : List.of("sha256:" + "cd".repeat(32), DIGEST)) {
+            containerOf(id);
+            verify(credentials, Instant.now()).statusCode(403);
+        }
+        containerOf("sha256:" + DIGEST);
+        function.setResolvedImageUri(REPOSITORY + "@sha256:" + "cd".repeat(32));
+        functions.saveForAccount(ACCOUNT, REGION, function);
+        verify(credentials, Instant.now()).statusCode(403);
+    }
+
     @Test
     void aPublishedVersionFromAnImageKeepsItsIdentityWhenTheFunctionGetsAnotherImage() throws Exception {
         asImage(DIGEST);
@@ -579,15 +595,24 @@ class LambdaIssuedIdentityIntegrationTest {
         container(running, start, null);
     }
 
+    /** A running container of an image that has an ID and no name. */
+    private void containerOf(String imageId) throws Exception {
+        container(true, START, null, imageId);
+    }
+
     private void container(boolean running, String start, String image) throws Exception {
+        container(running, start, image, IMAGE_ID);
+    }
+
+    private void container(boolean running, String start, String image, String imageId) throws Exception {
         InspectContainerCmd command = mock(InspectContainerCmd.class);
         when(docker.inspectContainerCmd(CONTAINER)).thenReturn(command);
         when(command.exec()).thenReturn(JacksonConfig.jsonMapper().readValue("{\"Id\":\"" + CONTAINER
                 + "\",\"State\":{\"Running\":" + running + ",\"StartedAt\":\"" + start + "\"}"
-                + ",\"Image\":\"" + IMAGE_ID + "\",\"Config\":{\"Image\":\"" + IMAGE + "\"}}", InspectContainerResponse.class));
+                + ",\"Image\":\"" + imageId + "\",\"Config\":{\"Image\":\"" + IMAGE + "\"}}", InspectContainerResponse.class));
         InspectImageCmd ofImage = mock(InspectImageCmd.class);
-        when(docker.inspectImageCmd(IMAGE_ID)).thenReturn(ofImage);
-        when(ofImage.exec()).thenReturn(JacksonConfig.jsonMapper().readValue("{\"Id\":\"" + IMAGE_ID + "\",\"RepoDigests\":["
+        when(docker.inspectImageCmd(imageId)).thenReturn(ofImage);
+        when(ofImage.exec()).thenReturn(JacksonConfig.jsonMapper().readValue("{\"Id\":\"" + imageId + "\",\"RepoDigests\":["
                 + (image == null ? "" : "\"" + image + "\"") + "]}", InspectImageResponse.class));
     }
 

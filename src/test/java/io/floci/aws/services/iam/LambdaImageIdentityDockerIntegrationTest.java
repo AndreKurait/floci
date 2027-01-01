@@ -122,6 +122,17 @@ class LambdaImageIdentityDockerIntegrationTest {
     }
 
     @Test
+    void aRunningFunctionKeepsItsIdentityWhenItsTagMoves() throws Exception {
+        push("first");
+        String first = create();
+        runs("first", first);
+
+        push("second");
+
+        runs("first", first);
+    }
+
+    @Test
     void anImageThatOnlyTheDockerHostStillHasRuns() throws Exception {
         push("first");
         String first = create();

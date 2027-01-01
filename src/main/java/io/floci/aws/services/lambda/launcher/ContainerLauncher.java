@@ -1111,23 +1111,27 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
             return platform.map(value -> lifecycleManager.create(spec, value))
                     .orElseGet(() -> lifecycleManager.create(spec));
         } catch (RuntimeException failure) {
-            String image = platformImage(spec.image(), fn, platform.orElse(null), failure);
-            LOG.debugv("Docker has {0} for another platform. Function {1} starts from {2}",
-                    spec.image(), fn.getFunctionName(), image);
+            String image = otherReference(spec.image(), fn, platform.orElse(null), failure);
+            LOG.debugv("Docker does not start {0}. Function {1} starts from {2}", spec.image(), fn.getFunctionName(), image);
             return authorizesPull
-                    ? imagePulls.pull(fn, image, credentials ->
+                    ? imagePulls.pull(fn, ImageCacheService.isImageId(image) ? spec.image() : image, credentials ->
                             lifecycleManager.createFromImage(spec, image, platform.orElse(null), credentials))
                     : lifecycleManager.createFromImage(spec, image, platform.orElse(null), null);
         }
     }
 
     /**
-     * The image of the function's platform by its own digest. Docker's classic image store keeps one image for a digest,
-     * so functions of two architectures cannot both start from the digest of the index they were deployed with.
+     * What else names the function's image, where Docker does not start it by the digest it was deployed with. Docker's
+     * classic image store keeps one image for a digest, so functions of two architectures cannot both start from the
+     * digest of an index: then it is the image of the function's platform by its own digest. The containerd store knows
+     * an image that lost its tag by its ID only: then it is that ID.
      */
-    private String platformImage(String image, LambdaFunction fn, String platform, RuntimeException failure) {
-        if (imagePulls == null || !"Image".equals(fn.getPackageType()) || !ImageCacheService.digestTaken(failure)) {
+    private String otherReference(String image, LambdaFunction fn, String platform, RuntimeException failure) {
+        if (imagePulls == null || !"Image".equals(fn.getPackageType())) {
             throw failure;
+        }
+        if (!ImageCacheService.digestTaken(failure)) {
+            return imagePulls.untaggedImage(functionStore.deployedImage(fn), image, failure).orElseThrow(() -> failure);
         }
         String wanted = platform != null ? platform : DockerPlatform.daemon(lifecycleManager.getDockerClient());
         return imagePulls.platformImage(image, wanted).orElseThrow(() -> failure);

@@ -17,6 +17,7 @@ import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.services.iam.model.IamRole;
+import io.floci.aws.services.lambda.LambdaFunctionStore;
 import io.floci.aws.services.lambda.model.LambdaFunction;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import io.floci.aws.testing.ParallelLocks;
@@ -137,6 +138,53 @@ class LambdaImagePullServiceTest {
         }
         function.setResolvedImageUri(deployed);
         assertEquals("host", startsFrom(deployed, new NotFoundException("manifest unknown")));
+    }
+
+    /** Docker's containerd image store keeps the ID alone of an image whose tag names another one. */
+    @Test
+    void theDockerHostsImageWithoutANameIsTheRecordedOneByItsId() {
+        String id = "sha256:" + "a".repeat(64);
+        String deployed = IMAGE.replaceFirst(":latest$", "@" + id);
+        NotFoundException missing = new NotFoundException("manifest unknown");
+        function.setResolvedImageUri(deployed);
+        assertEquals(Optional.empty(), untagged(deployed, missing), "the host does not have it either");
+
+        when(ecr.isOnlyOnDockerHost(any(), eq(id))).thenReturn(true);
+        assertEquals(Optional.of(id), untagged(deployed, missing));
+        assertEquals(Optional.of(id), untagged(deployed,
+                new DockerClientException("Could not pull image: x: not found")));
+
+        for (RuntimeException other : List.of(new NotFoundException("pull access denied, not found"),
+                new AwsException("AccessDenied", "not found", 403), new IllegalStateException("no answer"))) {
+            assertEquals(Optional.empty(), untagged(deployed, other), other.getMessage());
+        }
+        assertEquals(Optional.empty(), untagged(IMAGE, missing), "a tag");
+        for (String recorded : new String[] {null, IMAGE, IMAGE.replaceFirst(":latest$", "@sha256:" + "b".repeat(64))}) {
+            function.setResolvedImageUri(recorded);
+            assertEquals(Optional.empty(), untagged(deployed, missing), recorded);
+        }
+    }
+
+    @Test
+    void anImageUriThatNamesADigestHasNoImageByItsId() {
+        String id = "sha256:" + "a".repeat(64);
+        String deployed = IMAGE.replaceFirst(":latest$", "@" + id);
+        NotFoundException missing = new NotFoundException("manifest unknown");
+        when(ecr.isOnlyOnDockerHost(any(), eq(id))).thenReturn(true);
+        function.setResolvedImageUri(deployed);
+        for (String image : new String[] {deployed, IMAGE + "@" + id, null, "busybox:latest"}) {
+            function.setImageUri(image);
+            assertEquals(Optional.empty(), untagged(deployed, missing), image);
+        }
+        for (String image : List.of(IMAGE, IMAGE.replaceFirst(":latest$", ""))) {
+            function.setImageUri(image);
+            assertEquals(Optional.of(id), untagged(deployed, missing), image);
+        }
+    }
+
+    private Optional<String> untagged(String image, RuntimeException failure) {
+        return pulls.untaggedImage(new LambdaFunctionStore.DeployedImage(
+                function.getImageUri(), function.getResolvedImageUri()), image, failure);
     }
 
     private Class<?> refusal(String image, RuntimeException failure) {
