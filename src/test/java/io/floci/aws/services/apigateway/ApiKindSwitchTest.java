@@ -18,6 +18,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import tools.jackson.databind.ObjectMapper;
 
+import java.net.URI;
 import java.time.Clock;
 import java.util.Optional;
 
@@ -85,6 +86,8 @@ class ApiKindSwitchTest {
     }
 
     private Response get(String api, String path) {
-        return controller.handleGet(mock(HttpHeaders.class), mock(UriInfo.class), api, "prod", path);
+        UriInfo uri = mock(UriInfo.class);
+        when(uri.getRequestUri()).thenReturn(URI.create("http://localhost/execute-api/" + api + "/prod/" + path));
+        return controller.handleGet(mock(HttpHeaders.class), uri, api, "prod", path);
     }
 }

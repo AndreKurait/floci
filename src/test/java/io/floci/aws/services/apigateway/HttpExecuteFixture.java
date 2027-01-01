@@ -6,6 +6,8 @@ import io.floci.aws.services.apigatewayv2.model.Integration;
 import io.floci.aws.services.apigatewayv2.model.Route;
 import jakarta.ws.rs.core.Response;
 
+import java.net.URI;
+
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -18,6 +20,7 @@ class HttpExecuteFixture extends ExecuteApiFixture {
     private ApiGatewayExecuteController controller;
 
     HttpExecuteFixture() {
+        when(uri.getRequestUri()).thenReturn(URI.create("http://localhost/execute-api/api/prod/items"));
         integration.setIntegrationType("AWS_PROXY");
         integration.setIntegrationUri("backend:live");
         integration.setCredentialsArn(ROLE);

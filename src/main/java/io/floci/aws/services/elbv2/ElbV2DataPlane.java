@@ -2768,10 +2768,14 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
                 return;
             }
         }
+        // "The rule evaluation is performed only after URI normalization occurs." (rule-condition-types.html); the
+        // target still gets the path as it was sent.
+        String path = UriPaths.normalized(req.path() != null ? req.path() : "/");
         int evaluated = 0;
         for (CompiledRule compiled : listener.chain()) {
             evaluated++;
-            if (compiled.matches(req, source)) {
+            if (compiled.matches(req, source, path)) {
+                boolean holdsInFloci = holdsInFloci(compiled, listener, req, source, path);
                 recordActivity(req, balancerArn, evaluated);
                 accessLog.matched(compiled.rule.isDefault(), compiled.rule.getPriority());
                 if (compiled.unsupported != null) {
@@ -2782,15 +2786,29 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
                     // Run once the user is known to be signed in, which may be after this scope has ended.
                     signIn(req, listener, compiled, accessLog, () -> RequestScopes.runAs(
                             AwsArnUtils.parse(listener.arn()).accountId(), listener.region(),
-                            () -> executeAction(req, client, compiled, listener.region(), listener.arn(), accessLog)));
+                            () -> executeAction(req, client, compiled, holdsInFloci, listener.region(), listener.arn(),
+                                    accessLog)));
                     return;
                 }
-                executeAction(req, client, compiled, listener.region(), listener.arn(), accessLog);
+                executeAction(req, client, compiled, holdsInFloci, listener.region(), listener.arn(), accessLog);
                 return;
             }
         }
         recordActivity(req, balancerArn, evaluated);
         req.response().setStatusCode(502).end("No matching rule");
+    }
+
+    /**
+     * Whether {@code compiled}, the rule for {@code path}, is also the rule for the page Floci as its target answers.
+     * Floci gets the path as the client sent it: its own listener joins repeated slashes before it removes dot
+     * segments, and its services decode what the rule's reading keeps encoded.
+     */
+    private static boolean holdsInFloci(CompiledRule compiled, RoutedListener listener, HttpServerRequest req,
+                                        SocketAddress source, String path) {
+        return UriPaths.singleReading(req.path() != null ? req.path() : "/")
+                .filter(page -> page.equals(path) || listener.chain().stream()
+                        .filter(rule -> rule.matches(req, source, page)).findFirst().orElse(null) == compiled)
+                .isPresent();
     }
 
     /** Counts the request toward its load balancer's capacity units, and its bytes once the body ends. */
@@ -3196,8 +3214,9 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
         req.response().setStatusCode(401).putHeader("Content-Type", "text/plain").end("Unauthorized");
     }
 
-    private void executeAction(HttpServerRequest req, SocketAddress client, CompiledRule compiled, String region,
-                               String listenerArn, ElbV2AccessLogEntry accessLog) {
+    private void executeAction(HttpServerRequest req, SocketAddress client, CompiledRule compiled,
+                               boolean holdsInFloci, String region, String listenerArn,
+                               ElbV2AccessLogEntry accessLog) {
         Action action = compiled.action;
         if (action == null) {
             req.response().setStatusCode(502).end("No action");
@@ -3209,8 +3228,8 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
             ElbV2TraceHeader.update(req.headers());
         }
         switch (action.getType() != null ? action.getType() : "") {
-            case "forward" -> executeForward(req, client, action, compiled.transforms, region, listenerArn,
-                    accessLog);
+            case "forward" -> executeForward(req, client, action, compiled.transforms, holdsInFloci, region,
+                    listenerArn, accessLog);
             case "redirect" -> executeRedirect(req, action, listenerArn);
             case "fixed-response" -> executeFixedResponse(req, action);
             default -> req.response().setStatusCode(502).end("Unsupported action type");
@@ -3218,8 +3237,8 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
     }
 
     private void executeForward(HttpServerRequest req, SocketAddress client, Action action,
-                                ElbV2RuleTransforms transforms, String region, String listenerArn,
-                                ElbV2AccessLogEntry accessLog) {
+                                ElbV2RuleTransforms transforms, boolean holdsInFloci, String region,
+                                String listenerArn, ElbV2AccessLogEntry accessLog) {
         ElbV2TraceHeader.update(req.headers());
         String tgArn = resolveTgArn(action);
         if (tgArn == null) {
@@ -3245,8 +3264,9 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
         String hostHeader = preserveHost
                 ? (req.headers().contains("Host") ? null : authority)
                 : ElbV2HostHeader.normalize(req.uri(), authority, listenerPort);
-        ElbV2RuleTransforms.Outcome transformed = transforms.apply(hostHeader != null ? hostHeader : authority,
-                ElbV2RuleTransforms.pathAndQuery(req));
+        String pathAndQuery = ElbV2RuleTransforms.pathAndQuery(req);
+        ElbV2RuleTransforms.Outcome transformed =
+                transforms.apply(hostHeader != null ? hostHeader : authority, pathAndQuery);
         accessLog.transformed(transformed);
         if (transformed.failed()) {
             // "If there is a pattern match but the transform fails, we return an HTTP 500 error."
@@ -3254,7 +3274,8 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
             return;
         }
         ElbV2TargetRequest sent = new ElbV2TargetRequest(
-                transformed.host() != null ? transformed.host() : hostHeader, transformed.uri());
+                transformed.host() != null ? transformed.host() : hostHeader, transformed.uri(),
+                holdsInFloci && transforms.nameOnePage(pathAndQuery));
 
         if ("lambda".equals(tg.getTargetType())) {
             if (isWebSocketUpgrade(req)) {
@@ -3679,14 +3700,21 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
                                 ElbV2TargetRequest sent, ElbV2ForwardedHeaders forwarded, List<String> cookies,
                                 BackendProxy backend, ElbV2AccessLogEntry accessLog, boolean forwardResets,
                                 ElbV2TargetDrains.Connection connection) {
+        ForwardedHeaderRelay relay = relayTo(address, port, secure, backend);
+        if (relay != null && !sent.holdsInFloci()) {
+            connection.done();
+            req.resume();
+            req.response().setStatusCode(400).end("Bad request");
+            return;
+        }
         RequestOptions opts = new RequestOptions()
                 .setProxyOptions(backend.vertxProxy())
                 .setSsl(secure)
                 .setHost(address)
                 .setPort(port)
-                .setURI(sent.uri(req))
+                .setURI(relay == null ? sent.uri(req) : sent.uriToFloci(req))
                 .setMethod(req.method());
-        ElbV2ForwardedHeaders relayed = forwarded.through(relayTo(address, port, secure, backend));
+        ElbV2ForwardedHeaders relayed = forwarded.through(relay);
         if (http2) {
             http2Targets.forward(req, opts, sent.hostHeader() != null ? sent.hostHeader() : RequestHost.of(req), relayed,
                     cookies, accessLog, forwardResets, error -> backendConnectionFailed(req, error), connection);
@@ -3900,14 +3928,21 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
                                 ElbV2TargetRequest sent, ElbV2ForwardedHeaders forwarded, long idleTimeoutMillis,
                                 List<String> cookies, BackendProxy backend, ElbV2AccessLogEntry accessLog,
                                 ElbV2TargetDrains.Connection connection) {
+        ForwardedHeaderRelay relay = relayTo(address, port, secure, backend);
+        if (relay != null && !sent.holdsInFloci()) {
+            connection.done();
+            req.resume();
+            req.response().setStatusCode(400).end("Bad request");
+            return;
+        }
         RequestOptions opts = new RequestOptions()
                 .setProxyOptions(backend.vertxProxy())
                 .setSsl(secure)
                 .setHost(address)
                 .setPort(port)
-                .setURI(sent.uri(req))
+                .setURI(relay == null ? sent.uri(req) : sent.uriToFloci(req))
                 .setMethod(req.method());
-        ElbV2ForwardedHeaders relayed = forwarded.through(relayTo(address, port, secure, backend));
+        ElbV2ForwardedHeaders relayed = forwarded.through(relay);
         proxyClient.request(opts)
                 .onSuccess(clientReq -> {
                     connection.closeWith(clientReq::cancel);
@@ -4218,7 +4253,7 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
                 regex.append(Pattern.quote(String.valueOf(c)));
             }
         }
-        return Pattern.compile(regex.toString(), flags).matcher(text).matches();
+        return Pattern.compile(regex.toString(), flags | Pattern.DOTALL).matcher(text).matches();
     }
 
     private class CompiledRule {
@@ -4284,25 +4319,24 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
             return pathRegexMatches(patterns, value);
         }
 
-        boolean matches(HttpServerRequest req, SocketAddress source) {
+        /** Whether the rule's conditions hold for the request, those on its path for {@code path}. */
+        boolean matches(HttpServerRequest req, SocketAddress source, String path) {
             if (rule.isDefault()) {
                 return true;
             }
             for (RuleCondition condition : rule.getConditions()) {
-                if (!matchesCondition(condition, req, source)) {
+                if (!matchesCondition(condition, req, source, path)) {
                     return false;
                 }
             }
             return true;
         }
 
-        private boolean matchesCondition(RuleCondition condition, HttpServerRequest req, SocketAddress source) {
+        private boolean matchesCondition(RuleCondition condition, HttpServerRequest req, SocketAddress source,
+                                         String path) {
             return switch (condition.getField()) {
                 case "host-header" -> matchesHost(condition, normalizeHost(RequestHost.of(req)));
                 case "path-pattern" -> {
-                    // "The rule evaluation is performed only after URI normalization occurs."
-                    // (rule-condition-types.html); the target still gets the path as it was sent.
-                    String path = UriPaths.normalized(req.path());
                     if (!condition.getPathPatternRegexValues().isEmpty()) {
                         yield matchesRegex(condition, path);
                     }

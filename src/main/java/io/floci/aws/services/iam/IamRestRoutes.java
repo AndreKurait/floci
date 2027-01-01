@@ -147,7 +147,7 @@ final class IamRestRoutes {
         Pattern compiled() {
             Pattern pattern = compiled;
             if (pattern == null) {
-                pattern = Pattern.compile(regex);
+                pattern = Pattern.compile(regex, Pattern.DOTALL);
                 compiled = pattern;
             }
             return pattern;

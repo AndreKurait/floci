@@ -1,10 +1,15 @@
 package io.floci.aws.core.common;
 
+import io.vertx.core.internal.net.RFC3986;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -55,9 +60,28 @@ class UriPathsTest {
     @ParameterizedTest
     @ValueSource(strings = {"/a%2Fb/../c", "/a%2fb/../c", "/a%2F../b", "/a%2F..%2Fb", "/a/..%2Fb", "/a//../b",
             "/a/%2e%2e/b", "/a/%2E%2E/b", "/a/.%2e/b", "/a/%2e./b", "/a/%2e/b", "/a/b/%2e%2e", "/a/%2e%2e/../b",
-            "/a/b%2F/../..", "/a%zz", "/a%2"})
+            "/a/b%2F/../..", "/a/b%2fc/../%2e/../d", "/a/%2E/b%2Fc/../../", "/a%zz", "/a%2"})
     void aPathThatServersReadDifferentlyHasNone(String path) {
         assertEquals(Optional.empty(), UriPaths.singleReading(path));
+    }
+
+    /** Floci's own listener decodes the dots of a path first and its slashes last. */
+    @Test
+    void aSingleReadingIsAlsoTheOneOfFlocisListener() {
+        List<String> pieces = List.of("/a", "/b%2Fc", "/", "%2F", "/..", "/.", "/%2e", "/%2e%2e");
+        List<String> differing = new ArrayList<>();
+        List<String> paths = pieces.stream().filter(piece -> piece.startsWith("/")).toList();
+        for (int length = 2; length <= 6; length++) {
+            paths = paths.stream().flatMap(path -> pieces.stream().map(path::concat)).toList();
+            for (String path : paths) {
+                String listeners = URLDecoder.decode(RFC3986.normalizePath(path), StandardCharsets.UTF_8)
+                        .replaceAll("/{2,}", "/");
+                if (!UriPaths.singleReading(path).orElse(listeners).equals(listeners)) {
+                    differing.add(path);
+                }
+            }
+        }
+        assertEquals(List.of(), differing);
     }
 
     @Test

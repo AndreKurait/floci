@@ -11,23 +11,26 @@ import java.util.stream.Stream;
 public final class UriPaths {
 
     private static final Pattern REPEATED_SLASHES = Pattern.compile("/{2,}");
+    private static final Pattern ENCODED_DOT = Pattern.compile("%2[Ee]");
 
     private UriPaths() {
     }
 
     /**
      * The one path that {@code path} names however a server reads it: decoded, without dot segments and with repeated
-     * slashes joined. Servers decode a path, join its slashes and remove its dot segments in different orders, so one
-     * with {@code /../} beside an encoded or a repeated slash, or with encoded dots, can name one page for one of them
-     * and another for the next. It is empty for such a path, and for one that does not decode; a path without any dot
-     * segment has one reading.
+     * slashes joined. Servers decode a path, join its slashes and remove its dot segments in different orders, and some
+     * decode its dots first and its slashes last. So a path with {@code /../} beside an encoded or a repeated slash, or
+     * with encoded dots, can name one page for one of them and another for the next. It is empty for such a path, and
+     * for one that does not decode; a path without any dot segment has one reading.
      */
     public static Optional<String> singleReading(String path) {
         try {
             String decoded = decoded(path);
             String reading = withoutDotSegments(slashesJoined(decoded));
-            return Stream.of(withoutDotSegments(decoded), decoded(withoutDotSegments(path)),
-                            decoded(withoutDotSegments(slashesJoined(path))))
+            String dotsDecoded = ENCODED_DOT.matcher(path).replaceAll(".");
+            Stream<String> decodedLast = Stream.of(path, slashesJoined(path), dotsDecoded, slashesJoined(dotsDecoded))
+                    .map(UriPaths::withoutDotSegments).map(UriPaths::decoded);
+            return Stream.concat(Stream.of(withoutDotSegments(decoded)), decodedLast)
                     .map(UriPaths::slashesJoined)
                     .allMatch(reading::equals) ? Optional.of(reading) : Optional.empty();
         } catch (IllegalArgumentException e) {

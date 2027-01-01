@@ -1,5 +1,6 @@
 package io.floci.aws.services.redshift.model;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
@@ -28,6 +29,9 @@ public class Snapshot {
     private String sourceSnapshotArn;
     private Instant sourceSnapshotCreateTime;
     private String kmsKeyId;
+    /** The node type the cluster had; null for a snapshot that was stored without it. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String nodeType;
     /** How many nodes the cluster had; a snapshot stored without it counts as one of a single node. */
     private int numberOfNodes = 1;
     private Set<String> copiedToRegions = new LinkedHashSet<>();
@@ -41,6 +45,8 @@ public class Snapshot {
     public void setSourceSnapshotCreateTime(Instant value) { sourceSnapshotCreateTime = value; }
     public String getKmsKeyId() { return kmsKeyId; }
     public void setKmsKeyId(String value) { kmsKeyId = value; }
+    public String getNodeType() { return nodeType; }
+    public void setNodeType(String value) { nodeType = value; }
     public int getNumberOfNodes() { return numberOfNodes; }
     public void setNumberOfNodes(int value) { numberOfNodes = value; }
     /** Regions this snapshot has been carried to, kept so a copy that was deleted there stays gone. */
@@ -80,6 +86,7 @@ public class Snapshot {
         this.sourceSnapshotArn = other.sourceSnapshotArn;
         this.sourceSnapshotCreateTime = other.sourceSnapshotCreateTime;
         this.kmsKeyId = other.kmsKeyId;
+        this.nodeType = other.nodeType;
         this.numberOfNodes = other.numberOfNodes;
         this.copiedToRegions = new LinkedHashSet<>(other.copiedToRegions);
         this.accountsWithRestoreAccess = new LinkedHashSet<>(other.accountsWithRestoreAccess);
