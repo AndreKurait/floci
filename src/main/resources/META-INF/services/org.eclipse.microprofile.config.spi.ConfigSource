@@ -1,4 +1,0 @@
-io.floci.aws.config.TlsConfigSource
-io.floci.aws.config.HostDefaultsConfigSource
-io.floci.aws.config.LocalStackParityConfigSource
-io.floci.aws.config.FidelityConfigSource

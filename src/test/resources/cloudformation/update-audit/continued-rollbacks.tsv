@@ -1,8 +1,0 @@
-AWS::Batch::JobDefinition	batch-job-definitions >> status = INACTIVE	the revision of the update stays as INACTIVE, https://docs.aws.amazon.com/batch/latest/APIReference/API_DeregisterJobDefinition.html
-AWS::EC2::VPCEndpointService	ec2-vpc-endpoint-services.payerResponsibility = ServiceOwner	stays, as on AWS: it cannot be set back to the endpoint owner, https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_ModifyVpcEndpointServicePayerResponsibility.html
-AWS::EC2::VPCEndpointService	ec2-vpc-endpoint-services.payerResponsibility = null	stays, as on AWS: it cannot be set back to the endpoint owner, https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_ModifyVpcEndpointServicePayerResponsibility.html
-AWS::EC2::Volume	ec2-volume-modifications >>	EC2 keeps the last modification of a volume, https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_DescribeVolumesModifications.html
-AWS::IoT::Thing	iot-things.version	the update and its rollback each make a new version, https://docs.aws.amazon.com/iot/latest/apireference/API_DescribeThing.html
-AWS::Route53Resolver::ResolverConfig	route53resolver-resolver-configs >> AutodefinedReverse = ENABLED	the one of the former VPC is set back to ENABLED, not removed, https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/aws-resource-route53resolver-resolverconfig.html
-AWS::SNS::Topic	sns-topics.Attributes.FifoThroughputScope = Topic	the default, which an update writes out, https://docs.aws.amazon.com/sns/latest/api/API_SetTopicAttributes.html
-AWS::SecretsManager::SecretTargetAttachment	secretsmanager-secrets >> versions.<uuid>.versionStages = []	the version the update made stays, https://docs.aws.amazon.com/secretsmanager/latest/userguide/whats-in-a-secret.html

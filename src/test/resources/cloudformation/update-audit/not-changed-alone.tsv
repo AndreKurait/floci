@@ -1,9 +1,0 @@
-AWS::BedrockAgentCore::Gateway	AuthorizerConfiguration	the configuration of the case is for its other AuthorizerType
-AWS::CloudTrail::Trail	CloudWatchLogsLogGroupArn	a trail takes a log group only together with CloudWatchLogsRoleArn
-AWS::CloudTrail::Trail	CloudWatchLogsRoleArn	a trail takes a role only together with CloudWatchLogsLogGroupArn
-AWS::CloudWatch::MetricStream	ExcludeFilters	a stream has either these or IncludeFilters
-AWS::CodePipeline::Pipeline	ExecutionMode	a queue needs the other PipelineType of the case
-AWS::Cognito::UserPool	EnabledMfas	a user pool takes no factor while MfaConfiguration is OFF
-AWS::Config::ConfigurationAggregator	AccountAggregationSources	an aggregator has either these or an OrganizationAggregationSource
-AWS::Config::ConfigurationAggregator	OrganizationAggregationSource	an aggregator has either this or AccountAggregationSources
-AWS::EC2::IPAMPool	ProvisionedCidrs	the pool has the range already, which was given to it outside the stack

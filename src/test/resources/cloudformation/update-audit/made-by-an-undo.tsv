@@ -1,5 +1,0 @@
-AWS::ElasticLoadBalancingV2::ListenerCertificate	elbv2-listeners.<L>.certificateList[] >	the certificates are what the resource is: an update adds them with AddListenerCertificates as a create does, and the rollback is asked for it
-AWS::Glue::SecurityConfiguration	security_configurations >>	Glue has no request that changes one, so an update makes it again, and the rollback is asked for the create and the delete
-AWS::IAM::UserToGroupAddition	iam-groups.userNames[] >	the memberships are what the resource is: an update adds them with AddUserToGroup as a create does, and the rollback is asked for it
-AWS::IAM::UserToGroupAddition	iam-users.groupNames[] >	the memberships are what the resource is: an update adds them with AddUserToGroup as a create does, and the rollback is asked for it
-AWS::Route53::RecordSetGroup	route53-records >>	the records are what the resource is: an update writes them with ChangeResourceRecordSets as a create does, and the rollback is asked for it
