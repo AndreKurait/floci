@@ -19,7 +19,7 @@ AWS::AmplifyGen3::DomainAssociation	CreatedAt,DomainAssociationArn	AppName,DnsMa
 AWS::AmplifyGen3::Environment	CreatedAt,EnvironmentArn,Type	AppName,Backend,EnvironmentName,EnvironmentRoleArn,EnvironmentRolePermissionMode,EnvironmentVariables,GradualRolloutConfig,NetworkConfig,SourceConfig,Tags,WafLogConfigs,Web	iam:PassRole
 AWS::AmplifyGen3::IntegrationConfiguration	CreatedAt,IntegrationArn	EnvironmentVariables,IntegrationName,IntegrationTypeId,ResourceConfiguration,Tags
 AWS::AmplifyGen3::IntegrationConnection	ConnectionId,CreatedAt,IntegrationName	EnvironmentArn,IntegrationArn
-AWS::AmplifyGen3::NetworkConnector	CreatedAt,NetworkConnectorArn	NetworkConnectorName,NetworkConnectorRoleArn,SecurityGroupIds,SubnetIds,Tags
+AWS::AmplifyGen3::NetworkConnector	CreatedAt,NetworkConnectorArn	NetworkConnectorName,NetworkConnectorRoleArn,SecurityGroupIds,SubnetIds,Tags	iam:PassRole
 AWS::AmplifyUIBuilder::Component	CreatedAt,Id,ModifiedAt	AppId,BindingProperties,Children,CollectionProperties,ComponentType,EnvironmentName,Events,Name,Overrides,Properties,SchemaVersion,SourceId,Tags,Variants
 AWS::AmplifyUIBuilder::Form	Id	AppId,Cta,DataType,EnvironmentName,Fields,FormActionType,LabelDecorator,Name,SchemaVersion,SectionalElements,Style,Tags
 AWS::AmplifyUIBuilder::Theme	CreatedAt,Id,ModifiedAt	AppId,EnvironmentName,Name,Overrides,Tags,Values
@@ -541,7 +541,7 @@ AWS::Route53Resolver::FirewallRuleGroup	Arn,CreationTime,CreatorRequestId,Id,Mod
 AWS::Route53Resolver::FirewallRuleGroupAssociation	Arn,CreationTime,CreatorRequestId,Id,ManagedOwnerName,ModificationTime,Status,StatusMessage	FirewallRuleGroupId,MutationProtection,Name,Priority,Tags,VpcId
 AWS::Route53Resolver::ResolverConfig	AutodefinedReverse,Id,OwnerId	AutodefinedReverseFlag,ResourceId
 AWS::Route53Resolver::ResolverDNSSECConfig	Id,OwnerId,ValidationStatus	ResourceId
-AWS::Route53Resolver::ResolverEndpoint	Arn,HostVPCId,IpAddressCount,ResolverEndpointId	Direction,Dns64Enabled,IpAddresses,Ipv6InternetAccessEnabled,Name,OutpostArn,PreferredInstanceType,Protocols,ResolverEndpointType,RniEnhancedMetricsEnabled,SecurityGroupIds,Tags,TargetNameServerMetricsEnabled
+AWS::Route53Resolver::ResolverEndpoint	Arn,HostVPCId,IpAddressCount,ResolverEndpointId	Direction,Dns64Enabled,IpAddresses,Ipv6InternetAccessEnabled,Name,OutpostArn,PreferredInstanceType,Protocols,ResolverEndpointType,RniEnhancedMetricsEnabled,SecurityGroupIds,Tags,TargetNameServerMetricsEnabled,UpdateIpAddresses
 AWS::Route53Resolver::ResolverQueryLoggingConfig	Arn,AssociationCount,CreationTime,CreatorRequestId,Id,OwnerId,ShareStatus,Status	DestinationArn,Name,Tags
 AWS::Route53Resolver::ResolverQueryLoggingConfigAssociation	CreationTime,Error,ErrorMessage,Id,Status	ResolverQueryLogConfigId,ResourceId
 AWS::Route53Resolver::ResolverRule	Arn,ResolverRuleId	DelegationRecord,DomainName,Name,ResolverEndpointId,RuleType,Tags,TargetIps
@@ -556,9 +556,9 @@ AWS::S3Tables::TablePolicy	Namespace,TableBucketARN,TableName	ResourcePolicy,Tab
 AWS::S3Vectors::Index	CreationTime,IndexArn	DataType,Dimension,DistanceMetric,EncryptionConfiguration,IndexName,MetadataConfiguration,Tags,VectorBucketArn,VectorBucketName
 AWS::S3Vectors::VectorBucket	CreationTime,VectorBucketArn	EncryptionConfiguration,LoggingConfiguration,Tags,VectorBucketName
 AWS::S3Vectors::VectorBucketPolicy		Policy,VectorBucketArn,VectorBucketName
-AWS::SES::ConfigurationSet		ArchivingOptions,DeliveryOptions,Name,ReputationOptions,SendingOptions,SuppressionOptions,Tags,TrackingOptions,VdmOptions
+AWS::SES::ConfigurationSet		ArchivingOptions,ContactListOptions,DeliveryOptions,Name,ReputationOptions,SendingOptions,SuppressionOptions,Tags,TrackingOptions,VdmOptions
 AWS::SES::ConfigurationSetEventDestination	Id	ConfigurationSetName,EventDestination	iam:PassRole
-AWS::SES::ContactList		ContactListName,Description,Tags,Topics
+AWS::SES::ContactList		AttributesSchema,ContactListName,Description,Tags,Topics
 AWS::SES::CustomVerificationEmailTemplate		FailureRedirectionURL,FromEmailAddress,SuccessRedirectionURL,Tags,TemplateContent,TemplateName,TemplateSubject
 AWS::SES::DedicatedIpPool		PoolName,ScalingMode,Tags
 AWS::SES::EmailIdentity	DkimDNSTokenName1,DkimDNSTokenName2,DkimDNSTokenName3,DkimDNSTokenValue1,DkimDNSTokenValue2,DkimDNSTokenValue3	ConfigurationSetAttributes,DkimAttributes,DkimSigningAttributes,EmailIdentity,FeedbackAttributes,MailFromAttributes,Tags

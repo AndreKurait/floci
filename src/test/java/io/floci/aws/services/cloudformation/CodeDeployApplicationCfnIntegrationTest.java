@@ -10,10 +10,11 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import software.amazon.awssdk.services.cloudformation.model.Stack;
 
+import java.util.Map;
+
 import static io.floci.aws.testing.CfnStackWaits.output;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
-import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.startsWith;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -49,17 +50,18 @@ class CodeDeployApplicationCfnIntegrationTest {
         getApplication(named).statusCode(200)
             .body("application.applicationName", equalTo(named))
             .body("application.computePlatform", equalTo("Lambda"));
-        assertStageTag(named, "v1");
+        assertTags(named, "Named", Map.of("stage", "v1"));
         getApplication(unnamed).statusCode(200)
             .body("application.applicationName", startsWith(stack.name() + "-Unnamed-"))
             .body("application.computePlatform", equalTo("Server"));
+        assertTags(unnamed, "Unnamed", Map.of());
 
         Stack retagged = stack.update(template(named, "v2", "Server", false), "UPDATE_COMPLETE");
         assertEquals(unnamed, output(retagged, "UnnamedRef"));
-        assertStageTag(named, "v2");
+        assertTags(named, "Named", Map.of("stage", "v2"));
 
         stack.update(template(named, "v3", "Server", true), "UPDATE_ROLLBACK_COMPLETE");
-        assertStageTag(named, "v2");
+        assertTags(named, "Named", Map.of("stage", "v2"));
 
         // ComputePlatform is create-only: changing it replaces the unnamed application under a new
         // name, and the committed update deletes the old one.
@@ -102,13 +104,10 @@ class CodeDeployApplicationCfnIntegrationTest {
             """.formatted(named, stage, platform, laterFails ? CfnStackWaits.failingResourceAfter("Named") : "");
     }
 
-    private static void assertStageTag(String name, String value) {
-        codeDeploy("ListTagsForResource",
+    private void assertTags(String name, String logicalId, Map<String, String> template) {
+        assertEquals(stack.withOwnTags(logicalId, template), codeDeploy("ListTagsForResource",
                 "{\"ResourceArn\":\"arn:aws:codedeploy:us-east-1:000000000000:application:" + name + "\"}")
-            .statusCode(200)
-            .body("Tags", hasSize(1))
-            .body("Tags[0].Key", equalTo("stage"))
-            .body("Tags[0].Value", equalTo(value));
+            .statusCode(200).extract().jsonPath().getMap("Tags.collectEntries { [it.Key, it.Value] }"));
     }
 
     private static ValidatableResponse getApplication(String name) {
