@@ -230,7 +230,8 @@ class CloudFrontVpcOriginServingIntegrationTest {
             assertEquals("GET " + path + " ", raw(domain, path).body());
         }
         seen.set(null);
-        for (String path : List.of("/a%2Fx/../live", "/a/%2E%2e/live", "/a//../live", "/a%2F..%2Flive")) {
+        for (String path : List.of("/a%2Fx/../live", "/a/%2E%2e/live", "/a//../live", "/a%2F..%2Flive",
+                "/a/b%2Fc/../%2e/../live")) {
             assertEquals(400, raw(domain, path).status(), path);
         }
         WebSocketClient client = vertx.createWebSocketClient();
@@ -244,6 +245,24 @@ class CloudFrontVpcOriginServingIntegrationTest {
             client.close().toCompletionStage().toCompletableFuture().get(2, TimeUnit.SECONDS);
         }
         assertNull(seen.get());
+    }
+
+    /** The rule was chosen by another path than the one Floci would answer, so the listener refuses the request. */
+    @Test
+    void aListenersRuleHoldsForThePageFlociAnswersAsItsTarget() throws Exception {
+        LoadBalancer balancer = vpc.loadBalancer("vpco-floci");
+        int port = listen(balancer, ProtocolEnum.HTTP, ProtocolEnum.HTTP, null, endpoint.getPort());
+        String listener = vpc.loadBalancers().describeListeners(request -> request
+                .loadBalancerArn(balancer.loadBalancerArn())).listeners().getFirst().listenerArn();
+        vpc.loadBalancers().createRule(request -> request.listenerArn(listener).priority(1)
+                .conditions(condition -> condition.field("path-pattern").values("/_floci/*"))
+                .actions(Action.builder().type(ActionTypeEnum.FIXED_RESPONSE)
+                        .fixedResponseConfig(answer -> answer.statusCode("403")).build()));
+        String domain = distribution(vpcOrigin(balancer, port, 443, "http-only"), "orders.vpco.example", null);
+
+        assertEquals(200, raw(domain, "/_localstack/health").status());
+        assertEquals(403, raw(domain, "/_floci/health").status());
+        assertEquals(400, raw(domain, "//_floci/health").status());
     }
 
     /** The client sends the path as it stands. */
@@ -267,13 +286,19 @@ class CloudFrontVpcOriginServingIntegrationTest {
     /** A listener on a free port that forwards to the backend, once it answers there. */
     private int listen(LoadBalancer balancer, ProtocolEnum protocol, ProtocolEnum targets, String certificate)
             throws Exception {
+        return listen(balancer, protocol, targets, certificate, backend.actualPort());
+    }
+
+    /** A listener on a free port that forwards to {@code target} on loopback. */
+    private int listen(LoadBalancer balancer, ProtocolEnum protocol, ProtocolEnum targets, String certificate,
+                       int target) throws Exception {
         int port = FreePorts.anyInterfacePort();
         String group = vpc.loadBalancers().createTargetGroup(request -> request.name(balancer.loadBalancerName())
-                .protocol(targets).port(backend.actualPort()).vpcId(vpc.vpcId).targetType(TargetTypeEnum.IP)
+                .protocol(targets).port(target).vpcId(vpc.vpcId).targetType(TargetTypeEnum.IP)
                 .healthCheckProtocol(ProtocolEnum.HTTP).healthCheckPath(HEALTH_CHECK_PATH))
                 .targetGroups().getFirst().targetGroupArn();
         vpc.loadBalancers().registerTargets(request -> request.targetGroupArn(group)
-                .targets(target -> target.id("127.0.0.1").port(backend.actualPort())));
+                .targets(registered -> registered.id("127.0.0.1").port(target)));
         vpc.loadBalancers().createListener(request -> {
             request.loadBalancerArn(balancer.loadBalancerArn()).protocol(protocol).port(port)
                     .defaultActions(Action.builder().type(ActionTypeEnum.FORWARD).targetGroupArn(group).build());

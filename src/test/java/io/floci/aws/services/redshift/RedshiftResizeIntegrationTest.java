@@ -50,13 +50,7 @@ class RedshiftResizeIntegrationTest {
 
         try (RedshiftClient client = AwsTestClients.create(
                 RedshiftClient.builder(), "test", Region.US_EAST_1, endpoint)) {
-            Cluster created = client.createCluster(request -> request
-                    .clusterIdentifier(identifier)
-                    .clusterType("multi-node")
-                    .numberOfNodes(2)
-                    .nodeType("dc2.large")
-                    .masterUsername("admin")
-                    .masterUserPassword("Secret123")).cluster();
+            Cluster created = createCluster(client, identifier, "dc2.large", 2);
             try {
                 assertEquals(2, created.numberOfNodes());
                 assertEquals(2, client.describeClusters(request -> request.clusterIdentifier(identifier))
@@ -165,13 +159,7 @@ class RedshiftResizeIntegrationTest {
                             .masterUsername("admin")
                             .masterUserPassword("Secret123"))).statusCode());
             assertEquals(400, assertThrows(RedshiftException.class,
-                    () -> client.createCluster(request -> request
-                            .clusterIdentifier(identifier + "-bad")
-                            .clusterType("multi-node")
-                            .numberOfNodes(1)
-                            .nodeType("dc2.large")
-                            .masterUsername("admin")
-                            .masterUserPassword("Secret123"))).statusCode());
+                    () -> createCluster(client, identifier + "-bad", "dc2.large", 1)).statusCode());
 
             // A multi-node cluster has to say how many nodes it has.
             assertEquals(400, assertThrows(RedshiftException.class,
@@ -194,13 +182,7 @@ class RedshiftResizeIntegrationTest {
 
         try (RedshiftClient client = AwsTestClients.create(
                 RedshiftClient.builder(), "test", Region.US_EAST_1, endpoint)) {
-            client.createCluster(request -> request
-                    .clusterIdentifier(clusterId)
-                    .clusterType("multi-node")
-                    .numberOfNodes(3)
-                    .nodeType("dc2.large")
-                    .masterUsername("admin")
-                    .masterUserPassword("Secret123"));
+            createCluster(client, clusterId, "dc2.large", 3);
             try {
                 Snapshot created = client.createClusterSnapshot(request -> request
                         .clusterIdentifier(clusterId)
@@ -241,5 +223,49 @@ class RedshiftResizeIntegrationTest {
                 client.deleteCluster(request -> request.clusterIdentifier(clusterId).skipFinalClusterSnapshot(true));
             }
         }
+    }
+
+    @Test
+    void aRestoreWithoutANodeTypeUsesTheOneOfTheSnapshot() {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String source = "node-type-" + suffix;
+        String restored = "restored-" + suffix;
+        String snapshotId = "node-type-snap-" + suffix;
+        RedshiftContainerMocks.startWithoutDocker(containers);
+        RedshiftContainerMocks.writeSnapshotDumps(containers, "CREATE TABLE t (id integer);");
+
+        try (RedshiftClient client = AwsTestClients.create(
+                RedshiftClient.builder(), "test", Region.US_EAST_1, endpoint)) {
+            createCluster(client, source, "ra3.xlplus", 2);
+            client.createClusterSnapshot(request -> request.clusterIdentifier(source).snapshotIdentifier(snapshotId));
+            client.deleteCluster(request -> request.clusterIdentifier(source).skipFinalClusterSnapshot(true));
+            try {
+                assertEquals("ra3.xlplus", client.describeClusterSnapshots(request -> request
+                        .snapshotIdentifier(snapshotId)).snapshots().getFirst().nodeType());
+
+                client.restoreFromClusterSnapshot(request -> request
+                        .clusterIdentifier(restored).snapshotIdentifier(snapshotId));
+                try {
+                    Cluster cluster = client.describeClusters(request -> request.clusterIdentifier(restored))
+                            .clusters().getFirst();
+                    assertEquals("ra3.xlplus", cluster.nodeType());
+                    assertEquals(2, cluster.numberOfNodes());
+                } finally {
+                    client.deleteCluster(request -> request.clusterIdentifier(restored).skipFinalClusterSnapshot(true));
+                }
+            } finally {
+                client.deleteClusterSnapshot(request -> request.snapshotIdentifier(snapshotId));
+            }
+        }
+    }
+
+    private static Cluster createCluster(RedshiftClient client, String identifier, String nodeType, int nodes) {
+        return client.createCluster(request -> request
+                .clusterIdentifier(identifier)
+                .clusterType("multi-node")
+                .numberOfNodes(nodes)
+                .nodeType(nodeType)
+                .masterUsername("admin")
+                .masterUserPassword("Secret123")).cluster();
     }
 }

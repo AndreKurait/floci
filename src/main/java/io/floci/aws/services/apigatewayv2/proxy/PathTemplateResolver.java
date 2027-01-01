@@ -25,8 +25,12 @@ import java.util.regex.Pattern;
 public final class PathTemplateResolver {
     private static final Pattern PLACEHOLDER = Pattern.compile("\\{([a-zA-Z_][a-zA-Z0-9_]*)\\+?\\}");
 
-    /** RFC 3986 pchar without pct-encoded, plus the {@code /} a greedy value carries between segments. */
-    private static final String PATH_SAFE = "-._~!$&'()*+,;=:@/";
+    /**
+     * RFC 3986 pchar without pct-encoded, plus the {@code /} a greedy value carries between segments. Without
+     * {@code ;}, which a server may read as the end of a segment's name and a value has only where its sender encoded
+     * it.
+     */
+    private static final String PATH_SAFE = "-._~!$&'()*+,=:@/";
     private static final char[] HEX = "0123456789ABCDEF".toCharArray();
 
     private PathTemplateResolver() {}

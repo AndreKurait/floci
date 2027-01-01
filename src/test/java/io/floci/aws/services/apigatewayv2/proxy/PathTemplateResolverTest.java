@@ -85,6 +85,7 @@ class PathTemplateResolverTest {
         assertEquals("a%3Fb%23c%25d", PathTemplateResolver.encodePathValue("a?b#c%d"));
         assertEquals("caf%C3%A9", PathTemplateResolver.encodePathValue("caf\u00e9"));
         assertEquals("a-b_c.d~e+f:g@h", PathTemplateResolver.encodePathValue("a-b_c.d~e+f:g@h"));
+        assertEquals("a%3Bb=c", PathTemplateResolver.encodePathValue("a;b=c"));
     }
 
     @Test
