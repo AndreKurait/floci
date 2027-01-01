@@ -11,7 +11,6 @@ import io.floci.aws.services.apigateway.VtlTemplateEngine;
 import io.floci.aws.services.lambda.LambdaService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import tools.jackson.databind.ObjectMapper;
 
 import java.net.InetAddress;
 import java.util.Collections;

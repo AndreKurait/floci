@@ -14,7 +14,6 @@ import io.floci.aws.services.lambda.model.InvokeResult;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
-import tools.jackson.databind.ObjectMapper;
 
 import java.net.InetAddress;
 import java.nio.charset.StandardCharsets;

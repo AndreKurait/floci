@@ -4,7 +4,6 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.auth.SigV4RequestValidator;
 import tools.jackson.core.JsonParser;
 import tools.jackson.core.StreamReadFeature;
-import tools.jackson.core.json.JsonFactory;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 

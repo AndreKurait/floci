@@ -17,7 +17,6 @@ import io.floci.aws.services.ec2.Ec2LaunchTemplateInputs.FleetOverride;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.LaunchTemplateData;
 import io.floci.aws.services.ec2.model.Reservation;
-import io.floci.aws.services.ec2.model.Tag;
 import io.quarkus.runtime.ShutdownEvent;
 import jakarta.annotation.Priority;
 import jakarta.enterprise.context.ApplicationScoped;

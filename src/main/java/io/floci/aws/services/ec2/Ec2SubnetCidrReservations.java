@@ -2,7 +2,6 @@ package io.floci.aws.services.ec2;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.CidrCanonicalizer;
-import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.ec2.model.SubnetCidrReservation;
 import io.floci.aws.services.ec2.model.Tag;
 

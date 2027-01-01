@@ -1,6 +1,5 @@
 package io.floci.aws.services.ecs;
 
-import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.ecs.container.EcsContainerManager;
 import io.floci.aws.services.ecs.model.ContainerDefinition;
 import io.floci.aws.services.ecs.model.ContainerOverride;

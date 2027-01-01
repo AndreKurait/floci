@@ -3,7 +3,6 @@ package io.floci.aws.services.ec2;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.services.ec2.model.Instance;
-import io.floci.aws.services.ec2.model.LaunchTemplateData;
 import io.floci.aws.services.ec2.model.LaunchTemplateData.PrivateDnsNameOptions;
 import io.floci.aws.services.ec2.model.Subnet;
 import jakarta.ws.rs.core.MultivaluedMap;
