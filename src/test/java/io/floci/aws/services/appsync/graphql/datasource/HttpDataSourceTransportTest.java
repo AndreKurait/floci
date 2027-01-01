@@ -5,6 +5,7 @@ import com.sun.net.httpserver.HttpsConfigurator;
 import com.sun.net.httpserver.HttpsServer;
 import io.floci.aws.config.FlociCertificateAuthority;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.ForwardedHeaderRelay;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.OutboundHttpClient;
 import io.floci.aws.core.common.Pem;
@@ -238,7 +239,7 @@ class HttpDataSourceTransportTest {
 
     @Test
     void defaultTransportCanReachALocalMock() {
-        try (HttpDataSourceTransport production = new HttpDataSourceTransport()) {
+        try (HttpDataSourceTransport production = new HttpDataSourceTransport(mock(ForwardedHeaderRelay.class))) {
             HttpDataSourceRequest request = new HttpDataSourceRequest(
                     URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/"), "GET", Map.of(), new byte[0]);
             assertEquals(200, production.send(request).get("statusCode"));

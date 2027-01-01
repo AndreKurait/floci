@@ -5,6 +5,7 @@ import io.floci.aws.core.common.docker.BridgeGatewayRelay;
 import io.quarkus.vertx.http.HttpServer;
 import io.quarkus.vertx.http.runtime.ProxyConfig;
 import io.quarkus.vertx.http.runtime.VertxHttpConfig;
+import io.vertx.core.MultiMap;
 import io.vertx.core.http.HttpServerRequest;
 import io.vertx.core.http.HttpVersion;
 import io.vertx.ext.web.Router;
@@ -17,19 +18,21 @@ import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
+import java.util.Collection;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 
 /**
  * Carries the forwarding headers of a request that Floci itself sends to its own listener, as CloudFront does to an
- * origin and API Gateway to an HTTP integration that Floci serves. Quarkus's proxy settings can make the listener take
- * the address, scheme and host of a request from those headers. This request comes from Floci, so they travel in
- * {@link #HEADER} and get their own names back when the listener has taken all three from the connection and the
- * {@code Host}. Each value starts with a secret drawn when Floci starts, and one without it is dropped. Floci sends
- * these requests over HTTP/1.1. One over HTTP/2 gets no header back, as {@link RequestTransport} reads the scheme of
- * such a request from its headers again.
+ * origin, API Gateway to an HTTP integration and EventBridge to an API destination that Floci serves. Quarkus's proxy
+ * settings can make the listener take the address, scheme and host of a request from those headers. This request comes
+ * from Floci, so they travel in {@link #HEADER} and get their own names back when the listener has taken all three from
+ * the connection and the {@code Host}. Each value starts with a secret drawn when Floci starts, and one without it is
+ * dropped. Floci sends these requests over HTTP/1.1. One over HTTP/2 gets no header back, as {@link RequestTransport}
+ * reads the scheme of such a request from its headers again.
  */
 @ApplicationScoped
 public class ForwardedHeaderRelay {
@@ -97,9 +100,22 @@ public class ForwardedHeaderRelay {
         return isForwardingHeader(name) || configuredNames.contains(name.toLowerCase(Locale.ROOT));
     }
 
+    /** Whether one of {@code names} has to. */
+    public boolean carriesAny(Collection<String> names) {
+        return names.stream().anyMatch(this::carries);
+    }
+
     /** The value of {@link #HEADER} that carries the header {@code name} with {@code value}. */
     public String carried(String name, String value) {
         return new String(token, StandardCharsets.UTF_8) + " " + name + ":" + value;
+    }
+
+    /** Moves the headers among {@code headers} that have to travel in {@link #HEADER} there. */
+    public void carry(MultiMap headers) {
+        List<Map.Entry<String, String>> forwarding = headers.entries().stream()
+                .filter(header -> carries(header.getKey())).toList();
+        forwarding.forEach(header -> headers.remove(header.getKey()));
+        forwarding.forEach(header -> headers.add(HEADER, carried(header.getKey(), header.getValue())));
     }
 
     void register(@Observes Router router) {

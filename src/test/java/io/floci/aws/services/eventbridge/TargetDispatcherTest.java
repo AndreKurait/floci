@@ -691,7 +691,7 @@ class TargetDispatcherTest {
         invoker = new EventBridgeInvoker(lambdaService, sqsService, mock(SnsService.class), null, null, null, null, null,
                 null, stepFunctions, mock(RedshiftDataService.class), allowing(RedshiftTargetAuthorizer.class),
                 mock(ServiceRegistry.class), mock(RegionResolver.class), JacksonConfig.jsonMapper(), config, null, null,
-                enforced);
+                enforced, null);
         // The dead-letter queue's own policy is not what this is about.
         dispatcher = new TargetDispatcher(invoker, targetAccess, sqsService, BASE_URL, clock, null);
         Target target = new Target("machine", "arn:aws:states:us-east-1:000000000000:stateMachine:orders", null, null);

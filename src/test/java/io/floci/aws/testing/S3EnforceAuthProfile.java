@@ -24,8 +24,9 @@ import java.util.Set;
  *   {@code SesExportJobS3AuthEnforcementIntegrationTest} and
  *   {@code RedshiftInterceptorIamRoleEnforcedDockerNightlyIntegrationTest} rely on it.</li>
  *   <li>{@code quarkus.http.proxy.*} trusts the {@code X-Forwarded-*} headers of every local client, as behind a
- *   reverse proxy on the same host. {@code CloudFrontFlociOriginProxyHeadersTest} relies on it, and no other
- *   class here sends a header these settings read.</li>
+ *   reverse proxy on the same host. {@code CloudFrontFlociOriginProxyHeadersTest} and
+ *   {@code ResourceHeadersToFlociIntegrationTest} rely on it, and no other class here sends a header these settings
+ *   read.</li>
  *   <li>{@code floci.services.cloudfront.allowed-private-origin-hosts} lets
  *   {@code CloudFrontFlociOriginProxyHeadersTest} name Floci as an origin that CloudFront doesn't take for its
  *   own.</li>

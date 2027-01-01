@@ -145,7 +145,7 @@ class EventBridgeTargetRoleTest {
         invoker = new EventBridgeInvoker(lambdaService, sqsService, mock(SnsService.class),
                 null, null, kinesisService, eventBridgeService, null, null, stepFunctionsService,
                 mock(RedshiftDataService.class), allowing(RedshiftTargetAuthorizer.class), mock(ServiceRegistry.class),
-                resolver, mapper, config, null, eventBridgeV2Service, access);
+                resolver, mapper, config, null, eventBridgeV2Service, access, null);
     }
 
     // Catches: a bus of the rule's account, an EventBridge V2 bus or an API destination delivered to with no role.
