@@ -86,6 +86,10 @@ class BridgeGatewayRelayClientTest {
         assertNull(relay.clientOf(null));
         assertTrue(relay.relaysTo(port));
         assertFalse(relay.relaysTo(port + 1));
+        InetAddress gateway = InetAddress.getByName(GATEWAY);
+        assertTrue(relay.listensOn(gateway, port));
+        assertFalse(relay.listensOn(gateway, port + 1));
+        assertFalse(relay.listensOn(InetAddress.getByName(CONTAINER), port));
         relay.onStop(null);
     }
 
@@ -98,10 +102,15 @@ class BridgeGatewayRelayClientTest {
         assertSame(peer, relay.clientOf(peer), "nothing is relayed yet");
         assertFalse(relay.relaysTo(port));
 
+        InetAddress gateway = InetAddress.getByName(GATEWAY);
+        assertFalse(relay.listensOn(gateway, port));
         relay.relayOn(GATEWAY, List.of()).get(10, TimeUnit.SECONDS);
+        assertTrue(relay.listensOn(gateway, port));
 
         assertNull(relay.clientOf(peer));
         assertSame(DIRECT, relay.clientOf(DIRECT));
+        relay.leave(GATEWAY);
+        assertFalse(relay.listensOn(gateway, port));
         relay.onStop(null);
     }
 

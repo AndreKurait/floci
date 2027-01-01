@@ -1,6 +1,7 @@
 package io.floci.aws.core.common;
 
 import io.floci.aws.config.TlsProxyServer;
+import io.floci.aws.core.common.docker.BridgeGatewayRelay;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testutil.PlainHttp2;
 import io.quarkus.vertx.http.HttpServer;
@@ -45,6 +46,7 @@ class ForwardedHeaderRelayTest {
 
     private final HttpServer listener = mock(HttpServer.class);
     private final TlsProxyServer tlsProxy = mock(TlsProxyServer.class);
+    private final BridgeGatewayRelay bridgeRelay = mock(BridgeGatewayRelay.class);
     private Vertx vertx;
     private ForwardedHeaderRelay relay;
     private int port;
@@ -55,7 +57,7 @@ class ForwardedHeaderRelayTest {
         ProxyConfig proxy = RequestTransportTest.proxyConfig(Map.of("proxy-address-forwarding", "true",
                 "allow-x-forwarded", "true", "enable-forwarded-host", "true", "forwarded-host-header", "X-Front-Host",
                 "trusted-proxies", "127.0.0.1"));
-        relay = new ForwardedHeaderRelay(proxy, listener, tlsProxy);
+        relay = new ForwardedHeaderRelay(proxy, listener, tlsProxy, bridgeRelay);
         Router router = Router.router(vertx);
         router.route().handler(context -> context.response().putHeader(SEEN, seen(context.request())).end());
         relay.register(router);
@@ -84,7 +86,7 @@ class ForwardedHeaderRelayTest {
         String nothing = "127.0.0.1 http 127.0.0.1:" + port + " -";
 
         assertEquals(nothing, get(carried(new ForwardedHeaderRelay(RequestTransportTest.proxyConfig(Map.of()),
-                listener, tlsProxy))));
+                listener, tlsProxy, bridgeRelay))));
         for (String value : List.of("", " ", ":", "X-Forwarded-For:192.0.2.7", " X-Forwarded-For:192.0.2.7",
                 relay.carried("X-Forwarded-For", "192.0.2.7").substring(1), relay.carried("", "192.0.2.7"))) {
             assertEquals(nothing, get(List.of(ForwardedHeaderRelay.HEADER, value)), value);
@@ -164,6 +166,24 @@ class ForwardedHeaderRelayTest {
         assertFalse(relay.reaches(InetAddress.getByName("127.0.0.2"), URI.create("https://localhost:8443/")));
         assertFalse(relay.reaches(own, URI.create("https://localhost:4566/")));
         assertFalse(relay.reaches(own, URI.create("http://localhost:8443/")));
+    }
+
+    /** On a loopback Floci the bridge relay has the same ports on the gateway address, with the proxy and without. */
+    @Test
+    void whereTheBridgeRelayListensIsFlocisToo() throws Exception {
+        InetAddress gateway = InetAddress.getByName("172.17.0.1");
+        when(listener.getPort()).thenReturn(4510);
+        when(tlsProxy.reservesPort(443)).thenReturn(true);
+        when(tlsProxy.servesApiOverTls(443, "localhost")).thenReturn(true);
+        assertFalse(relay.reaches(gateway, 4510, null));
+        assertFalse(relay.reaches(gateway, 443, "localhost"));
+
+        when(bridgeRelay.listensOn(gateway, 4510)).thenReturn(true);
+        when(bridgeRelay.listensOn(gateway, 443)).thenReturn(true);
+        assertTrue(relay.reaches(gateway, 4510, null));
+        assertTrue(relay.reaches(gateway, 443, "localhost"));
+        assertFalse(relay.reaches(gateway, 443, "balancer.example.test"));
+        assertFalse(relay.reaches(InetAddress.getByName("172.17.0.2"), 4510, null));
     }
 
     private static List<String> carried(ForwardedHeaderRelay by) {
