@@ -4352,8 +4352,8 @@ public class CodeArtifactService implements Resettable, AccountPurgeable {
     private PackageVersionAssetResult getContainerBackedPackageVersionAsset(String region, String domain,
             String owner, String repository, String format, String namespace, String packageName, String version,
             String assetName, String packageVersionRevision) {
-        if ("maven".equals(format) && (namespace == null || namespace.isBlank())) {
-            throw validation("namespace is required when requesting an asset from a maven package version.");
+        if ("maven".equals(format)) {
+            validateMavenAsset(namespace, packageName, version, assetName);
         }
         RepositorySidecarManager manager = sidecarRegistry.forFormat(format)
                 .orElseThrow(() -> notFound("Package version '" + version + "' of package '" + packageName
@@ -4392,8 +4392,8 @@ public class CodeArtifactService implements Resettable, AccountPurgeable {
     private PackageVersionAssetStreamResult getContainerBackedPackageVersionAssetStreamed(String region,
             String domain, String owner, String repository, String format, String namespace, String packageName,
             String version, String assetName, String packageVersionRevision) {
-        if ("maven".equals(format) && (namespace == null || namespace.isBlank())) {
-            throw validation("namespace is required when requesting an asset from a maven package version.");
+        if ("maven".equals(format)) {
+            validateMavenAsset(namespace, packageName, version, assetName);
         }
         RepositorySidecarManager manager = sidecarRegistry.forFormat(format)
                 .orElseThrow(() -> notFound("Package version '" + version + "' of package '" + packageName
@@ -6913,8 +6913,35 @@ public class CodeArtifactService implements Resettable, AccountPurgeable {
         if (("maven".equals(format) || "generic".equals(format)) && (namespace == null || namespace.isBlank())) {
             throw validation("namespace is required when " + action + " a " + format + " package.");
         }
+        if ("maven".equals(format)) {
+            validateMavenCoordinates(namespace, packageName);
+        }
         if (("pypi".equals(format) || "nuget".equals(format) || "cargo".equals(format)) && namespace != null) {
             throw validation(format + " packages do not have a namespace.");
+        }
+    }
+
+    /**
+     * A Maven package is found by its directory, the parts of its namespace and then its name. Reposilite leaves an
+     * empty or a dot segment out of a path, so a coordinate with one would be answered for another package than the one
+     * it names, and than the one the caller was checked on.
+     */
+    private static void validateMavenCoordinates(String namespace, String packageName) {
+        if (!SidecarUriUtils.namesItself(packageName)
+                || !Arrays.stream(namespace.split("\\.", -1)).allMatch(SidecarUriUtils::namesItself)) {
+            throw validation("a maven package is named by a namespace of parts joined by single dots and a name.");
+        }
+    }
+
+    /** The files of a Maven version lie directly in its directory: a path below it is a file of another package. */
+    private static void validateMavenAsset(String namespace, String packageName, String version, String assetName) {
+        if (namespace == null || namespace.isBlank()) {
+            throw validation("namespace is required when requesting an asset from a maven package version.");
+        }
+        validateMavenCoordinates(namespace, packageName);
+        if (assetName.contains("/")) {
+            throw notFound("Asset '" + assetName + "' was not found on package version '" + version + "'.",
+                    assetName, "asset");
         }
     }
 

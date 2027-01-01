@@ -103,6 +103,7 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 @ResourceLock(ParallelLocks.PORTS)
@@ -441,6 +442,28 @@ class CodeArtifactServiceTest {
                 .thenReturn(true);
 
         assertEquals(generic.length, service.describeDomain(REGION, "dom", null).assetSizeBytes());
+    }
+
+    /** A call for one Maven package reaches no file of another: Reposilite is not asked under a path that is not its own. */
+    @Test
+    void aMavenCoordinateThatIsNotItsOwnPathReachesNoPackage() {
+        service.createDomain(REGION, "dom", null, Map.of());
+        service.createRepository(REGION, "dom", null, "repo", null, null, Map.of());
+        clearInvocations(reposiliteClient);
+
+        for (String[] coordinate : new String[][] {{"com.example..outer", "inner"}, {".com.example", "inner"},
+                {"com.example.", "inner"}, {"com.example", "."}, {"com.example", ".."}}) {
+            assertEquals("ValidationException", assertThrows(AwsException.class, () -> service.deletePackage(REGION,
+                    "dom", null, "repo", "maven", coordinate[0], coordinate[1])).getErrorCode());
+            assertEquals("ValidationException", assertThrows(AwsException.class, () -> service.getPackageVersionAsset(
+                    REGION, "dom", null, "repo", "maven", coordinate[0], coordinate[1], "1.0", "a.jar", null))
+                    .getErrorCode());
+        }
+        assertEquals("ResourceNotFoundException", assertThrows(AwsException.class, () -> service.getPackageVersionAsset(
+                REGION, "dom", null, "repo", "maven", "com.example", "outer", "inner", "1.0/a.jar", null))
+                .getErrorCode());
+
+        verifyNoInteractions(reposiliteClient);
     }
 
     /**
