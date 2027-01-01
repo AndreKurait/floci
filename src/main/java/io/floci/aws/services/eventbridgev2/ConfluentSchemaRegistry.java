@@ -3,8 +3,10 @@ package io.floci.aws.services.eventbridgev2;
 import io.floci.aws.config.ContainerCaBundle;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.ForwardedHeaderRelay;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.SsrfProtection;
+import io.floci.aws.services.apigatewayv2.proxy.PinnedHttpClient;
 import io.floci.aws.services.eventbridge.EventBridgeInvoker;
 import io.floci.aws.services.eventbridge.model.Connection;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -40,21 +42,26 @@ public class ConfluentSchemaRegistry {
     private final EventBridgeInvoker invoker;
     private final HttpClient client;
     private final Duration timeout;
+    /** Carries the forwarding headers of a request to Floci itself, or null. */
+    private final ForwardedHeaderRelay forwardedHeaders;
 
     @Inject
-    public ConfluentSchemaRegistry(EventBridgeInvoker invoker, EmulatorConfig config) {
+    public ConfluentSchemaRegistry(EventBridgeInvoker invoker, EmulatorConfig config,
+                                   ForwardedHeaderRelay forwardedHeaders) {
         this(invoker, ContainerCaBundle.httpClientBuilder(ContainerCaBundle.sslContext(config).orElse(null))
-                .connectTimeout(TIMEOUT).build());
+                .connectTimeout(TIMEOUT).build(), TIMEOUT, forwardedHeaders);
     }
 
     ConfluentSchemaRegistry(EventBridgeInvoker invoker, HttpClient client) {
-        this(invoker, client, TIMEOUT);
+        this(invoker, client, TIMEOUT, null);
     }
 
-    ConfluentSchemaRegistry(EventBridgeInvoker invoker, HttpClient client, Duration timeout) {
+    ConfluentSchemaRegistry(EventBridgeInvoker invoker, HttpClient client, Duration timeout,
+                            ForwardedHeaderRelay forwardedHeaders) {
         this.invoker = invoker;
         this.client = client;
         this.timeout = timeout;
+        this.forwardedHeaders = forwardedHeaders;
     }
 
     enum Status {
@@ -82,7 +89,7 @@ public class ConfluentSchemaRegistry {
             SsrfProtection.rejectMetadataAddresses(InetAddress.getAllByName(uri.getHost()), uri.getHost());
             HttpRequest.Builder request = HttpRequest.newBuilder().uri(uri).timeout(timeout).GET();
             headers.forEach((name, value) -> addHeader(request, name, value));
-            HttpResponse<byte[]> response = answer(request.build());
+            Answer response = answer(request.build());
             return switch (response.statusCode()) {
                 case 200 -> found(response.body());
                 case 401, 403 -> Result.ACCESS_DENIED;
@@ -98,13 +105,25 @@ public class ConfluentSchemaRegistry {
         }
     }
 
+    private record Answer(int statusCode, byte[] body) {
+    }
+
     // The request's own timeout ends at the headers, so the whole answer gets the deadline here
-    private HttpResponse<byte[]> answer(HttpRequest request)
-            throws InterruptedException, ExecutionException, TimeoutException {
+    private Answer answer(HttpRequest request)
+            throws IOException, InterruptedException, ExecutionException, TimeoutException {
+        if (forwardedHeaders != null && forwardedHeaders.carriesAny(request.headers().map().keySet())) {
+            PinnedHttpClient.Response response = PinnedHttpClient.send(request, null, client.sslContext(),
+                    forwardedHeaders);
+            if (response.body().length > MAX_ANSWER_BYTES) {
+                throw new IOException("The registry's answer is too long");
+            }
+            return new Answer(response.statusCode(), response.body());
+        }
         CompletableFuture<HttpResponse<byte[]>> pending = client.sendAsync(request,
                 HttpResponse.BodyHandlers.limiting(HttpResponse.BodyHandlers.ofByteArray(), MAX_ANSWER_BYTES));
         try {
-            return pending.get(timeout.toMillis(), TimeUnit.MILLISECONDS);
+            HttpResponse<byte[]> response = pending.get(timeout.toMillis(), TimeUnit.MILLISECONDS);
+            return new Answer(response.statusCode(), response.body());
         } finally {
             pending.cancel(true);
         }

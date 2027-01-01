@@ -6,6 +6,7 @@ import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testutil.PlainHttp2;
 import io.quarkus.vertx.http.HttpServer;
 import io.quarkus.vertx.http.runtime.ProxyConfig;
+import io.vertx.core.MultiMap;
 import io.vertx.core.Vertx;
 import io.vertx.core.http.HttpServerRequest;
 import io.vertx.ext.web.Router;
@@ -23,6 +24,7 @@ import java.net.http.HttpResponse;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
 
@@ -57,6 +59,10 @@ class ForwardedHeaderRelayTest {
         ProxyConfig proxy = RequestTransportTest.proxyConfig(Map.of("proxy-address-forwarding", "true",
                 "allow-x-forwarded", "true", "enable-forwarded-host", "true", "forwarded-host-header", "X-Front-Host",
                 "trusted-proxies", "127.0.0.1"));
+        serve(proxy);
+    }
+
+    private void serve(ProxyConfig proxy) throws Exception {
         relay = new ForwardedHeaderRelay(proxy, listener, tlsProxy, bridgeRelay);
         Router router = Router.router(vertx);
         router.route().handler(context -> context.response().putHeader(SEEN, seen(context.request())).end());
@@ -80,6 +86,19 @@ class ForwardedHeaderRelayTest {
         assertEquals("127.0.0.1 http 127.0.0.1:" + port + " " + headers, get(carried(relay)));
     }
 
+    @Test
+    void aRequestsHeadersKeepTheirValuesAndTheirOrder() {
+        MultiMap headers = MultiMap.caseInsensitiveMultiMap().add("x-forwarded-for", "192.0.2.7")
+                .add("X-Own", "kept").add("X-Forwarded-For", "192.0.2.8").add("Forwarded", "for=192.0.2.9");
+
+        relay.carry(headers);
+
+        assertEquals(Set.of("X-Own", ForwardedHeaderRelay.HEADER), headers.names());
+        assertEquals("kept", headers.get("X-Own"));
+        assertEquals(List.of("192.0.2.7", "192.0.2.8", "for=192.0.2.9"), headers.getAll(ForwardedHeaderRelay.HEADER)
+                .stream().map(value -> value.substring(value.indexOf(':') + 1)).toList());
+    }
+
     /** One without the secret of this start says nothing and doesn't reach a route either. */
     @Test
     void aValueWithoutTheSecretIsDropped() throws Exception {
@@ -93,7 +112,7 @@ class ForwardedHeaderRelayTest {
         }
     }
 
-    /** Floci sends none over HTTP/2, where the scheme is read from the headers again. */
+    /** The scheme of an HTTP/2 request is read from the headers again. */
     @Test
     void overHttp2NoHeaderComesBack() throws Exception {
         for (PlainHttp2.Start start : PlainHttp2.Start.values()) {
@@ -101,6 +120,18 @@ class ForwardedHeaderRelayTest {
                     .toLowerCase(Locale.ROOT), relay.carried("X-Forwarded-Proto", "https"))).headers().get(SEEN);
 
             assertEquals("127.0.0.1 http localhost:" + port + " -", seen, start.name());
+        }
+    }
+
+    @Test
+    void overHttp2AHeaderComesBackWhereNoneIsReadForTheScheme() throws Exception {
+        serve(RequestTransportTest.proxyConfig(Map.of()));
+
+        for (PlainHttp2.Start start : PlainHttp2.Start.values()) {
+            String seen = PlainHttp2.get(port, start, "http", "/", Map.of(ForwardedHeaderRelay.HEADER
+                    .toLowerCase(Locale.ROOT), relay.carried("X-Forwarded-Proto", "https"))).headers().get(SEEN);
+
+            assertEquals("127.0.0.1 http localhost:" + port + " https", seen, start.name());
         }
     }
 

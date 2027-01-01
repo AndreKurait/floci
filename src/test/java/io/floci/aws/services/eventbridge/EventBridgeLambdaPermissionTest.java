@@ -161,7 +161,7 @@ class EventBridgeLambdaPermissionTest {
         EventBridgeInvoker invoker = new EventBridgeInvoker(lambda, sqs, mock(SnsService.class), null, null, null,
                 null, null, null, null, mock(RedshiftDataService.class), allowing(RedshiftTargetAuthorizer.class),
                 mock(ServiceRegistry.class),
-                mock(RegionResolver.class), mapper, config, null, null, access);
+                mock(RegionResolver.class), mapper, config, null, null, access, null);
         dispatcher = new TargetDispatcher(invoker, access, sqs, config.baseUrl(), clock, null);
     }
 

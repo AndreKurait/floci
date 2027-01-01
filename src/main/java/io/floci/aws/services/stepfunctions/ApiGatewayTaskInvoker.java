@@ -4,6 +4,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.TlsProxyServer;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsEndpoints;
+import io.floci.aws.core.common.ForwardedHeaderRelay;
 import io.floci.aws.core.common.IamResourceType;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.ServicePrincipals;
@@ -55,15 +56,17 @@ public class ApiGatewayTaskInvoker {
     private final LambdaTaskAuthorizer authorizer;
     private final EmulatorConfig config;
     private final ObjectMapper mapper;
-    private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3))
-            .followRedirects(HttpClient.Redirect.NEVER).build();
+    private final HttpClient http = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1)
+            .connectTimeout(Duration.ofSeconds(3)).followRedirects(HttpClient.Redirect.NEVER).build();
     private final HttpServer httpServer;
     private final TlsProxyServer proxy;
+    private final ForwardedHeaderRelay forwardedHeaders;
 
     @Inject
     public ApiGatewayTaskInvoker(ApiGatewayService apiGateway, IamService iam,
                                  AssumeRolePolicyEvaluator trust, LambdaTaskAuthorizer authorizer, EmulatorConfig config,
-                                 ObjectMapper mapper, HttpServer httpServer, TlsProxyServer proxy) {
+                                 ObjectMapper mapper, HttpServer httpServer, TlsProxyServer proxy,
+                                 ForwardedHeaderRelay forwardedHeaders) {
         this.apiGateway = apiGateway;
         this.iam = iam;
         this.trust = trust;
@@ -72,6 +75,7 @@ public class ApiGatewayTaskInvoker {
         this.mapper = mapper;
         this.httpServer = httpServer;
         this.proxy = proxy;
+        this.forwardedHeaders = forwardedHeaders;
     }
 
     @PreDestroy
@@ -138,7 +142,8 @@ public class ApiGatewayTaskInvoker {
                 + "/_user_request_/" + encodedPath);
         try {
             HttpResponse<byte[]> response = LocalAwsSigningSession.postAsRole(http, iam, roleArn,
-                    "StepFunctions-" + UUID.randomUUID(), uri, payload, owner.region(), "execute-api", headers);
+                    "StepFunctions-" + UUID.randomUUID(), uri, payload, owner.region(), "execute-api", headers,
+                    forwardedHeaders);
             String text = new String(response.body(), StandardCharsets.UTF_8);
             if (response.statusCode() < 200 || response.statusCode() >= 300) {
                 throw failure(response.statusCode(), text);

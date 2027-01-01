@@ -9,8 +9,10 @@ import io.floci.aws.services.elb.model.ClassicHealthCheck;
 import io.floci.aws.services.elb.model.ClassicListener;
 import io.floci.aws.services.elb.model.ClassicLoadBalancer;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testing.VertxFutures;
 import io.floci.core.storage.InMemoryStorage;
 import io.vertx.core.Vertx;
+import io.vertx.core.VertxOptions;
 import io.vertx.core.http.HttpServer;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.AfterEach;
@@ -46,7 +48,8 @@ class ElbClassicAccountIsolationTest {
     private static final String SECOND = "222222222222";
     private static final String INSTANCE = "i-0123456789abcdef0";
 
-    private final Vertx vertx = Vertx.vertx();
+    /** One worker, so that a task queued behind the checks begins only once they have ended. */
+    private final Vertx vertx = Vertx.vertx(new VertxOptions().setWorkerPoolSize(1));
     private final RequestContext context = new RequestContext();
     private final AtomicInteger backendStatus = new AtomicInteger(200);
     private HttpServer backend;
@@ -87,8 +90,11 @@ class ElbClassicAccountIsolationTest {
     }
 
     @AfterEach
-    void tearDown() {
-        vertx.close().toCompletionStage().toCompletableFuture().join();
+    void tearDown() throws Exception {
+        // A check still under way when its Vert.x closes fails on its worker thread, where another class's await()
+        // takes the error for its own.
+        VertxFutures.await(vertx.executeBlocking(() -> null, false));
+        VertxFutures.await(vertx.close());
     }
 
     @Test

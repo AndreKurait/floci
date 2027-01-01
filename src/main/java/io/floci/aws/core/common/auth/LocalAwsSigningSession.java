@@ -2,6 +2,7 @@ package io.floci.aws.core.common.auth;
 
 import io.floci.aws.core.common.AwsArnShapes;
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.ForwardedHeaderRelay;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.IamRole;
 
@@ -51,15 +52,17 @@ public final class LocalAwsSigningSession implements AutoCloseable {
      * Posts {@code payload} to {@code uri} of an API on Floci's own listener, signed for {@code service} by a session
      * {@code sessionName} of the role. The caller's request scope must be the role's account. The request counts as
      * sent over TLS, as a service's is on AWS, and only the first one with the session does: the API hands its headers
-     * on ({@link IamService#registerServiceRequestSession}).
+     * on ({@link IamService#registerServiceRequestSession}). A forwarding header among {@code headers} is signed under
+     * its own name and goes through {@code relay}.
      */
     public static HttpResponse<byte[]> postAsRole(HttpClient http, IamService iam, String roleArn, String sessionName,
                                                   URI uri, byte[] payload, String region, String service,
-                                                  Map<String, List<String>> headers) throws Exception {
+                                                  Map<String, List<String>> headers, ForwardedHeaderRelay relay)
+            throws Exception {
         LocalAwsSigningSession session = assumedRole(iam, AwsArnUtils.parse(roleArn).accountId(), roleArn, sessionName,
                 assumedRoleId(iam, roleArn, sessionName));
         iam.registerServiceRequestSession(session.accessKey);
-        return send(http, session, "POST", uri, payload, region, service, headers, TIMEOUT);
+        return send(http, session, "POST", uri, payload, region, service, headers, TIMEOUT, relay);
     }
 
     /**
@@ -76,7 +79,7 @@ public final class LocalAwsSigningSession implements AutoCloseable {
             throws Exception {
         return send(http, assumedRole(iam, AwsArnUtils.parse(roleArn).accountId(), roleArn, sessionName,
                 assumedRoleId(iam, roleArn, sessionName)).forServiceCall(sourceAccount),
-                method, uri, payload, region, service, headers, timeout);
+                method, uri, payload, region, service, headers, timeout, null);
     }
 
     /**
@@ -97,15 +100,19 @@ public final class LocalAwsSigningSession implements AutoCloseable {
     /** Sends a request signed by {@code opened}, which ends with the call. */
     private static HttpResponse<byte[]> send(HttpClient http, LocalAwsSigningSession opened, String method, URI uri,
                                              byte[] payload, String region, String service,
-                                             Map<String, List<String>> headers, Duration timeout) throws Exception {
+                                             Map<String, List<String>> headers, Duration timeout,
+                                             ForwardedHeaderRelay relay) throws Exception {
         try (LocalAwsSigningSession session = opened) {
             HttpRequest.Builder request = HttpRequest.newBuilder(uri).timeout(timeout)
                     .method(method, payload.length == 0 ? HttpRequest.BodyPublishers.noBody()
                             : HttpRequest.BodyPublishers.ofByteArray(payload));
             session.sign(method, uri, payload, region, service, headers).forEach((name, values) -> {
-                if (!"host".equals(name)) {
-                    values.forEach(value -> request.header(name, value));
+                if ("host".equals(name)) {
+                    return;
                 }
+                boolean carried = relay != null && relay.carries(name);
+                values.forEach(value -> request.header(carried ? ForwardedHeaderRelay.HEADER : name,
+                        carried ? relay.carried(name, value) : value));
             });
             return http.send(request.build(), HttpResponse.BodyHandlers.ofByteArray());
         }

@@ -138,7 +138,7 @@ class EventBridgeCrossTenantTargetsTest {
                         new ServiceCallAuthorizer(config, evaluator, providers),
                         allowQueueKeys(), allowing(SnsKeyAuthorizer.class),
                         allowing(KinesisKeyAuthorizer.class),
-                        allowing(FirehoseKeyAuthorizer.class)));
+                        allowing(FirehoseKeyAuthorizer.class)), null);
     }
 
     // Catches: an event bus of another account delivered to with no role, against the user guide's rule.
