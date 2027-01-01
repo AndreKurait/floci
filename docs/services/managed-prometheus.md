@@ -170,6 +170,11 @@ In the `persistent`, `hybrid` and `wal` storage modes, AMP's own (`FLOCI_STORAGE
 or the global one, Cortex keeps everything it holds, samples, rule groups and Alertmanager
 configurations and state, on the `floci-aws-aps-cortex-data` volume, or under `aps/cortex` in the
 host persistent path when that is an absolute path, so it survives a restart as the workspaces do.
+Another Floci's container and volume under these names are never mounted, stopped or removed. While they
+are there, the requests that need Cortex answer `InternalServerException`, so give each Floci that uses AMP
+on one Docker daemon a `FLOCI_DOCKER_RESOURCE_NAMESPACE` of its own. The
+[`io.floci.owner` label](../configuration/docker.md#internal-labels) says whose they are, and what an earlier
+version left without it counts as this Floci's.
 A reset removes the volume with every workspace; a host directory is left in place. What is
 deleted while Cortex is not running, a workspace deleted after a restart above all, is deleted from
 Cortex, samples included, the next time it is used, as AMP deletes a workspace's data in the

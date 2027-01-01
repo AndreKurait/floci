@@ -435,7 +435,7 @@ Floci also stamps bookkeeping labels it reads back itself: which Floci deploymen
 
 | Label | Legacy alias | On | Value |
 |---|---|---|---|
-| `io.floci.owner` | `floci_owner_port` | ECS task containers, ECS credentials proxies, EC2 instance containers, security-group helpers | The owning deployment: `<namespace>/<port>`, or the bare API port without a resource namespace |
+| `io.floci.owner` | `floci_owner_port` | ECS task containers, ECS credentials proxies, EC2 instance containers, OpenSearch domain containers, Managed Service for Prometheus's Cortex container and its data volume, MWAA containers and volumes, ECR's backing registry and its volume, security-group helpers | The owning deployment: `<namespace>/<port>`, or the bare API port without a resource namespace |
 | `io.floci.owner` | `floci_vpc_owner_port` | EC2 VPC networks | As above |
 | `io.floci.ecs.run` | `floci.ecs-run` | ECS task containers and their security-group helpers | The process run that created the container |
 | `io.floci.ecs.credentials-proxy` | `floci.ecs-task-role-credentials-proxy` | ECS credentials proxies | `true` |
@@ -460,11 +460,13 @@ docker network ls --filter label=io.floci.state=<ID>
 docker images --filter label=io.floci.state=<ID>
 ```
 
-- The ID is in the file `docker-state-id` of the data directory. Floci creates it when EC2, ECR, EMR or EMR Serverless keeps its records there, and a [state reset](endpoints.md#state-reset) leaves it. The next Floci started on that directory uses what its records name and removes the rest. If the directory is gone, remove what stays yourself.
+- The ID is in the file `docker-state-id` of the data directory. Floci creates it when EC2, ECR, EMR, EMR Serverless, Managed Service for Prometheus, MWAA or OpenSearch keeps its records there, and a [state reset](endpoints.md#state-reset) leaves it. The next Floci started on that directory uses what its records name and removes the rest. If the directory is gone, remove what stays yourself.
 - A copy of a data directory has the same ID. On the same port, a Floci on the copy removes what the original created since the copy was made, so delete the file `docker-state-id` in the copy first.
+- On another port, a Floci on the same data directory takes over the containers of its OpenSearch domains, and the containers and volumes of its MWAA environments, of its ECR registry and of Managed Service for Prometheus, so a change of the port needs nothing else. A Floci on a copy of the directory does so too, unless the file `docker-state-id` in the copy was deleted.
 - What a version of Floci without this label created goes by the port and the resource namespace alone.
 - A VPC network that stays keeps its address range, so a VPC of the same range gets another one, as next to every other Docker network of that range. The default VPC is the same one in every data directory: instances share its network with those of the other directory, and get none of their addresses. `DeleteVpc` leaves the network while an instance of the other directory is on it.
-- What carries a name you choose is the same for every Floci in one resource namespace, on any port: an EKS cluster's data, the savepoints of a Managed Service for Apache Flink application, an MWAA environment and the repositories in the ECR registry. Give Flocis that use the same names a namespace each (`FLOCI_DOCKER_RESOURCE_NAMESPACE`, see [Environment Variables](environment-variables.md)).
+- What carries a name you choose is the same for every Floci in one resource namespace, on any port: an EKS cluster's data and the savepoints of a Managed Service for Apache Flink application. An MWAA environment and the repositories in the ECR registry are the same for every Floci on one port. Give Flocis that use the same names a namespace each (`FLOCI_DOCKER_RESOURCE_NAMESPACE`, see [Environment Variables](environment-variables.md)).
+- The metrics of Managed Service for Prometheus are in one volume for every Floci on the port. It belongs to the data directory whose Floci created it. A Floci on another one leaves the volume at a state reset, and has Cortex delete only the workspaces that it deleted itself. The Floci on the owner's directory has Cortex delete the workspaces of the others that have rule groups or an alert manager definition, when it first uses Cortex after a start. Its reset removes the volume with the metrics of all of them.
 
 ## Docker Network
 

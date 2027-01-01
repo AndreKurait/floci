@@ -23,13 +23,16 @@ import io.floci.core.docker.ContainerDetector;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.api.io.TempDir;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.io.Closeable;
 import java.io.IOException;
+import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -64,6 +67,124 @@ class ContainerLifecycleManagerVolumeTest {
     void setUp() {
         manager = new ContainerLifecycleManager(
                 dockerClient, dockerClient, imageCacheService, containerDetector, config);
+    }
+
+    @Test
+    void anOwnedVolumeIsMadeWithTheOwnerLabel() {
+        when(config.port()).thenReturn(4566);
+        InspectVolumeCmd inspect = mock(InspectVolumeCmd.class);
+        when(dockerClient.inspectVolumeCmd("data")).thenReturn(inspect);
+        InspectVolumeResponse made = volumeOwnedBy("4566");
+        when(inspect.exec()).thenThrow(new NotFoundException("missing")).thenReturn(made);
+        CreateVolumeCmd create = mock(CreateVolumeCmd.class, RETURNS_SELF);
+        when(dockerClient.createVolumeCmd()).thenReturn(create);
+
+        manager.ensureOwnedVolume("data", Map.of("io.floci.service", "aps"));
+
+        verify(create).withLabels(argThat(labels -> "aps".equals(labels.get("io.floci.service"))
+                && "4566".equals(labels.get("io.floci.owner"))));
+    }
+
+    @Test
+    void aVolumeAnotherFlociMadeInBetweenIsNotUsed() {
+        when(config.port()).thenReturn(4566);
+        InspectVolumeCmd inspect = mock(InspectVolumeCmd.class);
+        when(dockerClient.inspectVolumeCmd("data")).thenReturn(inspect);
+        InspectVolumeResponse anothers = volumeOwnedBy("4567");
+        when(inspect.exec()).thenThrow(new NotFoundException("missing")).thenReturn(anothers);
+        CreateVolumeCmd create = mock(CreateVolumeCmd.class, RETURNS_SELF);
+        when(dockerClient.createVolumeCmd()).thenReturn(create);
+
+        assertThrows(IllegalStateException.class, () -> manager.ensureOwnedVolume("data", Map.of()));
+    }
+
+    @Test
+    void anotherFlocisVolumeIsNeitherUsedNorRemoved() {
+        when(config.port()).thenReturn(4566);
+        hasVolume(volumeOwnedBy("4567"));
+
+        IllegalStateException refused = assertThrows(IllegalStateException.class,
+                () -> manager.ensureOwnedVolume("data", Map.of()));
+
+        assertTrue(refused.getMessage().contains("floci.docker.resource-namespace"), refused::getMessage);
+        assertFalse(manager.removeOwnedVolumeStrict("data"));
+        verify(dockerClient, never()).createVolumeCmd();
+        verify(dockerClient, never()).removeVolumeCmd(anyString());
+    }
+
+    @Test
+    void aVolumeFromBeforeTheOwnerLabelIsUsedAndRemoved() {
+        hasVolume(volumeOwnedBy(null));
+        when(dockerClient.removeVolumeCmd("data")).thenReturn(mock(RemoveVolumeCmd.class));
+
+        manager.ensureOwnedVolume("data", Map.of());
+
+        verify(dockerClient, never()).createVolumeCmd();
+        assertTrue(manager.removeOwnedVolumeStrict("data"));
+        verify(dockerClient).removeVolumeCmd("data");
+    }
+
+    // Catches: data that a Floci no longer finds after a change of its API port, which the volume's owner label has.
+    @Test
+    void theVolumeOfItsDataDirectoryIsUsedAndRemovedAfterAChangeOfTheApiPort(@TempDir Path directory) {
+        EmulatorConfig.StorageConfig storage = mock(EmulatorConfig.StorageConfig.class);
+        when(config.storage()).thenReturn(storage);
+        when(storage.persistentPath()).thenReturn(directory.toString());
+        StateDirectories.start(config, Set.of("aps"));
+        Map<String, String> labels = new HashMap<>(ContainerStorageHelper.defaultLabels(config));
+        labels.put(ContainerStorageHelper.OWNER_LABEL, "4567");
+        InspectVolumeResponse volume = mock(InspectVolumeResponse.class);
+        when(volume.getLabels()).thenReturn(labels);
+        hasVolume(volume);
+        when(dockerClient.removeVolumeCmd("data")).thenReturn(mock(RemoveVolumeCmd.class));
+
+        manager.ensureOwnedVolume("data", Map.of());
+
+        assertTrue(manager.removeOwnedVolumeStrict("data"));
+        verify(dockerClient).removeVolumeCmd("data");
+    }
+
+    @Test
+    void anotherDataDirectoryKeepsTheVolumeWithItsIdAlone() {
+        InspectVolumeCmd inspect = mock(InspectVolumeCmd.class);
+        when(dockerClient.inspectVolumeCmd("data")).thenReturn(inspect);
+        InspectVolumeResponse anothers = mock(InspectVolumeResponse.class);
+        when(anothers.getLabels()).thenReturn(Map.of(ContainerStorageHelper.STATE_LABEL, "0".repeat(32)));
+        InspectVolumeResponse own = volumeOwnedBy("4566");
+        when(inspect.exec()).thenReturn(anothers).thenReturn(own).thenThrow(new NotFoundException("missing"))
+                .thenThrow(new DockerException("busy", 500));
+
+        assertTrue(manager.isVolumeKeptByAnotherState("data"));
+        assertFalse(manager.isVolumeKeptByAnotherState("data"));
+        assertFalse(manager.isVolumeKeptByAnotherState("data"), "no volume");
+        assertThrows(DockerException.class, () -> manager.isVolumeKeptByAnotherState("data"));
+    }
+
+    @Test
+    void aVolumeWhoseOwnerDockerDoesNotTellIsNeitherUsedNorRemoved() {
+        InspectVolumeCmd inspect = mock(InspectVolumeCmd.class);
+        when(dockerClient.inspectVolumeCmd("data")).thenReturn(inspect);
+        when(inspect.exec()).thenThrow(new DockerException("busy", 500));
+
+        assertThrows(DockerException.class, () -> manager.ensureOwnedVolume("data", Map.of()));
+        assertThrows(DockerException.class, () -> manager.removeOwnedVolumeStrict("data"));
+
+        verify(dockerClient, never()).createVolumeCmd();
+        verify(dockerClient, never()).removeVolumeCmd(anyString());
+    }
+
+    private void hasVolume(InspectVolumeResponse volume) {
+        InspectVolumeCmd inspect = mock(InspectVolumeCmd.class);
+        when(dockerClient.inspectVolumeCmd("data")).thenReturn(inspect);
+        when(inspect.exec()).thenReturn(volume);
+    }
+
+    /** A volume of the Floci with that owner label, or one from before the label. */
+    private static InspectVolumeResponse volumeOwnedBy(String owner) {
+        InspectVolumeResponse volume = mock(InspectVolumeResponse.class);
+        when(volume.getLabels()).thenReturn(owner == null ? Map.of("floci", "true")
+                : Map.of("floci", "true", "io.floci.owner", owner));
+        return volume;
     }
 
     @Test

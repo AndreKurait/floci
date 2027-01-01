@@ -1253,6 +1253,63 @@ public class ContainerLifecycleManager {
     public void ensureVolume(String volumeName, Map<String, String> labels) {
         createVolumeIfAbsent(volumeName, labels);
     }
+
+    /**
+     * {@link #ensureVolume(String, Map)} with this Floci's owner label, for a data volume whose name another Floci on
+     * the same Docker daemon can have too. Another Floci's is kept and fails the caller, which so starts nothing on
+     * its data. One without the label, from before Floci wrote it on the volume, is used as it is.
+     */
+    public void ensureOwnedVolume(String volumeName, Map<String, String> labels) {
+        Optional<Map<String, String>> stored = volumeLabels(volumeName);
+        if (stored.isEmpty()) {
+            Map<String, String> owned = new HashMap<>(labels);
+            owned.put(ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config));
+            dockerClient.createVolumeCmd().withName(volumeName).withLabels(mergedLabels(owned)).exec();
+            // Docker answers the create with the volume another Floci made of that name in between.
+            stored = volumeLabels(volumeName);
+        }
+        if (stored.isPresent() && ContainerStorageHelper.namesAnotherFloci(config, stored.get())) {
+            throw new IllegalStateException("The volume " + volumeName + " belongs to another Floci. Set"
+                    + " floci.docker.resource-namespace so this Floci uses names of its own.");
+        }
+    }
+
+    /**
+     * {@link #removeVolumeStrict} for a volume of {@link #ensureOwnedVolume}. Another Floci's is logged and kept.
+     * Throws when Docker does not tell whose the volume is.
+     *
+     * @return whether the volume is gone
+     */
+    public boolean removeOwnedVolumeStrict(String volumeName) {
+        if (volumeLabels(volumeName).filter(labels -> ContainerStorageHelper.namesAnotherFloci(config, labels))
+                .isPresent()) {
+            LOG.infov("Kept the volume {0}: it belongs to another Floci", volumeName);
+            return false;
+        }
+        removeVolumeStrict(volumeName);
+        return true;
+    }
+
+    /**
+     * Whether the volume is there and {@link StateDirectoryId#keptByAnotherState another data directory keeps} it.
+     * Throws when Docker does not tell.
+     */
+    public boolean isVolumeKeptByAnotherState(String volumeName) {
+        return volumeLabels(volumeName).filter(labels -> StateDirectoryId.keptByAnotherState(config, labels))
+                .isPresent();
+    }
+
+    /** The labels of the volume, empty when there is none. Throws when Docker does not answer. */
+    private Optional<Map<String, String>> volumeLabels(String volumeName) {
+        try {
+            Map<String, String> labels = dockerClient.inspectVolumeCmd(volumeName).exec().getLabels();
+            return Optional.of(labels == null ? Map.of() : labels);
+        } catch (NotFoundException e) {
+            LOG.debugv("Volume ''{0}'' not found while reading its labels", volumeName);
+            return Optional.empty();
+        }
+    }
+
     /** Creates the named volume when it is missing; returns whether it was created. */
     private boolean createVolumeIfAbsent(String volumeName, Map<String, String> labels) {
         if (volumeExists(volumeName)) {
@@ -1893,6 +1950,18 @@ public class ContainerLifecycleManager {
     }
 
     /**
+     * The container with exactly this name, empty when there is none. Throws when Docker doesn't answer, unlike
+     * {@link #findByName}, so a caller that removes what it finds never takes a failed look-up for a free name.
+     */
+    public Optional<InspectContainerResponse> inspectByName(String name) {
+        try {
+            return Optional.of(dockerClient.inspectContainerCmd(name).exec());
+        } catch (NotFoundException e) {
+            return Optional.empty();
+        }
+    }
+
+    /**
      * Removes a container by name if it exists. Useful for cleaning up stale containers
      * from previous runs before creating a new one.
      *
@@ -2101,11 +2170,7 @@ public class ContainerLifecycleManager {
      */
     public Optional<Map<String, String>> tryVolumeLabels(String name) {
         try {
-            Map<String, String> labels = dockerClient.inspectVolumeCmd(name).exec().getLabels();
-            return Optional.of(labels == null ? Map.of() : labels);
-        } catch (NotFoundException e) {
-            LOG.debugv("Volume ''{0}'' not found while reading its labels", name);
-            return Optional.empty();
+            return volumeLabels(name);
         } catch (DockerException e) {
             LOG.warnv("Failed to read labels of volume ''{0}'': {1}", name, e.getMessage());
             return Optional.empty();
