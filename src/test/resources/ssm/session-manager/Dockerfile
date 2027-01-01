@@ -9,6 +9,12 @@ RUN agent_arch="$(dpkg --print-architecture)" \
     && apt-get install -y /tmp/agent.deb /tmp/plugin.deb \
     && rm /tmp/agent.deb /tmp/plugin.deb \
     && systemctl disable amazon-ssm-agent.service
+# A forwarded connection that gets no answer fails with what both programs wrote about its messages. Their own logger
+# type holds lines back, one each 100 ms.
+RUN for log in /etc/amazon/ssm/seelog.xml /usr/local/sessionmanagerplugin/seelog.xml; do \
+        sed 's/^<seelog .*>$/<seelog type="asyncloop" minlevel="trace">/' "$log.template" > "$log" \
+        && grep -qx '<seelog type="asyncloop" minlevel="trace">' "$log" || exit 1; \
+    done
 RUN useradd -m -s /bin/sh session-test && passwd -d session-test \
     && mkdir -p /run/sshd /home/session-test/.ssh \
     && printf 'PasswordAuthentication no\nPermitRootLogin no\n' > /etc/ssh/sshd_config.d/session-test.conf
