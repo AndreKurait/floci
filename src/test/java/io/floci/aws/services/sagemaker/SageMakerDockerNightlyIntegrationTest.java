@@ -143,18 +143,20 @@ class SageMakerDockerNightlyIntegrationTest {
                   "AlgorithmSpecification":{
                     "TrainingImage":"%s",
                     "ContainerEntrypoint":["/bin/sh","-c"],
-                    "ContainerArguments":["%s"]
+                    "ContainerArguments":["test \\"$MODE\\" = dev && %s"]
                   },
                   "InputDataConfig":[{"ChannelName":"train","DataSource":{"S3DataSource":{"S3Uri":"s3://%s/input"}},"ContentType":"text/plain","TrainingInputMode":"File"}],
                   "OutputDataConfig":{"S3OutputPath":"s3://%s/output"},
                   "ResourceConfig":{"InstanceType":"ml.m5.large","InstanceCount":1,"VolumeSizeInGB":1},
-                  "StoppingCondition":{"MaxRuntimeInSeconds":60}
+                  "StoppingCondition":{"MaxRuntimeInSeconds":60},
+                  "Environment":{"MODE":"dev"}
                 }
                 """.formatted(job, image, SAVE_MODEL, bucket, bucket)).then().statusCode(200).body("TrainingJobArn", notNullValue());
 
         waitForTraining(job, "Completed");
         String artifact = post("SageMaker.DescribeTrainingJob", "{\"TrainingJobName\":\"%s\"}".formatted(job))
                 .then().statusCode(200).body("TrainingJobStatus", equalTo("Completed"))
+                .body("Environment", equalTo(Map.of("MODE", "dev")))
                 .extract().path("ModelArtifacts.S3ModelArtifacts");
         S3Uri uri = S3Uri.parse(artifact);
         assertNotNull(s3Service.getObject(uri.bucket(), uri.key()).getData());
