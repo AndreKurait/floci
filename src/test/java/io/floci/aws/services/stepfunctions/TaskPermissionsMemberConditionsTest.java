@@ -55,6 +55,33 @@ class TaskPermissionsMemberConditionsTest {
     // does not take it.
     @Test
     void aClusterNameGivesItsArnWhereTheAuthorizerReadsTheRequestsKeys() throws Exception {
+        List<Permission> permissions = permissions("default", authorizersLookups());
+
+        assertEquals("ecs:RunTask", permissions.getFirst().action());
+        assertEquals(List.of(CLUSTER), permissions.getFirst().conditionKeys().get("ecs:cluster"));
+        permissions.stream().filter(permission -> !"ecs:RunTask".equals(permission.action()))
+                .forEach(permission -> assertFalse(permission.conditionKeys().containsKey("ecs:cluster")));
+    }
+
+    /** A direct request names the model in a header, a Task in the member of the same name. */
+    @Test
+    void anInvocationCarriesItsTargetModelAsTheDirectRequestCondition() throws Exception {
+        JsonNode request = JacksonConfig.jsonMapper().readTree(
+                "{\"EndpointName\":\"churn\",\"Body\":\"1\",\"TargetModel\":\"company_a/model.tar.gz\"}");
+        StateMachine machine = new StateMachine();
+        machine.setStateMachineArn("arn:aws:states:eu-west-1:111122223333:stateMachine:machine");
+
+        Permission invoke = TaskPermissions.of(
+                StatesIntegration.parse("arn:aws:states:::aws-sdk:sagemakerruntime:invokeEndpoint").orElseThrow(),
+                request, machine, null, null, false,
+                new TaskPermissions.ControlServices(null, null, null, null, null), authorizersLookups())
+                .orElseThrow().permissions().getFirst();
+
+        assertEquals("sagemaker:InvokeEndpoint", invoke.action());
+        assertEquals(List.of("company_a/model.tar.gz"), invoke.conditionKeys().get("sagemaker:TargetModel"));
+    }
+
+    private static TaskPermissions.RequestLookups authorizersLookups() {
         RequestContext requestContext = new RequestContext();
         requestContext.setAccountId("111122223333");
         requestContext.setRegion("eu-west-1");
@@ -68,15 +95,8 @@ class TaskPermissionsMemberConditionsTest {
                 new IamPolicyEvaluator(JacksonConfig.jsonMapper()), none(), new ResourceArnBuilder(), conditions,
                 new PassedRoleLookups(null, List.of()));
         LambdaTaskAuthorizer authorizer = new LambdaTaskAuthorizer(null, null, null, null, access);
-
-        List<Permission> permissions = permissions("default",
-        new TaskPermissions.RequestLookups(new PassedRoleLookups(null, List.of()), null,
-                authorizer::requestConditionSpellingFor, authorizer::checkContexts));
-
-        assertEquals("ecs:RunTask", permissions.getFirst().action());
-        assertEquals(List.of(CLUSTER), permissions.getFirst().conditionKeys().get("ecs:cluster"));
-        permissions.stream().filter(permission -> !"ecs:RunTask".equals(permission.action()))
-                .forEach(permission -> assertFalse(permission.conditionKeys().containsKey("ecs:cluster")));
+        return new TaskPermissions.RequestLookups(new PassedRoleLookups(null, List.of()), null,
+                authorizer::requestConditionSpellingFor, authorizer::checkContexts);
     }
 
     @SuppressWarnings("unchecked")

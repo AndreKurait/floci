@@ -168,6 +168,7 @@ final class AslExecutorFixture {
         private AslExecutor.NestedWaiter nestedWaiter;
         private EmrTaskInvoker emrTaskInvoker;
         private EmrServerlessTaskInvoker emrServerlessTaskInvoker;
+        private SageMakerTaskInvoker sageMakerTaskInvoker;
         private EventBridgeInvoker eventBridgeInvoker;
         private BoundedWaits waits;
         private AslExecutor.HostResolver hostResolver;
@@ -350,6 +351,11 @@ final class AslExecutorFixture {
             return this;
         }
 
+        Builder sageMakerTaskInvoker(SageMakerTaskInvoker sageMakerTaskInvoker) {
+            this.sageMakerTaskInvoker = sageMakerTaskInvoker;
+            return this;
+        }
+
         Builder eventBridgeInvoker(EventBridgeInvoker eventBridgeInvoker) {
             this.eventBridgeInvoker = eventBridgeInvoker;
             return this;
@@ -376,8 +382,8 @@ final class AslExecutorFixture {
                     nestedTaskCredentials != null ? nestedTaskCredentials : mock(NestedTaskCredentials.class),
                     lambdaTaskAuthorizer,
                     expressMaxExecutionTime,
-                    nanoTime, null, emrTaskInvoker, emrServerlessTaskInvoker, null, nestedWaiter,
-                    eventBridgeInvoker, null, waits, new PassedRoleLookups(null, List.of()),
+                    nanoTime, null, emrTaskInvoker, emrServerlessTaskInvoker, sageMakerTaskInvoker, null,
+                    nestedWaiter, eventBridgeInvoker, null, waits, new PassedRoleLookups(null, List.of()),
                     hostResolver != null ? hostResolver : InetAddress::getAllByName);
         }
     }
