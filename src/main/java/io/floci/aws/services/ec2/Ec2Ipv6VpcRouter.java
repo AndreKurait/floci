@@ -290,6 +290,7 @@ final class Ec2Ipv6VpcRouter {
             // Written before it joins any VPC's network, while it may still have a default route on the one it starts on.
             // A sender must be where the route back to it leads: the groups at the other end judge by its address.
             // An address that nobody has gets no answer, as on the internet, not one that says so.
+            // No guest is told to leave the router out: it would keep that way for seconds after the block has moved.
             runIn(id, "sh", "-c", """
                     set -eu
                     nft -f - <<'FLOCI_RULES'
@@ -305,6 +306,9 @@ final class Ec2Ipv6VpcRouter {
                     add rule inet floci_ipv6_router forward ip6 saddr @crossing ip6 daddr @nodes counter accept
                     add rule inet floci_ipv6_router forward ip6 saddr @nodes ip6 daddr @crossing counter accept
                     add rule inet floci_ipv6_router forward counter drop
+                    add chain inet floci_ipv6_router output { type filter hook output priority filter; }
+                    flush chain inet floci_ipv6_router output
+                    add rule inet floci_ipv6_router output icmpv6 type nd-redirect counter drop
                     FLOCI_RULES
                     ip -6 route replace blackhole default
                     """, "ipv6-router-senders");
@@ -342,7 +346,7 @@ final class Ec2Ipv6VpcRouter {
      * {@code fe80:ec2::1} and route the VPC's IPv6 block on it. The MAC survives the IPv4 flush, so a retry
      * or a second IPv6 block can configure the same interface. Setting the MAC that the interface has makes the kernel
      * announce the gateway, as {@code ndisc_notify} is on: a guest that knows the MAC of a router before this one would
-     * send there until it asks again, which it does only after half a minute or more.
+     * send there until it asks again, which it does only after 15 to 45 seconds.
      */
     static String[] joinCommand(String macAddress, String vpcIpv6Block) {
         return joinCommand(macAddress, vpcIpv6Block, null);
