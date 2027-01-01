@@ -9,16 +9,20 @@ import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.LocallyBuiltHelperImage;
+import io.floci.aws.services.ec2.net.HelperScripts;
 import io.floci.aws.services.ec2.net.VpcIpv6Blocks;
 import io.floci.aws.services.ec2.net.VpcNetworkManager;
 import io.floci.core.docker.ContainerExec;
 import org.jboss.logging.Logger;
 
 import java.net.InetAddress;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
@@ -42,6 +46,8 @@ final class Ec2Ipv6VpcRouter {
     static final String LABEL = "floci.ec2.ipv6-router";
     private static final String NODE_MARK = "0xf10d0";
     private static final int NODE_TABLE = 7102;
+    /** How the script ends that has written the sets and could not take every withdrawn route away. */
+    private static final int ROUTE_STAYS = 10;
 
     private final DockerClient docker;
     private final ContainerBuilder containers;
@@ -50,14 +56,20 @@ final class Ec2Ipv6VpcRouter {
     private final VpcNetworkManager networks;
     private final BridgedIpv6Filter hostFilter;
     private final Supplier<VpcIpv6Blocks> vpcBlocks;
+    /** Those that write in the router: what is late there must not bring back what was withdrawn since. */
+    private final HelperScripts scripts;
     /** The network each VPC block is routed to, one for each block. Changed with the route, holding this monitor. */
     private final Map<String, String> joined = new TreeMap<>();
+    /** The destinations that may have a route in the router. Changed holding this monitor. */
+    private final Set<String> routes = new TreeSet<>();
     /** The elements of the router's sets as last written, null when that is not certain. */
     private String permitted;
     /** The helper of the load balancer node served at each IPv6 address. */
     private final Map<String, String> served = new ConcurrentHashMap<>();
     private volatile String containerId;
     private volatile String startNetwork;
+    /** How long a command has. */
+    int commandSeconds = 30;
 
     Ec2Ipv6VpcRouter(DockerClient docker, ContainerBuilder containers, ContainerLifecycleManager lifecycle,
                      EmulatorConfig config, VpcNetworkManager networks, Supplier<VpcIpv6Blocks> vpcBlocks) {
@@ -74,6 +86,7 @@ final class Ec2Ipv6VpcRouter {
         this.networks = networks;
         this.vpcBlocks = vpcBlocks;
         this.hostFilter = hostFilter;
+        this.scripts = new HelperScripts(docker);
     }
 
     /** Joins {@code network} at the subnet's reserved router address and routes {@code vpcIpv6Block} there. */
@@ -97,12 +110,7 @@ final class Ec2Ipv6VpcRouter {
         }
         try {
             VpcIpv6Blocks blocks = vpcBlocks.get();
-            for (String block : List.copyOf(joined.keySet())) {
-                if (!blocks.all().contains(block)) {
-                    runIn(containerId, withdrawCommand(block));
-                    joined.remove(block);
-                }
-            }
+            joined.keySet().retainAll(blocks.all());
             permit(blocks);
         } catch (RuntimeException failure) {
             // The next guest or change tries again. The instances' own rules follow the VPCs' blocks as well.
@@ -125,18 +133,31 @@ final class Ec2Ipv6VpcRouter {
         blocksChanged();
     }
 
-    /** Writes the sets that the router's rules name, unless they are so already. */
+    /**
+     * Writes the sets that the router's rules name, and then takes the routes away that lead to no VPC and no node any
+     * more, unless all is so already. What fails is done by the next call. The sets alone decide what may pass, so a
+     * route that stays is no failure of the call.
+     */
     private void permit(VpcIpv6Blocks blocks) {
+        List<String> left = routes.stream().filter(destination -> !joined.containsKey(destination)
+                && !served.containsKey(destination.replace("/128", ""))).toList();
         TreeSet<String> own = new TreeSet<>(joined.keySet());
         own.addAll(served.keySet());
         String elements = elements("vpcs", own)
                 + elements("crossing", joined.keySet().stream().filter(blocks.crossing()::contains).toList())
                 + elements("nodes", new TreeSet<>(served.keySet()));
-        if (elements.equals(permitted)) {
+        if (elements.equals(permitted) && left.isEmpty()) {
             return;
         }
         permitted = null;
-        runIn(containerId, "sh", "-c", "printf '%s' \"$1\" | nft -f -", "ipv6-router-permit", elements);
+        ContainerExec.Result result = inRouter(permitCommand(elements, left));
+        if (result.exitCode() == ROUTE_STAYS) {
+            LOG.warnv("The IPv6 VPC router could not take every withdrawn route away. Nothing passes there, and the next"
+                    + " change tries again: {0}", result.summary());
+        } else {
+            requireDone(containerId, result);
+            left.forEach(routes::remove);
+        }
         permitted = elements;
     }
 
@@ -146,9 +167,20 @@ final class Ec2Ipv6VpcRouter {
                 + (elements.isEmpty() ? "" : "add element " + name + " { " + String.join(", ", elements) + " }\n");
     }
 
-    private static String[] withdrawCommand(String destination) {
-        return new String[] {"sh", "-c", "[ -z \"$(ip -6 route show \"$1\")\" ] || ip -6 route del \"$1\"",
-                "ipv6-router-withdraw", destination};
+    private static String[] permitCommand(String elements, List<String> withdrawn) {
+        List<String> command = new ArrayList<>(List.of("sh", "-c", """
+                set -eu
+                printf '%s' "$1" | nft -f -
+                shift
+                result=0
+                for destination; do
+                  route=$(ip -6 route show "$destination") || route=unknown
+                  [ -z "$route" ] || ip -6 route del "$destination" || result=10
+                done
+                exit "$result"
+                """, "ipv6-router-permit", elements));
+        command.addAll(withdrawn);
+        return command.toArray(String[]::new);
     }
 
     /**
@@ -188,7 +220,6 @@ final class Ec2Ipv6VpcRouter {
             try {
                 synchronized (this) {
                     if (served.remove(ipv6Address, helper) && containerId != null) {
-                        runIn(containerId, withdrawCommand(ipv6Address + "/128"));
                         permit(vpcBlocks.get());
                     }
                 }
@@ -196,14 +227,27 @@ final class Ec2Ipv6VpcRouter {
                     runIn(helper, nodeWithdrawal());
                 }
             } catch (RuntimeException failure) {
-                // No guest's own rules let it send there any more, and behind the route there is no node.
+                // The next guest or change tries again. No guest's own rules let it send there any more.
                 LOG.warnv(failure, "Could not take back the IPv6 route to the load balancer node at {0}", ipv6Address);
             }
         });
     }
 
     private void runIn(String container, String... command) {
-        ContainerExec.Result result = ContainerExec.run(docker, container, command, 30).throwIfTimedOut(container);
+        requireDone(container, ContainerExec.run(docker, container, command, commandSeconds));
+    }
+
+    private void runInRouter(String... command) {
+        requireDone(containerId, inRouter(command));
+    }
+
+    /** Runs it once no earlier command writes in the router any more. The script finds its arguments as elsewhere. */
+    private ContainerExec.Result inRouter(String... command) {
+        return scripts.run(containerId, command[2], commandSeconds, Arrays.copyOfRange(command, 4, command.length));
+    }
+
+    private static void requireDone(String container, ContainerExec.Result result) {
+        result.throwIfTimedOut(container);
         if (result.exitCode() != 0) {
             throw new IllegalStateException("IPv6 routing command failed: " + result.summary());
         }
@@ -230,9 +274,12 @@ final class Ec2Ipv6VpcRouter {
             }
         }
         String macAddress = endpointMacAddress(id, network);
-        ContainerExec.Result result = ContainerExec.run(docker, id, joinCommand(macAddress, destination, via), 30);
-        if (result.exitCode() != 0) {
-            throw new IllegalStateException("Cannot route " + destination + " on " + network + ": " + result.summary());
+        routes.add(destination);
+        try {
+            runInRouter(joinCommand(macAddress, destination, via));
+        } catch (RuntimeException failure) {
+            throw new IllegalStateException("Cannot route " + destination + " on " + network + ": "
+                    + failure.getMessage(), failure);
         }
         String leave = startNetwork;
         if (leave != null) {
@@ -252,10 +299,12 @@ final class Ec2Ipv6VpcRouter {
             return;
         }
         lifecycle.stopAndRemove(id, null, 0);
+        scripts.removed(id);
         containerId = null;
         startNetwork = null;
         joined.clear();
         served.clear();
+        routes.clear();
         permitted = null;
         networks.setIpv6RouterLeaves(null);
     }
@@ -291,7 +340,7 @@ final class Ec2Ipv6VpcRouter {
             // A sender must be where the route back to it leads: the groups at the other end judge by its address.
             // An address that nobody has gets no answer, as on the internet, not one that says so.
             // No guest is told to leave the router out: it would keep that way for seconds after the block has moved.
-            runIn(id, "sh", "-c", """
+            requireDone(id, scripts.close(id, """
                     set -eu
                     nft -f - <<'FLOCI_RULES'
                     add table inet floci_ipv6_router
@@ -311,9 +360,10 @@ final class Ec2Ipv6VpcRouter {
                     add rule inet floci_ipv6_router output icmpv6 type nd-redirect counter drop
                     FLOCI_RULES
                     ip -6 route replace blackhole default
-                    """, "ipv6-router-senders");
+                    """, commandSeconds));
         } catch (RuntimeException failure) {
             lifecycle.stopAndRemove(id, null, 0);
+            scripts.removed(id);
             throw failure;
         }
         startNetwork = networkToLeave(spec.networkMode()).orElse(null);
@@ -346,7 +396,7 @@ final class Ec2Ipv6VpcRouter {
      * {@code fe80:ec2::1} and route the VPC's IPv6 block on it. The MAC survives the IPv4 flush, so a retry
      * or a second IPv6 block can configure the same interface. Setting the MAC that the interface has makes the kernel
      * announce the gateway, as {@code ndisc_notify} is on: a guest that knows the MAC of a router before this one would
-     * send there until it asks again, which it does only after 15 to 45 seconds.
+     * send there until it asks again, which it does only after 15 to 50 seconds.
      */
     static String[] joinCommand(String macAddress, String vpcIpv6Block) {
         return joinCommand(macAddress, vpcIpv6Block, null);

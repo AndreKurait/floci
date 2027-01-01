@@ -1,14 +1,7 @@
 package io.floci.aws.services.ec2.net;
 
 import com.github.dockerjava.api.DockerClient;
-import com.github.dockerjava.api.async.ResultCallback;
-import com.github.dockerjava.api.command.ExecCreateCmd;
-import com.github.dockerjava.api.command.ExecCreateCmdResponse;
-import com.github.dockerjava.api.command.ExecStartCmd;
-import com.github.dockerjava.api.command.InspectExecCmd;
-import com.github.dockerjava.api.command.InspectExecResponse;
 import com.github.dockerjava.api.exception.ConflictException;
-import com.github.dockerjava.api.model.Frame;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.core.docker.ContainerExec;
 import org.junit.jupiter.api.AfterEach;
@@ -22,11 +15,8 @@ import org.junit.jupiter.api.parallel.ResourceLock;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
 
@@ -34,16 +24,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.Mockito.RETURNS_SELF;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.when;
 
-/**
- * Runs the scripts in real shells. As Docker does, each is the leader of a process group of its own, and goes on when
- * nobody waits for it any more.
- */
 @EnabledOnOs(OS.LINUX)
 @ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class HelperScriptsTest {
@@ -53,72 +35,17 @@ class HelperScriptsTest {
     Path directory;
     private final DockerClient docker = mock(DockerClient.class);
     private final HelperScripts scripts = new HelperScripts(docker);
-    private final Map<String, String[]> commands = new ConcurrentHashMap<>();
-    private final Map<String, Process> processes = new ConcurrentHashMap<>();
-    /** The execs that Docker begins only when the test asks for it. */
-    private final List<String> queued = new ArrayList<>();
-    private boolean slow;
-    private RuntimeException refusal;
+    private RealShells shells;
 
     @BeforeEach
-    void runCommandsHere() {
-        when(docker.execCreateCmd(HELPER)).thenAnswer(invocation -> {
-            if (refusal != null) {
-                throw refusal;
-            }
-            String id = "exec-" + commands.size();
-            ExecCreateCmd create = mock(ExecCreateCmd.class, RETURNS_SELF);
-            when(create.withCmd(any(String[].class))).thenAnswer(call -> {
-                commands.put(id, (String[]) call.getRawArguments()[0]);
-                return create;
-            });
-            ExecCreateCmdResponse created = mock(ExecCreateCmdResponse.class);
-            when(created.getId()).thenReturn(id);
-            when(create.exec()).thenReturn(created);
-            return create;
-        });
-        when(docker.execStartCmd(anyString())).thenAnswer(invocation -> {
-            String id = invocation.getArgument(0);
-            ExecStartCmd start = mock(ExecStartCmd.class);
-            when(start.exec(any())).thenAnswer(call -> {
-                ResultCallback.Adapter<Frame> callback = call.getArgument(0);
-                if (slow) {
-                    queued.add(id);
-                } else {
-                    begin(id).onExit().thenRun(callback::onComplete);
-                }
-                return callback;
-            });
-            return start;
-        });
-        when(docker.inspectExecCmd(anyString())).thenAnswer(invocation -> {
-            Process process = processes.get(invocation.<String>getArgument(0));
-            InspectExecResponse ended = mock(InspectExecResponse.class);
-            when(ended.getExitCodeLong()).thenReturn((long) process.exitValue());
-            InspectExecCmd inspect = mock(InspectExecCmd.class);
-            when(inspect.exec()).thenReturn(ended);
-            return inspect;
-        });
-    }
-
-    private Process begin(String id) throws Exception {
-        List<String> command = new ArrayList<>(List.of("setsid"));
-        command.addAll(List.of(commands.get(id)));
-        ProcessBuilder builder = new ProcessBuilder(command).redirectErrorStream(true)
-                .redirectOutput(directory.resolve(id + ".txt").toFile());
-        builder.environment().put("FLOCI_SCRIPTS", Files.createDirectories(directory.resolve("shm")).toString());
-        builder.environment().put("RULES", directory.resolve("rules").toString());
-        Process process = builder.start();
-        processes.put(id, process);
-        return process;
+    void runCommandsHere() throws Exception {
+        shells = new RealShells(docker, directory);
+        shells.environment.put("RULES", directory.resolve("rules").toString());
     }
 
     @AfterEach
     void endAll() {
-        processes.values().forEach(process -> {
-            process.descendants().forEach(ProcessHandle::destroyForcibly);
-            process.destroyForcibly();
-        });
+        shells.endAll();
     }
 
     private static void close(HelperScripts scripts, String rules) {
@@ -161,7 +88,7 @@ class HelperScriptsTest {
 
         Thread.sleep(3500);
         assertEquals(List.of("new", "closed", "guard"), rules());
-        assertFalse(processes.get("exec-1").isAlive());
+        assertFalse(shells.processes.get("exec-1").isAlive());
         assertEquals(List.of("floci-over", "floci-owner"), names(), "Nothing but the name that may not begin stays");
     }
 
@@ -169,12 +96,12 @@ class HelperScriptsTest {
     @Test
     void aScriptThatHasNotBegunNeverBegins() throws Exception {
         close(scripts, "new");
-        slow = true;
+        shells.slow = true;
         assertTrue(scripts.run(HELPER, writes("open"), 1).timedOut());
-        slow = false;
+        shells.slow = false;
         assertEquals(0, scripts.run(HELPER, writes("guard"), 10).exitCode());
 
-        Process late = begin(queued.getFirst());
+        Process late = shells.begin(shells.queued.getFirst());
 
         assertTrue(late.waitFor(10, TimeUnit.SECONDS));
         assertEquals(1, late.exitValue());
@@ -196,9 +123,9 @@ class HelperScriptsTest {
         // A process that leads no group: what it has started is then not known.
         Process other = new ProcessBuilder("sh", "-c", "sleep 60 & echo $! > \"$1\"; wait", "sh", process.toString())
                 .start();
-        processes.put("other", other);
+        shells.processes.put("other", other);
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-        while (Files.readString(process).strip().equals(Long.toString(processes.get("exec-1").pid()))
+        while (Files.readString(process).strip().equals(Long.toString(shells.processes.get("exec-1").pid()))
                 && System.nanoTime() < deadline) {
             Thread.sleep(20);
         }
@@ -218,7 +145,7 @@ class HelperScriptsTest {
         CompletableFuture<ContainerExec.Result> routes = CompletableFuture.supplyAsync(() -> scripts.run(HELPER,
                 writes("closed") + "sh -c 'sleep 3; echo routes >> \"$RULES\"'\n", 20));
         awaitRules("new", "closed");
-        processes.get("exec-1").destroyForcibly();
+        shells.processes.get("exec-1").destroyForcibly();
         assertEquals(137, routes.get(10, TimeUnit.SECONDS).exitCode());
 
         assertEquals(0, scripts.run(HELPER, writes("guard"), 10).exitCode());
@@ -233,14 +160,27 @@ class HelperScriptsTest {
         close(scripts, "new");
         assertEquals(7, scripts.run(HELPER, writes("half") + "exit 7\n", 10).exitCode());
         assertEquals(0, scripts.run(HELPER, writes("open"), 10).exitCode());
-        refusal = new ConflictException("The helper does not run");
+        shells.refusal = new ConflictException("The helper does not run");
         assertThrows(ConflictException.class, () -> scripts.run(HELPER, writes("more"), 10));
-        refusal = null;
+        shells.refusal = null;
         assertEquals(0, scripts.run(HELPER, writes("most"), 10).exitCode());
 
         assertEquals(List.of("new", "half", "open", "most"), rules());
-        assertFalse(commands.get("exec-2")[2].contains("floci_end"), commands.get("exec-2")[2]);
-        assertTrue(commands.get("exec-3")[2].contains("floci_end"), commands.get("exec-3")[2]);
+        assertFalse(shells.commands.get("exec-2")[2].contains("floci_end"), shells.commands.get("exec-2")[2]);
+        assertTrue(shells.commands.get("exec-3")[2].contains("floci_end"), shells.commands.get("exec-3")[2]);
+    }
+
+    /** A long script goes in several arguments, and has its own behind them. */
+    @Test
+    void aScriptFindsItsArgumentsWhateverItsLength() throws Exception {
+        close(scripts, "new");
+        String writesAll = "for one; do echo \"$one\" >> \"$RULES\"; done\n";
+
+        assertEquals(0, scripts.run(HELPER, writesAll, 10, "a  b", "$HOME").exitCode());
+        assertEquals(0, scripts.run(HELPER, "# a line that says nothing\n".repeat(3_000) + writesAll, 10, "'c'")
+                .exitCode());
+
+        assertEquals(List.of("new", "a  b", "$HOME", "'c'"), rules());
     }
 
     /** Catches: a helper that outlives Floci, whose next start does not know what the last one left running in it. */
@@ -262,13 +202,13 @@ class HelperScriptsTest {
     @Test
     void aScriptOfAFormerFlociThatHasNotBegunNeverBegins() throws Exception {
         close(scripts, "closed");
-        slow = true;
+        shells.slow = true;
         assertTrue(scripts.run(HELPER, writes("routes"), 1).timedOut());
-        slow = false;
+        shells.slow = false;
         HelperScripts next = new HelperScripts(docker);
         close(next, "guard");
 
-        Process late = begin(queued.getFirst());
+        Process late = shells.begin(shells.queued.getFirst());
 
         assertTrue(late.waitFor(10, TimeUnit.SECONDS));
         assertEquals(1, late.exitValue());
@@ -280,16 +220,16 @@ class HelperScriptsTest {
     @Test
     void aHelperThatStartsAnewIsOpenedByNoEarlierScript() throws Exception {
         close(scripts, "closed");
-        slow = true;
+        shells.slow = true;
         assertTrue(scripts.run(HELPER, writes("routes"), 1).timedOut());
-        slow = false;
+        shells.slow = false;
         try (Stream<Path> files = Files.list(directory.resolve("shm"))) {
             for (Path file : files.toList()) {
                 Files.delete(file);
             }
         }
 
-        Process late = begin(queued.getFirst());
+        Process late = shells.begin(shells.queued.getFirst());
 
         assertTrue(late.waitFor(10, TimeUnit.SECONDS));
         assertEquals(1, late.exitValue());
@@ -302,12 +242,12 @@ class HelperScriptsTest {
     /** One that closes is let through: the helper is closed then, until the Floci that runs closes it itself. */
     @Test
     void aGuardOfAFormerFlociThatIsLateOnlyClosesTheHelperOnceMore() throws Exception {
-        slow = true;
+        shells.slow = true;
         assertTrue(scripts.close(HELPER, writes("former guard"), 1).timedOut());
-        slow = false;
+        shells.slow = false;
         HelperScripts next = new HelperScripts(docker);
         close(next, "guard");
-        assertEquals(0, begin(queued.getFirst()).waitFor());
+        assertEquals(0, shells.begin(shells.queued.getFirst()).waitFor());
 
         assertEquals(1, next.run(HELPER, writes("routes"), 10).exitCode());
         close(next, "guard");

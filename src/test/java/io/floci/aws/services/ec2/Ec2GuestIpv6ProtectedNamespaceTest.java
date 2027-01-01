@@ -189,6 +189,22 @@ class Ec2GuestIpv6ProtectedNamespaceTest {
         boolean tagged(String tag) {
             return command.size() > 3 && tag.equals(command.get(3));
         }
+
+        /**
+         * As the router is asked for it: there a script that joins a VPC has no tag, and stands between what ends late
+         * ones first and its own arguments.
+         */
+        static Exec of(String containerId, List<String> command) {
+            String[] join = Ec2Ipv6VpcRouter.joinCommand("", "");
+            int script = command.indexOf(join[2]);
+            if (script < 0) {
+                return new Exec(containerId, command);
+            }
+            assertEquals(4, script, "No script runs in the router without the guard against late ones: " + command);
+            List<String> asked = new ArrayList<>(List.of(join).subList(0, 4));
+            asked.addAll(command.subList(script + 1, command.size()));
+            return new Exec(containerId, asked);
+        }
     }
 
     private record Launch(SecurityGroupFirewallManager firewall, VpcNetworkManager networks,
@@ -365,7 +381,7 @@ class Ec2GuestIpv6ProtectedNamespaceTest {
             Object[] args = invocation.getArguments();
             String[] command = args.length == 1 && args[0] instanceof String[] array
                     ? array : Arrays.copyOf(args, args.length, String[].class);
-            execs.add(new Exec(containerId, List.of(command)));
+            execs.add(Exec.of(containerId, List.of(command)));
             return create;
         });
         ExecCreateCmdResponse created = mock(ExecCreateCmdResponse.class);

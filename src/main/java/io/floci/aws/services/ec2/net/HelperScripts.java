@@ -16,7 +16,7 @@ import java.util.stream.Stream;
  * turn comes. Either would put back what was withdrawn since. So each script has a name, and the next one in the helper
  * first ends those that were not seen to end, and does nothing itself as long as one of them may still write.
  */
-final class HelperScripts {
+public final class HelperScripts {
 
     /**
      * {@code floci_end} forbids a script to begin before it looks for its process, and a script names its process
@@ -83,33 +83,34 @@ final class HelperScripts {
     /** By helper, the names of the scripts that were not seen to end. */
     private final Map<String, Set<String>> unended = new ConcurrentHashMap<>();
 
-    HelperScripts(DockerClient docker) {
+    public HelperScripts(DockerClient docker) {
         this.docker = docker;
     }
 
     /**
      * Runs {@code script} once no earlier script of this Floci writes in the helper any more, and not at all unless
-     * this Floci was the last to close it, by {@link #close}.
+     * this Floci was the last to close it, by {@link #close}. The script has {@code arguments} as its positional ones.
      */
-    ContainerExec.Result run(String helper, String script, int timeoutSeconds) {
-        return run(helper, script, timeoutSeconds, false);
+    public ContainerExec.Result run(String helper, String script, int timeoutSeconds, String... arguments) {
+        return run(helper, script, timeoutSeconds, false, arguments);
     }
 
     /**
      * Runs a {@code script} that closes the helper. It also ends the scripts that a former Floci left there, and from
      * then on none of that Floci begins but one that closes it, too.
      */
-    ContainerExec.Result close(String helper, String script, int timeoutSeconds) {
+    public ContainerExec.Result close(String helper, String script, int timeoutSeconds) {
         return run(helper, script, timeoutSeconds, true);
     }
 
-    private ContainerExec.Result run(String helper, String script, int timeoutSeconds, boolean all) {
+    private ContainerExec.Result run(String helper, String script, int timeoutSeconds, boolean all,
+                                     String... arguments) {
         String name = UUID.randomUUID().toString();
         Set<String> earlier = unended.getOrDefault(helper, Set.of());
         boolean ended = false;
         try {
             ContainerExec.Result result = ContainerExec.run(docker, helper,
-                    VpcRoutingCommands.shell(named(name, earlier, all), script), timeoutSeconds);
+                    VpcRoutingCommands.shell(named(name, earlier, all), script, arguments), timeoutSeconds);
             // Docker gives no exit code of a command that it takes for a running one. What a shell has started goes on
             // when a signal ends the shell alone.
             ended = !result.timedOut() && result.exitCode() >= 0 && result.exitCode() < 128;
@@ -140,7 +141,7 @@ final class HelperScripts {
     }
 
     /** The helper was removed, and every script with it. */
-    void removed(String helper) {
+    public void removed(String helper) {
         unended.remove(helper);
     }
 }
