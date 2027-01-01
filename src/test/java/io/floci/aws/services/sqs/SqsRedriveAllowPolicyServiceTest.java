@@ -225,15 +225,19 @@ class SqsRedriveAllowPolicyServiceTest {
     }
 
     @Test
-    void aMessageStaysInASourceTheDeadLetterQueueHadBeforeItDeniedAll() {
+    void denyAllKeepsMessagesInAnExistingSourceQueue() {
         String source = createQueue("source", redriveToDlq());
         allow(DENY_ALL);
         send(source);
 
-        for (int receive = 1; receive <= 3; receive++) {
-            assertEquals(List.of("source"), receive(source), "receive " + receive);
+        for (int attempt = 1; attempt <= 3; attempt++) {
+            assertEquals(List.of("source"), receive(source), "receive " + attempt);
         }
         assertEquals(List.of(), bodiesIn(dlq));
+
+        allow(ALLOW_ALL);
+        assertEquals(List.of(), receive(source));
+        assertEquals(List.of("source"), bodiesIn(dlq));
     }
 
     @Test
