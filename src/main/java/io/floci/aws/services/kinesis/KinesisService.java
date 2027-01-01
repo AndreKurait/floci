@@ -710,25 +710,53 @@ public class KinesisService implements ResourceProvider {
         String key = regionKey(region, streamName);
         synchronized (lockFor(key)) {
             KinesisStream stream = resolveStream(streamName, region);
-            if (retentionPeriodHours < 24) {
-                throw new AwsException("InvalidArgumentException",
-                        "Retention period must not be less than 24 hours", 400);
-            }
-            if (retentionPeriodHours > stream.getRetentionPeriodHours()) {
-                throw new AwsException("InvalidArgumentException",
-                        "Requested retention period (" + retentionPeriodHours +
-                        " hours) must not be greater than current retention period (" +
-                        stream.getRetentionPeriodHours() + " hours)", 400);
-            }
-            // Same value is a no-op on real AWS (mirrors IncreaseStreamRetentionPeriod). See #342.
-            if (retentionPeriodHours == stream.getRetentionPeriodHours()) {
-                return;
-            }
-            requireActive(stream);
-            stream.setRetentionPeriodHours(retentionPeriodHours);
-            store.put(key, stream);
-            LOG.infov("Decreased retention period for stream {0} to {1} hours", streamName, retentionPeriodHours);
+            requireDecrease(stream, retentionPeriodHours);
+            shortenRetention(key, stream, retentionPeriodHours);
         }
+    }
+
+    /**
+     * As above, for an update that changes more of the stream: runs {@code others}, its other changes, once the shorter
+     * period is one the stream takes, and shortens the period after them. An update that is refused in one of them has
+     * dropped no record. They may leave the stream UPDATING.
+     */
+    public void decreaseStreamRetentionPeriod(String streamName, int retentionPeriodHours, Runnable others,
+                                              String region) {
+        String key = regionKey(region, streamName);
+        synchronized (lockFor(key)) {
+            requireDecrease(resolveStream(streamName, region), retentionPeriodHours);
+        }
+        others.run();
+        synchronized (lockFor(key)) {
+            shortenRetention(key, resolveStream(streamName, region), retentionPeriodHours);
+        }
+    }
+
+    private void requireDecrease(KinesisStream stream, int retentionPeriodHours) {
+        if (retentionPeriodHours < 24) {
+            throw new AwsException("InvalidArgumentException",
+                    "Retention period must not be less than 24 hours", 400);
+        }
+        if (retentionPeriodHours > stream.getRetentionPeriodHours()) {
+            throw new AwsException("InvalidArgumentException",
+                    "Requested retention period (" + retentionPeriodHours +
+                    " hours) must not be greater than current retention period (" +
+                    stream.getRetentionPeriodHours() + " hours)", 400);
+        }
+        if (retentionPeriodHours < stream.getRetentionPeriodHours()) {
+            requireActive(stream);
+        }
+    }
+
+    private void shortenRetention(String key, KinesisStream stream, int retentionPeriodHours) {
+        // Same value is a no-op on real AWS (mirrors IncreaseStreamRetentionPeriod). See #342.
+        if (retentionPeriodHours >= stream.getRetentionPeriodHours()) {
+            return;
+        }
+        stream.setRetentionPeriodHours(retentionPeriodHours);
+        store.put(key, stream);
+        LOG.infov("Decreased retention period for stream {0} to {1} hours", stream.getStreamName(),
+                retentionPeriodHours);
     }
 
     public Set<String> enableEnhancedMonitoring(String streamName, List<String> metrics, String region) {

@@ -216,13 +216,13 @@ class KinesisCfnProvisionerTest {
         provision("""
                 {"Name": "s", "RetentionPeriodHours": "12"}
                 """, "s");
-        verify(kinesis).decreaseStreamRetentionPeriod("s", 12, REGION);
+        verify(kinesis).decreaseStreamRetentionPeriod(eq("s"), eq(12), any(Runnable.class), eq(REGION));
 
         provision("""
                 {"Name": "s", "RetentionPeriodHours": "24"}
                 """, "s");
         verify(kinesis, never()).increaseStreamRetentionPeriod("s", 24, REGION);
-        verify(kinesis, never()).decreaseStreamRetentionPeriod("s", 24, REGION);
+        verify(kinesis, never()).decreaseStreamRetentionPeriod(eq("s"), eq(24), any(Runnable.class), eq(REGION));
     }
 
     @Test

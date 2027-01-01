@@ -109,37 +109,20 @@ public class KinesisCfnProvisioner implements CfnResourceProvisioner {
         if (stream != null) {
             String desiredMode = streamMode != null ? streamMode : DEFAULT_STREAM_MODE;
             KinesisService.validateStreamMode(desiredMode);
-            Map<String, String> existingTags = kinesisService.listTagsForStream(name, ctx.region());
-            List<String> tagsToRemove = existingTags.keySet().stream()
-                    .filter(key -> !tags.containsKey(key))
-                    .toList();
-            Map<String, String> remainingTags = new LinkedHashMap<>(existingTags);
-            tagsToRemove.forEach(remainingTags::remove);
+            Map<String, String> remainingTags =
+                    new LinkedHashMap<>(kinesisService.listTagsForStream(name, ctx.region()));
+            remainingTags.keySet().retainAll(tags.keySet());
             KinesisService.validateTagCapacity(remainingTags, tags);
-            if (retention != null) {
-                if (retention > stream.getRetentionPeriodHours()) {
+            Settings desired = new Settings(desiredMode, tags, encryptionType, encryptionKeyId);
+            if (retention != null && retention < stream.getRetentionPeriodHours()) {
+                // Last, since a rollback does not bring back a record that the shorter period has dropped.
+                kinesisService.decreaseStreamRetentionPeriod(name, retention,
+                        () -> updateSettings(name, prior, desired, ctx.region()), ctx.region());
+            } else {
+                if (retention != null && retention > stream.getRetentionPeriodHours()) {
                     kinesisService.increaseStreamRetentionPeriod(name, retention, ctx.region());
-                } else if (retention < stream.getRetentionPeriodHours()) {
-                    kinesisService.decreaseStreamRetentionPeriod(name, retention, ctx.region());
                 }
-            }
-            if (!tagsToRemove.isEmpty()) {
-                kinesisService.removeTagsFromStream(name, tagsToRemove, ctx.region());
-            }
-            if (!tags.isEmpty() && !existingTags.equals(tags)) {
-                kinesisService.addTagsToStream(name, tags, ctx.region());
-            }
-            // Removing StreamEncryption from the template turns encryption off, as on AWS.
-            if (encryptionType == null) {
-                if (!NO_ENCRYPTION.equals(stream.getEncryptionType())) {
-                    kinesisService.stopStreamEncryption(name, ctx.region());
-                }
-            } else if (!encryptionType.equals(stream.getEncryptionType())
-                    || !Objects.equals(encryptionKeyId, stream.getKeyId())) {
-                kinesisService.startStreamEncryption(name, encryptionType, encryptionKeyId, ctx.region());
-            }
-            if (!desiredMode.equals(stream.getStreamMode())) {
-                kinesisService.updateStreamMode(name, desiredMode, ctx.region());
+                updateSettings(name, stream, desired, ctx.region());
             }
             stream = kinesisService.describeStream(name, ctx.region());
         } else {
@@ -151,6 +134,35 @@ public class KinesisCfnProvisioner implements CfnResourceProvisioner {
         r.setPhysicalId(name);
         r.getAttributes().put("Arn", stream.getStreamArn());
         ReplacementCleanup.record(r, ctx, attributesBefore, prior != null && !ctx.reusesPriorEntity(name));
+    }
+
+    /** What an update changes beside the retention period. */
+    private void updateSettings(String name, KinesisStream stream, Settings desired, String region) {
+        Map<String, String> existingTags = kinesisService.listTagsForStream(name, region);
+        List<String> tagsToRemove = existingTags.keySet().stream()
+                .filter(key -> !desired.tags().containsKey(key))
+                .toList();
+        if (!tagsToRemove.isEmpty()) {
+            kinesisService.removeTagsFromStream(name, tagsToRemove, region);
+        }
+        if (!desired.tags().isEmpty() && !existingTags.equals(desired.tags())) {
+            kinesisService.addTagsToStream(name, desired.tags(), region);
+        }
+        // Removing StreamEncryption from the template turns encryption off, as on AWS.
+        if (desired.encryptionType() == null) {
+            if (!NO_ENCRYPTION.equals(stream.getEncryptionType())) {
+                kinesisService.stopStreamEncryption(name, region);
+            }
+        } else if (!desired.encryptionType().equals(stream.getEncryptionType())
+                || !Objects.equals(desired.encryptionKeyId(), stream.getKeyId())) {
+            kinesisService.startStreamEncryption(name, desired.encryptionType(), desired.encryptionKeyId(), region);
+        }
+        if (!desired.mode().equals(stream.getStreamMode())) {
+            kinesisService.updateStreamMode(name, desired.mode(), region);
+        }
+    }
+
+    private record Settings(String mode, Map<String, String> tags, String encryptionType, String encryptionKeyId) {
     }
 
     /** aws-kinesis-stream.json: both members are required and KMS is the only EncryptionType. */

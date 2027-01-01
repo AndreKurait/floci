@@ -1,22 +1,31 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
+import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
+import io.floci.aws.services.cloudwatch.logs.model.LogEvent;
 import io.floci.aws.services.cloudwatch.logs.model.LogGroup;
+import io.floci.aws.testing.InMemoryStorageFactory;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.time.Duration;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+import static io.floci.aws.testing.AwsRefusals.assertRefused;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -28,11 +37,15 @@ import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -360,6 +373,76 @@ class LogsCfnProvisionerTest {
                 """, "g", Map.of()));
 
         verifyPriorValuesAreBack();
+    }
+
+    /** The group drops what is too old when it is next written to, so a rollback cannot bring it back. */
+    @Test
+    void anUpdateThatIsRefusedHasDroppedNoEvent() {
+        CloudWatchLogsService service = spy(realLogs());
+        service.createLogGroup("g", 30, Map.of(), false, null, null, REGION);
+        service.createLogStream("g", "s", REGION);
+        long now = System.currentTimeMillis();
+        service.putLogEvents("g", "s", List.of(event("old", now - Duration.ofDays(10).toMillis())), REGION);
+        doAnswer(call -> {
+            service.putLogEvents("g", "s", List.of(event("new", now)), REGION);
+            return call.callRealMethod();
+        }).when(service).associateKmsKey("g", "", REGION);
+
+        assertRefused("InvalidParameterException", "kmsKeyId required.",
+                () -> new LogsCfnProvisioner(service).provision(resource("g", Map.of()), props("""
+                        {"LogGroupName": "g", "RetentionInDays": 7, "KmsKeyId": ""}
+                        """), new ProvisionContext(engine, REGION, ACCOUNT_ID, STACK, "g")));
+
+        assertEquals(List.of("old", "new"), service.getLogEvents("g", "s", null, null, 10, true, null, REGION)
+                .events().stream().map(LogEvent::getMessage).toList());
+    }
+
+    private static CloudWatchLogsService realLogs() {
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.services().cloudwatchlogs().maxStoredEvents()).thenReturn(Integer.MAX_VALUE);
+        when(config.services().cloudwatchlogs().maxEventsPerQuery()).thenReturn(10);
+        return new CloudWatchLogsService(new InMemoryStorageFactory(ACCOUNT_ID), config,
+                new RegionResolver(REGION, ACCOUNT_ID), null, null);
+    }
+
+    private static Map<String, Object> event(String message, long timestamp) {
+        return Map.of("message", message, "timestamp", timestamp);
+    }
+
+    @ParameterizedTest
+    @CsvSource(nullValues = "none", value = {"30, 7, true", "none, 7, true", "7, 30, false", "30, none, false"})
+    void onlyAShorterRetentionIsTheLastChangeOfAnUpdate(Integer held, Integer wanted, boolean last) {
+        existing("g").setRetentionInDays(held);
+
+        provision("{\"LogGroupName\": \"g\", \"DeletionProtectionEnabled\": true"
+                + (wanted == null ? "}" : ", \"RetentionInDays\": " + wanted + "}"), "g", Map.of());
+
+        InOrder order = inOrder(logs);
+        if (last) {
+            order.verify(logs).putLogGroupDeletionProtection("g", true, REGION);
+        }
+        if (wanted == null) {
+            order.verify(logs).deleteRetentionPolicy("g", REGION);
+        } else {
+            order.verify(logs).putRetentionPolicy("g", wanted, REGION);
+        }
+        if (!last) {
+            order.verify(logs).putLogGroupDeletionProtection("g", true, REGION);
+        }
+    }
+
+    @Test
+    void aRetentionLogsDoesNotOfferIsRefusedBeforeAnythingElseChanges() {
+        CloudWatchLogsService service = spy(realLogs());
+        service.createLogGroup("g", 30, Map.of(), false, null, null, REGION);
+
+        assertRefused("InvalidParameterException", "Invalid retentionInDays: 8. Allowed values are [1, 3, 5, 7, 14, 30, "
+                + "60, 90, 120, 150, 180, 365, 400, 545, 731, 1096, 1827, 2192, 2557, 2922, 3288, 3653].",
+                () -> new LogsCfnProvisioner(service).provision(resource("g", Map.of()), props("""
+                        {"LogGroupName": "g", "RetentionInDays": 8, "DeletionProtectionEnabled": true}
+                        """), new ProvisionContext(engine, REGION, ACCOUNT_ID, STACK, "g")));
+
+        verify(service, never()).putLogGroupDeletionProtection("g", true, REGION);
     }
 
     @Test

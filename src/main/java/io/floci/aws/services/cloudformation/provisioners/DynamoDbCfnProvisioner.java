@@ -446,7 +446,8 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
                 reconcileTimeToLive(scope, tableName, currentTtl, desiredTtl);
             }
 
-            if (recoveryManaged) {
+            boolean dropsHistory = recoveryManaged && dropsHistory(table, desiredRecovery);
+            if (recoveryManaged && !dropsHistory) {
                 table = reconcileRecovery(scope, table, tableName, desiredRecovery);
             }
 
@@ -467,6 +468,10 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
             if (GLOBAL_TABLE.equals(r.getResourceType())) {
                 r.getAttributes().put("TableId", table.getTableId());
                 reconcileGlobalTableReplicas(r, tableName, tableType, desiredReplicas, props, ctx);
+            }
+            // The last change: a rollback does not bring back the history, and the changes above can be refused.
+            if (dropsHistory) {
+                table = reconcileRecovery(scope, table, tableName, desiredRecovery);
             }
             // Only a live stream has an ARN worth handing to Fn::GetAtt. Publishing one unconditionally
             // resolved to nothing on a streamless table; publishing the retained ARN of a stream that
@@ -883,6 +888,12 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
         if (value != null && value.isContainer()) {
             throw CfnPropertyTypes.templateMismatch(member, type, value.isArray() ? "JSONArray" : "JSONObject");
         }
+    }
+
+    /** Whether the setting drops what the table can be restored to: recovery goes off, or keeps fewer days. */
+    private static boolean dropsHistory(TableDefinition table, RecoverySpec desired) {
+        return table.isPointInTimeRecoveryEnabled() && (!desired.enabled()
+                || desired.recoveryPeriodInDays() < table.getPointInTimeRecoveryRecoveryPeriodInDays());
     }
 
     /** Calls UpdateContinuousBackups only when the table's setting differs. */
