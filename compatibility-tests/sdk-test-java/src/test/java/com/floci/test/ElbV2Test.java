@@ -442,7 +442,7 @@ class ElbV2Test {
     @Order(17)
     @DisplayName("DeregisterTargets - target drains for its deregistration delay, then the waiter sees it unused")
     void deregisterTargetsDrainsThenLeaves() {
-        TargetDescription target = TargetDescription.builder().id("i-00000000002").port(8080).build();
+        TargetDescription target = TargetDescription.builder().id("10.0.0.12").port(8080).build();
         setDeregistrationDelay("3");
 
         DescribeTargetHealthRequest ofTarget = DescribeTargetHealthRequest.builder()
@@ -458,7 +458,7 @@ class ElbV2Test {
                 TestFixtures.waiterOverride(Duration.ofSeconds(60)));
         assertThat(left.matched().response().orElseThrow().targetHealthDescriptions().get(0).targetHealth().reason())
                 .isEqualTo(TargetHealthReasonEnum.TARGET_NOT_REGISTERED);
-        assertThat(targetHealth()).extracting(health -> health.target().id()).containsExactly("i-00000000001");
+        assertThat(targetHealth()).extracting(health -> health.target().id()).containsExactly("10.0.0.11");
     }
 
     private static List<TargetHealthDescription> targetHealth() {

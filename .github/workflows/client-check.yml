@@ -1,0 +1,43 @@
+name: Client check
+'on':
+  push:
+    branches:
+    - candidate/client-check-*
+permissions:
+  contents: read
+  packages: read
+jobs:
+  elbv2:
+    name: Load balancer client test
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      IMAGE: ghcr.io/andrekurait/floci@sha256:53c56c64a0ebc5b210b28599bb92682eee84bb7f5911c2520804e2f4c82ae136
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        sparse-checkout: compatibility-tests/sdk-test-java
+    - name: Pull the image
+      run: |
+        echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+        docker pull "$IMAGE"
+    - name: Start Floci
+      run: |
+        docker network create compat-net
+        docker run -d --name floci --network compat-net \
+          -v /var/run/docker.sock:/var/run/docker.sock \
+          --group-add "$(stat -c '%g' /var/run/docker.sock)" \
+          -e FLOCI_BASE_URL=http://floci:4566 -e FLOCI_DOCKER_NETWORK=compat-net \
+          -e FLOCI_HOSTNAME=floci -e FLOCI_SERVICES_EC2_MOCK=true "$IMAGE"
+        for _ in $(seq 1 60); do
+          [ "$(docker inspect -f '{{.State.Health.Status}}' floci)" = healthy ] && exit 0
+          sleep 1
+        done
+        docker logs --tail 50 floci
+        exit 1
+    - name: Run the test
+      run: |
+        docker build -t client-check compatibility-tests/sdk-test-java
+        docker run --rm --network compat-net \
+          --dns "$(docker inspect -f '{{(index .NetworkSettings.Networks "compat-net").IPAddress}}' floci)" \
+          -e FLOCI_ENDPOINT=http://floci:4566 --entrypoint sh client-check -c 'for i in 1 2 3; do mvn test -B -Dtest=ElbV2Test || echo RED $i; done'
