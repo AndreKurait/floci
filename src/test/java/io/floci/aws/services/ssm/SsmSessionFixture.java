@@ -221,7 +221,7 @@ final class SsmSessionFixture implements AutoCloseable {
             spec.withEnv("POSTGRES_PASSWORD", "session-test").withEnv("POSTGRES_DB", "session_test")
                     .withEntrypoint(List.of("docker-entrypoint.sh")).withCmd(List.of("postgres"));
         } else {
-            spec.withEntrypoint(List.of("socat", "TCP-LISTEN:18080,reuseaddr,fork", "EXEC:cat"));
+            spec.withEntrypoint(List.of("socat", "TCP-LISTEN:18080,reuseaddr,fork", "EXEC:sleep 30"));
         }
         String id = lifecycle.createAndStartEphemeral(spec.build()).containerId();
         containers.add(id);
@@ -328,6 +328,18 @@ final class SsmSessionFixture implements AutoCloseable {
 
         String output() {
             return successfulExec(clientContainer, "cat /tmp/plugin.log");
+        }
+
+        /** The last lines the agent and the plugin logged for this session, for the message of a failed case. */
+        String programLogs() {
+            return "agent log:\n" + lastLines(guest, "grep -F " + quote(response.sessionId())
+                    + " /var/log/amazon/ssm/amazon-ssm-agent.log")
+                    + "\nplugin log:\n" + lastLines(clientContainer,
+                    "cat /usr/local/sessionmanagerplugin/logs/session-manager-plugin.log");
+        }
+
+        private String lastLines(String container, String command) {
+            return exec(container, command + " | tail -n 200", 5).summary();
         }
 
         void awaitOutput(String marker) {
