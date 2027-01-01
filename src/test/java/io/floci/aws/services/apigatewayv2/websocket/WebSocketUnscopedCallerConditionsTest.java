@@ -162,7 +162,7 @@ class WebSocketUnscopedCallerConditionsTest {
                 String reply = protocol.answer(router);
                 invoker = new WebSocketIntegrationInvoker(mock(LambdaService.class), router, mapper,
                         mock(VtlTemplateEngine.class), config, serviceCalls, regions, roles, callers,
-                        shared);
+                        shared, null);
                 Integration integration = new Integration();
                 integration.setIntegrationType("AWS");
                 integration.setIntegrationUri("arn:aws:apigateway:us-east-1:" + protocol.service + ":action/"

@@ -26,6 +26,7 @@ import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.awscore.presigner.PresignedRequest;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.apigatewayv2.ApiGatewayV2Client;
@@ -64,6 +65,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class CloudFrontFlociOriginProxyHeadersTest {
 
     private static final String FORWARDED_FOR = "192.0.2.7";
+    private static final String OTHER_NAME = "[::ffff:127.0.0.1]";
 
     @Inject
     CloudFrontService cloudFrontService;
@@ -88,6 +90,7 @@ class CloudFrontFlociOriginProxyHeadersTest {
         s3Service.deletePublicAccessBlock(bucket);
     }
 
+    /** The third origin is an address CloudFront doesn't know for Floci's own, so it asks it as any other one. */
     @ParameterizedTest
     @CsvSource({"X-Forwarded-For, 192.0.2.7, IpAddress, aws:SourceIp, 192.0.2.7/32",
             "X-Forwarded-Ssl, on, Bool, aws:SecureTransport, true"})
@@ -102,6 +105,8 @@ class CloudFrontFlociOriginProxyHeadersTest {
         given().header(header, value).when().get("/" + bucket + "/index.html").then().statusCode(200);
         given().header("Host", flociOrigin("/" + bucket).getDomainName()).header(header, value)
                 .when().get("/index.html").then().statusCode(403);
+        given().header("Host", flociOrigin(OTHER_NAME, "/" + bucket).getDomainName()).header(header, value)
+                .when().get("/index.html").then().statusCode(403);
     }
 
     @Test
@@ -112,6 +117,8 @@ class CloudFrontFlociOriginProxyHeadersTest {
                 .when().get("/").then().statusCode(200);
         given().header("Host", flociOrigin("/" + bucket).getDomainName()).header("X-Forwarded-For", FORWARDED_FOR)
                 .when().get("/index.html").then().statusCode(200);
+        given().header("Host", flociOrigin(OTHER_NAME, "/" + bucket).getDomainName())
+                .header("X-Forwarded-For", FORWARDED_FOR).when().get("/index.html").then().statusCode(200);
     }
 
     @Test
@@ -149,8 +156,9 @@ class CloudFrontFlociOriginProxyHeadersTest {
         assertTrue(forwarded.startsWith("for=" + FORWARDED_FOR + ",for=" + viewer + ",for=127.0.0.1;"), forwarded);
     }
 
-    @Test
-    void aWebSocketApiSeesFlocisAddress() throws Exception {
+    @ParameterizedTest
+    @ValueSource(strings = {"localhost", OTHER_NAME})
+    void aWebSocketApiSeesFlocisAddress(String origin) throws Exception {
         ApiGatewayV2Client apis = AwsTestClients.create(ApiGatewayV2Client.builder(), "test", Region.US_EAST_1);
         cleanup.register(apis::close);
         String uri = "http://127.0.0.1:" + backend() + "/connect";
@@ -166,7 +174,7 @@ class CloudFrontFlociOriginProxyHeadersTest {
         WebSocketClient client = vertx.createWebSocketClient();
         try {
             client.connect(new WebSocketConnectOptions().setHost("127.0.0.1").setPort(RestAssured.port)
-                            .setURI("/prod").putHeader("Host", flociOrigin("/ws/" + api).getDomainName())
+                            .setURI("/prod").putHeader("Host", flociOrigin(origin, "/ws/" + api).getDomainName())
                             .putHeader("X-Forwarded-For", FORWARDED_FOR))
                     .toCompletionStage().toCompletableFuture().get(10, TimeUnit.SECONDS);
 
@@ -178,8 +186,12 @@ class CloudFrontFlociOriginProxyHeadersTest {
 
     /** A distribution whose origin is Floci's own endpoint. */
     private Distribution flociOrigin(String originPath) {
+        return flociOrigin("localhost", originPath);
+    }
+
+    private Distribution flociOrigin(String domainName, String originPath) {
         return new CustomOriginDistributions(cloudFrontService, cleanup).create(CustomOriginDistributions.origin(
-                "localhost", originPath, RestAssured.port, 443, "http-only"), ALL_VIEWER_EXCEPT_HOST_HEADER);
+                domainName, originPath, RestAssured.port, 443, "http-only"), ALL_VIEWER_EXCEPT_HOST_HEADER);
     }
 
     private static String denial(String bucket, String operator) {

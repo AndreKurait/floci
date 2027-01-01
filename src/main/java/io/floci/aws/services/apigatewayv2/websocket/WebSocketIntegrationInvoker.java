@@ -5,6 +5,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.CallerCallAuthorizer;
+import io.floci.aws.core.common.ForwardedHeaderRelay;
 import io.floci.aws.core.common.HttpRelay;
 import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.IamEnforcementFilter;
@@ -104,6 +105,8 @@ public class WebSocketIntegrationInvoker {
     private final VtlTemplateEngine vtlEngine;
     private final HttpClient httpClient;
     private final AddressResolver addressResolver;
+    /** Carries the forwarding headers of a request to Floci itself, or null. */
+    private final ForwardedHeaderRelay forwardedHeaders;
     private final ServiceCallAuthorizer serviceCallAuthorizer;
     private final ServiceRoleCallAuthorizer serviceRoleCallAuthorizer;
     private final CallerCallAuthorizer callerCallAuthorizer;
@@ -122,10 +125,11 @@ public class WebSocketIntegrationInvoker {
                                        ServiceCallAuthorizer serviceCallAuthorizer, RegionResolver regionResolver,
                                        ServiceRoleCallAuthorizer serviceRoleCallAuthorizer,
                                        CallerCallAuthorizer callerCallAuthorizer,
-                                       ApiGatewayIntegrationAuthorizer integrationAuthorizer) {
+                                       ApiGatewayIntegrationAuthorizer integrationAuthorizer,
+                                       ForwardedHeaderRelay forwardedHeaders) {
         this(lambdaService, serviceRouter, objectMapper, vtlEngine, serviceCallAuthorizer, regionResolver,
                 serviceRoleCallAuthorizer, callerCallAuthorizer, InetAddress::getAllByName,
-                ContainerCaBundle.sslContext(config).orElse(null), integrationAuthorizer);
+                ContainerCaBundle.sslContext(config).orElse(null), integrationAuthorizer, forwardedHeaders);
     }
 
     /** Package-private so a test can resolve an integration's host itself. */
@@ -136,7 +140,7 @@ public class WebSocketIntegrationInvoker {
                                 CallerCallAuthorizer callerCallAuthorizer, AddressResolver addressResolver,
                                 ApiGatewayIntegrationAuthorizer integrationAuthorizer) {
         this(lambdaService, serviceRouter, objectMapper, vtlEngine, serviceCallAuthorizer, regionResolver,
-                serviceRoleCallAuthorizer, callerCallAuthorizer, addressResolver, null, integrationAuthorizer);
+                serviceRoleCallAuthorizer, callerCallAuthorizer, addressResolver, null, integrationAuthorizer, null);
     }
 
     private WebSocketIntegrationInvoker(LambdaService lambdaService, AwsServiceRouter serviceRouter,
@@ -144,13 +148,15 @@ public class WebSocketIntegrationInvoker {
                                         ServiceCallAuthorizer serviceCallAuthorizer, RegionResolver regionResolver,
                                         ServiceRoleCallAuthorizer serviceRoleCallAuthorizer,
                                         CallerCallAuthorizer callerCallAuthorizer, AddressResolver addressResolver,
-                                        SSLContext sslContext, ApiGatewayIntegrationAuthorizer integrationAuthorizer) {
+                                        SSLContext sslContext, ApiGatewayIntegrationAuthorizer integrationAuthorizer,
+                                        ForwardedHeaderRelay forwardedHeaders) {
         this.lambdaService = lambdaService;
         this.serviceRouter = serviceRouter;
         this.objectMapper = objectMapper;
         this.vtlEngine = vtlEngine;
         this.httpClient = ContainerCaBundle.httpClientBuilder(sslContext).build();
         this.addressResolver = addressResolver;
+        this.forwardedHeaders = forwardedHeaders;
         this.serviceCallAuthorizer = serviceCallAuthorizer;
         this.regionResolver = regionResolver;
         this.serviceRoleCallAuthorizer = serviceRoleCallAuthorizer;
@@ -1019,11 +1025,12 @@ public class WebSocketIntegrationInvoker {
 
     private HttpBackendResponse postToHttpEndpoint(URI target, byte[] payload, Map<String, List<String>> headers)
             throws IOException, InterruptedException {
-        if (HTTP_SCHEME.equalsIgnoreCase(target.getScheme())) {
-            return postToPinnedHttpEndpoint(target, payload, headers);
+        InetAddress address = resolveNonMetadataTarget(target.getHost())[0];
+        if (HTTP_SCHEME.equalsIgnoreCase(target.getScheme())
+                || forwardedHeaders != null && forwardedHeaders.reaches(address, target)) {
+            return postToPinnedHttpEndpoint(address, target, payload, headers);
         }
 
-        resolveNonMetadataTarget(target.getHost());
         HttpRequest.Builder requestBuilder = HttpRequest.newBuilder().uri(target);
         if (headers != null) {
             for (Map.Entry<String, List<String>> entry : headers.entrySet()) {
@@ -1056,13 +1063,12 @@ public class WebSocketIntegrationInvoker {
      * the name a second time. The shared {@link PinnedHttpClient} owns the request writing and the
      * bounded response parsing, so HTTP_PROXY and the WebSocket integrations keep the same limits.
      */
-    private HttpBackendResponse postToPinnedHttpEndpoint(URI target, byte[] payload,
+    private HttpBackendResponse postToPinnedHttpEndpoint(InetAddress address, URI target, byte[] payload,
                                                          Map<String, List<String>> headers) throws IOException {
-        InetAddress[] targets = resolveNonMetadataTarget(target.getHost());
         PinnedHttpClient.Response response = PinnedHttpClient.send(
-                targets[0], target, "POST", null,
+                address, target, "POST", null,
                 headers,
-                payload, BACKEND_TIMEOUT);
+                payload, BACKEND_TIMEOUT, httpClient.sslContext(), forwardedHeaders);
         return new HttpBackendResponse(
                 response.statusCode(), new String(response.body(), StandardCharsets.UTF_8), response.headers());
     }

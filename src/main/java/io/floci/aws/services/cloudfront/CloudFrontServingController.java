@@ -198,7 +198,8 @@ public class CloudFrontServingController {
         this.httpServer = httpServer;
         this.tlsProxyServer = tlsProxyServer;
         this.httpClient = new CloudFrontOriginHttpClient(
-                emulatorConfig.services().cloudfront().allowedPrivateOriginHosts().orElse(List.of()));
+                emulatorConfig.services().cloudfront().allowedPrivateOriginHosts().orElse(List.of()),
+                forwardedHeaders);
         this.flociClient = CloudFrontOriginHttpClient.toFloci(forwardedHeaders);
     }
 
@@ -1418,7 +1419,8 @@ public class CloudFrontServingController {
                     : target.client().resolve(target.uri().getHost());
             CloudFrontOriginHttpClient.OriginTimeouts timeouts = originTimeouts(origin);
             return new WebSocketOrigin(target.uri(), address,
-                    target.client().originRequestHeaders(originRequest.headers(), target.originHeaders()),
+                    target.client().originRequestHeaders(target.uri(), address, originRequest.headers(),
+                            target.originHeaders()),
                     timeouts.connectTimeout(), timeouts.responseTimeout(), timeouts.responseCompletionTimeout());
         } catch (IOException | RuntimeException e) {
             // The ordinary GET meets the same failure and answers it as CloudFront does.

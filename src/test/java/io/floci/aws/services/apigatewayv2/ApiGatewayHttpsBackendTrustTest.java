@@ -132,7 +132,7 @@ class ApiGatewayHttpsBackendTrustTest {
         integration.setIntegrationMethod("GET");
         RequestContext ctx = new RequestContext("api1", "$default", "GET", "/hook", null, "GET /hook",
                 "req-test", "127.0.0.1", Map.of(), Map.of(), Map.of(), null, Map.of(), Map.of());
-        return new HttpProxyInvoker(ExtraCaConfigs.config(false, extraCaPath)).invoke(integration, ctx, options);
+        return new HttpProxyInvoker(ExtraCaConfigs.config(false, extraCaPath), null).invoke(integration, ctx, options);
     }
 
     // Calls the backend as a WebSocket integration of integrationType, through an invoker built the way CDI builds it.
@@ -140,7 +140,7 @@ class ApiGatewayHttpsBackendTrustTest {
         WebSocketIntegrationInvoker invoker = new WebSocketIntegrationInvoker(mock(LambdaService.class),
                 mock(AwsServiceRouter.class), JacksonConfig.jsonMapper(), mock(VtlTemplateEngine.class),
                 ExtraCaConfigs.config(false, extraCaPath),
-                null, null, null, null, allowing(ApiGatewayIntegrationAuthorizer.class));
+                null, null, null, null, allowing(ApiGatewayIntegrationAuthorizer.class), null);
         return invoker.invoke("us-east-1", "api", "prod", "$default",
                 integration(integrationType), "{}", Map.of(), Map.of(), Map.of());
     }

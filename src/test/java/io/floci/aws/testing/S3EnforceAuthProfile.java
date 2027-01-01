@@ -26,6 +26,9 @@ import java.util.Set;
  *   <li>{@code quarkus.http.proxy.*} trusts the {@code X-Forwarded-*} headers of every local client, as behind a
  *   reverse proxy on the same host. {@code CloudFrontFlociOriginProxyHeadersTest} relies on it, and no other
  *   class here sends a header these settings read.</li>
+ *   <li>{@code floci.services.cloudfront.allowed-private-origin-hosts} lets
+ *   {@code CloudFrontFlociOriginProxyHeadersTest} name Floci as an origin that CloudFront doesn't take for its
+ *   own.</li>
  *   <li>{@code floci.services.bedrock-runtime.backend=proxy}, with {@code proxy.url} on port
  *   {@value #BEDROCK_PROXY_PORT}, {@code proxy.model-mapping} for {@value #BEDROCK_PROXY_MAPPED_MODEL_ID}
  *   and a one-second {@code proxy.request-timeout-seconds}, send Bedrock Runtime calls to a stand-in
@@ -80,6 +83,7 @@ public class S3EnforceAuthProfile implements QuarkusTestProfile {
                 Map.entry("quarkus.http.proxy.proxy-address-forwarding", "true"),
                 Map.entry("quarkus.http.proxy.allow-x-forwarded", "true"),
                 Map.entry("quarkus.http.proxy.trusted-proxies", "127.0.0.1"),
+                Map.entry("floci.services.cloudfront.allowed-private-origin-hosts", "::ffff:127.0.0.1"),
                 Map.entry("floci.services.bedrock-runtime.backend", "proxy"),
                 Map.entry("floci.services.bedrock-runtime.proxy.url", "http://127.0.0.1:" + BEDROCK_PROXY_PORT + "/v1"),
                 Map.entry("floci.services.bedrock-runtime.proxy.model-mapping",

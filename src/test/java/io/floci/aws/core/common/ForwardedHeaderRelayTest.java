@@ -1,10 +1,11 @@
 package io.floci.aws.core.common;
 
+import io.floci.aws.config.TlsProxyServer;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testutil.PlainHttp2;
+import io.quarkus.vertx.http.HttpServer;
 import io.quarkus.vertx.http.runtime.ProxyConfig;
 import io.vertx.core.Vertx;
-import io.vertx.core.http.HttpServer;
 import io.vertx.core.http.HttpServerRequest;
 import io.vertx.ext.web.Router;
 import org.junit.jupiter.api.AfterEach;
@@ -13,6 +14,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 
+import java.net.InetAddress;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -26,6 +28,8 @@ import java.util.stream.Stream;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 /**
  * Forwarding headers the relay carries over a connection whose peer Quarkus is set to trust: they say nothing of the
@@ -39,6 +43,8 @@ class ForwardedHeaderRelayTest {
             "X-Forwarded-For", "192.0.2.7, 192.0.2.8", "X-Forwarded-For", "192.0.2.9", "X-Forwarded-Proto", "https",
             "X-Forwarded-Ssl", "on", "X-Forwarded-Port", "8443", "X-Front-Host", "front.example.com");
 
+    private final HttpServer listener = mock(HttpServer.class);
+    private final TlsProxyServer tlsProxy = mock(TlsProxyServer.class);
     private Vertx vertx;
     private ForwardedHeaderRelay relay;
     private int port;
@@ -49,13 +55,13 @@ class ForwardedHeaderRelayTest {
         ProxyConfig proxy = RequestTransportTest.proxyConfig(Map.of("proxy-address-forwarding", "true",
                 "allow-x-forwarded", "true", "enable-forwarded-host", "true", "forwarded-host-header", "X-Front-Host",
                 "trusted-proxies", "127.0.0.1"));
-        relay = new ForwardedHeaderRelay(proxy);
+        relay = new ForwardedHeaderRelay(proxy, listener, tlsProxy);
         Router router = Router.router(vertx);
         router.route().handler(context -> context.response().putHeader(SEEN, seen(context.request())).end());
         relay.register(router);
-        HttpServer server = vertx.createHttpServer()
-                .requestHandler(new RequestTransportTest.OffTheApplication(proxy, vertx).forwarding(router));
-        port = server.listen(0, "127.0.0.1").toCompletionStage().toCompletableFuture()
+        port = vertx.createHttpServer()
+                .requestHandler(new RequestTransportTest.OffTheApplication(proxy, vertx).forwarding(router))
+                .listen(0, "127.0.0.1").toCompletionStage().toCompletableFuture()
                 .get(10, TimeUnit.SECONDS).actualPort();
     }
 
@@ -77,7 +83,8 @@ class ForwardedHeaderRelayTest {
     void aValueWithoutTheSecretIsDropped() throws Exception {
         String nothing = "127.0.0.1 http 127.0.0.1:" + port + " -";
 
-        assertEquals(nothing, get(carried(new ForwardedHeaderRelay(RequestTransportTest.proxyConfig(Map.of())))));
+        assertEquals(nothing, get(carried(new ForwardedHeaderRelay(RequestTransportTest.proxyConfig(Map.of()),
+                listener, tlsProxy))));
         for (String value : List.of("", " ", ":", "X-Forwarded-For:192.0.2.7", " X-Forwarded-For:192.0.2.7",
                 relay.carried("X-Forwarded-For", "192.0.2.7").substring(1), relay.carried("", "192.0.2.7"))) {
             assertEquals(nothing, get(List.of(ForwardedHeaderRelay.HEADER, value)), value);
@@ -112,6 +119,35 @@ class ForwardedHeaderRelayTest {
         for (String name : List.of("Host", "Via", "X-Real-Ip", "X-Forwarded", "Authorization")) {
             assertFalse(relay.carries(name), name);
         }
+    }
+
+    /** Floci's listener is a port and an address of this host: another process can have either one. */
+    @Test
+    void onlyAConnectionToFlocisListenerReachesIt() throws Exception {
+        InetAddress own = InetAddress.getByName("127.0.0.1");
+        when(listener.getPort()).thenReturn(4510);
+        when(tlsProxy.reservesPort(4566)).thenReturn(true);
+        when(tlsProxy.listensOnOwn(own)).thenReturn(true);
+
+        assertTrue(relay.reaches(own, 4510, null));
+        assertTrue(relay.reaches(own, 4566, null));
+        assertFalse(relay.reaches(own, 4567, null));
+        assertFalse(relay.reaches(InetAddress.getByName("127.0.0.2"), 4566, null));
+    }
+
+    /** Over TLS the proxy says whether the name leads to Floci: a load balancer can have it on the same port. */
+    @Test
+    void overTlsTheNameHasToLeadToFlociToo() throws Exception {
+        InetAddress own = InetAddress.getByName("127.0.0.1");
+        when(tlsProxy.reservesPort(443)).thenReturn(true);
+        when(tlsProxy.servesApiOverTls(443, "localhost")).thenReturn(true);
+        when(tlsProxy.listensOnOwn(own)).thenReturn(true);
+
+        assertTrue(relay.reaches(own, URI.create("https://localhost/")));
+        assertFalse(relay.reaches(own, URI.create("https://balancer.example.test/")));
+        assertFalse(relay.reaches(InetAddress.getByName("127.0.0.2"), URI.create("https://localhost/")));
+        assertTrue(relay.reaches(own, URI.create("http://balancer.example.test:443/")));
+        assertFalse(relay.reaches(own, URI.create("http://localhost/")));
     }
 
     private static List<String> carried(ForwardedHeaderRelay by) {

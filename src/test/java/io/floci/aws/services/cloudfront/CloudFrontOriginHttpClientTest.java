@@ -1,9 +1,11 @@
 package io.floci.aws.services.cloudfront;
 
+import com.sun.net.httpserver.Headers;
 import com.sun.net.httpserver.HttpServer;
 import com.sun.net.httpserver.HttpsConfigurator;
 import com.sun.net.httpserver.HttpsExchange;
 import com.sun.net.httpserver.HttpsServer;
+import io.floci.aws.core.common.ForwardedHeaderRelay;
 import io.floci.aws.core.common.Pem;
 import io.floci.aws.services.acm.CertificateGenerator;
 import io.floci.aws.services.acm.model.KeyAlgorithm;
@@ -57,9 +59,12 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 @ResourceLock(ParallelLocks.PORTS)
 class CloudFrontOriginHttpClientTest {
@@ -248,10 +253,12 @@ class CloudFrontOriginHttpClientTest {
 
         AtomicReference<String> hostHeader = new AtomicReference<>();
         AtomicReference<String> requestedSni = new AtomicReference<>();
+        AtomicReference<String> relayed = new AtomicReference<>();
         HttpsServer server = HttpsServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.setHttpsConfigurator(new HttpsConfigurator(serverContext));
         server.createContext("/", exchange -> {
             hostHeader.set(exchange.getRequestHeaders().getFirst("Host"));
+            relayed.set(exchange.getRequestHeaders().getFirst(ForwardedHeaderRelay.HEADER));
             if (exchange instanceof HttpsExchange httpsExchange
                     && httpsExchange.getSSLSession() instanceof ExtendedSSLSession sslSession) {
                 for (SNIServerName name : sslSession.getRequestedServerNames()) {
@@ -277,6 +284,19 @@ class CloudFrontOriginHttpClientTest {
             assertEquals("origin.invalid:" + port, hostHeader.get());
             assertEquals("origin.invalid", requestedSni.get());
             assertThrows(IOException.class, () -> get(client, request("https://wrong.invalid:" + port + "/")));
+            assertNull(relayed.get());
+
+            ForwardedHeaderRelay relay = mock(ForwardedHeaderRelay.class);
+            when(relay.reaches(InetAddress.getByName("127.0.0.1"), port, "origin.invalid")).thenReturn(true);
+            when(relay.carries("X-Forwarded-For")).thenReturn(true);
+            when(relay.carried("X-Forwarded-For", "192.0.2.7")).thenReturn("carried");
+            try (CloudFrontOriginHttpClient relaying = new CloudFrontOriginHttpClient(
+                    resolver, clientContext, System::nanoTime, relay)) {
+                relaying.open(request("https://origin.invalid:" + port + "/"), List.of(
+                        new CloudFrontOriginRequestBuilder.Header("X-Forwarded-For", "192.0.2.7")), Map.of(), null, 0)
+                        .body().close();
+            }
+            assertEquals("carried", relayed.get(), "the relay is asked for the name the connection is made to");
         } finally {
             server.stop(0);
         }
@@ -905,6 +925,53 @@ class CloudFrontOriginHttpClientTest {
         try (InputStream body = response.body()) {
             return body.readAllBytes();
         }
+    }
+
+    /** The connection decides, not the origin's name: one to Floci's own listener takes the relay, a pooled one too. */
+    @Test
+    void forwardingHeadersTakeTheRelayOverAConnectionToFlociAlone() throws Exception {
+        List<Headers> received = new CopyOnWriteArrayList<>();
+        HttpServer floci = server(received);
+        HttpServer other = server(received);
+        int flociPort = floci.getAddress().getPort();
+        InetAddress loopback = InetAddress.getByName("127.0.0.1");
+        ForwardedHeaderRelay relay = mock(ForwardedHeaderRelay.class);
+        when(relay.reaches(loopback, flociPort, null)).thenReturn(true);
+        when(relay.reaches(loopback, URI.create("http://origin.invalid:" + flociPort + "/"))).thenReturn(true);
+        when(relay.carries("X-Forwarded-For")).thenReturn(true);
+        when(relay.carried("X-Forwarded-For", "192.0.2.7")).thenReturn("carried");
+        List<CloudFrontOriginRequestBuilder.Header> forwarded = List.of(
+                new CloudFrontOriginRequestBuilder.Header("X-Forwarded-For", "192.0.2.7"));
+        try (CloudFrontOriginHttpClient client = new CloudFrontOriginHttpClient(
+                resolver(loopback), List.of("origin.invalid"), relay)) {
+            for (int port : List.of(flociPort, flociPort, other.getAddress().getPort())) {
+                client.open(request("http://origin.invalid:" + port + "/"), forwarded, Map.of(), null, 0)
+                        .body().close();
+            }
+
+            assertEquals(List.of("null carried", "null carried", "192.0.2.7 null"), received.stream()
+                    .map(headers -> headers.getFirst("X-Forwarded-For") + " "
+                            + headers.getFirst(ForwardedHeaderRelay.HEADER)).toList());
+            assertEquals(List.of(new CloudFrontOriginRequestBuilder.Header(ForwardedHeaderRelay.HEADER, "carried")),
+                    client.originRequestHeaders(URI.create("http://origin.invalid:" + flociPort + "/"), loopback,
+                            forwarded, Map.of()));
+            assertEquals(forwarded, client.originRequestHeaders(URI.create("https://origin.invalid:" + flociPort + "/"),
+                    loopback, forwarded, Map.of()), "the relay is asked for the request's own scheme");
+        } finally {
+            floci.stop(0);
+            other.stop(0);
+        }
+    }
+
+    private static HttpServer server(List<Headers> received) throws IOException {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", exchange -> {
+            received.add(exchange.getRequestHeaders());
+            exchange.sendResponseHeaders(200, -1);
+            exchange.close();
+        });
+        server.start();
+        return server;
     }
 
     private static HttpServer server(AtomicInteger hits) throws Exception {

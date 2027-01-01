@@ -1,5 +1,7 @@
 package io.floci.aws.core.common;
 
+import io.floci.aws.config.TlsProxyServer;
+import io.quarkus.vertx.http.HttpServer;
 import io.quarkus.vertx.http.runtime.ProxyConfig;
 import io.quarkus.vertx.http.runtime.VertxHttpConfig;
 import io.vertx.core.http.HttpServerRequest;
@@ -9,6 +11,8 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
 
+import java.net.InetAddress;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
@@ -19,11 +23,12 @@ import java.util.Set;
 
 /**
  * Carries the forwarding headers of a request that Floci itself sends to its own listener, as CloudFront does to an
- * origin that Floci serves. Quarkus's proxy settings can make the listener take the address, scheme and host of a
- * request from those headers. This request comes from Floci, so they travel in {@link #HEADER} and get their own names
- * back when the listener has taken all three from the connection and the {@code Host}. Each value starts with a secret
- * drawn when Floci starts, and one without it is dropped. Floci sends these requests over HTTP/1.1. One over HTTP/2
- * gets no header back, as {@link RequestTransport} reads the scheme of such a request from its headers again.
+ * origin and API Gateway to an HTTP integration that Floci serves. Quarkus's proxy settings can make the listener take
+ * the address, scheme and host of a request from those headers. This request comes from Floci, so they travel in
+ * {@link #HEADER} and get their own names back when the listener has taken all three from the connection and the
+ * {@code Host}. Each value starts with a secret drawn when Floci starts, and one without it is dropped. Floci sends
+ * these requests over HTTP/1.1. One over HTTP/2 gets no header back, as {@link RequestTransport} reads the scheme of
+ * such a request from its headers again.
  */
 @ApplicationScoped
 public class ForwardedHeaderRelay {
@@ -37,13 +42,17 @@ public class ForwardedHeaderRelay {
     private final byte[] token;
     /** The headers Quarkus is set to read the host and the path's prefix from, in lower case. */
     private final Set<String> configuredNames;
+    private final HttpServer httpServer;
+    private final TlsProxyServer tlsProxy;
 
     @Inject
-    public ForwardedHeaderRelay(VertxHttpConfig http) {
-        this(http.proxy());
+    public ForwardedHeaderRelay(VertxHttpConfig http, HttpServer httpServer, TlsProxyServer tlsProxy) {
+        this(http.proxy(), httpServer, tlsProxy);
     }
 
-    ForwardedHeaderRelay(ProxyConfig proxy) {
+    ForwardedHeaderRelay(ProxyConfig proxy, HttpServer httpServer, TlsProxyServer tlsProxy) {
+        this.httpServer = httpServer;
+        this.tlsProxy = tlsProxy;
         byte[] bytes = new byte[32];
         new SecureRandom().nextBytes(bytes);
         this.token = HexFormat.of().formatHex(bytes).getBytes(StandardCharsets.UTF_8);
@@ -55,6 +64,24 @@ public class ForwardedHeaderRelay {
     public static boolean isForwardingHeader(String name) {
         String lower = name.toLowerCase(Locale.ROOT);
         return lower.equals("forwarded") || lower.startsWith("x-forwarded-");
+    }
+
+    /**
+     * Whether Floci's own listener takes a request over a connection to {@code port} of {@code address}, which is a
+     * TLS one to {@code tlsHost}, or a plain one when that is null. It is asked of the address connected to, as a name
+     * can lead elsewhere the next time.
+     */
+    public boolean reaches(InetAddress address, int port, String tlsHost) {
+        boolean served = tlsHost == null ? port == httpServer.getPort() || tlsProxy.reservesPort(port)
+                : tlsProxy.servesApiOverTls(port, tlsHost);
+        return served && tlsProxy.listensOnOwn(address);
+    }
+
+    /** As above, for a connection to {@code address} that a request to {@code target} goes over. */
+    public boolean reaches(InetAddress address, URI target) {
+        boolean tls = "https".equalsIgnoreCase(target.getScheme());
+        int defaultPort = tls ? 443 : 80;
+        return reaches(address, target.getPort() < 0 ? defaultPort : target.getPort(), tls ? target.getHost() : null);
     }
 
     /** Whether {@code name} has to travel in {@link #HEADER}. */
