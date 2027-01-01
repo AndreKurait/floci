@@ -923,6 +923,8 @@ class CodeArtifactMavenDockerIntegrationTest {
         String inner = "com/example/outer/inner/1.0.0/inner-1.0.0.jar";
         assertEquals(200, status("PUT", REPO, "com/example/outer/2.0.0/outer-2.0.0.jar"));
         assertEquals(200, status("PUT", REPO, inner));
+        String below = "com/example/outer/2.0.0/7/2.0.0-7.jar";
+        assertEquals(200, status("PUT", REPO, below));
         List<Executable> checks = new ArrayList<>();
         for (String other : List.of("namespace=com.example&package=outer&version=inner&asset=1.0.0/inner-1.0.0.jar",
                 "namespace=com.example..outer&package=inner&version=1.0.0&asset=inner-1.0.0.jar",
@@ -934,9 +936,22 @@ class CodeArtifactMavenDockerIntegrationTest {
             int read = api("GET", "/v1/package/version/asset", other);
             checks.add(() -> assertNotEquals(200, read, "read as " + other));
         }
-        int deleted = api("DELETE", "/v1/package", "namespace=com.example..outer&package=inner");
-        int found = status("GET", REPO, inner);
-        checks.add(() -> assertEquals(200, found, "answered " + deleted));
+        given().contentType("application/json").header("Authorization", AUTH).body("{\"versions\":[\"inner\"]}")
+                .post("/v1/package/versions/copy?domain=" + DOMAIN + "&source-repository=" + REPO
+                        + "&destination-repository=neighbour-repo&format=maven&namespace=com.example&package=outer")
+                .then().statusCode(200).body("failedVersions.inner.errorCode", equalTo("NOT_FOUND"));
+        for (String other : List.of("namespace=com.example..outer&package=inner",
+                "namespace=com.example&package=outer")) {
+            int deleted = api("DELETE", "/v1/package", other);
+            int found = status("GET", REPO, inner);
+            checks.add(() -> assertEquals(200, found, "deleted as " + other + ", answered " + deleted));
+            int foundBelow = status("GET", REPO, below);
+            checks.add(() -> assertEquals(200, foundBelow, "deleted as " + other + ", answered " + deleted));
+        }
+        int outer = status("GET", REPO, "com/example/outer/2.0.0/outer-2.0.0.jar");
+        checks.add(() -> assertEquals(404, outer, "the package itself"));
+        int again = api("GET", "/v1/package", "namespace=com.example&package=outer");
+        checks.add(() -> assertEquals(404, again, "the package itself, described"));
 
         assertAll(checks);
     }

@@ -23,10 +23,12 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Collectors;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsInAnyOrder;
@@ -697,6 +699,9 @@ class ReposiliteSidecarClientTest {
         server.createContext("/api/maven/details/dom--repo/com/example/present/",
                 exchange -> respond(exchange, 200, "{\"files\":["
                         + "{\"name\":\"1.0\",\"type\":\"DIRECTORY\"}]}"));
+        server.createContext("/api/maven/details/dom--repo/com/example/present/1.0/",
+                exchange -> respond(exchange, 200, "{\"files\":["
+                        + "{\"name\":\"present-1.0.jar\",\"type\":\"FILE\"}]}"));
         server.createContext("/api/maven/details/dom--repo/com/example/absent/", exchange -> respond(exchange, 404,
                 "{\"status\":404,\"message\":\"File not found\"}"));
 
@@ -725,6 +730,8 @@ class ReposiliteSidecarClientTest {
     @Test
     void deletePackageSendsADeleteToTheGroupArtifactDirectory() {
         AtomicReference<String> deletedPath = new AtomicReference<>();
+        server.createContext("/api/maven/details/dom--repo/com/example/gone/", exchange -> respond(exchange, 200,
+                "{\"files\":[{\"name\":\"maven-metadata.xml\",\"type\":\"FILE\"}]}"));
         server.createContext("/dom--repo/com/example/gone/", exchange -> {
             deletedPath.set(exchange.getRequestURI().toString());
             respond(exchange, 200, "");
@@ -737,10 +744,85 @@ class ReposiliteSidecarClientTest {
 
     @Test
     void deletePackageThrowsWhenTheSidecarAnswersWithAnUnexpectedStatus() {
+        server.createContext("/api/maven/details/dom--repo/com/example/weird/",
+                exchange -> respond(exchange, 200, "{\"files\":[]}"));
         server.createContext("/dom--repo/com/example/weird/", exchange -> respond(exchange, 500, ""));
 
         assertThrows(IllegalStateException.class, () -> client.deletePackage("dom--repo", "dom", "repo",
                 "com.example", "weird"));
+    }
+
+    /**
+     * The directory of {@code com.example:outer} holds its version 1.0, a version 2.0 whose directory is that of {@code
+     * com.example.outer:2.0} as well, {@code com.example.outer:inner} with a version of its own, and {@code
+     * com.example.outer:listed}, known by its metadata alone.
+     */
+    @Test
+    void packagesThatShareADirectoryAreToldApart() {
+        serveDirectory("com/example/outer", "maven-metadata.xml", "1.0/", "2.0/", "inner/", "listed/");
+        serveDirectory("com/example/outer/1.0", "outer-1.0.jar");
+        serveDirectory("com/example/outer/2.0", "outer-2.0.jar", "maven-metadata.xml", "7/");
+        serveDirectory("com/example/outer/2.0/7", "2.0-7.jar");
+        serveDirectory("com/example/outer/inner", "maven-metadata.xml", "3.0/");
+        serveDirectory("com/example/outer/inner/3.0", "inner-3.0.jar");
+        serveDirectory("com/example/outer/listed", "maven-metadata.xml");
+        List<String> deleted = new CopyOnWriteArrayList<>();
+        server.createContext("/dom--repo/", exchange -> {
+            deleted.add(exchange.getRequestMethod() + " " + exchange.getRequestURI());
+            respond(exchange, 200, "");
+        });
+
+        assertThat(versions("com.example", "outer"), equalTo(List.of("1.0", "2.0")));
+        assertThat(versions("com.example.outer", "2.0"), equalTo(List.of("7")));
+        assertThat(versions("com.example.outer", "inner"), equalTo(List.of("3.0")));
+        assertFalse(client.packageVersionExists("dom--repo", "dom", "repo", "com.example", "outer", "inner"));
+        assertTrue(client.packageVersionExists("dom--repo", "dom", "repo", "com.example", "outer", "2.0"));
+        assertThat(client.listPackageVersionAssetNames("dom--repo", "dom", "repo", "com.example", "outer", "inner"),
+                equalTo(List.of()));
+        assertThat(client.listPackageVersionAssetNames("dom--repo", "dom", "repo", "com.example", "outer", "2.0"),
+                equalTo(List.of("outer-2.0.jar")));
+        assertTrue(client.fetchPackageVersionAsset("dom--repo", "dom", "repo", "com.example", "outer", "inner",
+                "maven-metadata.xml").isEmpty());
+
+        client.deletePackage("dom--repo", "dom", "repo", "com.example", "outer");
+        assertThat(deleted, equalTo(List.of("DELETE /dom--repo/com/example/outer/maven-metadata.xml",
+                "DELETE /dom--repo/com/example/outer/1.0/", "DELETE /dom--repo/com/example/outer/2.0/outer-2.0.jar")));
+        deleted.clear();
+        client.deletePackage("dom--repo", "dom", "repo", "com.example.outer", "2.0");
+        assertThat(deleted, equalTo(List.of("DELETE /dom--repo/com/example/outer/2.0/maven-metadata.xml",
+                "DELETE /dom--repo/com/example/outer/2.0/7/")));
+        deleted.clear();
+        client.deletePackage("dom--repo", "dom", "repo", "com.example.outer", "inner");
+        assertThat(deleted, equalTo(List.of("DELETE /dom--repo/com/example/outer/inner/")));
+    }
+
+    /** {@code com.example:outer} is no package where its directory holds only those of the longer namespace. */
+    @Test
+    void aDirectoryOfOtherPackagesAloneIsNoPackage() {
+        serveDirectory("com/example/outer", "inner/");
+        serveDirectory("com/example/outer/inner", "3.0/");
+        serveDirectory("com/example/outer/inner/3.0", "inner-3.0.jar");
+
+        assertFalse(client.packageExists("dom--repo", "dom", "repo", "com.example", "outer"));
+        assertFalse(client.hasAnyContentToDelete("dom--repo", "dom", "repo", "com.example", "outer"));
+        assertTrue(client.packageExists("dom--repo", "dom", "repo", "com.example.outer", "inner"));
+        assertTrue(client.hasAnyContentToDelete("dom--repo", "dom", "repo", "com.example.outer", "inner"));
+    }
+
+    private List<String> versions(String namespace, String packageName) {
+        return client.listPackageVersions("dom--repo", "dom", "repo", namespace, packageName).stream()
+                .map(RepositorySidecarManager.PackageVersionTimestamp::version).toList();
+    }
+
+    /** Lists {@code entries} for the directory at {@code path} alone, a name that ends in a slash as a directory. */
+    private void serveDirectory(String path, String... entries) {
+        String details = "/api/maven/details/dom--repo/" + path;
+        String files = Arrays.stream(entries).map(entry -> "{\"name\":\"" + entry.replace("/", "") + "\",\"type\":\""
+                + (entry.endsWith("/") ? "DIRECTORY" : "FILE") + "\"}").collect(Collectors.joining(","));
+        server.createContext(details, exchange -> {
+            boolean itself = exchange.getRequestURI().getPath().replaceAll("/$", "").equals(details);
+            respond(exchange, itself ? 200 : 404, itself ? "{\"files\":[" + files + "]}" : "");
+        });
     }
 
     @Test
