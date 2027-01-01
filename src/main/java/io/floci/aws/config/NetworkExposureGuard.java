@@ -11,6 +11,7 @@ import org.eclipse.microprofile.config.ConfigValue;
 import org.eclipse.microprofile.config.spi.ConfigSource;
 
 import java.io.IOException;
+import java.net.Inet6Address;
 import java.net.InetAddress;
 import java.net.NetworkInterface;
 import java.net.UnknownHostException;
@@ -244,6 +245,14 @@ public class NetworkExposureGuard {
         } catch (UnknownHostException e) {
             return false;
         }
+    }
+
+    /** The address a connection to {@code address} is made to: for a wildcard, the loopback address of its family. */
+    public static InetAddress connectedTo(InetAddress address) {
+        if (!address.isAnyLocalAddress()) {
+            return address;
+        }
+        return InetAddress.ofLiteral(address instanceof Inet6Address ? "::1" : "127.0.0.1");
     }
 
     /** Whether {@code address}, an IP literal, is assigned to one of this host's network interfaces. */

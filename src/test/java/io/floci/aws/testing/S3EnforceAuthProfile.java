@@ -83,7 +83,7 @@ public class S3EnforceAuthProfile implements QuarkusTestProfile {
                 Map.entry("quarkus.http.proxy.proxy-address-forwarding", "true"),
                 Map.entry("quarkus.http.proxy.allow-x-forwarded", "true"),
                 Map.entry("quarkus.http.proxy.trusted-proxies", "127.0.0.1"),
-                Map.entry("floci.services.cloudfront.allowed-private-origin-hosts", "::ffff:127.0.0.1"),
+                Map.entry("floci.services.cloudfront.allowed-private-origin-hosts", "::ffff:127.0.0.1,0.0.0.0"),
                 Map.entry("floci.services.bedrock-runtime.backend", "proxy"),
                 Map.entry("floci.services.bedrock-runtime.proxy.url", "http://127.0.0.1:" + BEDROCK_PROXY_PORT + "/v1"),
                 Map.entry("floci.services.bedrock-runtime.proxy.model-mapping",

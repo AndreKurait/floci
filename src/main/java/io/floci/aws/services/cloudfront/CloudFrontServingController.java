@@ -1416,7 +1416,7 @@ public class CloudFrontServingController {
                 return null;
             }
             InetAddress address = target.address() != null ? target.address()
-                    : target.client().resolve(target.uri().getHost());
+                    : NetworkExposureGuard.connectedTo(target.client().resolve(target.uri().getHost()));
             CloudFrontOriginHttpClient.OriginTimeouts timeouts = originTimeouts(origin);
             return new WebSocketOrigin(target.uri(), address,
                     target.client().originRequestHeaders(target.uri(), address, originRequest.headers(),

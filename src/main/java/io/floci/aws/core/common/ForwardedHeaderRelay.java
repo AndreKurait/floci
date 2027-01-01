@@ -72,9 +72,11 @@ public class ForwardedHeaderRelay {
      * can lead elsewhere the next time.
      */
     public boolean reaches(InetAddress address, int port, String tlsHost) {
-        boolean served = tlsHost == null ? port == httpServer.getPort() || tlsProxy.reservesPort(port)
-                : tlsProxy.servesApiOverTls(port, tlsHost);
-        return served && tlsProxy.listensOnOwn(address);
+        if (port == (tlsHost == null ? httpServer.getPort() : httpServer.getSecurePort())) {
+            return tlsProxy.apiListensOnOwn(address);
+        }
+        return (tlsHost == null ? tlsProxy.reservesPort(port) : tlsProxy.servesApiOverTls(port, tlsHost))
+                && tlsProxy.listensOnOwn(address);
     }
 
     /** As above, for a connection to {@code address} that a request to {@code target} goes over. */

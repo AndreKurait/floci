@@ -2,6 +2,7 @@ package io.floci.aws.services.apigatewayv2.websocket;
 
 import io.floci.aws.config.ContainerCaBundle;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.config.NetworkExposureGuard;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.CallerCallAuthorizer;
@@ -1025,7 +1026,7 @@ public class WebSocketIntegrationInvoker {
 
     private HttpBackendResponse postToHttpEndpoint(URI target, byte[] payload, Map<String, List<String>> headers)
             throws IOException, InterruptedException {
-        InetAddress address = resolveNonMetadataTarget(target.getHost())[0];
+        InetAddress address = resolveNonMetadataTarget(target.getHost());
         if (HTTP_SCHEME.equalsIgnoreCase(target.getScheme())
                 || forwardedHeaders != null && forwardedHeaders.reaches(address, target)) {
             return postToPinnedHttpEndpoint(address, target, payload, headers);
@@ -1051,11 +1052,13 @@ public class WebSocketIntegrationInvoker {
         return new HttpBackendResponse(response.statusCode(), response.body(), response.headers().map());
     }
 
-    private InetAddress[] resolveNonMetadataTarget(String host) throws IOException {
+    /** The address the connection to {@code host} is made to. */
+    private InetAddress resolveNonMetadataTarget(String host) throws IOException {
         if (host == null || host.isBlank()) {
             throw new IOException("integration URI has no host");
         }
-        return SsrfProtection.rejectMetadataAddresses(addressResolver.resolve(host), host);
+        return NetworkExposureGuard.connectedTo(
+                SsrfProtection.rejectMetadataAddresses(addressResolver.resolve(host), host)[0]);
     }
 
     /**

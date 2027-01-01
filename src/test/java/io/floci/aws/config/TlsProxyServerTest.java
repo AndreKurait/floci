@@ -184,15 +184,35 @@ class TlsProxyServerTest {
     void ofAnotherHostsAddressesNoneIsFlocis() throws IOException {
         proxy = new TlsProxyServer(vertx, configWith(false, 4566, 443), "0.0.0.0", 4510, 4511,
                 new ProxyPeerAddresses());
-        assertTrue(proxy.listensOnOwn(InetAddress.getByName("127.0.0.1")));
-        assertFalse(proxy.listensOnOwn(InetAddress.getByName("192.0.2.1")));
-        assertEquals(proxy.listensOnOwn(InetAddress.getLocalHost()),
-                proxy.listensOnOwn(InetAddress.getByName("0.0.0.0")));
+        for (String own : List.of("127.0.0.1", "127.0.0.2", "::1")) {
+            assertTrue(proxy.listensOnOwn(InetAddress.getByName(own)), own);
+            assertTrue(proxy.apiListensOnOwn(InetAddress.getByName(own)), own);
+        }
+        for (String other : List.of("192.0.2.1", "2001:db8::1")) {
+            assertFalse(proxy.listensOnOwn(InetAddress.getByName(other)), other);
+            assertFalse(proxy.apiListensOnOwn(InetAddress.getByName(other)), other);
+        }
 
         proxy = new TlsProxyServer(vertx, configWith(false, 4566, 443), "127.0.0.1", 4510, 4511,
                 new ProxyPeerAddresses());
         assertTrue(proxy.listensOnOwn(InetAddress.getByName("127.0.0.1")));
         assertFalse(proxy.listensOnOwn(InetAddress.getByName("::1")));
+    }
+
+    /** With TLS on, the API's own listener is on loopback, wherever the proxy listens. */
+    @Test
+    void theApisOwnListenerIsOnLoopbackBehindTheProxy() throws IOException {
+        InetAddress loopback = InetAddress.getByName("127.0.0.1");
+        InetAddress other = InetAddress.getByName("127.0.0.2");
+        proxy = new TlsProxyServer(vertx, configWith(false, 4566, 443), "127.0.0.2", 4510, 4511,
+                new ProxyPeerAddresses());
+        assertFalse(proxy.apiListensOnOwn(loopback));
+        assertTrue(proxy.apiListensOnOwn(other));
+
+        proxy = new TlsProxyServer(vertx, configWith(true, FreePorts.loopbackIpv4Port(), 0), "127.0.0.2", 4510, 4511,
+                new ProxyPeerAddresses());
+        assertTrue(proxy.apiListensOnOwn(loopback));
+        assertFalse(proxy.apiListensOnOwn(other));
     }
 
     @Test

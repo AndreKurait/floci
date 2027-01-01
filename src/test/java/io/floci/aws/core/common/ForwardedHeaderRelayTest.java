@@ -129,6 +129,8 @@ class ForwardedHeaderRelayTest {
         when(tlsProxy.reservesPort(4566)).thenReturn(true);
         when(tlsProxy.listensOnOwn(own)).thenReturn(true);
 
+        assertFalse(relay.reaches(own, 4510, null));
+        when(tlsProxy.apiListensOnOwn(own)).thenReturn(true);
         assertTrue(relay.reaches(own, 4510, null));
         assertTrue(relay.reaches(own, 4566, null));
         assertFalse(relay.reaches(own, 4567, null));
@@ -148,6 +150,20 @@ class ForwardedHeaderRelayTest {
         assertFalse(relay.reaches(InetAddress.getByName("127.0.0.2"), URI.create("https://localhost/")));
         assertTrue(relay.reaches(own, URI.create("http://balancer.example.test:443/")));
         assertFalse(relay.reaches(own, URI.create("http://localhost/")));
+    }
+
+    /** Quarkus can serve HTTPS itself, without the proxy: that port is Floci's under any name, and no plain one. */
+    @Test
+    void quarkussOwnHttpsPortIsFlocisToo() throws Exception {
+        InetAddress own = InetAddress.getByName("127.0.0.1");
+        when(listener.getPort()).thenReturn(4566);
+        when(listener.getSecurePort()).thenReturn(8443);
+        when(tlsProxy.apiListensOnOwn(own)).thenReturn(true);
+
+        assertTrue(relay.reaches(own, URI.create("https://floci.example.test:8443/")));
+        assertFalse(relay.reaches(InetAddress.getByName("127.0.0.2"), URI.create("https://localhost:8443/")));
+        assertFalse(relay.reaches(own, URI.create("https://localhost:4566/")));
+        assertFalse(relay.reaches(own, URI.create("http://localhost:8443/")));
     }
 
     private static List<String> carried(ForwardedHeaderRelay by) {
