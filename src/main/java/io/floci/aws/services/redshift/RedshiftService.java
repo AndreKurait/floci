@@ -3432,9 +3432,7 @@ public class RedshiftService implements ManagedSecretRotator, AccountPurgeable, 
         Cluster cluster = new Cluster();
         cluster.setClusterIdentifier(clusterIdentifier);
         cluster.setNodeType(effectiveNodeType);
-        if (snapshot.getNumberOfNodes() != null) {
-            cluster.setNumberOfNodes(snapshot.getNumberOfNodes());
-        }
+        cluster.setNumberOfNodes(snapshot.getNumberOfNodes());
         cluster.setAutomatedSnapshotAnchor(Instant.now());
         cluster.setSnapshotGeneration(UUID.randomUUID().toString());
         cluster.setSnapshotRegion(regionResolver.getRegion());
