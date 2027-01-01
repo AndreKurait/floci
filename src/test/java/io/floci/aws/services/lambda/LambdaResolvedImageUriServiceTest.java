@@ -49,6 +49,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /** Code.ResolvedImageUri pins an image function's repository to the digest its tag had at deployment. */
@@ -285,6 +286,34 @@ class LambdaResolvedImageUriServiceTest {
         // The image is still validated, but no digest is resolved for a dry run.
         verify(ecr, never()).ownImageDigest(any(), any());
         assertEquals(REPO_URI + "@" + DIGEST, getFunctionCode().get("ResolvedImageUri").asText());
+    }
+
+    @Test
+    void codeSha256IsTheDigestThatWasDeployedAndFollowsAnUpdate() {
+        imageHasDigest(DIGEST);
+        LambdaFunction fn = service.createFunction(REGION, imageRequest(REPO_URI + ":v1"));
+        assertEquals("ab".repeat(32), fn.getCodeSha256());
+
+        imageHasDigest(OTHER_DIGEST);  // the tag moves, the function stays
+        assertEquals("ab".repeat(32), service.getFunction(REGION, "img-fn").getCodeSha256());
+
+        LambdaFunction first = service.publishVersion(REGION, "img-fn", null, "ab".repeat(32));
+        assertEquals("1", first.getVersion());
+        assertEquals("1", service.publishVersion(REGION, "img-fn", null).getVersion());
+
+        service.updateFunctionCode(REGION, "img-fn", new HashMap<>(Map.of("ImageUri", REPO_URI + ":v1")));
+        assertEquals("cd".repeat(32), service.getFunction(REGION, "img-fn").getCodeSha256());
+        assertEquals("ab".repeat(32), first.getCodeSha256());
+        assertThrows(AwsException.class, () -> service.publishVersion(REGION, "img-fn", null, "ab".repeat(32)));
+    }
+
+    @Test
+    void aStoredImageFunctionHasItsHashAfterAnUpdateOfFlociOnlyWhereItsDigestIsKnown() throws Exception {
+        String stored = "{\"functionName\":\"img-fn\",\"packageType\":\"Image\",\"codeSha256\":null,\"imageUri\":\"" + REPO_URI + ":v1\"";
+        assertEquals("ab".repeat(32), new ObjectMapper().readValue(
+                stored + ",\"resolvedImageUri\":\"" + REPO_URI + "@" + DIGEST + "\"}", LambdaFunction.class).getCodeSha256());
+        assertNull(new ObjectMapper().readValue(stored + "}", LambdaFunction.class).getCodeSha256());
+        verifyNoInteractions(ecr);
     }
 
     private static LambdaEnvironmentKeyAuthorizer uncheckedKeys() {
