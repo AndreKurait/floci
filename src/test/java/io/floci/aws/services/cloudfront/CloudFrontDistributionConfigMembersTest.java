@@ -5,12 +5,18 @@ import io.floci.aws.services.cloudfront.model.DefaultCacheBehavior;
 import io.floci.aws.services.cloudfront.model.Distribution;
 import io.floci.aws.services.cloudfront.model.DistributionConfig;
 import io.floci.aws.services.cloudfront.model.Origin;
+import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.http.ContentType;
 import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.cloudfront.CloudFrontClient;
+import software.amazon.awssdk.services.cloudfront.model.DistributionSummary;
+import software.amazon.awssdk.services.cloudfront.model.GetDistributionConfigResponse;
 
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -22,6 +28,7 @@ import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.not;
 import static org.hamcrest.xml.HasXPath.hasXPath;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 
 /**
  * DistributionConfig members that a caller may omit on input but still expects to read
@@ -620,6 +627,62 @@ class CloudFrontDistributionConfigMembersTest {
         .then()
             .statusCode(200)
             .header("ETag", not(equalTo(etag)));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"direct, true", "tenant-only, false"})
+    void aSummaryReportsTheBehaviorsErrorResponsesAndStagingOfTheConfig(String connectionMode, boolean staging) {
+        String originId = "origin-summary-" + UUID.randomUUID();
+        String id = postDistribution(distributionConfigBody(originId, """
+                <ConnectionMode>%s</ConnectionMode>
+                <Staging>%s</Staging>
+                <CacheBehaviors><Quantity>1</Quantity><Items><CacheBehavior>
+                  <PathPattern>api/*</PathPattern>
+                  <TargetOriginId>%s</TargetOriginId>
+                  <ViewerProtocolPolicy>https-only</ViewerProtocolPolicy>
+                </CacheBehavior></Items></CacheBehaviors>
+                <CustomErrorResponses><Quantity>1</Quantity><Items><CustomErrorResponse>
+                  <ErrorCode>404</ErrorCode>
+                  <ResponsePagePath>/index.html</ResponsePagePath>
+                  <ResponseCode>200</ResponseCode>
+                  <ErrorCachingMinTTL>30</ErrorCachingMinTTL>
+                </CustomErrorResponse></Items></CustomErrorResponses>
+                """.formatted(connectionMode, staging, originId)));
+
+        try (CloudFrontClient client = client()) {
+            GetDistributionConfigResponse read = client.getDistributionConfig(request -> request.id(id));
+            DistributionSummary summary = summary(client, id);
+
+            assertEquals(originId, summary.defaultCacheBehavior().targetOriginId());
+            assertEquals(read.distributionConfig().defaultCacheBehavior(), summary.defaultCacheBehavior());
+            assertEquals("api/*", summary.cacheBehaviors().items().getFirst().pathPattern());
+            assertEquals(read.distributionConfig().cacheBehaviors(), summary.cacheBehaviors());
+            assertEquals(404, summary.customErrorResponses().items().getFirst().errorCode());
+            assertEquals(read.distributionConfig().customErrorResponses(), summary.customErrorResponses());
+            assertEquals(staging, summary.staging());
+        }
+    }
+
+    @Test
+    void aSummaryReportsEmptyListsForADistributionWithoutBehaviorsAndErrorResponses() {
+        String id = postDistribution(distributionConfigBody("origin-summary-empty-" + UUID.randomUUID(), ""));
+
+        try (CloudFrontClient client = client()) {
+            DistributionSummary summary = summary(client, id);
+
+            assertEquals(0, summary.cacheBehaviors().quantity());
+            assertEquals(0, summary.customErrorResponses().quantity());
+            assertFalse(summary.staging());
+        }
+    }
+
+    private static CloudFrontClient client() {
+        return AwsTestClients.create(CloudFrontClient.builder(), "000000000000", Region.US_EAST_1);
+    }
+
+    private static DistributionSummary summary(CloudFrontClient client, String id) {
+        return client.listDistributionsPaginator().items().stream()
+                .filter(summary -> id.equals(summary.id())).findFirst().orElseThrow();
     }
 
     private static String summaryConnectionMode(String id) {

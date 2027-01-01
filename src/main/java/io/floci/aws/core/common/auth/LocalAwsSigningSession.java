@@ -20,6 +20,8 @@ import java.util.function.Consumer;
 /** Temporary signing credentials for an authorized request to Floci's runtime-owned listener. */
 public final class LocalAwsSigningSession implements AutoCloseable {
 
+    public static final Duration TIMEOUT = Duration.ofSeconds(60);
+
     private static final SecureRandom RANDOM = new SecureRandom();
     private final IamService iam;
     private final String accountId;
@@ -57,23 +59,24 @@ public final class LocalAwsSigningSession implements AutoCloseable {
         LocalAwsSigningSession session = assumedRole(iam, AwsArnUtils.parse(roleArn).accountId(), roleArn, sessionName,
                 assumedRoleId(iam, roleArn, sessionName));
         iam.registerServiceRequestSession(session.accessKey);
-        return send(http, session, "POST", uri, payload, region, service, headers);
+        return send(http, session, "POST", uri, payload, region, service, headers, TIMEOUT);
     }
 
     /**
-     * As {@link #postAsRole}, with any method, for a call a service makes itself to the API of another, which AWS sends over TLS: it is
-     * checked as sent so, and runs in {@code sourceAccount}, the account of the resource it is made for
-     * ({@link IamService#registerServiceCallSession}). Only for a request Floci answers itself, which
-     * {@code ServiceCallRouteFilter} sees to for a path that begins with the name of a bucket:
-     * whatever is passed its headers, as an API's integration is, holds the token that tells the call.
+     * As {@link #postAsRole}, with any method and the time the answer may take, for a call a service makes itself to
+     * the API of another, which AWS sends over TLS: it is checked as sent so, and runs in {@code sourceAccount}, the
+     * account of the resource it is made for ({@link IamService#registerServiceCallSession}). Only for a request
+     * Floci answers itself, which {@code ServiceCallRouteFilter} sees to for a path that begins with the name of a
+     * bucket: whatever is passed its headers, as an API's integration is, holds the token that tells the call.
      */
     public static HttpResponse<byte[]> sendServiceCallAsRole(HttpClient http, IamService iam, String roleArn,
                                                              String sessionName, String sourceAccount, String method,
                                                              URI uri, byte[] payload, String region, String service,
-                                                             Map<String, List<String>> headers) throws Exception {
+                                                             Map<String, List<String>> headers, Duration timeout)
+            throws Exception {
         return send(http, assumedRole(iam, AwsArnUtils.parse(roleArn).accountId(), roleArn, sessionName,
                 assumedRoleId(iam, roleArn, sessionName)).forServiceCall(sourceAccount),
-                method, uri, payload, region, service, headers);
+                method, uri, payload, region, service, headers, timeout);
     }
 
     /**
@@ -94,9 +97,9 @@ public final class LocalAwsSigningSession implements AutoCloseable {
     /** Sends a request signed by {@code opened}, which ends with the call. */
     private static HttpResponse<byte[]> send(HttpClient http, LocalAwsSigningSession opened, String method, URI uri,
                                              byte[] payload, String region, String service,
-                                             Map<String, List<String>> headers) throws Exception {
+                                             Map<String, List<String>> headers, Duration timeout) throws Exception {
         try (LocalAwsSigningSession session = opened) {
-            HttpRequest.Builder request = HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(60))
+            HttpRequest.Builder request = HttpRequest.newBuilder(uri).timeout(timeout)
                     .method(method, payload.length == 0 ? HttpRequest.BodyPublishers.noBody()
                             : HttpRequest.BodyPublishers.ofByteArray(payload));
             session.sign(method, uri, payload, region, service, headers).forEach((name, values) -> {

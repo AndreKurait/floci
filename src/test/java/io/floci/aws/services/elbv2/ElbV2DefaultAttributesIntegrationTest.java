@@ -8,6 +8,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.allOf;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasItem;
@@ -305,9 +306,9 @@ class ElbV2DefaultAttributesIntegrationTest {
             .body("DescribeTargetGroupAttributesResponse.DescribeTargetGroupAttributesResult.Attributes.member.find { it.Key == 'load_balancing.algorithm.type' }.Value",
                     equalTo("round_robin"))
             .body("DescribeTargetGroupAttributesResponse.DescribeTargetGroupAttributesResult.Attributes.member.Key",
-                    not(hasItem("proxy_protocol_v2.enabled")))
-            .body("DescribeTargetGroupAttributesResponse.DescribeTargetGroupAttributesResult.Attributes.member.Key",
-                    not(hasItem("preserve_client_ip.enabled")));
+                    allOf(not(hasItem("proxy_protocol_v2.enabled")),
+                            not(hasItem("preserve_client_ip.enabled")),
+                            not(hasItem("deregistration_delay.connection_termination.enabled"))));
     }
 
     @Test
@@ -340,6 +341,9 @@ class ElbV2DefaultAttributesIntegrationTest {
             // An instance target group preserves the client IP by default.
             .body("DescribeTargetGroupAttributesResponse.DescribeTargetGroupAttributesResult.Attributes.member.find { it.Key == 'preserve_client_ip.enabled' }.Value",
                     equalTo("true"))
+            // A TCP target group leaves its connections open when a deregistration delay ends, unless asked to close them.
+            .body("DescribeTargetGroupAttributesResponse.DescribeTargetGroupAttributesResult.Attributes.member.find { it.Key == 'deregistration_delay.connection_termination.enabled' }.Value",
+                    equalTo("false"))
             .body("DescribeTargetGroupAttributesResponse.DescribeTargetGroupAttributesResult.Attributes.member.Key",
                     not(hasItem("load_balancing.algorithm.type")));
     }

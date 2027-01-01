@@ -1016,7 +1016,8 @@ public class VpcNetworkManager implements AccountPurgeable {
     /**
      * The VPC whose network takes {@code address}, or null. Only an address this manager actually planned: a
      * synthesised address from Ec2Service's fallback would be outside the network's IPAM pool, and Docker would
-     * reject it, noisily, and after the container is already up.
+     * reject it, noisily, and after the container is already up. Or, with the subnet full, it is one a stopped
+     * container of another state directory needs to start again.
      */
     private VpcBinding attachableVpc(String accountId, String region, String vpcId, String subnetId, String address) {
         VpcBinding vpc = plannedVpc(accountId, region, vpcId);
@@ -1026,7 +1027,8 @@ public class VpcNetworkManager implements AccountPurgeable {
         SubnetBinding subnet = subnetBinding(accountId, region, subnetId);
         Optional<Cidr4> parsed = Cidr4.parse(address + "/32");
         if (subnet == null || subnet.effective == null || parsed.isEmpty()
-                || !subnet.effective.containsAddress(parsed.get().network())) {
+                || !subnet.effective.containsAddress(parsed.get().network())
+                || subnet.ofOtherStates.contains(address)) {
             return null;
         }
         return vpc;
@@ -2339,11 +2341,15 @@ public class VpcNetworkManager implements AccountPurgeable {
                             new VpcNetworkOwner(accountId, region, vpcId), BridgeGatewayRelay.subnetsOfCreated(network));
                     continue;
                 }
-                if (!reap || holdsInstanceOfAnotherState(network.getId())) {
+                if (!reap) {
                     continue;
                 }
-                disconnectAll(network);
                 try {
+                    // Within the try: a network whose containers cannot be listed stays, and the others still go.
+                    if (holdsInstanceOfAnotherState(network.getId())) {
+                        continue;
+                    }
+                    disconnectAll(network);
                     dockerClient.removeNetworkCmd(network.getId()).exec();
                     DockerNetworkSubnets.PROCESS.unregisterOwned(network.getName());
                     removed++;
@@ -2417,7 +2423,8 @@ public class VpcNetworkManager implements AccountPurgeable {
                 }
             }
         } catch (RuntimeException e) {
-            LOG.debugv("Could not list the containers of other state directories on Docker network {0}: {1}",
+            LOG.warnv("Could not list the containers of other state directories on Docker network {0}: {1}. An"
+                    + " instance of this Floci can take the address of a stopped one of theirs, which then does not start.",
                     networkName, e.getMessage());
         }
         return addresses;

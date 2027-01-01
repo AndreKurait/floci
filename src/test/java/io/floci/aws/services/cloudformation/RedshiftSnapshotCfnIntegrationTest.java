@@ -61,10 +61,7 @@ class RedshiftSnapshotCfnIntegrationTest {
 
     private void stubRuntime(RedshiftContainerManager mock) {
         RedshiftContainerMocks.startWithoutDocker(mock);
-        doAnswer(invocation -> {
-            Files.writeString(invocation.getArgument(3, Path.class), DUMP);
-            return null;
-        }).when(mock).takeSnapshot(anyString(), anyString(), anyString(), any(Path.class));
+        RedshiftContainerMocks.writeSnapshotDumps(mock, DUMP);
     }
 
     @Test

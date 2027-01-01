@@ -66,7 +66,9 @@ Serverless's `ownerAccount` names the snapshot's owner this way, but on a create
 of a resource the new one is made in. A top-level member whose name ends in `Account` gives the account
 of each type whose botocore structure has a member of that same name: Redshift's `Snapshot` has an
 `OwnerAccount` and its `Cluster` has none, so `RestoreFromClusterSnapshot`'s names the snapshot's
-owner, while the restored cluster stays the caller's. A member whose shape's pattern takes an ARN before
+owner, while the restored cluster stays the caller's. So does one documented as the account ID of the owner of
+the type: Redshift's `ResourceOwner`, "The AWS account ID of the owner of the cluster", on `CreateEndpointAccess`.
+A member whose shape's pattern takes an ARN before
 the name (`(arn:...:event-bus/)?<name>`) may give the ARN of the type of that name instead, whose one
 variable it is then read as, in the ARN's account and Region: EventBridge's `EventBusName`. So may a
 field of each element of a list of structures, each element's resource in the account and Region of
@@ -6523,6 +6525,32 @@ def structure_account_members(models: dict[str, dict], operation: str, types: li
     return {kind: next(iter(names)) for kind, names in sorted(found.items()) if len(names) == 1}
 
 
+OWNER_ACCOUNT_DOC_RE = re.compile(
+    r"^the (?:amazon web services |aws )?account id of the owner of the (?P<owned>[a-z0-9 -]+)(?:[.,;(]|$)")
+
+
+def documented_owner_accounts(models: dict[str, dict], operation: str, types: list[str]) -> dict[str, str]:
+    """The top-level members of the operation's request documented as the account ID of the owner of one of its types,
+    by that type: Redshift's `ResourceOwner`, "The AWS account ID of the owner of the cluster". The owner of a resource
+    the words tell from others of its type ("of the peer VPC") is no type's, and a type with two such members is left
+    out."""
+    found: dict[str, set[str]] = {}
+    for model in models.values():
+        spec = model["operations"].get(operation)
+        if spec is None or "input" not in spec or not READ_PROTOCOLS & _protocols(model):
+            continue
+        for name, member in model["shapes"][spec["input"]["shape"]].get("members", {}).items():
+            shape = model["shapes"][member["shape"]]
+            documented = OWNER_ACCOUNT_DOC_RE.match(
+                _lead_text(member.get("documentation") or shape.get("documentation")))
+            if documented is None or member.get("location") not in BODY_LOCATIONS or shape["type"] != "string":
+                continue
+            for kind in types:
+                if stem(documented.group("owned")) == stem(kind):
+                    found.setdefault(kind, set()).add(name)
+    return {kind: next(iter(names)) for kind, names in sorted(found.items()) if len(names) == 1}
+
+
 @functools.lru_cache(maxsize=None)
 def _catalog_source(path: str) -> dict:
     return json.loads(Path(path).read_text(encoding="utf-8"))
@@ -12815,7 +12843,8 @@ def read_resources(operation: str, types: list[str], formats: dict[str, str], mo
     resources = [dict(resource, accountOnly=True)
                  if resource.get("account") in owner_accounts and resource.get("fill") and not resource.get("find")
                  else resource for resource in resources]
-    resources = with_structure_account(resources, formats, structure_account_members(models, name, types))
+    resources = with_structure_account(resources, formats, {**documented_owner_accounts(models, name, types),
+                                                            **structure_account_members(models, name, types)})
     resources = with_catalog(resources, catalog_reading(operation.split(":", 1)[0], formats, models),
                              _request_shapes(models, name))
     resources = with_structure_names(resources, formats, structure_name_fields(models, name, types))

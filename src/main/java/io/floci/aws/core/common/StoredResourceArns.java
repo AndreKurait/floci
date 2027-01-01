@@ -612,9 +612,9 @@ public interface StoredResourceArns {
      * Whether an ARN naming another account than the caller's, {@code accountId}, names a resource the service acts on
      * in that account, never as the caller's resource of that name (the sink an OAM link is made to, a RAM invitation
      * sent to the caller, a share another account owns or a role STS assumes in its account; a CodeArtifact domain, an
-     * ECR repository, a Redshift snapshot or a Signer profile a request names by its owner), so a request naming it
-     * is checked on that ARN alone, as AWS checks it; false when the service may act on the caller's resource of that
-     * name, or holds none such there where it acts only on those it holds. Whether the caller may use it is the
+     * ECR repository, a Redshift cluster or snapshot or a Signer profile a request names by its owner), so a request
+     * naming it is checked on that ARN alone, as AWS checks it; false when the service may act on the caller's resource
+     * of that name, or holds none such there where it acts only on those it holds. Whether the caller may use it is the
      * handler's to answer after the check. Read by the ARN alone, as it runs on every such request.
      */
     default boolean reachedInItsAccount(String arn, String accountId) {

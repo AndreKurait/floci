@@ -9,7 +9,6 @@ import io.floci.aws.core.storage.WalStorage;
 import io.floci.aws.services.eks.model.AccessEntry;
 import io.floci.aws.services.eks.model.UpdateAccessEntryRequest;
 import io.floci.aws.services.iam.RequestCallerResolver;
-import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;

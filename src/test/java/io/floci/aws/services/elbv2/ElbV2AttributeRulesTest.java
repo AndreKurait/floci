@@ -109,6 +109,12 @@ class ElbV2AttributeRulesTest {
                 + "[round_robin, weighted_random, least_outstanding_requests]",
         "HTTP|deregistration_delay.timeout_seconds|99999|ValidationError|"
                 + "'deregistration_delay.timeout_seconds' value '99999' must be between '0-3600' inclusive",
+        "TCP|deregistration_delay.timeout_seconds|+30|ValidationError|"
+                + "'deregistration_delay.timeout_seconds' value '+30' must be between '0-3600' inclusive",
+        "GENEVE|deregistration_delay.timeout_seconds|soon|ValidationError|"
+                + "'deregistration_delay.timeout_seconds' value 'soon' must be between '0-3600' inclusive",
+        "UDP|deregistration_delay.connection_termination.enabled|yes|ValidationError|The value of "
+                + "'deregistration_delay.connection_termination.enabled' must be 'true' or 'false', but was 'yes'",
         "HTTP|not.a.real.attribute|1|ValidationError|"
                 + "Target group attribute key 'not.a.real.attribute' is not recognized"})
     void aTargetGroupRefusesWhatItsProtocolCannotHaveAndKeepsItsAttributes(String protocol, String key, String value,

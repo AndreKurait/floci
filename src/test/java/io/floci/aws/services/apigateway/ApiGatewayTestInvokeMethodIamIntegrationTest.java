@@ -21,7 +21,6 @@ import software.amazon.awssdk.services.apigateway.model.TestInvokeMethodResponse
 import software.amazon.awssdk.services.sts.StsClient;
 import software.amazon.awssdk.services.sts.model.GetCallerIdentityResponse;
 import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
 import java.util.Map;

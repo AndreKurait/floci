@@ -505,6 +505,7 @@ class ElbV2NetworkTlsListenerTest {
         plane.tlsProxyServer = mock(TlsProxyServer.class);
         plane.healthChecker = mock(ElbV2HealthChecker.class);
         when(plane.healthChecker.isHealthy(anyString(), any(), anyInt())).thenReturn(true);
+        plane.drains = new ElbV2TargetDrains(vertx);
         TargetGroup group = new TargetGroup();
         group.setTargetGroupArn(TG);
         group.setTargetType("ip");

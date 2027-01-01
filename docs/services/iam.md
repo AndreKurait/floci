@@ -8570,8 +8570,31 @@ from the answer. `Verify` asks for no more than for every other session: that Fl
 is the same. Which function it is, that its container runs and that nobody has changed the function since it started says
 only [the endpoint for functions](#local-lambda-execution-identity).
 
+And `Verify` takes a proof signed with a session of GetFederationToken. The answer has `kind` `FEDERATED_USER`, the federated
+user's ARN and ID (`123456789012:name`), its session policies, and as `issuerArn` the IAM user whose access key asked for the
+session. Its identity-based permissions are the intersection of that user's policies, within its permissions boundary, and the session
+policies, so a consumer has to apply them all. A resource-based policy that names the federated user's ARN as principal grants in addition
+([GetFederationToken](https://docs.aws.amazon.com/STS/latest/APIReference/API_GetFederationToken.html)). A session without a session
+policy is refused, because such a session has no identity-based permissions. On AWS a resource-based policy can still let it in; `Verify`
+refuses it all the same, as its answer could be read as "no limit". Refused, too, is one that the account's root asked for, whose user is
+gone, or that was stored before Floci recorded the IDs of its managed session policies. No [signing key](#local-derived-signing-keys) is derived for such a session.
+
+A consumer that decides on a federated user's request also applies these rules:
+
+* The grant of a resource-based policy goes past an implicit deny only. An explicit `Deny` in the user's policies, its
+  permissions boundary or a session policy
+  [still refuses](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_evaluation-logic_policy-eval-denyallow.html).
+* `aws:userid` is the `principalId`, `aws:PrincipalType` is `FederatedUser`, and
+  [`aws:username` is not present](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_variables.html): the
+  name in `issuerArn` is not its value.
+* The `aws:PrincipalTag` values are the tags of the user that `issuerArn` names, read from IAM, also when `sessionTags` is
+  omitted, and those in `sessionTags`, which
+  [take the place](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_session-tags.html) of a tag of the user with the
+  same key, regardless of case.
+* A policy in `sessionPolicyArns` that IAM no longer has allows nothing. It is no reason to leave the limit out.
+
 Success returns `correlationId`, `operation` (`Verify` or `Lookup`),
-`kind` (`ASSUMED_ROLE`, `EC2_INSTANCE_PROFILE`, `ECS_TASK_ROLE`, `LAMBDA_EXECUTION` or `USER`), `accountId`, `originAccountId`,
+`kind` (`ASSUMED_ROLE`, `EC2_INSTANCE_PROFILE`, `ECS_TASK_ROLE`, `LAMBDA_EXECUTION`, `USER` or `FEDERATED_USER`), `accountId`, `originAccountId`,
 `roleArn`, `roleId`, `roleSessionName`, `principalArn`, `principalId`, `expiresAt` and the explicit
 boolean `sessionPolicyPresent`. Only `Lookup` selected by `accessKeyId` also returns
 `accessKeyId`, bound to the current selected issuer record. `Verify` and principal
@@ -8607,7 +8630,7 @@ stop before it is `RUNNING` is refused at once. The task's service comes from th
 record, never from the `group` a `RunTask` caller chose. The service-role session of a CodeBuild build
 does not qualify, though the same endpoint serves it.
 The AssumeRole provenance marker is not persisted; restored sessions of roles, WebIdentity, SAML, other workload
-credentials and federation refuse, and `Lookup` names no user and no function. Removing or replacing
+credentials and federation by an identity provider refuse, and `Lookup` names no user, no federated user and no function. Removing or replacing
 the issuer role invalidates admission. The role and registry are checked again
 before returning. Registry scans are bounded to 4,096 entries and 128 matches.
 
@@ -8664,7 +8687,7 @@ The replay set lives in memory, so a restart forgets it: keep the transport priv
 `sessionToken` (the session's token, empty for the access key of a user), `date` (`YYYYMMDD`), `region`, `service` and `level`.
 The date must be the current UTC date, or the neighbouring one within 15 minutes of midnight.
 
-**Eligible credentials.** Those whose proofs the issued-session `Verify` above takes: AssumeRole
+**Eligible credentials.** Those whose proofs the issued-session `Verify` above takes, but for a federated user's: AssumeRole
 sessions (including those chained from a Lambda execution role), EC2 instance-profile sessions minted
 through IMDS, the session of an ECS task's role while the task runs, that of a Lambda function's
 execution role, the active access key of an IAM user and a session of GetSessionToken. Federation,

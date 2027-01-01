@@ -28,7 +28,7 @@ final class ElbV2AttributeRules {
     private static final String STICKINESS_TYPE = "stickiness.type";
     private static final String ALGORITHM = "load_balancing.algorithm.type";
     private static final String SLOW_START = "slow_start.duration_seconds";
-    private static final String DEREGISTRATION_DELAY = "deregistration_delay.timeout_seconds";
+    private static final String DEREGISTRATION_DELAY = ElbV2DefaultAttributes.DEREGISTRATION_DELAY;
     private static final String MULTI_VALUE_HEADERS = ElbV2DataPlane.LAMBDA_MULTI_VALUE_HEADERS_ATTRIBUTE;
 
     private static final Set<String> APPLICATION_LOAD_BALANCER_ONLY = Set.of(IDLE_TIMEOUT,
@@ -60,7 +60,7 @@ final class ElbV2AttributeRules {
             "stickiness.app_cookie.duration_seconds", "stickiness.lb_cookie.duration_seconds",
             "waf.http2.traffic_inspection_behavior", "routing.http2.rst_stream_error_forwarding.enabled");
     private static final Set<String> NETWORK_TARGET_GROUP = Set.of(ElbV2DefaultAttributes.PRESERVE_CLIENT_IP,
-            "deregistration_delay.connection_termination.enabled", "proxy_protocol_v2.enabled",
+            ElbV2DefaultAttributes.CONNECTION_TERMINATION, "proxy_protocol_v2.enabled",
             "target_health_state.unhealthy.connection_termination.enabled",
             "target_health_state.unhealthy.draining_interval_seconds");
     private static final Set<String> GATEWAY_TARGET_GROUP = Set.of("target_failover.on_deregistration",
@@ -146,6 +146,12 @@ final class ElbV2AttributeRules {
                 throw invalid("Target group attribute key '" + key + "' is not recognized");
             }
         }
+        // Any group's targets drain by these two, so their values hold for every kind.
+        if (changes.containsKey(DEREGISTRATION_DELAY)) {
+            requireDeregistrationDelay(changes.get(DEREGISTRATION_DELAY));
+        }
+        requireSwitch(ElbV2DefaultAttributes.CONNECTION_TERMINATION,
+                changes.get(ElbV2DefaultAttributes.CONNECTION_TERMINATION));
         String protocol = group.getProtocol() == null ? "" : group.getProtocol().toUpperCase(Locale.ROOT);
         if (protocol.isEmpty() || GATEWAY_PROTOCOL.equals(protocol)
                 || "lambda".equalsIgnoreCase(group.getTargetType())) {
@@ -176,8 +182,11 @@ final class ElbV2AttributeRules {
         if (ALGORITHM.equals(key)) {
             requireOneOf("Load balancer algorithm", ALGORITHMS, value);
         }
-        if (DEREGISTRATION_DELAY.equals(key) && !isWithin(value, 0, 3600)) {
-            throw invalid("'" + key + "' value '" + value + "' must be between '0-3600' inclusive");
+    }
+
+    private static void requireDeregistrationDelay(String value) {
+        if (value == null || !value.matches("[0-9]{1,9}") || Integer.parseInt(value) > 3600) {
+            throw invalid("'" + DEREGISTRATION_DELAY + "' value '" + value + "' must be between '0-3600' inclusive");
         }
     }
 
@@ -208,15 +217,6 @@ final class ElbV2AttributeRules {
     private static void requireOneOf(String name, List<String> allowed, String value) {
         if (!allowed.contains(value)) {
             throw invalid("'" + name + "' must be one of [" + String.join(", ", allowed) + "]");
-        }
-    }
-
-    private static boolean isWithin(String value, int least, int most) {
-        try {
-            int number = Integer.parseInt(value);
-            return number >= least && number <= most;
-        } catch (NumberFormatException notANumber) {
-            return false;
         }
     }
 

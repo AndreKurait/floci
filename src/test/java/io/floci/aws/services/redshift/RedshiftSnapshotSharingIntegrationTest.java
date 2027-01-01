@@ -3,6 +3,7 @@ package io.floci.aws.services.redshift;
 import io.floci.aws.services.redshift.container.RedshiftContainerHandle;
 import io.floci.aws.services.redshift.container.RedshiftContainerManager;
 import io.floci.aws.services.redshift.proxy.RedshiftProxyManager;
+import io.floci.aws.testing.RedshiftContainerMocks;
 import io.floci.aws.testing.StubbedMocks;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.common.http.TestHTTPResource;
@@ -55,10 +56,7 @@ class RedshiftSnapshotSharingIntegrationTest {
     private void stubRuntime(RedshiftContainerManager mock) {
         when(mock.start(anyString(), anyString(), anyString(), anyString(), any(), any()))
                 .thenReturn(new RedshiftContainerHandle("mock-container", "cluster", "localhost", 5432));
-        doAnswer(invocation -> {
-            Files.writeString(invocation.getArgument(3, Path.class), DUMP);
-            return null;
-        }).when(mock).takeSnapshot(anyString(), anyString(), anyString(), any(Path.class));
+        RedshiftContainerMocks.writeSnapshotDumps(mock, DUMP);
     }
 
     @Test

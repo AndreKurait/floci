@@ -4,7 +4,6 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.codepipeline.model.CodePipelineExecution;
 import io.floci.aws.services.codepipeline.model.CodePipelineExecution.ActionExecution;
 import org.junit.jupiter.api.Test;
-import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 import java.util.List;

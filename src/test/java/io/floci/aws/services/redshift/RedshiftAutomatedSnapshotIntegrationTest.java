@@ -6,6 +6,7 @@ import io.floci.aws.services.redshift.container.RedshiftContainerHandle;
 import io.floci.aws.services.redshift.container.RedshiftContainerManager;
 import io.floci.aws.services.redshift.model.Cluster;
 import io.floci.aws.services.redshift.proxy.RedshiftProxyManager;
+import io.floci.aws.testing.RedshiftContainerMocks;
 import io.floci.aws.testing.StubbedMocks;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.common.http.TestHTTPResource;
@@ -22,8 +23,6 @@ import software.amazon.awssdk.services.redshift.model.Snapshot;
 import tools.jackson.core.type.TypeReference;
 
 import java.net.URI;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
@@ -52,10 +51,7 @@ class RedshiftAutomatedSnapshotIntegrationTest {
         manager = StubbedMocks.install(RedshiftContainerManager.class, mock -> {
             when(mock.start(anyString(), anyString(), anyString(), anyString(), any(), any()))
                     .thenReturn(new RedshiftContainerHandle("mock", "warehouse", "localhost", 5432));
-            doAnswer(invocation -> {
-                Files.writeString(invocation.getArgument(3, Path.class), "backup contents");
-                return null;
-            }).when(mock).takeSnapshot(anyString(), anyString(), anyString(), any(Path.class));
+            RedshiftContainerMocks.writeSnapshotDumps(mock, "backup contents");
         });
     }
 

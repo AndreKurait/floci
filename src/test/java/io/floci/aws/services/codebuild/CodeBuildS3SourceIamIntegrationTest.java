@@ -1,6 +1,5 @@
 package io.floci.aws.services.codebuild;
 
-import io.floci.aws.services.codebuild.model.Project;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;

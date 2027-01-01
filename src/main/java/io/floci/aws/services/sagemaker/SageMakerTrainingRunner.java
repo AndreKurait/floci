@@ -69,6 +69,9 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable, A
             "Floci has no container of the training job any more, so its exit code is not known";
     private static final String NOT_BEGUN = "Floci stopped before the training began";
     private static final String INTERRUPTED = "Floci stopped while the training job was running";
+    private static final String MAX_RUNTIME_EXCEEDED = "MaxRuntimeExceeded";
+    /** How long SageMaker lets a container it stops save its model after SIGTERM. */
+    private static final int STOP_TIMEOUT_SECONDS = 120;
     private static final String FAILURE_FILE = "/opt/ml/output/failure";
     private static final int FAILURE_REASON_MAX_CHARACTERS = 1024;
     // A UTF-8 character takes at most four bytes, so these always hold the characters a reason keeps.
@@ -88,9 +91,8 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable, A
     private volatile boolean stopping;
     // Keyed by account, Region and name, which together identify a training job, as stopRequested is.
     private final ConcurrentHashMap<String, String> containers = new ConcurrentHashMap<>();
-    // Names a stop that stop() has already committed to the store as "Stopped": run()'s exit-code
-    // handling checks this before persisting, since a stop races the removal of the very container
-    // waitForExit() is polling, and the container disappearing must not be relabeled a training failure.
+    // The jobs StopTrainingJob was called for. Their run stops the container, saves the model and ends the job as
+    // Stopped, whatever exit code the container leaves.
     private final Set<String> stopRequested = ConcurrentHashMap.newKeySet();
     // The runs in progress, from their start to their end. A purge of their account cannot finish while one is, as it
     // could bring up a container after the purge looked for them.
@@ -165,7 +167,7 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable, A
         try {
             mayHaveContainer(job);
             requireNotPurged(job);
-            if (endedByStop(job, null)) {
+            if (endedByStop(job, service, null)) {
                 return;
             }
             String image = SageMakerEndpointManager.string(job.algorithmSpecification.get("TrainingImage"));
@@ -192,8 +194,7 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable, A
             containers.put(identity(job), containerId);
             requireNotPurged(job);
             job.containerId = containerId;
-            // A stop that came while the container was being created found none to stop.
-            if (endedByStop(job, containerId)) {
+            if (endedByStop(job, service, containerId)) {
                 return;
             }
             // Staging can take longer than training. Record the ID before the first upload.
@@ -203,10 +204,11 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable, A
                 return;
             }
             copyTrainingInput(containerId, job, backoffMillis);
+            if (endedByStop(job, service, containerId)) {
+                return;
+            }
             lifecycleManager.startCreated(containerId, spec);
-            job.trainingStartTime = System.currentTimeMillis();
-            job.secondaryStatus = "Training";
-            service.updateTrainingJob(job);
+            beginTraining(job, service, System.currentTimeMillis());
             logs = logStreamer.writingAs(logWriter(job)).attachForAccount(job.accountId, containerId, LOG_GROUP,
                     job.trainingJobName + "/algo-1", job.region, "sagemaker:" + job.trainingJobName);
             followToItsEnd(job, service, containerId, logs);
@@ -219,6 +221,9 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable, A
         String containerId = null;
         Closeable logs = null;
         try {
+            if ("Stopping".equals(job.trainingJobStatus)) {
+                stopRequested.add(identity(job));
+            }
             Optional<InspectContainerResponse> found = answered(job, () -> ownContainer(job));
             if (found.isPresent()) {
                 containerId = found.get().getId();
@@ -226,25 +231,21 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable, A
                 mayHaveContainer(job);
             }
             requireNotPurged(job);
-            // Being stopped since before the start, or stopped while Docker did not answer, which left the container.
-            if (stopRequested.contains(identity(job)) || "Stopping".equals(job.trainingJobStatus)) {
-                if (containerId != null) {
-                    lifecycleManager.stopAndRemove(containerId, null);
-                }
-                end(job, service, "Stopped");
-                return;
-            }
             if (job.failureReason != null || job.modelArtifactsS3ModelArtifacts != null) {
                 // Its run had stored how it ended, and was about to remove the container.
                 if (containerId != null) {
                     lifecycleManager.stopAndRemove(containerId, null);
                 }
-                end(job, service, job.failureReason == null ? "Completed" : "Failed");
+                end(job, service);
                 return;
             }
             // A container that was created and never started has the exit code 0.
-            if (found.map(container -> "created".equals(container.getState().getStatus()))
-                    .orElse(job.trainingStartTime == 0)) {
+            boolean notBegun = found.map(container -> "created".equals(container.getState().getStatus()))
+                    .orElse(job.trainingStartTime == 0);
+            if ((notBegun || found.isEmpty()) && endedByStop(job, service, containerId)) {
+                return;
+            }
+            if (notBegun) {
                 throw new IllegalStateException(NOT_BEGUN);
             }
             if (found.isEmpty()) {
@@ -252,10 +253,8 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable, A
             }
             if (job.trainingStartTime == 0) {
                 // Floci stopped between the start of the container and the write that says so.
-                job.trainingStartTime = epochMillis(found.get().getState().getStartedAt());
                 job.containerId = containerId;
-                job.secondaryStatus = "Training";
-                service.updateTrainingJob(job);
+                beginTraining(job, service, epochMillis(found.get().getState().getStartedAt()));
             }
             logs = logStreamer.writingAs(logWriter(job)).attachFromNowForAccount(job.accountId, containerId,
                     LOG_GROUP, job.trainingJobName + "/algo-1", job.region, "sagemaker:" + job.trainingJobName);
@@ -265,24 +264,29 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable, A
         }
     }
 
-    /** Waits for the end of the job's container, removes it and stores how the job ended. */
+    /** Stores that the training has begun. A job a stop was asked for meanwhile keeps the status that says so. */
+    private void beginTraining(TrainingJobResource job, SageMakerService service, long startTime) {
+        synchronized (service) {
+            job.trainingStartTime = startTime;
+            if (!stopRequested.contains(identity(job))) {
+                job.secondaryStatus = "Training";
+            }
+            service.updateTrainingJob(job);
+        }
+    }
+
+    /**
+     * Waits for the end of the job's container, or stops it at the time limit or at a requested stop, saves the model
+     * of one that has not failed, removes the container and stores how the job ended.
+     */
     private void followToItsEnd(TrainingJobResource job, SageMakerService service, String containerId, Closeable logs)
             throws Exception {
         OptionalInt exit = waitForExit(job, containerId);
-        if (stopRequested.remove(identity(job))) {
-            // stop() already persisted Stopped and is tearing the container down itself;
-            // whatever exit code we just observed (or failed to) is a side effect of that,
-            // not a real outcome to report.
-            containers.remove(identity(job));
-            return;
-        }
-        if (stopping) {
-            // The container ended because Floci stops it, whatever its exit code says.
-            throw new InterruptedException();
-        }
+        requireNoTeardown();
         if (exit.isEmpty()) {
-            job.failureReason = "Training job exceeded StoppingCondition.MaxRuntimeInSeconds";
-        } else if (exit.getAsInt() == 0) {
+            stopContainer(job, service, containerId);
+        }
+        if (exit.isEmpty() || exit.getAsInt() == 0) {
             job.modelArtifactsS3ModelArtifacts = uploadModelArtifacts(containerId, job);
         } else {
             job.failureReason = readFailure(containerId, exit.getAsInt());
@@ -290,21 +294,68 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable, A
         // Stored while the container is there: without it, only the record can still say how the job ended.
         service.updateTrainingJob(job);
         lifecycleManager.stopAndRemove(containerId, logs);
-        end(job, service, job.failureReason == null ? "Completed" : "Failed");
+        end(job, service);
     }
 
-    private void end(TrainingJobResource job, SageMakerService service, String status) {
+    /** Stops the container of a job as SageMaker does, with the time to save its model. */
+    private void stopContainer(TrainingJobResource job, SageMakerService service, String containerId)
+            throws InterruptedException {
+        synchronized (service) {
+            if (!stopRequested.contains(identity(job))) {
+                // Stored first: the exit code the stop leaves says nothing of how the job ended.
+                job.secondaryStatus = MAX_RUNTIME_EXCEEDED;
+                service.updateTrainingJob(job);
+            }
+        }
+        if (!lifecycleManager.stop(containerId, STOP_TIMEOUT_SECONDS)) {
+            requireNoTeardown();
+            // Docker did not answer the stop: the container gets it once Docker does.
+            answered(job, () -> inspected(containerId));
+            if (!lifecycleManager.stop(containerId, STOP_TIMEOUT_SECONDS)) {
+                // It can still be writing its model.
+                throw new IllegalStateException("Could not stop the training container");
+            }
+        }
+        requireNoTeardown();
+    }
+
+    /** A container that ended because Floci stops it says nothing of its job, whatever its exit code is. */
+    private void requireNoTeardown() throws InterruptedException {
+        if (stopping) {
+            throw new InterruptedException();
+        }
+    }
+
+    /**
+     * Stores how a job ended. It holds the service's lock, as StopTrainingJob does, so a stop is either seen here or
+     * finds the job already ended.
+     */
+    private void end(TrainingJobResource job, SageMakerService service) {
         containers.remove(identity(job));
-        job.trainingJobStatus = status;
-        job.secondaryStatus = status;
-        job.trainingEndTime = System.currentTimeMillis();
-        service.updateTrainingJob(job);
+        synchronized (service) {
+            if (stopRequested.remove(identity(job))) {
+                job.failureReason = null;
+                job.trainingJobStatus = "Stopped";
+                job.secondaryStatus = "Stopped";
+            } else if (job.failureReason != null) {
+                job.trainingJobStatus = "Failed";
+                job.secondaryStatus = "Failed";
+            } else if (MAX_RUNTIME_EXCEEDED.equals(job.secondaryStatus)) {
+                job.trainingJobStatus = "Stopped";
+            } else {
+                job.trainingJobStatus = "Completed";
+                job.secondaryStatus = "Completed";
+            }
+            job.trainingEndTime = System.currentTimeMillis();
+            service.updateTrainingJob(job);
+        }
     }
 
     private void fail(TrainingJobResource job, SageMakerService service, String containerId, Closeable logs,
                       Exception e) {
         try {
-            if (stopRequested.remove(identity(job)) || e instanceof Unanswered) {
+            if (e instanceof Unanswered || stopping && stopRequested.contains(identity(job))) {
+                // The next start takes the job up, or ends it as stopped.
                 containers.remove(identity(job));
                 return;
             }
@@ -313,8 +364,9 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable, A
             if (containerId != null) {
                 lifecycleManager.stopAndRemove(containerId, logs);
             }
-            job.failureReason = reason;
-            end(job, service, "Failed");
+            // An exception without a message fails the job too.
+            job.failureReason = reason == null ? e.getClass().getSimpleName() : reason;
+            end(job, service);
         } finally {
             if (e instanceof InterruptedException) {
                 // Interrupted by a teardown's shutdownNow(): keep the flag for the pool thread.
@@ -330,18 +382,15 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable, A
         return labels;
     }
 
-    /**
-     * Whether a stop of the job was asked for, which ends its run. A container the run created after the stop looked
-     * for one is removed, so that the job does not train on to its end.
-     */
-    private boolean endedByStop(TrainingJobResource job, String containerId) {
-        if (!stopRequested.remove(identity(job))) {
+    /** Ends a job a stop was asked for before its training began, so without a model. False when none was. */
+    private boolean endedByStop(TrainingJobResource job, SageMakerService service, String containerId) {
+        if (!stopRequested.contains(identity(job))) {
             return false;
         }
         if (containerId != null) {
             lifecycleManager.stopAndRemove(containerId, null);
         }
-        containers.remove(identity(job));
+        end(job, service);
         return true;
     }
 
@@ -371,20 +420,9 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable, A
                         : lifecycleManager.createWithCredentials(spec, null, credentials));
     }
 
+    /** Asks the job's run to stop its container, save the model and end the job. */
     public void stop(TrainingJobResource job) {
         stopRequested.add(identity(job));
-        String id = containers.get(identity(job));
-        if (id == null && job.containerId != null) {
-            try {
-                id = lifecycleManager.ownContainerId(job.containerId, this::isOwn).orElse(null);
-            } catch (RuntimeException unanswered) {
-                LOG.warnv("Left the container {0} in place, as Docker did not say whose it is: {1}", job.containerId,
-                        unanswered.getMessage());
-            }
-        }
-        if (id != null) {
-            lifecycleManager.stopAndRemove(id, null);
-        }
     }
 
     /**
@@ -591,11 +629,17 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable, A
         return normalized.toString();
     }
 
-    /** The exit code of the container once it has ended; empty once the job's time, from its start on, is up. */
+    /**
+     * The exit code of the container once it has ended; empty once the job's time, from its start on, is up or a stop
+     * was asked for.
+     */
     private OptionalInt waitForExit(TrainingJobResource job, String containerId) throws InterruptedException {
         Duration limit = timeout(job);
         long deadline = limit.isZero() ? Long.MAX_VALUE : job.trainingStartTime + limit.toMillis();
         while (true) {
+            if (stopRequested.contains(identity(job)) || MAX_RUNTIME_EXCEEDED.equals(job.secondaryStatus)) {
+                return OptionalInt.empty();
+            }
             InspectContainerResponse container = answered(job, () -> inspected(containerId));
             if (container == null) {
                 throw new IllegalStateException(NO_CONTAINER);
@@ -613,19 +657,13 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable, A
 
     /**
      * What Docker answers to {@code question}, which is asked again for as long as it answers nothing: until then
-     * nobody knows whether the job goes on, so it stays as it is, for the next start too ({@link Unanswered}). A stop
-     * of the job asked for meanwhile did not reach the container, which is stopped then.
+     * nobody knows whether the job goes on, so it stays as it is, for the next start too ({@link Unanswered}).
      */
     private <T> T answered(TrainingJobResource job, Supplier<T> question) throws InterruptedException {
         boolean told = false;
         while (true) {
             try {
-                T answer = question.get();
-                String containerId = containers.get(identity(job));
-                if (told && containerId != null && stopRequested.contains(identity(job))) {
-                    lifecycleManager.stopAndRemove(containerId, null);
-                }
-                return answer;
+                return question.get();
             } catch (RuntimeException unanswered) {
                 if (!told) {
                     LOG.warnv("Docker does not say how the container of SageMaker training job {0} is, asking again: "

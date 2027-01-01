@@ -64,7 +64,7 @@ containers join no network of that VPC.
 | `CreateTrainingJob` | Runs `AlgorithmSpecification.TrainingImage` asynchronously against the `/opt/ml` contract and uploads the resulting model artifacts to S3. |
 | `DescribeTrainingJob` | Returns a training job's status and its `Environment`, scoped to the calling region. |
 | `ListTrainingJobs` | Lists training jobs for the calling region; supports `NameContains`, `StatusEquals`, `MaxResults`, and `NextToken`. |
-| `StopTrainingJob` | Stops a training job that is `InProgress` or `Stopping`; a no-op against a job already in a terminal state. |
+| `StopTrainingJob` | Moves an `InProgress` training job to `Stopping`, and to `Stopped` once its container has stopped, keeping the model it saved; a no-op against a job already in a terminal state. |
 | `CreateDomain` | Creates an in-service Studio domain with its settings, VPC fields and tags. |
 | `DescribeDomain` | Returns a domain by ID in the caller's account and region. |
 | `ListDomains` | Lists domains in the caller's account and region with `MaxResults` and `NextToken`. |
@@ -148,14 +148,14 @@ When the container exits with a non-zero code, the `FailureReason` in `DescribeT
 
 The variables in `Environment` are set in the training container, up to 100 of them. Floci also sets `TRAINING_JOB_NAME`, `TRAINING_JOB_ARN`, `SAGEMAKER_REGION`, `AWS_REGION`, `AWS_DEFAULT_REGION`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, `AWS_ENDPOINT_URL` and `FLOCI_ENDPOINT`; with [IAM enforcement](iam.md) on it sets no AWS credentials, and the ones in `Environment` reach the container. AWS does not document what happens when `Environment` has a name the service sets too; in Floci the container gets Floci's value, and `DescribeTrainingJob` returns the value from the request.
 
-`StopTrainingJob` changes the status of a job to `Stopping`, and to `Stopped` once its container is stopped, [as in AWS](https://docs.aws.amazon.com/sagemaker/latest/APIReference/API_StopTrainingJob.html).
+`StopTrainingJob` and a job that reaches `StoppingCondition.MaxRuntimeInSeconds` send the container SIGTERM and give it 120 seconds to save its model before it is killed. What is then in `/opt/ml/model` is uploaded as usual, and the job ends as `Stopped`. The secondary status is `MaxRuntimeExceeded` when the time limit ended it.
 
 With a [storage mode](../configuration/storage.md) that keeps the jobs over a restart, Floci takes up every job that had not ended when it stopped:
 
 - A job whose container still runs is followed to its end. Its log goes on from there, without what the container wrote while Floci was stopped, and `MaxRuntimeInSeconds` counts from the job's first start.
 - A job whose container has ended meanwhile gets the end its exit code says: `Completed` with its model artifacts, or `Failed` with its failure reason.
 - A job whose container is gone, and with it the exit code, is `Failed` with a `FailureReason` that says so. So is one that was still running when Floci shut down, since a shutdown removes the containers, and one that had not begun to train.
-- A job that was `Stopping` becomes `Stopped`.
+- A job that was `Stopping` becomes `Stopped`, with its model when its container is still there.
 
 While Docker does not answer, a job stays as it is and Docker is asked again. A container that belongs to another Floci is left alone, and so is one that a run in memory knows from the [seed files](../configuration/shared-core.md) of a state directory.
 
