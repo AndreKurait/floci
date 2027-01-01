@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
+import io.floci.aws.core.common.CidrCanonicalizer;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ec2.Ec2Service;
@@ -78,8 +79,12 @@ public class Ec2TransitGatewayRouteCfnProvisioner implements CfnResourceProvisio
 
     private void route(StackResource r, JsonNode props, ProvisionContext ctx, Entry prior) {
         String region = ctx.region();
-        Entry next = new Entry(ctx.resolveOptional(props, "TransitGatewayRouteTableId"),
+        Entry named = new Entry(ctx.resolveOptional(props, "TransitGatewayRouteTableId"),
                 ctx.resolveOptional(props, "DestinationCidrBlock"));
+        // The table holds a destination as it was written, so the same IPv6 block in another text is the route it has.
+        Entry next = prior != null && prior.routeTableId().equals(named.routeTableId())
+                && prior.member().equals(CidrCanonicalizer.keepingIpv6Text(prior.member(), named.member()))
+                ? prior : named;
         String attachmentId = ctx.resolveOptional(props, "TransitGatewayAttachmentId");
         boolean blackhole = Boolean.TRUE.equals(ctx.resolveOptionalBoolean(props, "Blackhole"));
         if (!next.equals(prior)) {

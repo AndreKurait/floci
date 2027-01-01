@@ -1140,10 +1140,23 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
         return foundId;
     }
 
+    /**
+     * EC2 compares an IPv6 destination as it is written, and {@code Fn::Cidr} writes blocks unlike EC2. So a route is
+     * made with the block in EC2's form, and an update that names the same block keeps the text the route has.
+     */
+    private static String ipv6Destination(String routeTableId, String written, ProvisionContext ctx) {
+        String table = routeTableId + ROUTE_ID_SEPARATOR;
+        String prior = ctx.isUpdate() ? ctx.priorPhysicalId() : null;
+        String held = prior != null && prior.startsWith(table) ? prior.substring(table.length()) : null;
+        return held != null && CidrCanonicalizer.sameBlock(held, written) ? held
+                : CidrCanonicalizer.canonicalOrSelf(written);
+    }
+
     private void provisionRoute(StackResource r, JsonNode props, ProvisionContext ctx) {
         String routeTableId = ctx.resolveOptional(props, "RouteTableId");
         String destinationCidr = ctx.resolveOptional(props, "DestinationCidrBlock");
-        String destinationIpv6Cidr = ctx.resolveOptional(props, "DestinationIpv6CidrBlock");
+        String destinationIpv6Cidr = ipv6Destination(routeTableId,
+                ctx.resolveOptional(props, "DestinationIpv6CidrBlock"), ctx);
         String destinationPrefixListId = ctx.resolveOptional(props, "DestinationPrefixListId");
         String gatewayId = ctx.resolveOptional(props, "GatewayId");
         String natGatewayId = ctx.resolveOptional(props, "NatGatewayId");

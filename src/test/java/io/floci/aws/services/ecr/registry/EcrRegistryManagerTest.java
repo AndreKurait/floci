@@ -99,6 +99,7 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -1648,6 +1649,32 @@ class EcrRegistryManagerTest {
         assertEquals(AWS_ECR_IMAGE, rewritten);
         verify(dockerClient).inspectImageCmd(AWS_ECR_IMAGE);
         verify(lifecycleManager, Mockito.never()).createAndStart(any(), any(Consumer.class));
+    }
+
+    @Test
+    void rewriteImageUri_ofADeployedImage_takesItsDigestUnlessTheLocalImageIsPreferred() {
+        String deployed = AWS_ECR_IMAGE.replaceFirst(":[^:/]+$", "@sha256:" + "ab".repeat(32));
+        when(lifecycleManager.createAndStart(any(), any(Consumer.class))).thenReturn(
+                new ContainerLifecycleManager.ContainerInfo("container-id", Map.of()));
+        when(config.services().iam().enforcementEnabled()).thenReturn(true);
+
+        assertEquals("localhost:4566/123456789012/us-east-1/backend-user@sha256:" + "ab".repeat(32),
+                manager.rewriteImageUri(AWS_ECR_IMAGE, deployed));
+        assertEquals("localhost:4566/123456789012/us-east-1/backend-user:1", manager.rewriteImageUri(AWS_ECR_IMAGE, null));
+
+        when(config.services().iam().enforcementEnabled()).thenReturn(false);
+        Mockito.doReturn(new InspectImageResponse()).when(inspectImage).exec();
+        assertEquals(AWS_ECR_IMAGE, manager.rewriteImageUri(AWS_ECR_IMAGE, deployed));
+    }
+
+    @Test
+    void rewriteImageUri_ofADeployedImage_keepsTheTagWhileFlocisEcrIsOff() {
+        when(config.services().iam().enforcementEnabled()).thenReturn(true);
+        when(config.services().ecr().enabled()).thenReturn(false);
+
+        assertEquals(AWS_ECR_IMAGE, manager.rewriteImageUri(AWS_ECR_IMAGE,
+                AWS_ECR_IMAGE.replaceFirst(":[^:/]+$", "@sha256:" + "ab".repeat(32))));
+        verifyNoInteractions(lifecycleManager);
     }
 
     @Test

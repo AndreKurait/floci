@@ -5768,9 +5768,13 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         return functionStore.lockForConcurrencyOp(functionArn);
     }
 
-    /** Package-private so LambdaController can read ImageUri/ResolvedImageUri as a consistent pair. */
+    /** Package-private so tests can hold this lock halfway through an update. */
     Object lockForImageUriPair(String functionArn) {
         return functionStore.lockForImageUriPair(functionArn);
+    }
+
+    LambdaFunctionStore.DeployedImage deployedImage(LambdaFunction function) {
+        return functionStore.deployedImage(function);
     }
 
     public LambdaFunction getFunctionByUrlId(String urlId) {

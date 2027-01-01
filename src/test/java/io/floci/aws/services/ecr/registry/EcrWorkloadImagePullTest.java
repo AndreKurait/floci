@@ -86,6 +86,19 @@ class EcrWorkloadImagePullTest {
     }
 
     @Test
+    void aPlatformsImageIsTheSameRepositoryByTheDigestTheIndexNames() {
+        String index = IMAGE.replaceFirst(":latest$", "@sha256:" + "a".repeat(64));
+        String own = "sha256:" + "b".repeat(64);
+        when(ecr.platformDigest(EcrRegistryManager.ecrImage(index).orElseThrow(), "linux/arm64")).thenReturn(Optional.of(own));
+        when(ecr.platformDigest(any(), eq("linux/amd64"))).thenReturn(Optional.empty());
+
+        assertEquals(Optional.of("localhost:4566/111111111111/us-east-1/image@" + own), pulls.platformImage(index, "linux/arm64"));
+        assertEquals(Optional.empty(), pulls.platformImage(index, "linux/amd64"));
+        assertEquals(Optional.empty(), pulls.platformImage(IMAGE, "linux/arm64"), "a tag names no index for good");
+        assertEquals(Optional.empty(), pulls.platformImage("busybox@sha256:" + "a".repeat(64), "linux/arm64"));
+    }
+
+    @Test
     void transportGrantIsEvaluatedWithActualRegistryContextInsteadOfInventingIt() {
         when(iam.resolvePrincipalContext(ROLE)).thenReturn(CallerContext.of(List.of("""
                 {"Statement":{"Effect":"Allow","Action":"ecr:*","Resource":"*",

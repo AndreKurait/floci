@@ -596,7 +596,7 @@ The proxy rewrites Redshift's conditional expressions into PostgreSQL's `COALESC
 | `NVL2(expr, not_null, is_null)` | `(CASE WHEN (expr) IS NOT NULL THEN (not_null) ELSE (is_null) END)` | Requires exactly 3 arguments. When `not_null` is a string literal or an explicit cast to a character type, `is_null` is cast to `VARCHAR`, as Redshift does. A character column mixed with a numeric `is_null` needs an explicit cast. |
 | `DECODE(expr, search, result, ..., [default])` | `(CASE WHEN (expr) IS NOT DISTINCT FROM (search) THEN (result) ... ELSE (default or NULL) END)` | Treats two `NULL` values as equal. Two-argument `decode(text, text)` stays PostgreSQL's built-in binary decoder. |
 
-Calls inside `CREATE PROCEDURE`, `CREATE FUNCTION`, and `DO` dollar-quoted SQL/PL/pgSQL bodies are rewritten recursively. With more than one search value, `DECODE` becomes a `CASE` over `floci_internal.decode_index(ARRAY[expr, search, ...])`, which evaluates `expr` once. Only the selected result is evaluated, but every search value is. Calls nested more than 100 levels deep are not rewritten.
+Calls inside `CREATE PROCEDURE`, `CREATE FUNCTION`, and `DO` dollar-quoted SQL/PL/pgSQL bodies are rewritten recursively. With more than one search value, `DECODE` becomes a `CASE` over `floci_internal.decode_index(ARRAY[expr, search, ...])`, which evaluates `expr` once and every search value. When `expr` is a column, a number or a value with a cast and a search value is more than a literal, the search values are compared in order instead and the ones after the match are not evaluated, except that PostgreSQL computes a constant such as `1/0` before it reads any row. Only the selected result is evaluated. Calls nested more than 100 levels deep are not rewritten.
 
 ## SELECT TOP
 
@@ -1877,6 +1877,7 @@ order) through its own S3 service and streams the rows into the backing PostgreS
 
 - Supported options: `DELIMITER`, `FORMAT CSV` (or a bare `CSV`), `FORMAT AS PARQUET` (or bare `PARQUET`), `GZIP`, `IGNOREHEADER <n>` and
   `HEADER`, `NULL AS`, `FORMAT AS JSON 'auto'`, `FORMAT AS JSON 'auto ignorecase'` (or bare `JSON 'auto'`),
+  `FORMAT AS JSON 's3://<bucket>/<jsonpaths file>'`,
   `MANIFEST`, `COMPUPDATE`, `STATUPDATE`, `TRIMBLANKS`, `IGNOREBLANKLINES`, `ROUNDEC`,
   `IGNOREALLERRORS`, and an explicit column list.
 - `COMPUPDATE [PRESET | ON | OFF | TRUE | FALSE]` and `STATUPDATE [ON | OFF | TRUE | FALSE]` (or bare `COMPUPDATE`
@@ -1895,6 +1896,17 @@ order) through its own S3 service and streams the rows into the backing PostgreS
   object starting on a later physical line can be recovered after a truncated string, including
   within a nested object. If a new object could be a legal nested value, recovery may consume it
   with the malformed record.
+- `FORMAT AS JSON 's3://<bucket>/<key>'` maps values to columns with a
+  [JSONPaths file](https://docs.aws.amazon.com/redshift/latest/dg/copy-parameters-data-format.html#copy-json-jsonpaths),
+  `{"jsonpaths": ["$.id", "$.user.tags[0]"]}`, with one expression per column in column order. Records can be objects
+  or arrays. All expressions name members the same way, `$.user` or `$['user']`, and both take `[0]` for an array
+  element and `$` for the whole record, which
+  [loads the full document](https://docs.aws.amazon.com/redshift/latest/dg/copy_json.html#copy_json-multiple-columns)
+  into a `SUPER` column next to the extracted ones. A missing object member loads as `NULL`, a missing array element is a load error, and a file without the
+  `jsonpaths` key is ignored in favour of `'auto'`. The file can be in another bucket, up to 4 MiB, and is read with
+  the same permissions as the data, once per `COPY` or run of a `COPY JOB`. An array element is also missing when its
+  array is, and a member of a value that is no object loads as `NULL`: AWS does not document these two. `'noshred'` is
+  not supported.
 - `MANIFEST` resolves file keys from a JSON manifest file (`{"entries": [{"url": "s3://...", "mandatory": boolean}]}`),
   compatible with output from `UNLOAD ... MANIFEST`. Missing files marked `mandatory: true` abort the load.
   When `mandatory` is omitted, it defaults to `false`. All entries in the manifest must reside in the same S3

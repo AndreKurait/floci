@@ -2,9 +2,11 @@ package io.floci.aws.services.sagemaker;
 
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.async.ResultCallback;
+import com.github.dockerjava.api.command.CopyArchiveFromContainerCmd;
 import com.github.dockerjava.api.command.InspectContainerCmd;
 import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.command.LogContainerCmd;
+import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.Frame;
 import com.github.dockerjava.api.model.StreamType;
 import io.floci.aws.config.EmulatorConfig;
@@ -24,6 +26,7 @@ import io.floci.aws.services.sagemaker.model.SageMakerEntities.TrainingJobResour
 import io.floci.aws.testutil.SharedDaemon;
 import io.floci.core.docker.ContainerDetector;
 import io.floci.core.storage.InMemoryStorage;
+import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -32,6 +35,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.ObjectMapper;
 
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.HashMap;
@@ -71,6 +75,7 @@ class SageMakerTrainingJobRestartTest {
     private static final String OTHER_ACCOUNT = "111111111111";
     private static final String JOB = "forecast";
     private static final String KEY = REGION + "::" + JOB;
+    private static final String FAILURE_FILE = "/opt/ml/output/failure";
     private static final String NO_CONTAINER =
             "Floci has no container of the training job any more, so its exit code is not known";
 
@@ -130,6 +135,27 @@ class SageMakerTrainingJobRestartTest {
         assertEquals(artifacts, ended.modelArtifactsS3ModelArtifacts);
         assertTrue(ended.trainingEndTime >= job.trainingStartTime);
         verify(lifecycle).stopAndRemove(eq(SharedDaemon.HELD_ID), any());
+    }
+
+    // Catches: the failure file being read only for a job that Floci followed from its start.
+    @Test
+    void aJobWhoseContainerHasEndedFailsForTheReasonInItsFailureFile() throws Exception {
+        InspectContainerResponse.ContainerState container = ownContainer(ACCOUNT);
+        when(container.getRunning()).thenReturn(false);
+        when(container.getExitCodeLong()).thenReturn(3L);
+        ByteArrayOutputStream archive = new ByteArrayOutputStream();
+        try (TarArchiveOutputStream tar = new TarArchiveOutputStream(archive)) {
+            SageMakerEndpointManager.addFile(tar, "failure", "column y is missing\n".getBytes(StandardCharsets.UTF_8));
+        }
+        CopyArchiveFromContainerCmd copy = docker.copyArchiveFromContainerCmd(SharedDaemon.HELD_ID, FAILURE_FILE);
+        doReturn(new ByteArrayInputStream(archive.toByteArray())).when(copy).exec();
+        training(ACCOUNT);
+
+        service.restorePersistedRuntime();
+
+        TrainingJobResource ended = awaitEnd(ACCOUNT);
+        assertEquals("Failed", ended.trainingJobStatus);
+        assertEquals("column y is missing", ended.failureReason);
     }
 
     // Catches: a job whose container is gone staying InProgress for ever, or taken for one that exited.
@@ -556,6 +582,8 @@ class SageMakerTrainingJobRestartTest {
         SharedDaemon.asks(lifecycle, daemon);
         when(daemon.copyArchiveFromContainerCmd(SharedDaemon.HELD_ID, "/opt/ml/model").exec())
                 .thenReturn(new ByteArrayInputStream(new byte[1024]));
+        when(daemon.copyArchiveFromContainerCmd(SharedDaemon.HELD_ID, FAILURE_FILE).exec())
+                .thenThrow(new NotFoundException("Could not find the file " + FAILURE_FILE));
         LogContainerCmd log = mock(LogContainerCmd.class, RETURNS_SELF);
         when(daemon.logContainerCmd(SharedDaemon.HELD_ID)).thenReturn(log);
         when(log.exec(any())).thenAnswer(reading -> {
