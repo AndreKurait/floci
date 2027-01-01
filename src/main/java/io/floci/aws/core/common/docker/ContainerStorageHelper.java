@@ -287,7 +287,7 @@ public final class ContainerStorageHelper {
     public static Map<String, String> ownedIdentityLabels(EmulatorConfig config,
             String service, String resourceId, String accountId, String region) {
         Map<String, String> labels = new LinkedHashMap<>(resourceIdentityLabels(service, resourceId, accountId, region));
-        labels.putAll(FlociOwnership.labels(config));
+        labels.putAll(FlociOwnership.labels(config, labels));
         return labels;
     }
 

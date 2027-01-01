@@ -21,6 +21,8 @@ import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.ec2.model.Instance;
@@ -45,7 +47,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * Floci is killed while an EC2 instance runs on its control network, and started again: the instance, which kept
  * running, reaches its metadata, the AWS endpoint and DNS as before, without a launch to open them, and new instances
  * still start next to it. A NAT gateway, whose container the killed Floci left on its address, starts again as well.
- * And a stopped instance outlives a run in memory on the same port and directory, a state reset in it included.
+ * And a stopped instance outlives a run with EC2 in memory on the same port and directory, and a state reset in it.
  *
  * <p>Floci runs here as a user runs it natively, as {@link PackagedFloci} says.
  */
@@ -156,11 +158,14 @@ class Ec2ControlNetworkRestartDockerNightlyIntegrationTest {
                 "a Floci that restarted still removes its control network");
     }
 
-    // Catches: a Floci in memory that takes, as it starts, is reset or stops, what the one before it keeps: the stopped
-    // instance with its disk, the network of the default VPC, which both have under one name, or the stored state.
-    @Test
-    void aRunInMemoryBetweenTwoOthersTakesNothingFromAStoppedInstance() throws Exception {
-        startFloci("persistent");
+    // Catches: a Floci with EC2 in memory that takes, as it starts, is reset or stops, what the one before it keeps:
+    // the stopped instance with its disk, the network of the default VPC, which both have under one name, or the stored
+    // state. EC2's own mode, where there is one, decides for it, whatever the mode of the others is.
+    @ParameterizedTest
+    @CsvSource({"persistent, , memory, ", "memory, persistent, memory, ", "persistent, , persistent, memory"})
+    void aRunInMemoryBetweenTwoOthersTakesNothingFromAStoppedInstance(String mode, String ec2Mode, String modeBetween,
+                                                                      String ec2ModeBetween) throws Exception {
+        startFloci(mode, ec2Mode);
         String instance;
         String guest;
         try (Ec2Client ec2 = client()) {
@@ -173,7 +178,7 @@ class Ec2ControlNetworkRestartDockerNightlyIntegrationTest {
         }
         floci.stop();
 
-        startFloci("memory");
+        startFloci(modeBetween, ec2ModeBetween);
         try (Ec2Client ec2 = client()) {
             assertEquals(List.of(), ec2.describeInstances().reservations(), "a run in memory knows no earlier instance");
             launchInTheDefaultVpc(ec2);
@@ -181,7 +186,7 @@ class Ec2ControlNetworkRestartDockerNightlyIntegrationTest {
         }
         floci.stop();
 
-        startFloci("persistent");
+        startFloci(mode, ec2Mode);
         try (Ec2Client ec2 = client()) {
             assertEquals("stopped", state(ec2, instance));
             ec2.startInstances(r -> r.instanceIds(instance));
@@ -289,6 +294,13 @@ class Ec2ControlNetworkRestartDockerNightlyIntegrationTest {
     private static boolean holds(Container container, String address) {
         return container.getNetworkSettings().getNetworks().values().stream()
                 .anyMatch(joined -> address.equals(joined.getIpAddress()));
+    }
+
+    /** Starts Floci as {@link #startFloci(String)} does, with a storage mode of EC2's own unless it is null. */
+    private void startFloci(String storageMode, String ec2StorageMode) {
+        settings = ec2StorageMode == null ? List.of()
+                : List.of("-Dfloci.storage.services.ec2.mode=" + ec2StorageMode);
+        startFloci(storageMode);
     }
 
     /** Starts Floci on what the one before it stored, with this check's settings. */

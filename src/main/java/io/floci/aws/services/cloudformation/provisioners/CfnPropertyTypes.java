@@ -7,6 +7,7 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RequestShapeModel;
 import io.floci.aws.core.common.RequestShapeModel.Shape;
 import io.floci.aws.services.cloudformation.CfnStackTags;
+import io.floci.aws.services.cloudformation.CfnUpdateRules;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -114,6 +115,20 @@ public final class CfnPropertyTypes {
         }
         types.finish();
         return new HandlerReader(engine).read(resourceType, props);
+    }
+
+    /**
+     * The properties as {@link #readValidated} returns them, for a resource that gets values it had before: no
+     * constraint is asked, and a member the schema does not declare is left out.
+     */
+    static JsonNode readFormer(String resourceType, JsonNode props, CloudFormationTemplateEngine engine) {
+        return new HandlerReader(engine).readUnchecked(resourceType, props);
+    }
+
+    /** Whether a template may set {@code property}: the resource schema declares it, and not as read-only. */
+    static boolean takes(String resourceType, String property) {
+        return Holder.MODEL.shapes().get(Holder.MODEL.operations().get(resourceType)).members().containsKey(property)
+                && !CfnUpdateRules.of(resourceType).readOnly().contains(property);
     }
 
     /**
@@ -579,6 +594,10 @@ public final class CfnPropertyTypes {
                 violations.clear();
             }
             return read;
+        }
+
+        JsonNode readUnchecked(String resourceType, JsonNode props) {
+            return read("", "", engine.omitNoValue(props), model.operations().get(resourceType));
         }
 
         @Override

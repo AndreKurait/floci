@@ -472,7 +472,7 @@ public class Ec2ControlNetwork {
     private void create(DockerClient docker, String name) {
         Map<String, String> labels = new LinkedHashMap<>(ContainerStorageHelper.defaultLabels(config));
         labels.put(ContainerStorageHelper.COMPONENT_LABEL, COMPONENT);
-        labels.putAll(FlociOwnership.labels(config));
+        labels.putAll(FlociOwnership.labels(config, Map.of(ContainerStorageHelper.SERVICE_LABEL, "ec2")));
         docker.createNetworkCmd().withName(name).withDriver("bridge").withInternal(true).withEnableIpv6(false)
                 .withOptions(Map.of(ICC_OPTION, "false", MASQUERADE_OPTION, "false"))
                 .withLabels(ContainerStorageHelper.CONTAINER_LABEL_ALIASES.withLegacyAliases(labels)).exec();

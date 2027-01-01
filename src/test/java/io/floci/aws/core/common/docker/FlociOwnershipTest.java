@@ -12,6 +12,8 @@ import org.jboss.logging.Logger;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -135,6 +137,92 @@ class FlociOwnershipTest {
         assertFalse(FlociOwnership.seededByState(inMemory, FlociOwnership.labels(inMemory)));
         assertFalse(FlociOwnership.seededByState(StateDirectories.start(first, null, 4566, docker), created));
         assertFalse(FlociOwnership.seededByState(StateDirectories.start(second, null, 4566, docker), created));
+    }
+
+    // Catches: a start on the same port that removes the instances of a Floci which has EC2's records alone in its state
+    // directory; and one that leaves behind, as another directory's, what this one's own EC2 made or a user deletes.
+    @Test
+    void whatAServiceWithItsRecordsInTheDirectoryCreatesIsLeftToThatDirectory() {
+        Map<String, String> ec2 = Map.of("ec2", "persistent");
+        Map<String, String> created = made(StateDirectories.startMixed(first, 4566, "memory", ec2, docker), "ec2", "i-1");
+
+        assertTrue(FlociOwnership.keptByAnotherState(StateDirectories.start(second, null, 4566, docker), created));
+        assertTrue(FlociOwnership.keptByAnotherState(StateDirectories.startInMemory(second, 4566, docker), created));
+        for (EmulatorConfig own : List.of(StateDirectories.startMixed(first, 4566, "memory", ec2, docker),
+                StateDirectories.startMixed(first, 4577, "memory", ec2, docker),
+                StateDirectories.start(first, null, 4566, docker))) {
+            assertTrue(FlociOwnership.owns(own, created));
+            assertFalse(FlociOwnership.keptByAnotherState(own, created));
+            assertFalse(FlociOwnership.seededByState(own, created));
+        }
+    }
+
+    // Catches: a leftover of a service in memory that stays for good because another service has its records in the
+    // state directory.
+    @ParameterizedTest
+    @CsvSource({"memory, redshift, persistent, emr, j-1", "memory, ec2, persistent, redshift, warehouse",
+            "memory, redshift, persistent, redshift, serverless_us-east-1_reports", "persistent, ec2, memory, ec2, i-1"})
+    void whatAServiceInMemoryCreatesNamesNoStateDirectory(String mode, String other, String othersMode, String service,
+                                                          String resource) {
+        EmulatorConfig mixed = StateDirectories.startMixed(first, 4566, mode, Map.of(other, othersMode), docker);
+        Map<String, String> created = made(mixed, service, resource);
+
+        assertTrue(FlociOwnership.owns(mixed, created));
+        assertFalse(created.containsKey(ContainerStorageHelper.STATE_LABEL));
+        assertFalse(FlociOwnership.keptByAnotherState(mixed, created));
+        assertFalse(FlociOwnership.seededByState(mixed, created));
+        assertFalse(FlociOwnership.seededVolume(mixed, "volume", created));
+    }
+
+    // Catches: a run with a service in memory that removes what the service's records in this very directory name, or
+    // starts something new on it.
+    @ParameterizedTest
+    @CsvSource({"memory, redshift, persistent, ec2, i-1", "memory, redshift, persistent, ec2-init, i-1",
+            "memory, redshift, persistent, vpc-nat, nat-1", "memory, ec2, persistent, emr-serverless, 00f1",
+            "memory, ec2, persistent, emr, j-1", "memory, ec2, persistent, eks, demo", "memory, ec2, persistent, , ",
+            "memory, ec2, persistent, redshift, warehouse",
+            "memory, redshift, persistent, redshift, serverless_us-east-1_reports", "persistent, ec2, memory, ec2, i-1",
+            "persistent, redshift, memory, redshift, warehouse"})
+    void whatAServicesRecordsInTheDirectoryNameStaysWhileItIsInMemory(String mode, String other, String othersMode,
+                                                                      String service, String resource) {
+        Map<String, String> created = made(StateDirectories.start(first, null, 4566, docker), service, resource);
+
+        EmulatorConfig mixed = StateDirectories.startMixed(first, 4566, mode, Map.of(other, othersMode), docker);
+
+        assertTrue(FlociOwnership.keptByAnotherState(mixed, created));
+        assertTrue(FlociOwnership.ofAnotherState(mixed, created));
+        assertTrue(FlociOwnership.seededByState(mixed, created));
+        assertTrue(FlociOwnership.seededVolume(mixed, "volume", created));
+        assertFalse(FlociOwnership.keptByAnotherState(StateDirectories.start(first, null, 4566, docker), created));
+    }
+
+    @Test
+    void theLogSaysWhyAFlociLeavesAloneWhatItsOwnStateDirectoryKeeps() {
+        Map<String, String> created = made(StateDirectories.start(first, null, 4566, docker), "ec2", "i-1");
+        EmulatorConfig mixed = StateDirectories.startMixed(first, 4566, "persistent", Map.of("ec2", "memory"), docker);
+
+        List<String> warnings = LogCapture.warnings(LogCapture.captureFromThisThread(FlociOwnership.class,
+                () -> assertTrue(FlociOwnership.keptByAnotherState(mixed, created))));
+
+        assertEquals(1, warnings.size(), warnings.toString());
+        assertTrue(warnings.getFirst().contains("it is this Floci's own, but this run has the records of their service"
+                + " in memory"), warnings.getFirst());
+    }
+
+    /** Records that a seed file named are kept in memory, those of a service with a mode of its own in the directory. */
+    @Test
+    void aRunOnSeedFilesRemovesTheVolumesOfAServiceWithItsRecordsInTheDirectory() {
+        Map<String, String> history = new HashMap<>(unnamed(4566));
+        history.put(ContainerStorageHelper.SERVICE_LABEL, "emr-serverless");
+        volumes.put("history", history);
+        EmulatorConfig config = StateDirectories.config(first, null, 4566);
+        when(config.storage().memory().loadOnStart()).thenReturn(true);
+
+        StateDirectories.startMixed(first, config, "memory", Map.of("ec2", "persistent"), docker);
+        assertTrue(FlociOwnership.seededVolume(config, "history", history));
+
+        StateDirectories.startMixed(first, config, "memory", Map.of("emrserverless", "persistent"), docker);
+        assertFalse(FlociOwnership.seededVolume(config, "history", history));
     }
 
     /** An earlier version of Floci wrote no state directory on its volumes. */
@@ -283,6 +371,17 @@ class FlociOwnershipTest {
 
         verify(lifecycle).removeIfExistsStrict("leftover", true);
         verify(lifecycle, never()).removeIfExistsStrict(eq("moved"), anyBoolean());
+    }
+
+    /** The labels of what {@code service} creates for {@code resource}; without a service, as on a data volume. */
+    private static Map<String, String> made(EmulatorConfig config, String service, String resource) {
+        Map<String, String> labels = new HashMap<>(ContainerStorageHelper.defaultLabels(config));
+        if (service != null) {
+            labels.put(ContainerStorageHelper.SERVICE_LABEL, service);
+            labels.put(ContainerStorageHelper.RESOURCE_ID_LABEL, resource);
+        }
+        labels.putAll(FlociOwnership.labels(config, labels));
+        return labels;
     }
 
     private EmulatorConfig inMemory(int port) {

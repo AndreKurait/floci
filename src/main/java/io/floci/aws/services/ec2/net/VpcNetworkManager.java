@@ -1974,7 +1974,7 @@ public class VpcNetworkManager implements AccountPurgeable {
         labels.putAll(ContainerStorageHelper.resourceIdentityLabels(SERVICE_VALUE, vpc.vpcId, vpc.accountId,
                 vpc.region));
         labels.put(ContainerStorageHelper.COMPONENT_LABEL, COMPONENT_VALUE);
-        labels.putAll(FlociOwnership.labels(config));
+        labels.putAll(FlociOwnership.labels(config, labels));
         if (isolatesAddressSpaces()) {
             labels.put(ADDRESS_SPACE_LABEL, NATIVE_IPV4);
             labels.put(CIDR_LABEL, vpc.effective.toString());
@@ -2008,7 +2008,7 @@ public class VpcNetworkManager implements AccountPurgeable {
         Map<String, String> labels = network.getLabels() == null ? Map.of() : network.getLabels();
         Map<String, String> wanted = new LinkedHashMap<>(networkLabels(vpc));
         // The owner of a network from before an API port change is this Floci under its old port.
-        wanted.keySet().removeAll(ALIASES.withLegacyAliases(FlociOwnership.labels(config)).keySet());
+        wanted.keySet().removeAll(ALIASES.withLegacyAliases(FlociOwnership.labels(config, wanted)).keySet());
         return ALIASES.consistent(network.getName(), labels) && ownedByThisDeployment(labels)
                 && wanted.entrySet().stream()
                         .allMatch(entry -> entry.getValue().equals(labels.get(entry.getKey())));

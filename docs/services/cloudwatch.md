@@ -840,8 +840,10 @@ under `persistent` mode it is journaled instead of rewritten on every `PutLogEve
 batch is appended to `cwlogs-events.wal`, and `cwlogs-events.json` is rewritten from memory on
 the `FLOCI_STORAGE_WAL_COMPACTION_INTERVAL_MS` cadence and at shutdown. The store keeps at most
 20,000 events per account (`FLOCI_SERVICES_CLOUDWATCHLOGS_MAX_STORED_EVENTS`), which bounds both
-the memory footprint and the size of each snapshot. `hybrid` remains the alternative when a
-bounded delay for every CloudWatch Logs store is acceptable. See
+the memory footprint and the size of each snapshot. Beyond that number the oldest events are
+evicted, but each log group keeps its newest ones: an equal share of half the number, with 10 groups
+1,000 events each. `hybrid` remains the alternative when a bounded delay for every CloudWatch Logs
+store is acceptable. See
 [Storage Modes](../configuration/storage.md#journaled-stores-under-persistent-mode).
 
 ### Examples

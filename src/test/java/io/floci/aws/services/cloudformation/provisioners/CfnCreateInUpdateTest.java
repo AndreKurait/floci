@@ -251,8 +251,9 @@ class CfnCreateInUpdateTest {
                         "arn:aws:states:us-east-1:000000000000:stateMachine:m:a", "ResourceNotFound",
                         "{'Name':'a','RoutingConfiguration':[{'StateMachineVersionArn':"
                                 + "'arn:aws:states:us-east-1:000000000000:stateMachine:m:1','Weight':100}]}"),
-                update(StepFunctionsVersionCfnProvisioner.class, "AWS::StepFunctions::StateMachineVersion",
-                        "arn:aws:states:us-east-1:000000000000:stateMachine:m:1", null,
+                // The stub a stack from before the type had a provisioner holds.
+                new Update(StepFunctionsVersionCfnProvisioner.class, "AWS::StepFunctions::StateMachineVersion",
+                        "Thing-1a2b3c4d", null, Map.of("Arn", "arn:aws:stub:::Thing"),
                         "{'StateMachineArn':'arn:aws:states:us-east-1:000000000000:stateMachine:m'}"),
                 update(TransferCfnProvisioner.class, "AWS::Transfer::User",
                         "arn:aws:transfer:us-east-1:000000000000:user/s-1/old", null,

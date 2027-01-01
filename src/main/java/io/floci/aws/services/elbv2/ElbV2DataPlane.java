@@ -1086,7 +1086,7 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
             offerHttp2(options, serverName -> http2Enabled(routedListener(listenerArn, false, true)));
         }
         ReloadingKeyManager keyManager = configureDedicatedTls(options, binding, listenerArn);
-        HttpServer server = vertx.createHttpServer(options);
+        HttpServer server = createHttpServer(options);
         Handler<HttpServerRequest> handler = req -> {
             if (readsPreface && !reachedNode(req.remoteAddress(), req.localAddress(),
                     req.connection().remoteAddress(true), server.actualPort())) {
@@ -1122,6 +1122,12 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
                 .setHttp2ClearTextEnabled(false)
                 .setMaxHeaderSize(MAX_REQUEST_HEADER_SIZE)
                 .setMaxInitialLineLength(MAX_REQUEST_LINE_LENGTH);
+    }
+
+    private HttpServer createHttpServer(HttpServerOptions options) {
+        HttpServer server = vertx.createHttpServer(options);
+        server.connectionHandler(ElbV2Http2Authority::install);
+        return server;
     }
 
     /** Has a TLS listener's socket negotiate HTTP/2 besides HTTP/1.1 for the server names {@code allowed} takes. */
@@ -1454,7 +1460,7 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
             ElbV2ClientCertificates.configure(options, () -> mutualTls().wanted(
                     servedBindings(port).map(ListenerBinding::mutual).filter(Objects::nonNull).toList()));
         }
-        HttpServer server = vertx.createHttpServer(options);
+        HttpServer server = createHttpServer(options);
         long generation = ++state.generation;
         servers.put(port, server);
         if (sharedTls) {
@@ -1463,7 +1469,7 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
         try {
             server.requestHandler(admitted(standaloneRequestHandler(port)));
             List<Sibling> siblings = createSiblings(server, hosts, host -> {
-                HttpServer sibling = vertx.createHttpServer(new HttpServerOptions(options).setHost(host));
+                HttpServer sibling = createHttpServer(new HttpServerOptions(options).setHost(host));
                 sibling.requestHandler(admitted(standaloneRequestHandler(port)));
                 return new Sibling(sibling::listen, sibling::close);
             });
@@ -1545,7 +1551,7 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
             offerHttp2(options, serverName -> http2Enabled(routedListener(arn, false, true)));
             askForClientCertificates(options, arn);
         }
-        HttpServer server = vertx.createHttpServer(options);
+        HttpServer server = createHttpServer(options);
         OwnedListener selected = new OwnedListener(binding.port(), binding.secure(), server::close, keyManager);
         ownedListeners.put(arn, selected);
         // This path already carries the protected helper's kernel-observed client tuple.
@@ -1799,7 +1805,7 @@ public class ElbV2DataPlane implements Resettable, AccountPurgeable {
                 return;
             }
         }
-        HttpServer server = vertx.createHttpServer(new HttpServerOptions(options).setUseProxyProtocol(false));
+        HttpServer server = createHttpServer(new HttpServerOptions(options).setUseProxyProtocol(false));
         synchronized (state) {
             if (stopping || portStates.get(port) != state || state.generation != generation
                     || servers.get(port) != primary) {

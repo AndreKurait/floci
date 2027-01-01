@@ -22,6 +22,7 @@ import com.github.dockerjava.api.command.StopContainerCmd;
 import com.github.dockerjava.api.command.VersionCmd;
 import com.github.dockerjava.api.command.WaitContainerCmd;
 import com.github.dockerjava.api.exception.ConflictException;
+import com.github.dockerjava.api.exception.DockerClientException;
 import com.github.dockerjava.api.exception.DockerException;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.AccessMode;
@@ -192,6 +193,7 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.ArgumentMatchers.longThat;
 import static org.mockito.ArgumentMatchers.startsWith;
 import static org.mockito.Mockito.*;
@@ -295,6 +297,8 @@ class ContainerLauncherTest {
         // Default: pass images through unchanged, matching the real EcrRegistryManager's
         // behavior for non-ECR-shaped images. Individual ECR-rewrite tests override this.
         lenient().when(ecrRegistryManager.rewriteImageUri(any()))
+                .thenAnswer(inv -> inv.getArgument(0));
+        lenient().when(ecrRegistryManager.rewriteImageUri(any(), any()))
                 .thenAnswer(inv -> inv.getArgument(0));
 
         launcher = newLauncher(imageResolver);
@@ -2863,14 +2867,17 @@ class ContainerLauncherTest {
         fn.setFunctionName("image-fn");
         fn.setPackageType("Image");
         fn.setImageUri("123456789012.dkr.ecr.us-east-1.amazonaws.com/backend-user:1");
+        fn.setResolvedImageUri("123456789012.dkr.ecr.us-east-1.amazonaws.com/backend-user@sha256:abc");
 
-        when(ecrRegistryManager.rewriteImageUri("123456789012.dkr.ecr.us-east-1.amazonaws.com/backend-user:1"))
+        when(ecrRegistryManager.rewriteImageUri("123456789012.dkr.ecr.us-east-1.amazonaws.com/backend-user:1",
+                "123456789012.dkr.ecr.us-east-1.amazonaws.com/backend-user@sha256:abc"))
                 .thenReturn("123456789012.dkr.ecr.us-east-1.localhost:4566/backend-user:1");
 
         launcher.launch(fn);
 
         ContainerSpec spec = captureRealContainerSpec();
-        verify(ecrRegistryManager).rewriteImageUri("123456789012.dkr.ecr.us-east-1.amazonaws.com/backend-user:1");
+        verify(ecrRegistryManager).rewriteImageUri("123456789012.dkr.ecr.us-east-1.amazonaws.com/backend-user:1",
+                "123456789012.dkr.ecr.us-east-1.amazonaws.com/backend-user@sha256:abc");
         assertEquals("123456789012.dkr.ecr.us-east-1.localhost:4566/backend-user:1",
                 spec.image());
     }
@@ -2881,14 +2888,17 @@ class ContainerLauncherTest {
         fn.setFunctionName("image-path-fn");
         fn.setPackageType("Image");
         fn.setImageUri("123456789012.dkr.ecr.us-east-1.amazonaws.com/backend-user:1");
+        fn.setResolvedImageUri("123456789012.dkr.ecr.us-east-1.amazonaws.com/backend-user@sha256:abc");
 
-        when(ecrRegistryManager.rewriteImageUri("123456789012.dkr.ecr.us-east-1.amazonaws.com/backend-user:1"))
+        when(ecrRegistryManager.rewriteImageUri("123456789012.dkr.ecr.us-east-1.amazonaws.com/backend-user:1",
+                "123456789012.dkr.ecr.us-east-1.amazonaws.com/backend-user@sha256:abc"))
                 .thenReturn("localhost:4566/123456789012/us-east-1/backend-user:1");
 
         launcher.launch(fn);
 
         ContainerSpec spec = captureRealContainerSpec();
-        verify(ecrRegistryManager).rewriteImageUri("123456789012.dkr.ecr.us-east-1.amazonaws.com/backend-user:1");
+        verify(ecrRegistryManager).rewriteImageUri("123456789012.dkr.ecr.us-east-1.amazonaws.com/backend-user:1",
+                "123456789012.dkr.ecr.us-east-1.amazonaws.com/backend-user@sha256:abc");
         assertEquals("localhost:4566/123456789012/us-east-1/backend-user:1",
                 spec.image());
     }
@@ -2953,6 +2963,113 @@ class ContainerLauncherTest {
         } finally {
             authorized.shutdown();
         }
+    }
+
+    /** Docker's classic image store keeps one image for a digest, here the one of another platform. */
+    @ParameterizedTest
+    @CsvSource({"true, arm64, linux/arm64", "true, x86_64, linux/amd64", "false, arm64, "})
+    void theSecondPlatformOfOneIndexStartsFromItsOwnManifest(boolean honoured, String architecture, String platform) {
+        when(config.services().lambda().honourArchitectures()).thenReturn(honoured);
+        LambdaImagePullService pulls = mock(LambdaImagePullService.class);
+        LambdaFunction function = deployedFromAnIndex(architecture);
+        DockerClientException taken = digestTaken();
+        if (platform != null) {
+            when(lifecycleManager.create(any(), eq(platform))).thenThrow(taken);
+        } else {
+            InfoCmd info = mock(InfoCmd.class);
+            when(info.exec()).thenReturn(new Info().withArchitecture("aarch64").withOsType("linux"));
+            when(dockerClient.infoCmd()).thenReturn(info);
+            when(lifecycleManager.create(any())).thenThrow(taken);
+        }
+        when(pulls.platformImage(INDEX, platform != null ? platform : "linux/arm64")).thenReturn(Optional.of(OWN_MANIFEST));
+        when(lifecycleManager.createFromImage(any(), eq(OWN_MANIFEST), eq(platform), isNull())).thenReturn("container-123");
+
+        ContainerLauncher authorized = launcherWith(pulls);
+        try {
+            authorized.launch(function);
+            verify(lifecycleManager).startCreated(eq("container-123"), any());
+            verify(pulls, never()).pull(any(), anyString(), any());
+        } finally {
+            authorized.shutdown();
+        }
+    }
+
+    @Test
+    void theSecondPlatformsOwnManifestIsPulledWithTheRolesPermissionsToo() {
+        when(config.services().iam().enforcementEnabled()).thenReturn(true);
+        when(config.services().lambda().honourArchitectures()).thenReturn(true);
+        LambdaImagePullService pulls = mock(LambdaImagePullService.class);
+        Supplier<AuthConfig> credentialSource = AuthConfig::new;
+        doAnswer(invocation -> invocation.<Function<Supplier<AuthConfig>, String>>getArgument(2).apply(credentialSource))
+                .when(pulls).pull(any(), anyString(), any());
+        LambdaFunction function = deployedFromAnIndex("arm64");
+        when(lifecycleManager.createWithCredentials(any(), eq("linux/arm64"), eq(credentialSource))).thenThrow(digestTaken());
+        when(pulls.platformImage(INDEX, "linux/arm64")).thenReturn(Optional.of(OWN_MANIFEST));
+        when(lifecycleManager.createFromImage(any(), eq(OWN_MANIFEST), eq("linux/arm64"), eq(credentialSource)))
+                .thenReturn("container-123");
+
+        ContainerLauncher authorized = launcherWith(pulls);
+        try {
+            authorized.launch(function);
+            verify(pulls).pull(eq(function), eq(INDEX), any());
+            verify(pulls).pull(eq(function), eq(OWN_MANIFEST), any());
+            verify(lifecycleManager).startCreated(eq("container-123"), any());
+
+            doThrow(new AwsException("AccessDeniedException", "Image pull denied", 403))
+                    .when(pulls).pull(any(), eq(OWN_MANIFEST), any());
+            assertEquals("Image pull denied",
+                    assertThrows(RuntimeException.class, () -> authorized.launch(function)).getMessage());
+        } finally {
+            authorized.shutdown();
+        }
+    }
+
+    @Test
+    void anotherFailureAndAnIndexTheRegistryCannotGiveStayTheFirstFailure() {
+        when(config.services().lambda().honourArchitectures()).thenReturn(true);
+        LambdaImagePullService pulls = mock(LambdaImagePullService.class);
+        LambdaFunction function = deployedFromAnIndex("arm64");
+        when(pulls.platformImage(any(), any())).thenReturn(Optional.empty());
+
+        ContainerLauncher authorized = launcherWith(pulls);
+        try {
+            for (RuntimeException failure : List.of(digestTaken(), new NotFoundException("manifest unknown"))) {
+                doThrow(failure).when(lifecycleManager).create(any(), eq("linux/arm64"));
+                assertSame(failure, assertThrows(RuntimeException.class, () -> authorized.launch(function)));
+            }
+            verify(pulls).platformImage(any(), any());
+            verify(lifecycleManager, never()).createFromImage(any(), any(), any(), any());
+        } finally {
+            authorized.shutdown();
+        }
+    }
+
+    private static final String INDEX = "localhost:4566/111111111111/us-east-1/image@sha256:" + "a".repeat(64);
+    private static final String OWN_MANIFEST = "localhost:4566/111111111111/us-east-1/image@sha256:" + "b".repeat(64);
+
+    private static DockerClientException digestTaken() {
+        return new DockerClientException("Could not pull image: cannot overwrite digest sha256:" + "a".repeat(64));
+    }
+
+    private LambdaFunction deployedFromAnIndex(String architecture) {
+        LambdaFunction function = new LambdaFunction();
+        function.setFunctionName("image");
+        function.setPackageType("Image");
+        function.setImageUri("localhost:4566/111111111111/us-east-1/image:latest");
+        function.setResolvedImageUri(INDEX);
+        function.setArchitectures(List.of(architecture));
+        when(ecrRegistryManager.rewriteImageUri(function.getImageUri(), INDEX)).thenReturn(INDEX);
+        return function;
+    }
+
+    private ContainerLauncher launcherWith(LambdaImagePullService pulls) {
+        ContainerReachableEndpoint endpoint =
+                new ContainerReachableEndpoint(config, dockerHostResolver, embeddedDnsServer, null, 4566);
+        return new ContainerLauncher(
+                new ContainerBuilder(config, dockerHostResolver, embeddedDnsServer), lifecycleManager,
+                logStreamer, imageResolver, runtimeApiServerFactory, dockerHostResolver,
+                config, ecrRegistryManager, layerService, new LaunchedContainerAwsEnv(endpoint),
+                executionRoleCredentials, codeVolumeFunctionStore(), null, pulls);
     }
 
     @Test

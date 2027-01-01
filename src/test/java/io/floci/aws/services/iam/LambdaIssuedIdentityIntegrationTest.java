@@ -3,6 +3,8 @@ package io.floci.aws.services.iam;
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.command.InspectContainerCmd;
 import com.github.dockerjava.api.command.InspectContainerResponse;
+import com.github.dockerjava.api.command.InspectImageCmd;
+import com.github.dockerjava.api.command.InspectImageResponse;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.auth.SigV4RequestValidator;
@@ -50,8 +52,12 @@ class LambdaIssuedIdentityIntegrationTest {
     private static final String BASE = "/_floci/lambda/issued-identities/";
     private static final String ACCOUNT = "000000000000";
     private static final String REGION = "us-east-1";
+    private static final String IMAGE_ID = "sha256:" + "ef".repeat(32);
     private static final String CONTAINER = "a".repeat(64);
     private static final String START = "2026-10-10T00:00:00Z";
+    private static final String DIGEST = "ab".repeat(32);
+    private static final String REPOSITORY = "localhost:4566/000000000000/us-east-1/app";
+    private static final String IMAGE = REPOSITORY + "@sha256:" + DIGEST;
     @Inject IamService iam;
     @Inject LambdaExecutionRoleCredentials issuer;
     @Inject LambdaFunctionStore functions;
@@ -430,6 +436,116 @@ class LambdaIssuedIdentityIntegrationTest {
         verify(credentials, Instant.now()).statusCode(403);
     }
 
+    @Test
+    void aFunctionFromAnImageIsIdentifiedByTheDigestItWasDeployedWith() throws Exception {
+        asImage(DIGEST);
+        SessionCreds derived = assume(credentials, true);
+        for (SessionCreds session : List.of(credentials, derived)) {
+            verify(session, Instant.now()).statusCode(200).body("lambda.codeSha256", equalTo(DIGEST))
+                    .body("lambda.functionArn", equalTo(function.getFunctionArn()));
+        }
+        container(false, START, IMAGE);
+        verify(credentials, Instant.now()).statusCode(403);
+        container(true, START, IMAGE);
+        verify(credentials, Instant.now()).statusCode(200);
+        issuer.unregister(ACCOUNT, credentials.accessKeyId());
+        verify(credentials, Instant.now()).statusCode(403);
+        verify(derived, Instant.now()).statusCode(403);
+    }
+
+    @Test
+    void aFunctionFromAnImageIsRefusedOnceItsImageOrRoleIsAnother() throws Exception {
+        asImage(DIGEST);
+        function.setResolvedImageUri(REPOSITORY + "@sha256:" + "cd".repeat(32));
+        functions.saveForAccount(ACCOUNT, REGION, function);
+        verify(credentials, Instant.now()).statusCode(403);
+        function.setResolvedImageUri(REPOSITORY + "@sha256:" + DIGEST);
+        functions.saveForAccount(ACCOUNT, REGION, function);
+        verify(credentials, Instant.now()).statusCode(200);
+        String role = function.getRole();
+        function.setRole(role + "-another");
+        functions.saveForAccount(ACCOUNT, REGION, function);
+        verify(credentials, Instant.now()).statusCode(403);
+        function.setRole(role);
+    }
+
+    @Test
+    void aContainerOfAnotherImageThanTheDeployedOneIsRefused() throws Exception {
+        asImage(DIGEST);
+        for (String runs : List.of(REPOSITORY + "@sha256:" + "cd".repeat(32), DIGEST, REPOSITORY + ":v1")) {
+            container(true, START, runs);
+            verify(credentials, Instant.now()).statusCode(403);
+        }
+        container(true, START, IMAGE);
+        verify(credentials, Instant.now()).statusCode(200);
+        container(true, START);
+        verify(credentials, Instant.now()).statusCode(403);
+    }
+
+    @Test
+    void aPublishedVersionFromAnImageKeepsItsIdentityWhenTheFunctionGetsAnotherImage() throws Exception {
+        asImage(DIGEST);
+        LambdaFunction version = new LambdaFunction();
+        version.setAccountId(ACCOUNT);
+        version.setFunctionName(function.getFunctionName());
+        version.setFunctionArn(function.getFunctionArn() + ":1");
+        version.setVersion("1");
+        version.setRole(function.getRole());
+        version.setPackageType("Image");
+        version.setImageUri(REPOSITORY + ":v1");
+        version.setResolvedImageUri(REPOSITORY + "@sha256:" + DIGEST);
+        version.setRevisionId(UUID.randomUUID().toString());
+        functions.saveForAccount(ACCOUNT, REGION, version);
+        SessionCreds ofVersion = bound(version);
+        function.setResolvedImageUri(REPOSITORY + "@sha256:" + "cd".repeat(32));
+        function.revise();
+        functions.saveForAccount(ACCOUNT, REGION, function);
+        verify(credentials, Instant.now()).statusCode(403);
+        verify(ofVersion, Instant.now()).statusCode(200).body("lambda.functionVersion", equalTo("1"))
+                .body("lambda.codeSha256", equalTo(DIGEST));
+    }
+
+    @Test
+    void aFunctionWhoseImageHasNoKnownDigestStaysRefusedAlsoWhenItIsLearntLater() throws Exception {
+        function.setPackageType("Image");
+        function.setImageUri(REPOSITORY + ":v1");
+        function.setResolvedImageUri(null);
+        functions.saveForAccount(ACCOUNT, REGION, function);
+        SessionCreds older = bound(function);
+        container(true, START, IMAGE);
+        verify(older, Instant.now()).statusCode(403);
+        function.setResolvedImageUri(REPOSITORY + "@sha256:" + DIGEST);
+        functions.saveForAccount(ACCOUNT, REGION, function);
+        verify(older, Instant.now()).statusCode(403);
+    }
+
+    @Test
+    void eachKindOfPackageKeepsItsOwnFormOfHash() throws Exception {
+        function.setCodeSha256(DIGEST);
+        functions.saveForAccount(ACCOUNT, REGION, function);
+        verify(bound(function), Instant.now()).statusCode(403);
+        asImage("A".repeat(43) + "=");
+        container(true, START, REPOSITORY + "@sha256:" + function.getCodeSha256());
+        verify(credentials, Instant.now()).statusCode(403);
+    }
+
+    private void asImage(String digest) throws Exception {
+        function.setPackageType("Image");
+        function.setImageUri(REPOSITORY + ":v1");
+        function.setResolvedImageUri(REPOSITORY + "@sha256:" + digest);
+        functions.saveForAccount(ACCOUNT, REGION, function);
+        credentials = bound(function);
+        container(true, START, IMAGE);
+    }
+
+    private SessionCreds bound(LambdaFunction of) {
+        SessionCreds issued = issuer.forFunction(of).orElseThrow();
+        issuedKeys.add(issued.accessKeyId());
+        issuer.bindContainer(of, issued.accessKeyId(), CONTAINER);
+        issuer.bindStartedContainer(of, issued.accessKeyId(), CONTAINER, START);
+        return issued;
+    }
+
     private SessionCreds assume(SessionCreds parent, boolean signed) {
         Map<String, String> parameters = Map.of("Action", "AssumeRole", "RoleArn", function.getRole(),
                 "RoleSessionName", "child-" + UUID.randomUUID());
@@ -460,10 +576,19 @@ class LambdaIssuedIdentityIntegrationTest {
     }
 
     private void container(boolean running, String start) throws Exception {
+        container(running, start, null);
+    }
+
+    private void container(boolean running, String start, String image) throws Exception {
         InspectContainerCmd command = mock(InspectContainerCmd.class);
         when(docker.inspectContainerCmd(CONTAINER)).thenReturn(command);
         when(command.exec()).thenReturn(JacksonConfig.jsonMapper().readValue("{\"Id\":\"" + CONTAINER
-                + "\",\"State\":{\"Running\":" + running + ",\"StartedAt\":\"" + start + "\"}}", InspectContainerResponse.class));
+                + "\",\"State\":{\"Running\":" + running + ",\"StartedAt\":\"" + start + "\"}"
+                + ",\"Image\":\"" + IMAGE_ID + "\",\"Config\":{\"Image\":\"" + IMAGE + "\"}}", InspectContainerResponse.class));
+        InspectImageCmd ofImage = mock(InspectImageCmd.class);
+        when(docker.inspectImageCmd(IMAGE_ID)).thenReturn(ofImage);
+        when(ofImage.exec()).thenReturn(JacksonConfig.jsonMapper().readValue("{\"Id\":\"" + IMAGE_ID + "\",\"RepoDigests\":["
+                + (image == null ? "" : "\"" + image + "\"") + "]}", InspectImageResponse.class));
     }
 
     private AwsRequestSigner lookupSigner() {
@@ -495,7 +620,7 @@ class LambdaIssuedIdentityIntegrationTest {
     private ValidatableResponse post(Map<String, String> request) {
         return given().contentType("application/json").body(request).post(BASE + "verify").then();
     }
-    private static Map<String, String> proof(SessionCreds session, Instant timestamp) throws Exception {
+    static Map<String, String> proof(SessionCreds session, Instant timestamp) throws Exception {
         String time = DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss'Z'").withZone(ZoneOffset.UTC).format(timestamp);
         String date = time.substring(0, 8);
         String text = "AWS4-HMAC-SHA256\n" + time + "\n" + date + "/us-east-1/sts/aws4_request\n" + "a".repeat(64);

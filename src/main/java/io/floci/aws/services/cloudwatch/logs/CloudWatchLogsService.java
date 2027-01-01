@@ -104,7 +104,7 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable, Acco
     @Inject
     CloudWatchLogsCrossAccountService accountPolicies;
     private final int maxEventsPerQuery;
-    /** Ceiling on stored events across every group in an account; the oldest are evicted first once exceeded. */
+    /** Ceiling on stored events across every group in an account; see {@link #evictEventsBeyondCapacity}. */
     private final int maxStoredEvents;
     /**
      * Monotonic counter assigning an ingestion sequence to each stored event. Seeded from
@@ -1346,30 +1346,33 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable, Acco
     }
 
     /**
-     * Keeps an account's event store under {@link #maxStoredEvents} by dropping the oldest events.
+     * Keeps an account's event store under {@link #maxStoredEvents} by dropping the oldest events,
+     * but leaves each group its newest ones: half the ceiling, shared equally by the groups that hold
+     * events. So a chatty group does not empty a quiet one, and the other half goes to whoever writes.
      * The ceiling bounds the memory footprint and the snapshot that the store is compacted into:
      * under persistent mode a batch is appended to the journal and the whole store is rewritten
      * only on the compaction interval, but without a ceiling a chatty function would still grow
      * every snapshot without bound.
      * <p>
-     * The oldest events come from the account's {@link LogEventIndex}, so an ingest at the
-     * ceiling costs a few index operations rather than a sort of the whole store.
+     * The events to drop come from the account's {@link LogEventIndex}, so an ingest at the
+     * ceiling costs a few index operations for each event, however many groups there are.
      */
     private void evictEventsBeyondCapacity(String accountId, LogEventIndex index) {
         int excess = index.size() - maxStoredEvents;
         if (excess <= 0) {
             return;
         }
-        for (String key : index.oldest(excess)) {
+        for (int i = 0; i < excess; i++) {
+            String key = index.nextToDrop();
             deleteForAccount(eventStore, accountId, key);
             index.remove(key);
         }
-        LOG.debugv("Evicted {0} oldest log event(s) to stay within the {1}-event store ceiling", excess, maxStoredEvents);
+        LOG.debugv("Evicted {0} log event(s) to stay within the {1}-event store ceiling", excess, maxStoredEvents);
     }
 
     /** The account's event index; every write to the account's events holds its monitor. */
     LogEventIndex eventIndex(String account) {
-        return eventIndexes.computeIfAbsent(account, a -> new LogEventIndex());
+        return eventIndexes.computeIfAbsent(account, a -> new LogEventIndex(maxStoredEvents));
     }
 
     /** Refills a stale index from the store. The caller holds the index's monitor. */

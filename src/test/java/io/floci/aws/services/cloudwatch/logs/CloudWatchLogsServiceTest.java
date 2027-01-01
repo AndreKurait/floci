@@ -35,6 +35,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Predicate;
+import java.util.stream.LongStream;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -447,6 +448,96 @@ class CloudWatchLogsServiceTest {
         assertEquals(List.of(4000L, 5000L), storedTimestamps(capped, "/app/logs", "stream-2"));
     }
 
+    private static void group(CloudWatchLogsService target, String group, long first, int count) {
+        target.createLogGroup(group, null, null, REGION);
+        target.createLogStream(group, "stream-1", REGION);
+        write(target, group, first, count);
+    }
+
+    private static void write(CloudWatchLogsService target, String group, long first, int count) {
+        target.putLogEvents(group, "stream-1", eventsAt(LongStream.range(first, first + count).toArray()), REGION);
+    }
+
+    /** What the group holds: the number of events, and the oldest timestamp. */
+    private static List<Long> held(CloudWatchLogsService target, String group) {
+        List<LogEvent> events = target.getLogEvents(group, "stream-1", null, null, 10_000, true, null, REGION).events();
+        return List.of((long) events.size(), events.isEmpty() ? -1L : events.getFirst().getTimestamp());
+    }
+
+    @Test
+    void chattyGroupsLeaveAQuietOneItsNewestEvents() {
+        CloudWatchLogsService capped = serviceWithStoredEventCeiling(400);
+        group(capped, "/quiet", 0, 60);
+        List<String> chatty = List.of("/a", "/b", "/c", "/d");
+        for (String name : chatty) {
+            group(capped, name, 1_000, 1);
+        }
+
+        for (int round = 0; round < 20; round++) {
+            for (String name : chatty) {
+                write(capped, name, 2_000 + 100 * round, 50);
+            }
+        }
+
+        assertEquals(List.of(40L, 20L), held(capped, "/quiet"), "a fifth of 200, its newest");
+        assertEquals(List.of(90L, 3_810L), held(capped, "/a"), "the chatty ones share the rest by age");
+        assertEquals(List.of(90L, 3_810L), held(capped, "/d"));
+    }
+
+    @Test
+    void anActiveGroupBesideManyIdleOnesKeepsWhatItHasJustWritten() {
+        CloudWatchLogsService capped = serviceWithStoredEventCeiling(20_000);
+        for (int i = 0; i < 400; i++) {
+            group(capped, "/idle-" + i, 100 * i, 50);
+        }
+
+        group(capped, "/active", 1_000_000, 500);
+
+        assertEquals(List.of(500L, 1_000_000L), held(capped, "/active"));
+        assertEquals(List.of(24L, 26L), held(capped, "/idle-0"), "the oldest group goes down to its minimum");
+        assertEquals(List.of(50L, 39_900L), held(capped, "/idle-399"));
+    }
+
+    @Test
+    void manyActiveGroupsKeepTheSameSpanOfTime() {
+        CloudWatchLogsService capped = serviceWithStoredEventCeiling(1_000);
+        for (int i = 0; i < 100; i++) {
+            group(capped, "/active-" + i, 0, 1);
+        }
+
+        for (int round = 1; round <= 50; round++) {
+            for (int i = 0; i < 100; i++) {
+                write(capped, "/active-" + i, 10L * round, 1);
+            }
+        }
+
+        for (int i = 0; i < 100; i++) {
+            assertEquals(List.of(10L, 410L), held(capped, "/active-" + i));
+        }
+    }
+
+    @Test
+    void theMinimumFollowsTheNumberOfGroups() {
+        CloudWatchLogsService capped = serviceWithStoredEventCeiling(100);
+        group(capped, "/quiet", 0, 50);
+        group(capped, "/busy", 1_000, 200);
+        assertEquals(List.of(25L, 25L), held(capped, "/quiet"), "half of 50");
+
+        group(capped, "/third", 1_000, 1);
+        group(capped, "/fourth", 1_000, 1);
+        group(capped, "/fifth", 1_000, 1);
+        write(capped, "/busy", 2_000, 100);
+        assertEquals(List.of(10L, 40L), held(capped, "/quiet"), "a fifth of 50");
+
+        for (String name : List.of("/third", "/fourth", "/fifth")) {
+            capped.deleteLogGroup(name, REGION);
+        }
+        write(capped, "/quiet", 3_000, 30);
+        write(capped, "/busy", 4_000, 100);
+        assertEquals(List.of(25L, 3_005L), held(capped, "/quiet"), "half of 50 again");
+        assertEquals(List.of(75L, 4_025L), held(capped, "/busy"));
+    }
+
     @Test
     void putLogEventsKeepsEverythingWhileUnderTheStoredEventCeiling() {
         CloudWatchLogsService capped = serviceWithStoredEventCeiling(3);
@@ -708,6 +799,28 @@ class CloudWatchLogsServiceTest {
         after.putLogEvents("/app/logs", "stream-1", eventsAt(4000), REGION);
 
         assertEquals(List.of(2000L, 3000L, 4000L), storedTimestamps(after, "/app/logs", "stream-1"));
+    }
+
+    @Test
+    void aFullStoreOfManyIdleGroupsFromBeforeARestartKeepsEachGroupsMinimum() {
+        InMemoryStorage<String, LogGroup> groups = new InMemoryStorage<>();
+        InMemoryStorage<String, LogStream> streams = new InMemoryStorage<>();
+        InMemoryStorage<String, LogEvent> events = new InMemoryStorage<>();
+        CloudWatchLogsService before = new CloudWatchLogsService(groups, streams, events,
+                new InMemoryStorage<>(), new InMemoryStorage<>(), 10000, 2_000,
+                new RegionResolver(REGION, "000000000000"));
+        for (int i = 0; i < 100; i++) {
+            group(before, "/idle-" + i, 100 * i, 20);
+        }
+
+        CloudWatchLogsService after = new CloudWatchLogsService(groups, streams, events,
+                new InMemoryStorage<>(), new InMemoryStorage<>(), 10000, 2_000,
+                new RegionResolver(REGION, "000000000000"));
+        group(after, "/active", 1_000_000, 3_000);
+
+        assertEquals(List.of(9L, 11L), held(after, "/idle-0"));
+        assertEquals(List.of(9L, 9_911L), held(after, "/idle-99"));
+        assertEquals(List.of(1_100L, 1_001_900L), held(after, "/active"));
     }
 
     @Test

@@ -637,8 +637,8 @@ AWS::Signer::ProfilePermission	engine
 AWS::Signer::SigningProfile	engine
 AWS::StepFunctions::Activity	engine
 AWS::StepFunctions::StateMachine	own:The state machine snapshot tracks the previous ARN and cleanup attempts.
-AWS::StepFunctions::StateMachineAlias	provisioner
-AWS::StepFunctions::StateMachineVersion	provisioner
+AWS::StepFunctions::StateMachineAlias	engine
+AWS::StepFunctions::StateMachineVersion	engine
 AWS::Transfer::Server	own:Another Domain makes another server. One held by its ID gets its ARN in place.
 AWS::Transfer::User	provisioner
 AWS::VerifiedPermissions::IdentitySource	engine

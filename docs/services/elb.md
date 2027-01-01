@@ -605,6 +605,10 @@ Load balancers that share a port in Floci can also share an HTTP/2 connection. A
 `routing.http2.enabled` set to `false` gets a 421, so that the client sends it over another connection. This includes
 connections opened before the attribute changed.
 
+An HTTP/2 request may carry `Host` beside `:authority`. The two may differ in the scheme's default port, such as
+`example.com` and `example.com:443`, and the target then gets the `Host` header's spelling under the Host rules above.
+A request whose two values name different hosts or ports is reset with `PROTOCOL_ERROR`.
+
 The target group's `ProtocolVersion` picks the protocol its targets get. Each combination follows
 [the AWS table](https://docs.aws.amazon.com/elasticloadbalancing/latest/application/load-balancer-target-groups.html#target-group-protocol-version),
 and one it lists as an error gets a 464 response:

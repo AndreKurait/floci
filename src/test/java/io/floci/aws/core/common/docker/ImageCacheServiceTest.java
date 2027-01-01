@@ -1094,6 +1094,11 @@ class ImageCacheServiceTest {
 
         assertTrue(failure.getMessage().contains("cannot overwrite digest"), failure.getMessage());
         assertEquals(2, daemon.pulls.get(), "a repetition would fail the same way");
+        AuthConfig credentials = new AuthConfig().withRegistryAddress("docker.io");
+        failure = assertThrows(DockerClientException.class,
+                () -> service.ensureImageExistsWithCredentials(untagged, "linux/arm64", () -> credentials));
+        assertTrue(ImageCacheService.digestTaken(failure), failure.getMessage());
+        assertEquals(3, daemon.pulls.get(), "nor does it change with credentials");
     }
 
     @Test
