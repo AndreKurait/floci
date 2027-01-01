@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.PassedRoleLookups;
 import io.floci.aws.core.common.RequestChecks;
 import io.floci.aws.services.cloudcontrol.CloudControlHandlerAuthorizer;
 import io.floci.aws.services.cloudcontrol.CloudControlHandlerAuthorizer.HandlerPrincipal;
@@ -16,6 +17,7 @@ import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -53,10 +55,12 @@ public class StackHandlerAuthorizer {
     public static final String FAILED_UPDATE_ATTR = "__FlociFailedHandlerUpdate";
 
     private final CloudControlHandlerAuthorizer handlers;
+    private final PassedRoleLookups passedRoles;
 
     @Inject
-    public StackHandlerAuthorizer(CloudControlHandlerAuthorizer handlers) {
+    public StackHandlerAuthorizer(CloudControlHandlerAuthorizer handlers, PassedRoleLookups passedRoles) {
         this.handlers = handlers;
+        this.passedRoles = passedRoles;
     }
 
     /** Who a stack operation's handlers make their calls as, given the role in force for it. */
@@ -99,26 +103,30 @@ public class StackHandlerAuthorizer {
      * Why {@code principal} may not hand the resource of {@code typeName} whose resolved properties are
      * {@code properties} the roles they name, before a call of {@code handler}, as CloudFormation reports it, or
      * empty: each role they name is decided with the vendored action, as AWS's emulator decides it, where it decides
-     * it ({@link CfnHandlerRefusals#passesRoles}). The service the roles go to is the one every call the handler
-     * makes that passes a role names, from the passed role table ({@link RequestChecks#passedToContext}).
+     * it ({@link CfnHandlerRefusals#passesRoles}). The roles are those the passed role table reads in the calls the
+     * type's schema lists for the handler, each with the service its call hands it to, by its name, inside a document
+     * or held by an instance profile or a task definition too ({@link RequestChecks#rolesInProperties}), and any other
+     * the emulator finds by the property's name ({@link CfnHandlerRefusals#passedRoles}). The service those go to is
+     * the one every call the handler makes that passes a role names ({@link RequestChecks#passedToContext}).
      */
     public Optional<String> passRoleRefusal(String typeName, Handler handler, JsonNode properties,
-                                            HandlerPrincipal principal) {
+                                            HandlerPrincipal principal, String region, String accountId) {
         if (principal == null || properties == null
                 || !CfnHandlerRefusals.passesRoles(handler, principal instanceof Caller)) {
             return Optional.empty();
         }
-        List<String> roles = CfnHandlerRefusals.passedRoles(properties);
-        if (roles.isEmpty()) {
-            return Optional.empty();
-        }
-        Map<String, List<String>> keys = CfnHandlerPermissions.of(typeName, handler)
-                .map(RequestChecks::passedToContext).orElse(Map.of());
-        for (String role : roles) {
-            Optional<String> refused = principal.refusal(CfnHandlerRefusals.passRoleAction(), role, keys);
+        List<String> actions = CfnHandlerPermissions.of(typeName, handler).orElse(List.of());
+        RequestChecks.PropertyRoles read =
+                RequestChecks.rolesInProperties(actions, properties, region, accountId, passedRoles);
+        List<RequestChecks.Check> passed = new ArrayList<>(read.checks());
+        Map<String, List<String>> keys = RequestChecks.passedToContext(actions);
+        CfnHandlerRefusals.passedRoles(read.unread()).forEach(role -> passed.add(
+                new RequestChecks.Check(CfnHandlerRefusals.passRoleAction(), role, keys)));
+        for (RequestChecks.Check check : passed) {
+            Optional<String> refused = principal.refusal(check.action(), check.resource(), check.context());
             if (refused.isPresent()) {
-                LOG.infov("IAM enforcement DENY: {0} handler of {1} passing {2}: {3}", handler, typeName, role,
-                        refused.get());
+                LOG.infov("IAM enforcement DENY: {0} handler of {1} passing {2}: {3}", handler, typeName,
+                        check.resource(), refused.get());
                 return refused.map(message -> CfnHandlerRefusals.passRoleReason(typeName, message));
             }
         }

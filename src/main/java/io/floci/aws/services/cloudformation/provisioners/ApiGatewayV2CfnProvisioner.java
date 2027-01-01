@@ -237,7 +237,7 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
         }
 
         // Read before anything changes, so a document that cannot be read leaves the API as it was.
-        JsonNode body = OpenApiDocuments.resolve(props, engine, s3Service, objectMapper);
+        JsonNode body = OpenApiDocuments.resolve(props, ctx, s3Service, objectMapper);
 
         boolean created = !ctx.isUpdate();
         Api api;

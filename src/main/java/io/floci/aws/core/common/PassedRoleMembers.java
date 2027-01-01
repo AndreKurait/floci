@@ -110,6 +110,13 @@ final class PassedRoleMembers {
         boolean inHolder() {
             return !when.isEmpty() && steps.size() > 1;
         }
+
+        /** The member at another path, for a structure that holds a part of a request or spells its names otherwise. */
+        Member at(List<Step> steps) {
+            return new Member(path, steps, null, passedTo, byName, instanceProfile, taskDefinition, openApi, payload,
+                    pipeline, when, heldBy, document, documentYamlWhen, instance, unless, exceptRoles, launchTemplate,
+                    fallback, runbook, in);
+        }
     }
 
     /**

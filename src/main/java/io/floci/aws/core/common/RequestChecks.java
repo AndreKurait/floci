@@ -355,9 +355,31 @@ public final class RequestChecks {
     private static List<Check> passedRoles(String operation, SentRequest request, String partition, String region,
                                            String accountId, PassedRoleLookups roles) {
         PassedRoleLookups lookups = roles != null ? roles : new PassedRoleLookups(null, List.of());
+        return passChecks(PassedRoles.ofRequest(operation, request, lookups.in(partition, accountId, region)));
+    }
+
+    /**
+     * {@code iam:PassRole} on each role a resource's properties hand over by the calls its handler makes
+     * ({@code checks}), and the properties without the roles' ARNs these were read from ({@code unread}).
+     */
+    public record PropertyRoles(List<Check> checks, JsonNode unread) {
+    }
+
+    /**
+     * {@code iam:PassRole} on each role a resource handler allowed {@code actions} passes with the calls it makes for a
+     * resource of {@code properties}, each with the service its call hands it to: the roles the passed role table reads
+     * in those calls' requests, found among the properties by {@link PassedRoleProperties}.
+     */
+    public static PropertyRoles rolesInProperties(Collection<String> actions, JsonNode properties, String region,
+                                                  String accountId, PassedRoleLookups roles) {
+        PassedRoleProperties.Read read = PassedRoleProperties.of(actions, properties,
+                roles.in(AwsRegions.partitionFor(region), accountId, region));
+        return new PropertyRoles(passChecks(read.roles()), read.unread());
+    }
+
+    private static List<Check> passChecks(List<PassedRoles.PassedRole> roles) {
         List<Check> checks = new ArrayList<>();
-        for (PassedRoles.PassedRole passed : PassedRoles.ofRequest(operation, request,
-                lookups.in(partition, accountId, region))) {
+        for (PassedRoles.PassedRole passed : roles) {
             checks.add(new Check(PassedRoles.action(), passed.roleArn(), passed.passedToService() == null ? Map.of()
                     : Map.of(PassedRoles.passedToServiceKey(), List.of(passed.passedToService()))));
         }

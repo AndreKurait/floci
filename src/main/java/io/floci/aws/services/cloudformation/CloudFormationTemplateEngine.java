@@ -483,6 +483,55 @@ public class CloudFormationTemplateEngine {
     }
 
     /**
+     * {@code node} as its provisioner resolves it, for a check made before the provisioner runs: a reference that
+     * does not resolve stands as it is written, and a member or list item that fails to resolve is left out alone,
+     * as the provisioner may read the others without it. Leaves the unresolved list as it was.
+     */
+    JsonNode resolveNodeForCheck(JsonNode node) {
+        int before = unresolvedIntrinsics.size();
+        try {
+            return resolveNodeOmittingNoValue(node);
+        } catch (RuntimeException e) {
+            LOG.debugv(e, "A value did not resolve, so a check is made without it");
+            return resolvedMembers(node);
+        } finally {
+            unresolvedIntrinsics.subList(before, unresolvedIntrinsics.size()).clear();
+        }
+    }
+
+    /** The members of the object or list {@code node} stands for that resolve; missing when it stands for neither. */
+    private JsonNode resolvedMembers(JsonNode node) {
+        JsonNode shape;
+        try {
+            shape = resolvePropertyShape(node);
+        } catch (RuntimeException e) {
+            LOG.debugv(e, "A value did not resolve, so a check is made without its members");
+            return MissingNode.getInstance();
+        }
+        if (shape.isArray()) {
+            ArrayNode items = objectMapper.createArrayNode();
+            for (JsonNode item : shape) {
+                JsonNode resolved = resolveNodeForCheck(item);
+                if (!resolved.isMissingNode()) {
+                    items.add(resolved);
+                }
+            }
+            return items;
+        }
+        if (!shape.isObject() || callsIntrinsic(shape)) {
+            return MissingNode.getInstance();
+        }
+        ObjectNode members = objectMapper.createObjectNode();
+        for (Map.Entry<String, JsonNode> member : shape.properties()) {
+            JsonNode resolved = resolveNodeForCheck(member.getValue());
+            if (!resolved.isMissingNode()) {
+                members.set(member.getKey(), resolved);
+            }
+        }
+        return members;
+    }
+
+    /**
      * The template node with every {@code AWS::NoValue} that stands for a member, a list item or an
      * {@code Fn::If} branch left out, and every {@code Fn::If} outside another function replaced by
      * the branch its condition chooses; other intrinsic calls stay as they are, unresolved. A

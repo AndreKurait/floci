@@ -163,6 +163,13 @@ class IamAuthorizedActionsTest {
     }
 
     @Test
+    void anOperationAuthorizedByItsRequestsMethodHasAnActionForEachMethod() {
+        assertEquals(List.of("apigateway:DELETE", "apigateway:GET", "apigateway:PATCH", "apigateway:POST",
+                "apigateway:PUT"), IamAuthorizedActions.actionsFor("apigateway", "PutIntegration"));
+        assertEquals(List.of("sqs:SendMessage"), IamAuthorizedActions.actionsFor("sqs", "SendMessageBatch"));
+    }
+
+    @Test
     void budgetsOperationsAreAuthorizedAsModifyBudgetOrViewBudget() {
         assertEquals("budgets:ModifyBudget", IamAuthorizedActions.actionFor("budgets", "CreateBudget"));
         assertEquals("budgets:ModifyBudget", IamAuthorizedActions.actionFor("budgets", "UpdateSubscriber"));

@@ -67,7 +67,7 @@ class PassedRolesTest {
      * path {@code /app/}. Service Catalog holds a launch constraint {@code cons-launch} and a notification
      * constraint {@code cons-notify}. The instance profile {@code 123456} holds the role {@code numbered-instance}.
      */
-    private static final PassedRoles.Lookups LOOKUPS = new PassedRoles.Lookups() {
+    static final PassedRoles.Lookups LOOKUPS = new PassedRoles.Lookups() {
         @Override
         public List<String> instanceProfileRoleArns(String profileName, String profileArn) {
             if ("web-profile".equals(profileName)) {

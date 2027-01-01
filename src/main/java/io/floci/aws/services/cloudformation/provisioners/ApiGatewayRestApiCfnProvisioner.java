@@ -486,7 +486,7 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         // it becomes the RestApi's Body with no synthesized Resource or Method, so putRestApi plus
         // applyOpenApiSpec is the only place that turns it into resources and methods. Resolved
         // before anything changes, so a document that cannot be read leaves the API as it was.
-        JsonNode openApiDocument = OpenApiDocuments.resolve(props, engine, s3Service, objectMapper);
+        JsonNode openApiDocument = OpenApiDocuments.resolve(props, ctx, s3Service, objectMapper);
         // The declared resource policy, which takes the place of one the document carries. An update that
         // drops the Policy of the previous template clears it; one set outside the stack stays.
         String policy = props == null ? null : engine.resolveJsonAttributeStrict(props.path("Policy"));

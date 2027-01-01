@@ -8,6 +8,7 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RequestResources;
 import io.floci.aws.core.common.TaggingApiActions;
 import io.floci.aws.core.common.VendoredResources;
+import jakarta.ws.rs.HttpMethod;
 import jakarta.ws.rs.core.MultivaluedMap;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -92,6 +93,9 @@ public final class IamAuthorizedActions {
     private static final Pattern CLAIM = Pattern.compile("[a-z][a-z0-9_]*");
     /** An action as the generator writes one: {@code <namespace>:<Action>}. */
     private static final Pattern ACTION = Pattern.compile("[a-z0-9-]+:[A-Za-z]+");
+    /** The methods an operation authorized by its request's method is an action of. */
+    private static final List<String> METHODS = List.of(HttpMethod.DELETE, HttpMethod.GET, HttpMethod.PATCH,
+            HttpMethod.POST, HttpMethod.PUT);
     /** A code a failed operation reports, as the guide's table of them sets it: one word, S3AccessDenied. */
     private static final Pattern FAILURE_CODE = Pattern.compile("[A-Z][A-Za-z0-9]+");
     /** A namespace as the generator writes one, the part of an action before its colon. */
@@ -1573,6 +1577,16 @@ public final class IamAuthorizedActions {
             return query != null && query.containsKey(versioned.parameter()) ? versioned.with() : versioned.without();
         }
         return actionFor(namespace, operation, method);
+    }
+
+    /**
+     * The actions a request for {@code operation} under {@code namespace} can be authorized as: the one AWS checks for
+     * it, or for an operation authorized by its request's method that of each method ({@code apigateway:PUT}).
+     */
+    public static List<String> actionsFor(String namespace, String operation) {
+        return Holder.TABLE.byMethod().contains(namespace + ":" + operation)
+                ? METHODS.stream().map(method -> namespace + ":" + method).toList()
+                : List.of(actionFor(namespace, operation));
     }
 
     /**

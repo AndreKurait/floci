@@ -19,7 +19,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
-import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.regex.Pattern;
 
@@ -156,17 +155,17 @@ public class CfnResourceDispatcher {
                 delegatedRoleBoundaryArn, priorEngine, callerPrincipalArn, null);
     }
 
-    /** The same, telling {@code generatedNames} each name the provisioner generates; see {@link ProvisionContext}. */
+    /** The same, telling {@code checks} what the provisioner finds out; see {@link ProvisionContext}. */
     public StackResource provision(String logicalId, String resourceType, JsonNode properties,
                                    CloudFormationTemplateEngine engine, String region, String accountId,
                                    String stackName, String existingPhysicalId,
                                    Map<String, String> existingAttributes, Consumer<StackEvent> progress,
                                    JsonNode priorProperties, PropertyChanges changes,
                                    String delegatedRoleBoundaryArn, CloudFormationTemplateEngine priorEngine,
-                                   String callerPrincipalArn, BiConsumer<String, String> generatedNames) {
+                                   String callerPrincipalArn, HandlerChecks checks) {
         return provision(logicalId, resourceType, properties, engine, region, accountId, stackName,
                 existingPhysicalId, existingAttributes, progress, priorProperties, changes,
-                delegatedRoleBoundaryArn, priorEngine, callerPrincipalArn, true, generatedNames);
+                delegatedRoleBoundaryArn, priorEngine, callerPrincipalArn, true, checks);
     }
 
     public StackResource provisionPreviousProperties(StackResource previous, JsonNode properties, CloudFormationTemplateEngine engine,
@@ -189,7 +188,7 @@ public class CfnResourceDispatcher {
                                     JsonNode priorProperties, PropertyChanges changes,
                                     String delegatedRoleBoundaryArn, CloudFormationTemplateEngine priorEngine,
                                     String callerPrincipalArn, boolean inStack,
-                                    BiConsumer<String, String> generatedNames) {
+                                    HandlerChecks checks) {
         StackResource resource = new StackResource();
         resource.setLogicalId(logicalId);
         resource.setResourceType(resourceType);
@@ -210,7 +209,7 @@ public class CfnResourceDispatcher {
                 }
                 ProvisionContext ctx = new ProvisionContext(engine, region, accountId, stackName, existingPhysicalId,
                         progress, priorProperties, changes, delegatedRoleBoundaryArn, priorEngine, callerPrincipalArn,
-                        generatedNames);
+                        checks);
                 // Read on every provision, before the provisioner runs, so a missing or malformed table
                 // fails ahead of any side effect, on a create as on an update.
                 boolean engineRecords = CfnReplacementPolicy.engineRecords(resourceType) && ctx.isUpdate();

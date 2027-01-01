@@ -27,6 +27,7 @@ import io.floci.aws.services.cloudformation.model.TemplateSummary;
 import io.floci.aws.services.cloudformation.provisioners.CfnDynamicReferences;
 import io.floci.aws.services.cloudformation.provisioners.CfnResourceDispatcher;
 import io.floci.aws.services.cloudformation.provisioners.CfnRollback;
+import io.floci.aws.services.cloudformation.provisioners.HandlerChecks;
 import io.floci.aws.services.cloudformation.provisioners.PropertyChanges;
 import io.floci.aws.services.cloudformation.provisioners.ProvisionContext;
 import io.floci.aws.services.cloudformation.provisioners.ReplacementCleanup;
@@ -3838,9 +3839,9 @@ public class CloudFormationService implements ResourceProvider {
                         if (changedWhilePaused && baseline == stable) {
                             changes = changes.rewritingUnchanged();
                         }
+                        Handler handler = !updating || replaces ? Handler.CREATE : Handler.UPDATE;
                         if (dispatcher.provisions(type)) {
-                            Optional<String> refusedPass = passRoleRefusal(type,
-                                    !updating || replaces ? Handler.CREATE : Handler.UPDATE, provisionProps);
+                            Optional<String> refusedPass = passRoleRefusal(type, handler, provisionProps);
                             if (refusedPass.isPresent()) {
                                 return refusedCall(refusedPass.get(), priorId);
                             }
@@ -3869,14 +3870,18 @@ public class CloudFormationService implements ResourceProvider {
                                 return refusedCall(refused.get(), priorId);
                             }
                         }
+                        ResourceChecks checks = new ResourceChecks(handler, createCheck);
                         StackResource provisioned = dispatcher.provision(logicalId, type, provisionProps,
                                 engine, region, accountId, stack.getStackName(),
                                 priorId, previousResource == null ? Map.of() : previousResource.getAttributes(),
                                 this::report,
                                 priorProps, changes, stack.getDelegatedRoleBoundaryArn(), baseline.engine(),
-                                stack.getCallerPrincipalArn(), createCheck == null ? null : createCheck::generated);
+                                stack.getCallerPrincipalArn(), checks);
                         if (createCheck != null && createCheck.refusal().isPresent()) {
                             return refusedCall(createCheck.refusal().get(), priorId);
+                        }
+                        if (checks.refusedDefinition != null) {
+                            return refusedCall(checks.refusedDefinition, priorId);
                         }
                         if (decided != null) {
                             recordHandlerModel(provisioned, type, decided, priorId, priorAttrs);
@@ -3892,9 +3897,45 @@ public class CloudFormationService implements ResourceProvider {
                      * the create or update it carries out.
                      */
                     private Optional<String> passRoleRefusal(String type, Handler handler, JsonNode properties) {
+                        return resolvedPassRoleRefusal(type, handler, stack.getHandlerPrincipal() == null ? null
+                                : handlerState(properties, engine));
+                    }
+
+                    private Optional<String> resolvedPassRoleRefusal(String type, Handler handler,
+                                                                     JsonNode properties) {
                         HandlerPrincipal passing = stackHandlers == null ? null : stack.getHandlerPrincipal();
                         return passing == null ? Optional.empty() : stackHandlers.passRoleRefusal(type, handler,
-                                handlerState(properties, engine), passing);
+                                properties, passing, region, accountId);
+                    }
+
+                    /** What is decided of the resource while its provisioner runs, and the refusal of a definition. */
+                    private final class ResourceChecks implements HandlerChecks {
+
+                        private final Handler handler;
+                        private final StackHandlerAuthorizer.CreateCheck createCheck;
+                        private String refusedDefinition;
+
+                        private ResourceChecks(Handler handler, StackHandlerAuthorizer.CreateCheck createCheck) {
+                            this.handler = handler;
+                            this.createCheck = createCheck;
+                        }
+
+                        @Override
+                        public void generatedName(String forLogicalId, String name) {
+                            if (createCheck != null) {
+                                createCheck.generated(forLogicalId, name);
+                            }
+                        }
+
+                        /** A definition kept in S3 passes the roles that one given as the {@code Body} does. */
+                        @Override
+                        public void apiDefinition(JsonNode definition) {
+                            resolvedPassRoleRefusal(type, handler, JsonNodeFactory.instance.objectNode()
+                                    .set("Body", definition)).ifPresent(reason -> {
+                                refusedDefinition = reason;
+                                throw new IllegalStateException(reason);
+                            });
+                        }
                     }
 
                     /** The resource whose handler was refused its call, which keeps what it had. */
@@ -4832,27 +4873,12 @@ public class CloudFormationService implements ResourceProvider {
     }
 
     /**
-     * {@code properties}, a resource's in the template, each resolved as its provisioner resolves it; one that does not
-     * resolve is left out, and its provisioner reports it.
+     * {@code properties}, a resource's in the template, resolved as its provisioner resolves them, so its handler's
+     * calls are decided for what the provisioner sends.
      */
     private JsonNode handlerState(JsonNode properties, CloudFormationTemplateEngine engine) {
-        ObjectNode state = objectMapper.createObjectNode();
-        if (properties == null || !properties.isObject()) {
-            return state;
-        }
-        for (Map.Entry<String, JsonNode> property : properties.properties()) {
-            try {
-                JsonNode resolved = engine.resolveKnownNode(property.getValue());
-                if (resolved != null && !resolved.isMissingNode()) {
-                    state.set(property.getKey(), resolved);
-                }
-            } catch (RuntimeException e) {
-                // The provisioner resolves it again, and fails the resource with the reason.
-                LOG.debugv(e, "Property {0} did not resolve, so its handler''s calls are decided without it",
-                        property.getKey());
-            }
-        }
-        return state;
+        return properties == null || !properties.isObject() ? objectMapper.createObjectNode()
+                : engine.resolveNodeForCheck(properties);
     }
 
     /**

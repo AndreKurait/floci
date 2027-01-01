@@ -16,6 +16,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -24,6 +25,7 @@ import java.util.function.Consumer;
 import java.util.function.UnaryOperator;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 import static io.floci.aws.core.common.Strings.blankToNull;
 
@@ -276,17 +278,33 @@ final class PassedRoles {
      */
     static List<String> passedToServices(String action) {
         List<String> services = new ArrayList<>();
-        for (Map.Entry<String, List<PassedRoleMembers.Member>> operation : PassedRoleMembers.table().members()
-                .entrySet()) {
-            int colon = operation.getKey().indexOf(':');
-            if (colon > 0 && IamAuthorizedActions.actionFor(operation.getKey().substring(0, colon),
-                    operation.getKey().substring(colon + 1)).equalsIgnoreCase(action)) {
-                for (PassedRoleMembers.Member member : operation.getValue()) {
-                    services.add(member.passedTo() == null ? null : ServicePrincipals.of(member.passedTo()));
-                }
+        for (String operation : operationsAuthorizedAs(action)) {
+            for (PassedRoleMembers.Member member : PassedRoleMembers.of(operation)) {
+                services.add(member.passedTo() == null ? null : ServicePrincipals.of(member.passedTo()));
             }
         }
         return services;
+    }
+
+    /**
+     * The operations the table reads roles of that a request authorized as {@code action} can be: the one of that
+     * name for most, and for an action that is a method, as {@code apigateway:PUT} is, each one authorized by its
+     * request's method. IAM reads an action without regard to case.
+     */
+    static List<String> operationsAuthorizedAs(String action) {
+        return ByAction.OPERATIONS.getOrDefault(action.toLowerCase(Locale.ROOT), List.of());
+    }
+
+    /** The table's operations by each action a request for one can be authorized as, in lower case. */
+    private static final class ByAction {
+        static final Map<String, List<String>> OPERATIONS = PassedRoleMembers.table().members().keySet().stream()
+                .sorted().flatMap(operation -> {
+                    int colon = operation.indexOf(':');
+                    return IamAuthorizedActions.actionsFor(operation.substring(0, colon),
+                            operation.substring(colon + 1)).stream()
+                            .map(action -> Map.entry(action.toLowerCase(Locale.ROOT), operation));
+                }).collect(Collectors.groupingBy(Map.Entry::getKey,
+                        Collectors.mapping(Map.Entry::getValue, Collectors.toUnmodifiableList())));
     }
 
     /**
@@ -460,8 +478,17 @@ final class PassedRoles {
         if (!request.form().isEmpty()) {
             return roles(fromTable(operation, members, request.form(), null, null, List.of(), lookups));
         }
-        String raw = request.body() == null ? null : request.body().toString();
-        return roles(fromTable(operation, members, Map.of(), request.body(), raw,
+        return ofMembers(operation, members, request.body(),
+                request.body() == null ? null : request.body().toString(), lookups);
+    }
+
+    /**
+     * The roles {@code members} of a request for {@code operation} name in its JSON body, whose text is {@code raw}:
+     * the whole of an OpenAPI definition for a member that is the request's payload.
+     */
+    static List<PassedRole> ofMembers(String operation, List<PassedRoleMembers.Member> members, JsonNode body,
+                                      String raw, Lookups lookups) {
+        return roles(fromTable(operation, members, Map.of(), body, raw,
                 raw == null ? List.of() : lookups.openApiDefinitions(operation, raw), lookups));
     }
 

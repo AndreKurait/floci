@@ -213,13 +213,25 @@ HandlerErrorCode: UnauthorizedTaggingOperation)`. Floci applies a stack's own ta
 [nested stack tags](#nested-stack-tags)), so a change to them makes no tagging call on its other resources.
 
 Before a stack with no role creates or updates a resource of a type Floci provisions, a nested stack included, the
-caller needs `iam:PassRole` on each role the resource's properties hand to its service, as AWS's emulator decides it
-(the table's `passRole`): a property whose name, less an `Arn` or `ARN` suffix, ends in `Role` and whose value is the
-ARN of a role, eight levels deep at most (`RoleArn` of an `AWS::StepFunctions::StateMachine`, `Targets[].RoleArn` of
-an `AWS::Events::Rule`). It is checked with `iam:PassedToService` naming the service the roles go to, where every call
-the type's handler makes that passes a role passes it to the same service (`states.amazonaws.com` for a state
-machine), read from `src/main/resources/aws/iam-passed-roles.json`, and with none otherwise. A refusal fails the
-resource before its provisioner runs, worded with no call's part in parentheses: `Resource handler returned message:
+caller needs `iam:PassRole` on each role the resource's properties hand to its service, decided for the principal and
+before the calls AWS's emulator decides it for (the table's `passRole`). They are the roles a direct request passes:
+where `src/main/resources/aws/iam-passed-roles.json` reads the request of a call the type's schema lists for the
+handler, the role is read among the properties and checked with `iam:PassedToService` naming the service that call
+hands it to (see [IAM](iam.md)). So a role is found by its name (`DomainIAMRoleName` of an `AWS::RDS::DBInstance`,
+`Roles` of an `AWS::IAM::InstanceProfile`), under a name of any kind (`SmsConfiguration.SnsCallerArn` of an
+`AWS::Cognito::UserPool`), in a document (`credentials` in the `Body` of an `AWS::ApiGateway::RestApi`, or in the
+definition its `BodyS3Location` names, which is decided once it has been read and before the API is made) and held by
+the instance profile, launch template or task definition a property names. A request's members are the properties of
+the same name, whatever its case, or stand in a structure or a list the type has instead
+(`Integration.Credentials` of an `AWS::ApiGateway::Method` is `PutIntegration`'s `credentials`), where a role counts by
+its ARN alone: a map such as `Tags` has the template's own keys. A role that no such call
+names is found as the emulator finds it: a property whose name, less an `Arn` or `ARN` suffix, ends in `Role` and
+whose value is the ARN of a role, eight levels deep at most (`Parameters.ExecutionRoleArn` of an
+`AWS::CloudFormation::Stack`). It is checked with the service every call of the handler that passes a role passes it
+to, and with none where they pass it to several. These checks read the
+properties as the resource's provisioner resolves them: a reference Floci does not know stands as it is written, and
+of a property only the value that fails to resolve is left out. A refusal fails the resource before its provisioner
+runs, worded with no call's part in parentheses: `Resource handler returned message:
 "User: <caller> is not authorized to perform: iam:PassRole on resource: <role> because no identity-based policy allows
 the iam:PassRole action" (RequestToken: <id>, HandlerErrorCode: AccessDenied)`; the types the table's `ownWords`
 gives, which CloudFormation reports in its own words (a nested stack, an ELB listener certificate and the Access

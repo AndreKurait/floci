@@ -13,7 +13,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
-import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
@@ -36,27 +35,27 @@ import java.util.function.UnaryOperator;
  * that it generates from your user credentials for stack operations"), so a resource that records who created it, an
  * EKS cluster, names it.
  *
- * <p>{@code generatedNames} is told each name {@link #generatePhysicalName} generates, with the logical id it is for,
- * before the provisioner uses it, and may throw to stop the provision: the stack decides there the call its create
- * handler makes with the name. A context built without one tells no one.
+ * <p>{@code checks} is told what only the provisioner finds out before it uses it, and may throw to stop the
+ * provision: the stack decides there the call its create handler makes with a generated name, and the roles an API
+ * definition kept in S3 names. A context built without one tells no one.
  */
 public record ProvisionContext(CloudFormationTemplateEngine engine, String region,
                                String accountId, String stackName, String priorPhysicalId,
                                Consumer<StackEvent> progress, JsonNode priorProperties,
                                PropertyChanges changes, String delegatedRoleBoundaryArn,
                                CloudFormationTemplateEngine priorEngine, String callerPrincipalArn,
-                               BiConsumer<String, String> generatedNames) {
+                               HandlerChecks checks) {
 
     public ProvisionContext {
         if (priorEngine == null) {
             priorEngine = engine;
         }
-        if (generatedNames == null) {
-            generatedNames = (logicalId, name) -> { };
+        if (checks == null) {
+            checks = HandlerChecks.NONE;
         }
     }
 
-    /** The context telling no one the names it generates; see the record's description. */
+    /** The context telling no one what its provisioner finds out; see the record's description. */
     public ProvisionContext(CloudFormationTemplateEngine engine, String region,
                             String accountId, String stackName, String priorPhysicalId,
                             Consumer<StackEvent> progress, JsonNode priorProperties,
@@ -115,7 +114,7 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
      */
     public ProvisionContext withPriorPhysicalId(String priorPhysicalId) {
         return new ProvisionContext(engine, region, accountId, stackName, priorPhysicalId, progress,
-                priorProperties, changes, delegatedRoleBoundaryArn, priorEngine, callerPrincipalArn, generatedNames);
+                priorProperties, changes, delegatedRoleBoundaryArn, priorEngine, callerPrincipalArn, checks);
     }
 
     /** Intermediate resource events retain the stack pipeline's event IDs and metadata. */
@@ -542,11 +541,11 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
 
     /**
      * Generates a CloudFormation-style physical name: {@code <stack>-<logicalId>-<suffix>}, which
-     * {@code generatedNames} is told of first.
+     * {@code checks} is told of first.
      */
     public String generatePhysicalName(String logicalId, int maxLength, boolean lowercase) {
         String name = generatePhysicalName(stackName, logicalId, maxLength, lowercase);
-        generatedNames.accept(logicalId, name);
+        checks.generatedName(logicalId, name);
         return name;
     }
 

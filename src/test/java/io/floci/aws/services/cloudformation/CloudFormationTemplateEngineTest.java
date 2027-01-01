@@ -327,6 +327,21 @@ class CloudFormationTemplateEngineTest {
                 + "Storing them would silently void the statements that use them.", failure.getMessage());
     }
 
+    @Test
+    void aCheckReadsAnUnknownReferenceAsWrittenAndLeavesOutOnlyWhatFailsToResolve() {
+        CloudFormationTemplateEngine e = engineWithAttributes(Map.of("Bucket", Map.of("Arn", "bucket-arn")));
+
+        assertEquals(json("""
+                {"Targets":[{"RoleArn":"role","Input":"Bucket.Missing"},{"RoleArn":"other"}],
+                 "Chosen":{"RoleArn":"chosen"},"Name":"n"}"""), e.resolveNodeForCheck(json("""
+                {"Targets":[{"RoleArn":"role","Input":{"Fn::GetAtt":["Bucket","Missing"]}},
+                            {"RoleArn":"other","Input":{"Fn::ImportValue":"none"}},{"Fn::ImportValue":"none"}],
+                 "Chosen":{"Fn::Select":[0,[{"RoleArn":"chosen","Input":{"Fn::ImportValue":"none"}}]]},
+                 "Selected":{"Fn::Select":[{"Fn::ImportValue":"none"},["a"]]},
+                 "Name":"n","Gone":{"Fn::ImportValue":"none"},"Omitted":{"Ref":"AWS::NoValue"}}""")));
+        assertFalse(e.hasUnresolvedIntrinsics());
+    }
+
     private JsonNode json(String s) {
         try {
             return mapper.readTree(s);

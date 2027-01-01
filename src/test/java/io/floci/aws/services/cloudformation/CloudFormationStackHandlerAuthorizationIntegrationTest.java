@@ -12,6 +12,8 @@ import io.restassured.response.ValidatableResponse;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.net.URI;
 import java.util.List;
@@ -21,6 +23,7 @@ import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -270,9 +273,7 @@ class CloudFormationStackHandlerAuthorizationIntegrationTest {
         String calls = "{\"Effect\":\"Allow\",\"Action\":[\"cloudformation:*\",\"states:*\"],\"Resource\":\"*\"}";
         EnforcementFixtures.putUserPolicy(baseUri.getPort(), auth(ACCOUNT, "iam"), user, "p", policy(calls));
 
-        String refusal = "User: " + Pattern.quote("arn:aws:iam::" + ACCOUNT + ":user/" + user) + " is not authorized"
-                + " to perform: iam:PassRole on resource: " + Pattern.quote(machineRole) + " because no identity-based"
-                + " policy allows the iam:PassRole action\" " + TOKEN;
+        String refusal = passRoleRefusal(user, machineRole);
         String denied = callerStack(caller, "pass-denied", machine(name("m-denied"), machineRole));
         assertEquals("CREATE_FAILED", CfnStackWaits.awaitTerminal(denied, CFN).status());
         assertReason(CfnStackWaits.failedResourceReason(denied, CFN), refusal);
@@ -298,6 +299,144 @@ class CloudFormationStackHandlerAuthorizationIntegrationTest {
             CfnStackWaits.awaitStackDeleted(asRole, CFN);
         });
         assertEquals("CREATE_COMPLETE", CfnStackWaits.awaitTerminal(asRole, CFN).status());
+    }
+
+    /** The role is decided as its resource is given it, beside a value that stays as written or fails to resolve. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', value = {
+            """
+            AWS::Events::Rule | `{"ScheduleExpression":"rate(1 day)","Targets":[{"Id":"t","RoleArn":"%s",
+              "Arn":"arn:aws:states:us-east-1:434343434343:stateMachine:m",
+              "Input":{"Fn::Sub":"{\\"v\\":\\"${Other.Missing}\\"}"}}]}`""",
+            """
+            AWS::S3::Bucket | `{"ReplicationConfiguration":{"Role":"%s","Rules":[{"Status":"Enabled",
+              "Destination":{"Bucket":{"Fn::GetAtt":["Other","Missing"]}}}]}}`""",
+            """
+            AWS::KinesisFirehose::DeliveryStream | `{"ExtendedS3DestinationConfiguration":{"RoleARN":"%s",
+              "BucketARN":"arn:aws:s3:::b","EncryptionConfiguration":{"Fn::ImportValue":"cfn-hp-none"}}}`"""})
+    void aRoleBesideAValueThatDoesNotResolveIsDecided(String type, String properties) {
+        assertRoleDecided(type, properties);
+    }
+
+    /**
+     * A role that no property holds under a role's name is decided as the call its resource's handler passes it with
+     * is: one given by its name, one of an API definition's or a method's integration, one of a list and one under a
+     * member named otherwise or in another case.
+     */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', value = {
+            "AWS::IAM::InstanceProfile | `{\"Roles\":[\"%2$s\"]}`",
+            "AWS::RDS::DBInstance | `{\"Engine\":\"sqlserver-se\",\"DomainIAMRoleName\":\"%2$s\"}`",
+            "AWS::Cognito::UserPool | `{\"SmsConfiguration\":{\"SnsCallerArn\":\"%1$s\"}}`",
+            "AWS::Redshift::Cluster | `{\"NodeType\":\"ra3.large\",\"IamRoles\":[\"%1$s\"]}`",
+            "AWS::RedshiftServerless::Namespace | `{\"NamespaceName\":\"passed\",\"IamRoles\":[\"%1$s\"]}`",
+            """
+            AWS::Scheduler::Schedule | `{"ScheduleExpression":"rate(1 day)","FlexibleTimeWindow":{"Mode":"OFF"},
+              "Target":{"Arn":"arn:aws:sqs:us-east-1:434343434343:q","ROLEARN":"%1$s"}}`""",
+            "AWS::ApiGateway::Method | `{\"HttpMethod\":\"GET\",\"Integration\":{\"Credentials\":\"%1$s\"}}`",
+            """
+            AWS::ApiGateway::RestApi | `{"Body":{"openapi":"3.0.1","info":{"title":"t","version":"1"},"paths":{"/":{
+              "get":{"x-amazon-apigateway-integration":{"type":"aws","credentials":"%1$s"}}}}}}`"""})
+    void aRoleTheHandlersCallPassesUnderAnotherNameIsDecided(String type, String properties) {
+        assertRoleDecided(type, properties);
+    }
+
+    /** A caller allowed all but to pass a role is refused one, given by its ARN or, as {@code %2$s}, by its name. */
+    private void assertRoleDecided(String type, String properties) {
+        String user = name("beside");
+        String key = EnforcementFixtures.createUser(cleanup, baseUri.getPort(), auth(ACCOUNT, "iam"), user)
+                .accessKeyId();
+        EnforcementFixtures.putUserPolicy(baseUri.getPort(), auth(ACCOUNT, "iam"), user, "p",
+                policy("{\"Effect\":\"Allow\",\"NotAction\":\"iam:PassRole\",\"Resource\":\"*\"}"));
+        String handed = role("beside-handed", "logs:*");
+
+        String stack = callerStack(auth(key, REGION, "cloudformation"), "beside", besideOther(type,
+                properties.formatted(handed, handed.substring(handed.lastIndexOf('/') + 1))));
+
+        assertEquals("CREATE_FAILED", CfnStackWaits.awaitTerminal(stack, CFN).status());
+        assertReason(CfnStackWaits.failedResourceReason(stack, CFN), passRoleRefusal(user, handed));
+    }
+
+    /** The roles of an API definition kept in S3 are decided as those of a {@code Body}, before the API is made. */
+    @ParameterizedTest
+    @CsvSource({
+            "AWS::ApiGateway::RestApi, /restapis, item.name",
+            "AWS::ApiGatewayV2::Api, /v2/apis, items.name"})
+    void aRoleOfADefinitionKeptInS3IsDecided(String type, String apis, String names) {
+        String user = name("kept");
+        String key = EnforcementFixtures.createUser(cleanup, baseUri.getPort(), auth(ACCOUNT, "iam"), user)
+                .accessKeyId();
+        String calls = "{\"Effect\":\"Allow\",\"NotAction\":\"iam:PassRole\",\"Resource\":\"*\"}";
+        EnforcementFixtures.putUserPolicy(baseUri.getPort(), auth(ACCOUNT, "iam"), user, "p", policy(calls));
+        String handed = role("kept-handed", "logs:*");
+        String api = name("api");
+        String bucket = name("definitions");
+        s3().put("/" + bucket).then().statusCode(200);
+        cleanup.register(() -> s3().delete("/" + bucket));
+        s3().body("""
+                {"openapi":"3.0.1","info":{"title":"%s","version":"1"},"paths":{"/hello":{"get":{
+                  "x-amazon-apigateway-integration":{"type":"aws_proxy","httpMethod":"POST","credentials":"%s",
+                    "payloadFormatVersion":"2.0","uri":"arn:aws:apigateway:us-east-1:lambda:path/2015-03-31/functions/\
+                arn:aws:lambda:us-east-1:434343434343:function:hello/invocations"}}}}}""".formatted(api, handed))
+                .put("/" + bucket + "/api.json").then().statusCode(200);
+        cleanup.register(() -> s3().delete("/" + bucket + "/api.json"));
+        String template = besideOther(type, """
+                {"Name":"%s","BodyS3Location":{"Bucket":"%s","Key":"api.json"}}""".formatted(api, bucket));
+
+        String refused = callerStack(auth(key, REGION, "cloudformation"), "kept", template);
+        assertEquals("CREATE_FAILED", CfnStackWaits.awaitTerminal(refused, CFN).status());
+        assertReason(CfnStackWaits.failedResourceReason(refused, CFN), passRoleRefusal(user, handed));
+        apis(apis).body(names, not(hasItem(api)));
+
+        EnforcementFixtures.putUserPolicy(baseUri.getPort(), auth(ACCOUNT, "iam"), user, "p", policy(calls
+                + ",{\"Effect\":\"Allow\",\"Action\":\"iam:PassRole\",\"Resource\":\"" + handed + "\"}"));
+        String allowed = callerStack(auth(key, REGION, "cloudformation"), "kept-allowed", template);
+        assertEquals("CREATE_COMPLETE", CfnStackWaits.awaitTerminal(allowed, CFN).status());
+        apis(apis).body(names, hasItem(api));
+    }
+
+    private static RequestSpecification s3() {
+        return given().header("Authorization", auth(ACCOUNT, REGION, "s3"));
+    }
+
+    private static ValidatableResponse apis(String path) {
+        return given().header("Authorization", auth(ACCOUNT, REGION, "apigateway")).get(path).then().statusCode(200);
+    }
+
+    /** The role goes to the service its call names, and an update that leaves the resource alone asks for none. */
+    @Test
+    void aRoleGivenByNameIsPassedToTheServiceItsCallHandsItTo() {
+        String user = name("by-name");
+        String key = EnforcementFixtures.createUser(cleanup, baseUri.getPort(), auth(ACCOUNT, "iam"), user)
+                .accessKeyId();
+        String caller = auth(key, REGION, "cloudformation");
+        String handed = role("by-name-handed", "logs:*");
+        String calls = "{\"Effect\":\"Allow\",\"NotAction\":\"iam:PassRole\",\"Resource\":\"*\"}";
+        EnforcementFixtures.putUserPolicy(baseUri.getPort(), auth(ACCOUNT, "iam"), user, "p", policy(calls + ","
+                + "{\"Effect\":\"Allow\",\"Action\":\"iam:PassRole\",\"Resource\":\"" + handed + "\",\"Condition\":"
+                + "{\"StringEquals\":{\"iam:PassedToService\":\"ec2.amazonaws.com\"}}}"));
+        String template = besideOther("AWS::IAM::InstanceProfile", "{\"Roles\":[\""
+                + handed.substring(handed.lastIndexOf('/') + 1) + "\"]}");
+        String stack = callerStack(caller, "by-name", template);
+        assertEquals("CREATE_COMPLETE", CfnStackWaits.awaitTerminal(stack, CFN).status());
+
+        EnforcementFixtures.putUserPolicy(baseUri.getPort(), auth(ACCOUNT, "iam"), user, "p", policy(calls));
+        cfn(caller, "UpdateStack", "StackName", stack, "TemplateBody", template.replace("{\"Resources\":{",
+                "{\"Resources\":{\"Added\":{\"Type\":\"AWS::SQS::Queue\"},")).statusCode(200);
+        assertEquals("UPDATE_COMPLETE", CfnStackWaits.awaitTerminal(stack, CFN).status());
+    }
+
+    @Test
+    void aTagBesideOneThatDoesNotResolveIsDecided() {
+        String denied = role("tag-denied", "sqs:*", "{\"Effect\":\"Deny\",\"Action\":\"sqs:CreateQueue\","
+                + "\"Resource\":\"*\",\"Condition\":{\"StringEquals\":{\"aws:RequestTag/stage\":\"prod\"}}}");
+        String stack = createStack("tag-denied", besideOther("AWS::SQS::Queue", """
+                {"Tags":[{"Key":"stage","Value":"prod"},
+                         {"Key":"other","Value":{"Fn::GetAtt":["Other","Missing"]}}]}"""), denied, true);
+
+        assertEquals("CREATE_FAILED", CfnStackWaits.awaitTerminal(stack, CFN).status());
+        String reason = CfnStackWaits.failedResourceReason(stack, CFN);
+        assertTrue(reason.contains("sqs:createqueue") && reason.contains("with an explicit deny"), reason);
     }
 
     /**
@@ -341,6 +480,19 @@ class CloudFormationStackHandlerAuthorizationIntegrationTest {
                 {"Resources":{"Machine":{"Type":"AWS::StepFunctions::StateMachine","Properties":{
                   "StateMachineName":"%s","RoleArn":"%s","DefinitionString":"%s"}}}}"""
                 .formatted(name, roleArn, definition.replace("\"", "\\\""));
+    }
+
+    /** A template of one resource of {@code type}, whose properties may name attributes of another one, Other. */
+    private static String besideOther(String type, String properties) {
+        return """
+                {"Resources":{"Other":{"Type":"AWS::CloudFormation::WaitConditionHandle"},
+                  "Decided":{"Type":"%s","DependsOn":"Other","Properties":%s}}}""".formatted(type, properties);
+    }
+
+    private static String passRoleRefusal(String user, String roleArn) {
+        return "User: " + Pattern.quote("arn:aws:iam::" + ACCOUNT + ":user/" + user) + " is not authorized"
+                + " to perform: iam:PassRole on resource: " + Pattern.quote(roleArn) + " because no identity-based"
+                + " policy allows the iam:PassRole action\" " + TOKEN;
     }
 
     private void assertReason(String reason, String quotedMessage) {

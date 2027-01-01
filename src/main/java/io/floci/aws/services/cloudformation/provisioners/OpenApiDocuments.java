@@ -24,10 +24,19 @@ public final class OpenApiDocuments {
     /**
      * The declared OpenAPI document as a resolved JSON tree, or {@code null} when the resource
      * declares neither {@code Body} nor {@code BodyS3Location}. A JSON or YAML body in S3 is
-     * fetched and parsed; a malformed one raises a {@code ValidationException}.
+     * fetched and parsed; a malformed one raises a {@code ValidationException}. The context's
+     * {@link HandlerChecks#apiDefinition} is told of one from S3, which no property holds.
      */
-    public static JsonNode resolve(JsonNode props, CloudFormationTemplateEngine engine,
-                                   S3Service s3Service, ObjectMapper objectMapper) {
+    static JsonNode resolve(JsonNode props, ProvisionContext ctx, S3Service s3Service, ObjectMapper objectMapper) {
+        JsonNode document = read(props, ctx.engine(), s3Service, objectMapper);
+        if (document != null && !props.hasNonNull("Body")) {
+            ctx.checks().apiDefinition(document);
+        }
+        return document;
+    }
+
+    private static JsonNode read(JsonNode props, CloudFormationTemplateEngine engine,
+                                 S3Service s3Service, ObjectMapper objectMapper) {
         if (props == null) {
             return null;
         }
