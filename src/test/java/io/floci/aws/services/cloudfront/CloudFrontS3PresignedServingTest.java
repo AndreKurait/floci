@@ -54,6 +54,7 @@ import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * A presigned S3 request sent to a distribution whose behavior forwards the query string reaches the S3
@@ -590,6 +591,24 @@ class CloudFrontS3PresignedServingTest {
         .then()
             .statusCode(403)
             .body(containsString("<Code>SignatureDoesNotMatch</Code>"));
+    }
+
+    /** The signature covers the semicolon encoded, and clients send it either way. */
+    @Test
+    void presignedGetOfAKeyWithASemicolonIsServedHoweverItIsSent() {
+        String bucket = bucket("semicolon");
+        Distribution distribution = uploadDistribution(cloudFrontService, s3Service, bucket);
+        s3Service.putObject(bucket, "a;b/c;d.png", "named".getBytes(StandardCharsets.UTF_8), CONTENT_TYPE, Map.of());
+        PresignedRequest presigned = presignGet(bucket, "a;b/c;d.png");
+        String encoded = pathAndQuery(presigned);
+        assertTrue(encoded.startsWith("/a%3Bb/c%3Bd.png?"), encoded);
+
+        for (String sent : List.of(encoded, encoded.replaceFirst("^/a%3Bb/c%3Bd", "/a;b/c;d"))) {
+            toDistribution(distribution, presigned).when().get(sent)
+                    .then().statusCode(200).body(equalTo("named"));
+        }
+        toDistribution(distribution, presigned).when().get(encoded.replaceFirst("^/a%3Bb/c%3Bd", "/a/c"))
+                .then().statusCode(403);
     }
 
     @Test

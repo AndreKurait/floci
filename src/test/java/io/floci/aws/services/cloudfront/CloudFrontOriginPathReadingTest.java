@@ -29,6 +29,8 @@ import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.Signature;
 import java.time.Instant;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
 import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -52,10 +54,8 @@ class CloudFrontOriginPathReadingTest {
     private static final Map<String, String> PAGES = Map.of("page.html", "TOP", "private/page.html", "PRIVATE",
             "folder/page.html", "FOLDER", "docs/user1/page.html", "USER1", "docs/user2/page.html", "USER2",
             "semi;colon/a;b.html", "NAMED");
-    /** A presigned read, which goes to S3 as it came: S3 takes any signature while it does not verify them. */
-    private static final String PRESIGN = "X-Amz-Algorithm=AWS4-HMAC-SHA256"
-            + "&X-Amz-Credential=AKIDEXAMPLE%2F20270101%2Fus-east-1%2Fs3%2Faws4_request&X-Amz-Date=20270101T000000Z"
-            + "&X-Amz-Expires=604800&X-Amz-SignedHeaders=host&X-Amz-Signature=00";
+    private static final DateTimeFormatter AMZ_DATE =
+            DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss'Z'").withZone(ZoneOffset.UTC);
 
     private enum Served { WEBSITE, OWN_ADDRESS, PRESIGNED_S3, HTTP_API, WEB_FUNCTION }
 
@@ -163,6 +163,20 @@ class CloudFrontOriginPathReadingTest {
                 answer(served, distribution, "/pub%2Fx/../private/page.html", null));
     }
 
+    /** Floci asks for the page without the query that stands in the setting. */
+    @ParameterizedTest
+    @EnumSource(names = {"WEBSITE", "OWN_ADDRESS", "HTTP_API"})
+    void aDefaultRootObjectOrAnErrorPageWithAQueryIsServed(Served served) throws Exception {
+        Distribution distribution = distribution(served, config -> {
+            config.setDefaultRootObject("folder/page.html?shown=root");
+            config.setCustomErrorResponses(List.of(Map.of("ErrorCode", "404", "ResponseCode", "200",
+                    "ResponsePagePath", "/page.html?from=/private/page.html")));
+        });
+
+        assertEquals("200 FOLDER", answer(served, distribution, "/", null));
+        assertEquals("200 TOP", answer(served, distribution, "/nothing.html", null));
+    }
+
     @ParameterizedTest
     @EnumSource
     void aCustomPolicyForOneFolderOpensNoOther(Served served) throws Exception {
@@ -220,7 +234,7 @@ class CloudFrontOriginPathReadingTest {
 
     /** The status of the answer, with the page it has; the client sends the path as it stands. */
     private String answer(Served served, Distribution distribution, String path, String query) throws IOException {
-        String parameters = served != Served.PRESIGNED_S3 ? query : query == null ? PRESIGN : PRESIGN + "&" + query;
+        String parameters = served != Served.PRESIGNED_S3 ? query : query == null ? presign() : presign() + "&" + query;
         RawHttpResponse response = RawHttpResponse.exchange(RestAssured.port, "GET " + path
                 + (parameters == null ? "" : "?" + parameters) + " HTTP/1.1\r\nHost: " + distribution.getDomainName()
                 + "\r\nConnection: close\r\n\r\n");
@@ -228,6 +242,14 @@ class CloudFrontOriginPathReadingTest {
             return response.status() + " ENDPOINT";
         }
         return response.status() == 200 ? "200 " + response.body() : String.valueOf(response.status());
+    }
+
+    /** A presigned read, which goes to S3 as it came: S3 takes any signature while it does not verify them. */
+    private static String presign() {
+        String date = AMZ_DATE.format(Instant.now());
+        return "X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKIDEXAMPLE%2F" + date.substring(0, 8)
+                + "%2Fus-east-1%2Fs3%2Faws4_request&X-Amz-Date=" + date
+                + "&X-Amz-Expires=3600&X-Amz-SignedHeaders=host&X-Amz-Signature=00";
     }
 
     private Distribution distribution(Served served) throws Exception {
