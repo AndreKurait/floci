@@ -106,7 +106,8 @@ class CloudFrontOriginPathReadingTest {
         for (String path : List.of("/private/page.html", "//private//page.html", "/private%2Fpage.html",
                 "/pub/../private/page.html", "/../private/page.html", "/pub//../private/page.html",
                 "/%70rivate/page.html", "/pub/%2e%2e/private/page.html", "/pub%2F..%2Fprivate/page.html",
-                "/private/page%2Ehtml", "/private/;x/page.html", "/pub%2F../private%2Fx/../page.html")) {
+                "/private/page%2Ehtml", "/private/;x/page.html", "/pub%2F../private%2Fx/../page.html",
+                "/private/%0A/page.html", "/private/%E2%80%A8page.html")) {
             expected.put(path, UNSIGNED);
         }
         assertEquals(expected, answers(served, distribution, expected));
