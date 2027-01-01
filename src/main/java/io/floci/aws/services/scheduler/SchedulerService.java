@@ -298,7 +298,7 @@ public class SchedulerService implements StoredResourceArns {
      * ({@link ScheduleKeys}). With IAM enforcement on, a null one is refused such a key.
      */
     public synchronized Schedule createSchedule(ScheduleRequest req, String region, Caller caller) {
-        validateScheduleRequest(req, region, "CreateSchedule");
+        validateScheduleRequest(req, region, "CreateSchedule", null);
         String effectiveGroup = Objects.requireNonNullElse(req.getGroupName(), DEFAULT_GROUP);
         getScheduleGroup(effectiveGroup, region); // verify group exists
         requireNoNullPipelineParameter(req.getTarget());
@@ -372,8 +372,10 @@ public class SchedulerService implements StoredResourceArns {
     }
 
     private Schedule update(ScheduleRequest req, String region, boolean checked, Caller caller) {
-        validateScheduleRequest(req, region, checked ? "UpdateSchedule" : null);
         String effectiveGroup = Objects.requireNonNullElse(req.getGroupName(), DEFAULT_GROUP);
+        Target stored = checked ? scheduleStore.get(scheduleKey(region, effectiveGroup, req.getName()))
+                .map(Schedule::getTarget).orElse(null) : req.getTarget();
+        validateScheduleRequest(req, region, checked ? "UpdateSchedule" : null, stored);
         Schedule existing = requireSchedule(req.getName(), effectiveGroup, region);
         requireNoNullPipelineParameter(req.getTarget());
         validateExpression(req);
@@ -544,8 +546,9 @@ public class SchedulerService implements StoredResourceArns {
     /**
      * The checks of a schedule request for {@code operation}, whichever way it comes: a request, a stack's provisioner
      * or a state machine's task. A null one doesn't ask whose the role is ({@link #updateScheduleWithoutRoleCheck}).
+     * {@code stored} is the target the schedule has already, or null.
      */
-    private void validateScheduleRequest(ScheduleRequest req, String region, String operation) {
+    private void validateScheduleRequest(ScheduleRequest req, String region, String operation, Target stored) {
         SchedulerRequestShapes.checkConstraints(req);
         // A role of another account is refused after the checks of the request against the model.
         CrossAccountPassRoles.ordered(CrossAccountPassRoles.Passed.ROLE, "scheduler", operation,
@@ -563,7 +566,7 @@ public class SchedulerService implements StoredResourceArns {
         String targetArn = req.getTarget().getArn();
         String input = req.getTarget().getInput();
         if (AwsArnUtils.isArnFor(targetArn, "scheduler")) {
-            UniversalTargetInput.requireValid(req.getTarget());
+            UniversalTargetInput.requireValid(req.getTarget(), stored);
         } else {
             TemplatedTargetArn.requireValid(targetArn, region);
             TemplatedTargetInput.requireJson(targetArn, input);

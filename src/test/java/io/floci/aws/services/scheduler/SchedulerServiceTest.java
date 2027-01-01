@@ -570,6 +570,36 @@ class SchedulerServiceTest {
         assertEquals(validTarget.getRoleArn(), service.getSchedule("existing", null, REGION).getTarget().getRoleArn());
     }
 
+    /** Earlier versions stored an Input without reading it against the action. */
+    @Test
+    void anInputStoredWithAnUnknownMemberIsKeptByAnUpdateAndPutBack() {
+        InMemoryStorage<String, Schedule> schedules = new InMemoryStorage<>();
+        SchedulerService schedulers = new SchedulerService(new InMemoryStorage<>(), schedules,
+                new RegionResolver(REGION, "000000000000"), AllowingAuthorizers.allowSchedulerRoles());
+        String unknown = "{\"TableName\":\"t\",\"Bogus\":1}";
+        schedulers.createSchedule(deleteTable("rate(1 hour)", "{\"TableName\":\"t\"}"), REGION);
+        String key = schedules.keys().iterator().next();
+        Schedule stored = schedules.get(key).orElseThrow();
+        stored.getTarget().setInput(unknown);
+        schedules.put(key, stored);
+
+        assertEquals("rate(2 hours)", schedulers.updateSchedule(deleteTable("rate(2 hours)", unknown), REGION)
+                .getScheduleExpression());
+        schedulers.updateSchedule(deleteTable("rate(2 hours)", "{\"TableName\":\"other\"}"), REGION);
+        AwsException refused = assertThrows(AwsException.class,
+                () -> schedulers.updateSchedule(deleteTable("rate(2 hours)", unknown), REGION));
+        assertEquals("Invalid RequestJson provided. Reason The field 'Bogus' is not supported by api 'deleteTable' for "
+                + "the service 'aws-sdk:dynamodb'.", refused.getMessage());
+        assertEquals(unknown, schedulers.updateScheduleWithoutRoleCheck(deleteTable("rate(1 hour)", unknown), REGION)
+                .getTarget().getInput());
+    }
+
+    private static ScheduleRequest deleteTable(String expression, String input) {
+        return newRequest("stored-input", null, expression, new FlexibleTimeWindow("OFF", null),
+                new Target("arn:aws:scheduler:::aws-sdk:dynamodb:deleteTable", "arn:aws:iam::000000000000:role/r",
+                        input, null));
+    }
+
     @Test
     void aRoleOfAnotherAccountIsRefusedBeforeTheChecksBeyondTheModel() {
         String role = "arn:aws:iam::111122223333:role/r";
