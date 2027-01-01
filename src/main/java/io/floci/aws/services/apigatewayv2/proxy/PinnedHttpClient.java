@@ -4,6 +4,7 @@ import io.floci.aws.config.NetworkExposureGuard;
 import io.floci.aws.core.common.ForwardedHeaderRelay;
 import io.floci.aws.core.common.HttpHeaderFields;
 import io.floci.aws.core.common.SsrfProtection;
+import io.floci.aws.core.common.UriPaths;
 
 import javax.net.ssl.SNIHostName;
 import javax.net.ssl.SSLContext;
@@ -249,6 +250,8 @@ public final class PinnedHttpClient {
         String path = target.getRawPath();
         if (path == null || path.isBlank()) {
             path = "/";
+        } else if (relay != null) {
+            path = UriPaths.semicolonsEncoded(path);
         }
         if (target.getRawQuery() != null) {
             path += "?" + target.getRawQuery();

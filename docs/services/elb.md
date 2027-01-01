@@ -571,7 +571,10 @@ no blank lines, and its comments start with `#` and hold no `-`.
 - A target whose address and port are Floci's own gets a request from Floci to itself. What answers it there gets these
   headers, but takes the source address and the scheme from the load balancer's connection, also where Floci trusts a
   reverse proxy. Behind a target group of protocol version `HTTP2` it gets no `Forwarded` or `X-Forwarded-*` header
-  while `quarkus.http.proxy.proxy-address-forwarding` is on.
+  while `quarkus.http.proxy.proxy-address-forwarding` is on. A `;` in the request's path goes to it as `%3B`, so that
+  Floci answers the whole path, as a rule's conditions read it. A request is answered `400` when the page Floci would
+  serve has another rule than the one it met, and when the dot segments of its path, or of what a URL rewrite makes of
+  it, can be read in more than one way. Another target gets the path as sent, and no such answer.
 - `RegisterTargets` and `DeregisterTargets` run one at a time per target group and give it a new list of registrations, so overlapping calls keep every target each of them accepted, and a forwarded request or `DescribeTargetHealth` beside them reads one whole list. A list an earlier version persisted with a missing entry in it is read back without that entry, instead of failing every call that reads the group.
 - `RegisterTargets` rejects link-local and cloud instance-metadata addresses (`169.254.0.0/16`, `fe80::/10`, `fd00:ec2::254`) with `InvalidTarget`, and the load balancer and its health checks refuse to connect to them. Loopback and private addresses stay reachable so a load balancer can front a neighbouring container.
 - `RegisterTargets` and a stack's `Targets` take what the target group's type allows, as on AWS, and refuse the rest with `ValidationError`: for `ip`, an address of the VPC's own subnets, RFC 1918 or RFC 6598, or with IPv6 one of the VPC's or a peered VPC's block, for `instance`, an instance that is there, and for `alb`, the ARN of an application load balancer that is there, which Floci keeps and does not forward to. A `TargetType` other than these and `lambda` is refused. Loopback and `fc00::/7` addresses are taken too, which AWS does not do. Targets registered earlier stay, and Floci's own services register the addresses their containers have.

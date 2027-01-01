@@ -10,6 +10,7 @@ import java.util.Set;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.logging.LogRecord;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -48,7 +49,7 @@ class HelperReplacementsTest {
     /** As below, once the line that starts with {@code last} is there, too. */
     private static List<String> logged(String last, Runnable work) {
         return logged(() -> LogCapture.awaitRecord(HelperReplacements.class, Duration.ofSeconds(10),
-                line -> LogCapture.formatted(line).startsWith(last), () -> {
+                line -> LogCapture.formatted(line).startsWith(last) && ofThisTest(line), () -> {
                     work.run();
                     return null;
                 }));
@@ -56,8 +57,12 @@ class HelperReplacementsTest {
 
     private static List<String> logged(Runnable work) {
         return LogCapture.capture(HelperReplacements.class, work).stream()
-                .filter(line -> LogCapture.formatted(line).contains(OWNER))
+                .filter(HelperReplacementsTest::ofThisTest)
                 .map(line -> line.getLevel() + " " + LogCapture.formatted(line)).toList();
+    }
+
+    private static boolean ofThisTest(LogRecord line) {
+        return LogCapture.formatted(line).contains(OWNER);
     }
 
     @Test

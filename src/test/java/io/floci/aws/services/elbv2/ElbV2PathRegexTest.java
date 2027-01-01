@@ -51,6 +51,17 @@ class ElbV2PathRegexTest {
         assertFalse(ElbV2DataPlane.pathRegexMatches(patterns, "/api/x"));
     }
 
+    /** All but a line feed, which neither can hold as sent. */
+    @Test
+    void theDotStandsForEveryCharacterOfAPathOrAHeader() {
+        for (String field : List.of("path-pattern", "http-header")) {
+            Compiled pattern = PathPatternRegexValues.compile("/orders/.*", field);
+            for (String lineEnd : List.of("\u0085", "\u2028", "\u2029")) {
+                assertTrue(pattern.matches("/orders/" + lineEnd + "page"), field);
+            }
+        }
+    }
+
     @Test
     void anExpressionThatDoesNotCompileNeverMatches() {
         List<Compiled> patterns = ElbV2DataPlane.compilePathRegexes(List.of("(", "/ok"));

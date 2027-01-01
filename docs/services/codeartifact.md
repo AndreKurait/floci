@@ -400,13 +400,15 @@ permissions in addition to codeartifact:PublishPackageVersion". Adding or removi
 remove npm tags from npm package versions". The package is named by its ARN, its namespace empty for one with none
 (`package/<domain>/<repository>/npm//left-pad`) and its name as CodeArtifact normalizes it. An npm request is checked
 on the package Verdaccio files it under, so `/%40scope/name` and `/@scope/name/-rev/<revision>` are publishes of
-`@scope/name` too. A Maven `maven-metadata.xml` under a directory ending in `-SNAPSHOT` is one file that is either a
-snapshot's version metadata or the metadata of an artifact whose name ends in `-SNAPSHOT`, so the caller of either
-package may write it. A Maven or npm publish is checked before the repository is looked up; a pip, NuGet, or Cargo
-publish names its package only in its body, so it is checked once the body is read, before the package's origin
-configuration. `npm deprecate` is checked as a publish, as it is the same request, and so is removing one version,
-which rewrites the package with a request that can also publish. Unpublishing a whole package or removing a tarball, a
-`DELETE` the user guide says npm's client cannot make to CodeArtifact, is not checked.
+`@scope/name` too. A Maven path is checked on the package it is filed under, where an encoded slash is a slash: a path
+it leaves an empty or a dot segment in gets a 400, but a read of a directory may end in a slash. A Maven
+`maven-metadata.xml` under a directory ending in `-SNAPSHOT` is one file that is either a snapshot's version metadata
+or the metadata of an artifact whose name ends in `-SNAPSHOT`, so the caller of either package may write it. A Maven or
+npm publish is checked before the repository is looked up; a pip, NuGet, or Cargo publish names its package only in its
+body, so it is checked once the body is read, before the package's origin configuration. `npm deprecate` is checked as
+a publish, as it is the same request, and so is removing one version, which rewrites the package with a request that
+can also publish. Unpublishing a whole package or removing a tarball, a `DELETE` the user guide says npm's client
+cannot make to CodeArtifact, is not checked.
 
 ## AWS-compatible failures
 
