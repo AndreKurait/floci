@@ -24,6 +24,7 @@ import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -544,6 +545,26 @@ class HttpProxyInvokerTest {
         assertEquals("{\"message\":\"Bad Gateway: invalid request header value for x-payload\"}",
                 new String(result.body(), StandardCharsets.UTF_8));
         assertNull(received.get());
+    }
+
+    /** An integration's method is sent as it is set, and is one word. A name and an address take different clients. */
+    @ParameterizedTest
+    @ValueSource(strings = {"localhost", "127.0.0.1"})
+    void sendsOnlyAMethodThatIsAToken(String host) {
+        Integration integration = httpProxyIntegration("http://" + host + ":" + backendPort + "/ok", null);
+        RequestContext ctx = ctxFor("GET", "/wallet/x", "x", Map.of(), Map.of(), null, Map.of());
+        for (String method : List.of("GET\r\nX-Own: 1", "GET\n", "GET /", " ")) {
+            integration.setIntegrationMethod(method);
+
+            ProxyResult result = new HttpProxyInvoker().invoke(integration, ctx);
+
+            assertEquals(502, result.statusCode(), method);
+            assertNull(received.get(), method);
+        }
+
+        integration.setIntegrationMethod("PROPFIND");
+        assertEquals(200, new HttpProxyInvoker().invoke(integration, ctx).statusCode());
+        assertEquals("PROPFIND", received.get().method());
     }
 
     @Test

@@ -443,17 +443,17 @@ public class HttpProxyInvoker {
             return errorResult("Bad Gateway: invalid target URL: " + e.getMessage());
         }
 
-        switch (method.toUpperCase()) {
-            case "GET" -> hrb.GET();
-            case "HEAD" -> hrb.method("HEAD", HttpRequest.BodyPublishers.noBody());
-            case "OPTIONS" -> hrb.method("OPTIONS", HttpRequest.BodyPublishers.noBody());
-            default -> hrb.method(method.toUpperCase(),
-                    builder.body() != null
-                            ? HttpRequest.BodyPublishers.ofByteArray(builder.body())
-                            : HttpRequest.BodyPublishers.noBody());
-        }
-
         try {
+            PinnedHttpClient.requireValidMethod(method);
+            switch (method.toUpperCase()) {
+                case "GET" -> hrb.GET();
+                case "HEAD" -> hrb.method("HEAD", HttpRequest.BodyPublishers.noBody());
+                case "OPTIONS" -> hrb.method("OPTIONS", HttpRequest.BodyPublishers.noBody());
+                default -> hrb.method(method.toUpperCase(),
+                        builder.body() != null
+                                ? HttpRequest.BodyPublishers.ofByteArray(builder.body())
+                                : HttpRequest.BodyPublishers.noBody());
+            }
             for (Map.Entry<String, List<String>> e : builder.headers().entrySet()) {
                 if (RESTRICTED.contains(e.getKey().toLowerCase())) continue;
                 for (String v : e.getValue()) {
