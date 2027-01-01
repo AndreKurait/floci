@@ -1266,13 +1266,22 @@ of the ceiling are left. A store loaded from disk above the ceiling is cut back 
 minute after startup. Raise the ceiling to keep more, up to the 15 days those datapoints are kept for,
 or set it to `0` to keep them all.
 
-Datapoints in any other namespace are never dropped for the ceiling, so what a client writes with
-`PutMetricData` under its own namespace stays.
+Datapoints in any other namespace are never dropped for the ceiling. What a client writes with
+`PutMetricData` under its own namespace stays until it is too old.
 
 Floci cuts back a namespace it publishes itself only while it publishes there. When the service or its
 metrics are switched off, as with `FLOCI_SERVICES_SQS_CLOUDWATCH_METRICS_ENABLED=false`, or when it runs
 in a mock mode that publishes no metrics, what the namespace holds is dropped neither for the ceiling nor
 after 15 days. `AWS/EC2` is cut back whenever EC2 is enabled, even with its metrics switched off.
+
+Every datapoint, whoever wrote it, is kept for `FLOCI_SERVICES_CLOUDWATCHMETRICS_RETENTION_DAYS`, by its own timestamp.
+The default is 455 days, the longest that
+[CloudWatch keeps any](https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/cloudwatch_concepts.html#metrics-retention).
+Older ones go within about five minutes while datapoints come in, those of an hour together, once the last of them is
+that old. That includes what a store from disk holds, and a datapoint that is that old when it is written: CloudWatch
+takes none from more than two weeks before, Floci takes it and drops it soon. To keep older data, set more days
+before the start. Floci keeps the datapoints of less than an hour as they are for all of that time, where
+CloudWatch keeps one-minute data for 15 days and five-minute data for 63.
 
 An older Floci that reads such a store takes all datapoints of an entry for ones of its first second.
 

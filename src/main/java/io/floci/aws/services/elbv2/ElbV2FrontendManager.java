@@ -343,7 +343,7 @@ public class ElbV2FrontendManager {
         selections.forEach((node, selection) -> {
             node.selection = selection;
             node.listeningIpv6 = selection.listeners().isEmpty() ? null : node.ipv6;
-            node.ready = selection.complete();
+            node.ready = selection.complete() && !node.leaving;
         });
     }
 
@@ -446,9 +446,21 @@ public class ElbV2FrontendManager {
     }
 
     /**
-     * As {@link #retire} for the process shutdown, which removes each helper, and the listeners inside it, right after:
-     * nothing is stopped or unpublished first, which cost several commands in every helper and which VPC routing, once
-     * it drains, refuses anyway.
+     * Takes a node whose helper has stopped out of DNS, and its load balancer's turns leave it out, as no command runs
+     * in it. It waits for no turn: whoever stopped the helper holds the monitors that one can need.
+     */
+    synchronized void stopped(String eni, String helper) {
+        Node node = nodes.get(eni);
+        if (node != null && node.attachment.helperId().equals(helper)) {
+            node.leaving = true;
+            withdraw(node);
+        }
+    }
+
+    /**
+     * As {@link #retire} for a helper that has stopped, in which no command runs any more, and for the process
+     * shutdown, which removes each helper, and the listeners inside it, right after: nothing is stopped or unpublished
+     * first, which cost several commands in every helper and which VPC routing, once it drains, refuses anyway.
      */
     void retireWithHelper(String eni) {
         for (Node node : nodes(List.of(eni))) {

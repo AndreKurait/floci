@@ -5,6 +5,7 @@ import io.floci.aws.core.common.docker.NetworkNamespaceLease;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.elb.model.ClassicHealthCheck;
 import io.floci.aws.services.elb.model.ClassicLoadBalancer;
+import io.floci.aws.testing.VertxFutures;
 import io.vertx.core.Vertx;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -90,7 +91,7 @@ class ElbClassicNodeHealthTest {
     @AfterEach
     void close() throws Exception {
         health.clear();
-        vertx.close().toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
+        VertxFutures.close(vertx);
     }
 
     @Test

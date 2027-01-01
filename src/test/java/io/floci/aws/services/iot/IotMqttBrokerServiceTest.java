@@ -34,6 +34,7 @@ import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testing.TcpListenerProbe;
 import io.floci.aws.testing.TestTime;
 import io.floci.aws.testing.ThreadStates;
+import io.floci.aws.testing.VertxFutures;
 import io.floci.aws.testutil.FreePorts;
 import io.netty.handler.codec.mqtt.MqttConnectReturnCode;
 import io.netty.handler.codec.mqtt.MqttProperties;
@@ -216,8 +217,8 @@ class IotMqttBrokerServiceTest {
     }
 
     @AfterAll
-    static void closeVertx() {
-        vertx.close().toCompletionStage().toCompletableFuture().join();
+    static void closeVertx() throws Exception {
+        VertxFutures.close(vertx);
     }
 
     @BeforeEach
@@ -237,8 +238,10 @@ class IotMqttBrokerServiceTest {
     }
 
     @AfterEach
-    void stopBroker() {
+    void stopBroker() throws Exception {
         broker.stop();
+        // The rules of the last publish run on the broker's own worker, which the close of Vert.x does not wait for.
+        VertxFutures.await(broker.ruleWorker.executeBlocking(() -> null, false));
     }
 
     /** Built outside CDI with its host unset, the broker is on loopback, never every address as it was. */

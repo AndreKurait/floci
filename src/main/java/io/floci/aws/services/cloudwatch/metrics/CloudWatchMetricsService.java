@@ -126,6 +126,8 @@ public class CloudWatchMetricsService implements Resettable, AccountPurgeable {
     private static final int SETTLED_SECONDS = 300;
     /** Entries that are joined in one batch. Most stores copy all of their entries for each batch. */
     private static final int JOINED_AT_ONCE = 50_000;
+    /** How long CloudWatch keeps one-hour data, the longest that it keeps any. */
+    static final int RETENTION_DAYS = 455;
 
     private final StorageBackend<String, MetricDatum> metricStore;
     private final MetricKeyIndex metricKeys = new MetricKeyIndex();
@@ -141,6 +143,7 @@ public class CloudWatchMetricsService implements Resettable, AccountPurgeable {
     private final ServiceQuotasService serviceQuotas;
     private final Clock clock;
     private final boolean packWeightedValues;
+    private final Duration retention;
     /** Told when SetAlarmState changes an alarm's state; {@link AlarmEvaluator} registers itself to dispatch actions. */
     private final List<Consumer<ForcedState>> forcedStateListeners = new CopyOnWriteArrayList<>();
     /** Republishes vended datapoints while OTel enrichment runs; null where nothing republishes them. */
@@ -164,19 +167,20 @@ public class CloudWatchMetricsService implements Resettable, AccountPurgeable {
 
     public CloudWatchMetricsService(StorageFactory storageFactory, RegionResolver regionResolver,
                                     AlarmSnsNotifier alarmSnsNotifier, ServiceQuotasService serviceQuotas) {
-        this(storageFactory, regionResolver, alarmSnsNotifier, serviceQuotas, false, null);
+        this(storageFactory, regionResolver, alarmSnsNotifier, serviceQuotas, false, RETENTION_DAYS, null);
     }
 
     public CloudWatchMetricsService(StorageFactory storageFactory, RegionResolver regionResolver,
                                     AlarmSnsNotifier alarmSnsNotifier, ServiceQuotasService serviceQuotas,
                                     EmulatorConfig config) {
         this(storageFactory, regionResolver, alarmSnsNotifier, serviceQuotas,
-                config.services().cloudwatchmetrics().packWeightedValues(), null);
+                config.services().cloudwatchmetrics().packWeightedValues(),
+                config.services().cloudwatchmetrics().retentionDays(), null);
     }
 
     public CloudWatchMetricsService(StorageFactory storageFactory, RegionResolver regionResolver,
                                     AlarmSnsNotifier alarmSnsNotifier, VendedMetricsEnrichment vendedEnrichment) {
-        this(storageFactory, regionResolver, alarmSnsNotifier, null, false, vendedEnrichment);
+        this(storageFactory, regionResolver, alarmSnsNotifier, null, false, RETENTION_DAYS, vendedEnrichment);
     }
 
     @Inject
@@ -184,12 +188,14 @@ public class CloudWatchMetricsService implements Resettable, AccountPurgeable {
                                     AlarmSnsNotifier alarmSnsNotifier, ServiceQuotasService serviceQuotas,
                                     EmulatorConfig config, VendedMetricsEnrichment vendedEnrichment) {
         this(storageFactory, regionResolver, alarmSnsNotifier, serviceQuotas,
-                config.services().cloudwatchmetrics().packWeightedValues(), vendedEnrichment);
+                config.services().cloudwatchmetrics().packWeightedValues(),
+                config.services().cloudwatchmetrics().retentionDays(), vendedEnrichment);
     }
 
     private CloudWatchMetricsService(StorageFactory storageFactory, RegionResolver regionResolver,
                                      AlarmSnsNotifier alarmSnsNotifier, ServiceQuotasService serviceQuotas,
-                                     boolean packWeightedValues, VendedMetricsEnrichment vendedEnrichment) {
+                                     boolean packWeightedValues, int retentionDays,
+                                     VendedMetricsEnrichment vendedEnrichment) {
         // Services publish into this store every minute, SQS for every active queue, so under
         // persistent mode it is journaled rather than rewritten in full on every datum.
         this.metricStore = storageFactory.create("cloudwatchmetrics", "cwmetrics.json",
@@ -203,6 +209,7 @@ public class CloudWatchMetricsService implements Resettable, AccountPurgeable {
         this.serviceQuotas = serviceQuotas;
         this.clock = Clock.systemUTC();
         this.packWeightedValues = packWeightedValues;
+        this.retention = Duration.ofDays(retentionDays);
         this.vendedEnrichment = vendedEnrichment;
         registerLegacyOwners();
     }
@@ -217,7 +224,7 @@ public class CloudWatchMetricsService implements Resettable, AccountPurgeable {
                              StorageBackend<String, Alarm> alarmStore,
                              RegionResolver regionResolver, boolean packWeightedValues) {
         this(metricStore, alarmStore, new InMemoryStorage<>(), regionResolver, null, Clock.systemUTC(),
-                packWeightedValues);
+                packWeightedValues, RETENTION_DAYS);
     }
 
     CloudWatchMetricsService(StorageBackend<String, MetricDatum> metricStore,
@@ -238,14 +245,21 @@ public class CloudWatchMetricsService implements Resettable, AccountPurgeable {
                              StorageBackend<String, Alarm> alarmStore,
                              StorageBackend<String, AlarmHistoryItem> historyStore,
                              RegionResolver regionResolver, AlarmSnsNotifier alarmSnsNotifier, Clock clock) {
-        this(metricStore, alarmStore, historyStore, regionResolver, alarmSnsNotifier, clock, false);
+        this(metricStore, alarmStore, historyStore, regionResolver, alarmSnsNotifier, clock, false, RETENTION_DAYS);
+    }
+
+    /** As above, keeping datapoints for {@code retentionDays}. */
+    CloudWatchMetricsService(StorageBackend<String, MetricDatum> metricStore, RegionResolver regionResolver,
+                             Clock clock, int retentionDays) {
+        this(metricStore, new InMemoryStorage<>(), new InMemoryStorage<>(), regionResolver, null, clock, false,
+                retentionDays);
     }
 
     private CloudWatchMetricsService(StorageBackend<String, MetricDatum> metricStore,
                                      StorageBackend<String, Alarm> alarmStore,
                                      StorageBackend<String, AlarmHistoryItem> historyStore,
                                      RegionResolver regionResolver, AlarmSnsNotifier alarmSnsNotifier, Clock clock,
-                                     boolean packWeightedValues) {
+                                     boolean packWeightedValues, int retentionDays) {
         this.clock = clock;
         this.metricStore = metricStore;
         this.alarmStore = alarmStore;
@@ -254,6 +268,7 @@ public class CloudWatchMetricsService implements Resettable, AccountPurgeable {
         this.alarmSnsNotifier = alarmSnsNotifier;
         this.serviceQuotas = null;
         this.packWeightedValues = packWeightedValues;
+        this.retention = Duration.ofDays(retentionDays);
         this.vendedEnrichment = null;
         registerLegacyOwners();
         // A store handed in directly has nothing left to load.
@@ -372,7 +387,29 @@ public class CloudWatchMetricsService implements Resettable, AccountPurgeable {
     private void joinWhenDue(long nowSeconds) {
         long due = nextJoin.get();
         if (nowSeconds >= due && nextJoin.compareAndSet(due, nowSeconds + SETTLED_SECONDS) && due > 0) {
-            joins.execute(this::joinSettledDatapoints);
+            joins.execute(this::tidy);
+        }
+    }
+
+    /** What is done every {@link #SETTLED_SECONDS} while datapoints come in. */
+    void tidy() {
+        dropExpiredDatapoints();
+        joinSettledDatapoints();
+    }
+
+    /**
+     * Drops the datapoints of every namespace that are older than the retention. The next call finds those that storage
+     * could not drop.
+     */
+    private void dropExpiredDatapoints() {
+        if (!metricKeys.isBuilt()) {
+            return;
+        }
+        try {
+            metricKeys.eachBefore(clock.instant().minus(retention).getEpochSecond(), JOINED_AT_ONCE,
+                    expired -> betweenJoins(() -> exchange(Map.of(), expired)));
+        } catch (RuntimeException e) {
+            LOG.warnv(e, "Datapoints older than {0} days stay until they are dropped the next time", retention.toDays());
         }
     }
 
@@ -414,20 +451,27 @@ public class CloudWatchMetricsService implements Resettable, AccountPurgeable {
                 }
             }
         }
-        if (joined.isEmpty()) {
-            return;
+        if (!joined.isEmpty()) {
+            exchange(joined, replaced);
         }
+    }
+
+    /**
+     * Stores the entries of each account and drops the others, first in storage and then in the key index, so that what
+     * storage refuses changes nothing. Only {@link #betweenJoins}.
+     */
+    private void exchange(Map<String, Map<String, MetricDatum>> stored, Map<String, Set<String>> dropped) {
+        Map<String, StorageBatch<String, MetricDatum>> batches = new HashMap<>();
+        dropped.forEach((account, keys) ->
+                batches.put(account, StorageBatch.of(stored.getOrDefault(account, Map.of()), keys)));
         if (metricStore instanceof AccountAwareStorageBackend<MetricDatum> aware) {
-            Map<String, StorageBatch<String, MetricDatum>> batches = new HashMap<>();
-            joined.forEach((account, entries) ->
-                    batches.put(account, StorageBatch.of(entries, replaced.get(account))));
             aware.applyBetweenReadsForAccounts(batches);
         } else {
-            joined.forEach((account, entries) ->
-                    StorageOperations.applyAtomically(metricStore, entries, replaced.get(account)));
+            batches.values().forEach(batch ->
+                    StorageOperations.applyAtomically(metricStore, batch.puts(), batch.deletes()));
         }
-        joined.forEach((account, entries) -> entries.keySet().forEach(key -> metricKeys.add(account, key)));
-        replaced.forEach((account, keys) -> keys.forEach(key -> metricKeys.remove(account, key)));
+        stored.forEach((account, entries) -> entries.keySet().forEach(key -> metricKeys.add(account, key)));
+        dropped.forEach((account, keys) -> keys.forEach(key -> metricKeys.remove(account, key)));
     }
 
     private Map<String, Map<String, MetricDatum>> datumsByUnit(Hour hour) {
@@ -524,8 +568,8 @@ public class CloudWatchMetricsService implements Resettable, AccountPurgeable {
     /**
      * Drops the {@code namespace} datapoints stamped before {@code cutoff}, in every account. A service
      * that writes its own metrics each minute, such as SQS, calls it so that history stays bounded.
-     * Joined datapoints go together, once the first of them is that old. The key index finds them, so those that
-     * storage has yet to load go with a later call.
+     * The datapoints of an hour go together, once the last of them can be that old. The key index finds them, so those
+     * that storage has yet to load go with a later call.
      */
     public void deleteMetricDataBefore(String namespace, Instant cutoff) {
         deleteUnindexed(metricKeys.removeBefore(namespace, cutoff.getEpochSecond()));

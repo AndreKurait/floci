@@ -13,16 +13,17 @@ import com.github.dockerjava.api.model.Container;
 import io.floci.aws.services.ec2.model.IpPermission;
 import io.floci.aws.services.ec2.model.IpRange;
 import io.floci.aws.services.ec2.model.SecurityGroup;
+import io.floci.aws.services.ec2.net.VpcRoutingManager.StoppedHelper;
 import io.floci.aws.testutil.LogCapture;
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.logging.Level;
 import java.util.logging.LogRecord;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -106,9 +107,27 @@ class SecurityGroupFirewallRemoteWriterTest extends SecurityGroupFirewallPeerFix
     void runningExecRetiresHelperWithoutIssuingAnotherPolicy() throws Exception {
         SecurityGroupFirewallManager manager = ready();
         timedOut(new AtomicBoolean(true));
-        assertThrows(IllegalStateException.class, manager::reconcileAll);
+        List<StoppedHelper> told = new ArrayList<>();
+        manager.onHelperStop(told::add);
+        List<LogRecord> records = LogCapture.captureFromThisThread(SecurityGroupFirewallManager.class,
+                () -> assertThrows(IllegalStateException.class, manager::reconcileAll));
         assertTrue(stoppedHelpers.contains(helper(0)));
         assertEquals(1, installs.size());
+        assertEquals(List.of(helper(0) + " of " + endpoint(0).eniId()),
+                told.stream().map(stop -> stop.helper() + " of " + stop.interfaceId()).toList());
+        assertTrue(LogCapture.warnings(records).stream().noneMatch(line -> line.startsWith("Stopped network helper")),
+                "its owner makes another one and says so");
+    }
+
+    /** Catches: a helper that leaves is made again, as its owner is told of a stop that it has asked for. */
+    @Test
+    void nobodyIsToldOfAHelperThatIsStoppedWhenItsInterfaceLeaves() throws Exception {
+        SecurityGroupFirewallManager manager = ready();
+        timedOut(new AtomicBoolean(true));
+        List<StoppedHelper> told = new ArrayList<>();
+        manager.onHelperStop(told::add);
+        manager.unregister(endpoint(0).eniId());
+        assertEquals(List.of(), told);
     }
 
     @Test
@@ -123,9 +142,12 @@ class SecurityGroupFirewallRemoteWriterTest extends SecurityGroupFirewallPeerFix
                 manager::reconcileAll);
         assertTrue(stoppedHelpers.contains(helper(0)));
         assertEquals(1, installs.size());
-        assertEquals(List.of("Security-group helper " + helper(0) + " takes no policy; stopping it"),
-                records.stream().filter(record -> record.getLevel().intValue() >= Level.WARNING.intValue())
-                        .map(LogCapture::formatted).toList());
+        List<String> warnings = LogCapture.warnings(records);
+        assertEquals(1, warnings.size(), warnings::toString);
+        assertTrue(warnings.getFirst().startsWith("Stopped network helper " + helper(0) + " of network interface "
+                + endpoint(0).eniId() + ", which did not take its rules: "), warnings.getFirst());
+        assertTrue(warnings.getFirst().endsWith(". What shares its network has none until it is stopped and started"
+                + " again, or another one takes its place"), warnings.getFirst());
     }
 
     @Test
