@@ -55,6 +55,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.BooleanSupplier;
 import java.util.function.LongSupplier;
 
 /**
@@ -102,6 +103,9 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
     // DeleteOnTermination and its instance profile if the update changed them, and its
     // __FlociDeclared records, for rollbackUpdate to put back.
     private static final String PRIOR_IN_PLACE_ATTR = "__FlociPriorInPlaceUpdate";
+    // In its settings: whether the update stopped the instance and owes it a start, and its launch time at that stop.
+    private static final String RESTARTS = "restarts";
+    private static final String LAUNCHED = "launchTime";
     /** In that record: the DeleteOnTermination by volume. */
     private static final String FLAGS = "flags";
     // The Volumes and SsmAssociations the stack joined the instance to, so an update separates only those.
@@ -110,9 +114,9 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final Logger LOG = Logger.getLogger(Ec2InstanceCfnProvisioner.class);
 
-    /** How long {@link #delete} waits for a terminated instance, and how often it looks. */
-    private static final Duration TERMINATE_TIMEOUT = Duration.ofSeconds(90);
-    private static final Duration TERMINATE_POLL = Duration.ofMillis(250);
+    /** How long a delete waits for a terminated instance and an update for a stopped one, and how often they look. */
+    private static final Duration SETTLE_TIMEOUT = Duration.ofSeconds(90);
+    private static final Duration SETTLE_POLL = Duration.ofMillis(250);
 
     private final Ec2Service ec2Service;
     private final Ec2InstanceJoins joins;
@@ -306,8 +310,11 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
             String ramdiskId = unlessSame(ctx.resolveOptional(written, "RamdiskId"), prior.getRamdiskId());
             boolean restarts = (rewritesUserData || hostnameTypeChange || move != null || kernelId != null
                     || ramdiskId != null) && !isStopped(prior);
+            boolean owesStart = !restarts && owesStart(r, prior);
             if (restarts) {
-                requireRestart(r, prior, ctx);
+                requireRestart(r, prior, ctx, "ec2:StopInstances", "ec2:StartInstances");
+            } else if (owesStart) {
+                requireRestart(r, prior, ctx, "ec2:StartInstances");
             }
             if (move != null) {
                 ctx.undoneBy(r, "ec2:ModifyInstancePlacement",
@@ -374,7 +381,10 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
                     && Boolean.TRUE.equals(ltData.getDisableApiTermination())) : null;
             Boolean terminationBefore = wantedTermination != null
                     && wantedTermination != prior.isDisableApiTermination() ? prior.isDisableApiTermination() : null;
-            ObjectNode settings = settings(prior, move != null).put("restarts", restarts);
+            ObjectNode settings = settings(prior, move != null);
+            if (owesStart) {
+                oweStart(settings, prior);
+            }
             CfnRollback.noteTagsAlone(settings, r, ctx);
             // Saved on every update that keeps the instance, also one that changes no EC2 setting but
             // only what is declared, so a rollback can always put the declarations back.
@@ -390,14 +400,15 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
                         ctx.leaves(INSTANCE, props, "SecurityGroupIds", "SecurityGroups", "NetworkInterfaces")
                                 ? List.of() : securityGroupIds);
                 if (rewritesUserData) {
-                    rewriteUserData(region, prior, userData, encodedUserData);
+                    rewriteUserData(r, region, prior, userData, encodedUserData);
                 }
                 if (move != null) {
-                    whileStopped(region, prior, () -> ec2Service.modifyInstancePlacement(region, prior.getInstanceId(),
-                            move, false));
+                    whileStopped(r, region, prior, () -> ec2Service.modifyInstancePlacement(region,
+                            prior.getInstanceId(), move, false));
                 }
                 if (kernelId != null || ramdiskId != null) {
-                    whileStopped(region, prior, () -> changeKernel(region, prior.getInstanceId(), kernelId, ramdiskId));
+                    whileStopped(r, region, prior,
+                            () -> changeKernel(region, prior.getInstanceId(), kernelId, ramdiskId));
                 }
                 reconcileInstanceSettings(region, prior, writtenMonitoring, writtenCheck, writtenEbs, writtenBehavior,
                         dropped);
@@ -408,7 +419,7 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
                 joins.make(region, prior.getInstanceId(), joining, failure -> couldNotUndo(r, failure));
                 putOrRemove(r, DECLARED_JOINS_ATTR, Ec2InstanceJoins.written(joinsAfter));
                 if (hostNamesChange) {
-                    changeHostNames(region, prior, hostNames);
+                    changeHostNames(r, region, prior, hostNames);
                 }
                 reconcileIamInstanceProfile(region, prior, profileToApply,
                         attributesBefore.get(DECLARED_IAM_PROFILE_ATTR));
@@ -424,6 +435,9 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
                 if (terminationBefore != null) {
                     ec2Service.modifyInstanceAttribute(region, prior.getInstanceId(), "disableApiTermination",
                             wantedTermination.toString());
+                }
+                if (owesStart) {
+                    start(region, prior);
                 }
             } catch (RuntimeException failure) {
                 undoFailedInPlaceUpdate(r, ctx, failure);
@@ -925,10 +939,10 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
      * Requires the requests that stop the instance for a change and start it again, before anything changes, and
      * has the rollback ask for them.
      */
-    private static void requireRestart(StackResource r, Instance prior, ProvisionContext ctx) {
+    private static void requireRestart(StackResource r, Instance prior, ProvisionContext ctx, String... operations) {
         ObjectNode request = MAPPER.createObjectNode();
         request.putArray("InstanceIds").add(prior.getInstanceId());
-        for (String operation : List.of("ec2:StopInstances", "ec2:StartInstances")) {
+        for (String operation : operations) {
             ctx.requireUpdateCall(r, operation, request);
             ctx.undoneBy(r, operation, request);
         }
@@ -939,17 +953,19 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
      * rewrite and started again after it, as CloudFormation's "some interruptions" update does; an
      * instance that was already stopped is left stopped.
      */
-    private void rewriteUserData(String region, Instance prior, String userData, String encodedUserData) {
-        whileStopped(region, prior, () -> ec2Service.modifyInstanceUserData(region, prior.getInstanceId(), userData,
+    private void rewriteUserData(StackResource r, String region, Instance prior, String userData,
+                                 String encodedUserData) {
+        whileStopped(r, region, prior, () -> ec2Service.modifyInstanceUserData(region, prior.getInstanceId(), userData,
                 encodedUserData));
     }
 
     /** Another hostname type is taken by a stopped instance only, the other options by a running one too. */
-    private void changeHostNames(String region, Instance instance, LaunchTemplateData.PrivateDnsNameOptions options) {
+    private void changeHostNames(StackResource r, String region, Instance instance,
+                                 LaunchTemplateData.PrivateDnsNameOptions options) {
         Runnable change = () -> ec2Service.modifyPrivateDnsNameOptions(region, instance.getInstanceId(), options,
                 false);
         if (Ec2HostNames.changesType(instance, options)) {
-            whileStopped(region, instance, change);
+            whileStopped(r, region, instance, change);
         } else {
             change.run();
         }
@@ -1002,7 +1018,7 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         }
     }
 
-    private void whileStopped(String region, Instance instance, Runnable change) {
+    private void whileStopped(StackResource r, String region, Instance instance, Runnable change) {
         if (isStopped(instance)) {
             change.run();
             return;
@@ -1010,10 +1026,42 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         String instanceId = instance.getInstanceId();
         ec2Service.stopInstances(region, List.of(instanceId));
         try {
+            recordOwedStart(r, requireInstance(region, instanceId));
+            awaitStopped(region, instanceId);
             change.run();
         } finally {
             start(region, instance);
         }
+    }
+
+    /** Each stop is recorded, as each start gives the instance another launch time. */
+    private static void recordOwedStart(StackResource r, Instance stopped) {
+        JsonNode record = savedInPlaceUpdate(r);
+        // A record of an earlier version may hold no settings.
+        if (record != null && record.path("settings") instanceof ObjectNode settings) {
+            oweStart(settings, stopped);
+            r.getAttributes().put(PRIOR_IN_PLACE_ATTR, record.toString());
+        }
+    }
+
+    private static void oweStart(ObjectNode settings, Instance stopped) {
+        settings.put(RESTARTS, true).put(LAUNCHED, String.valueOf(stopped.getLaunchTime()));
+    }
+
+    /**
+     * Whether an update stopped the instance and could neither start it again nor undo that. Another launch time shows
+     * that it has been started since, so a stop after it was its user's.
+     */
+    private static boolean owesStart(StackResource r, Instance instance) {
+        JsonNode prior = savedInPlaceUpdate(r);
+        if (prior == null) {
+            return false;
+        }
+        JsonNode settings = prior.path("settings");
+        return settings.path(RESTARTS).asBoolean(false) && isStopped(instance)
+                // A record of an earlier version does not say when the instance was launched.
+                && (!settings.has(LAUNCHED)
+                || String.valueOf(instance.getLaunchTime()).equals(JsonNodes.asText(settings.path(LAUNCHED))));
     }
 
     private void start(String region, Instance instance) {
@@ -1414,6 +1462,24 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
                 "Could not undo the failed update of " + resource.getPhysicalId() + ": " + failure.getMessage());
     }
 
+    /** An undo that did not complete is tried again by the next rollback, or its start by the next update. */
+    @Override
+    public void mergeFailedUpdateResourceTracking(StackResource previous, StackResource attempted) {
+        CfnRollback.carryFailedUndoSnapshot(previous, attempted, PRIOR_IN_PLACE_ATTR);
+    }
+
+    private static JsonNode savedInPlaceUpdate(StackResource resource) {
+        String saved = resource.getAttributes().get(PRIOR_IN_PLACE_ATTR);
+        if (saved == null) {
+            return null;
+        }
+        try {
+            return MAPPER.readTree(saved);
+        } catch (JacksonException e) {
+            throw new IllegalStateException("Could not read the saved in-place update of " + resource.getLogicalId(), e);
+        }
+    }
+
     /**
      * Undoes an update that kept the instance: puts back its settings, the MetadataOptions, the
      * PrivateDnsNameOptions, the termination protection, the volumes' DeleteOnTermination, the instance
@@ -1421,20 +1487,14 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
      * rollback leaves neither settings nor declarations the stack no longer has.
      */
     private boolean restoreInPlaceUpdate(StackResource resource) {
-        String saved = resource.getAttributes().get(PRIOR_IN_PLACE_ATTR);
-        if (saved == null) {
+        JsonNode prior = savedInPlaceUpdate(resource);
+        if (prior == null) {
             return false;
-        }
-        JsonNode prior;
-        try {
-            prior = MAPPER.readTree(saved);
-        } catch (JacksonException e) {
-            throw new IllegalStateException("Could not read the saved in-place update of " + resource.getLogicalId(), e);
         }
         String region = JsonNodes.asText(prior.path("region"));
         JsonNode hostNames = prior.path("hostNames");
         if (hostNames.isObject()) {
-            restoreHostNames(region, resource.getPhysicalId(),
+            restoreHostNames(resource, region,
                     MAPPER.treeToValue(hostNames, LaunchTemplateData.PrivateDnsNameOptions.class));
         }
         JsonNode profile = prior.path("profile");
@@ -1466,8 +1526,14 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         }
         // A record of an earlier version holds no settings, and says whether the update changed any.
         boolean settingsHeld = prior.has("settings");
-        if (settingsHeld && !CfnRollback.takeTagsAlone(prior.path("settings"))) {
-            restoreSettings(region, resource.getPhysicalId(), prior.path("settings"));
+        if (settingsHeld) {
+            if (!CfnRollback.takeTagsAlone(prior.path("settings"))) {
+                restoreSettings(resource, region, prior.path("settings"));
+            }
+            Instance restored = requireInstance(region, resource.getPhysicalId());
+            if (owesStart(resource, restored)) {
+                start(region, restored);
+            }
         }
         joins.make(region, resource.getPhysicalId(), Ec2InstanceJoins.steps(
                 Ec2InstanceJoins.read(resource.getAttributes().get(DECLARED_JOINS_ATTR)),
@@ -1522,7 +1588,8 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         return settings;
     }
 
-    private void restoreSettings(String region, String instanceId, JsonNode settings) {
+    private void restoreSettings(StackResource resource, String region, JsonNode settings) {
+        String instanceId = resource.getPhysicalId();
         Instance current = requireInstance(region, instanceId);
         reconcileMutableProperties(region, current, JsonNodes.asText(settings.path("instanceType"), null),
                 settings.path("groups").valueStream().map(JsonNodes::asText).toList());
@@ -1530,7 +1597,7 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         String encodedUserData = JsonNodes.asText(settings.path("encodedUserData"), null);
         if (!Objects.equals(userData, current.getUserData())
                 || !Objects.equals(encodedUserData, current.getEncodedUserData())) {
-            rewriteUserData(region, current, userData, encodedUserData);
+            rewriteUserData(resource, region, current, userData, encodedUserData);
         }
         JsonNode placement = settings.path("placement");
         if (placement.isObject()) {
@@ -1538,7 +1605,7 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
                     JsonNodes.asText(placement.path("tenancy")), JsonNodes.asText(placement.path("hostId"), null),
                     JsonNodes.asText(placement.path("affinity"), null), null, null, null);
             if (!before.equals(placedAs(current.getPlacement()))) {
-                whileStopped(region, current,
+                whileStopped(resource, region, current,
                         () -> ec2Service.modifyInstancePlacement(region, instanceId, before, false));
             }
         }
@@ -1547,7 +1614,7 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         // A record written before instances had them says nothing of either.
         if (settings.has("kernelId") && (!Objects.equals(kernelId, current.getKernelId())
                 || !Objects.equals(ramdiskId, current.getRamdiskId()))) {
-            whileStopped(region, current, () -> {
+            whileStopped(resource, region, current, () -> {
                 ec2Service.modifyInstanceAttribute(region, instanceId, "kernel", kernelId);
                 ec2Service.modifyInstanceAttribute(region, instanceId, "ramdisk", ramdiskId);
             });
@@ -1555,10 +1622,6 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         reconcileInstanceSettings(region, current, settings.path("monitoring").asBoolean(),
                 settings.path("sourceDestCheck").asBoolean(), settings.path("ebsOptimized").asBoolean(),
                 JsonNodes.asText(settings.path("shutdownBehavior")), Set.of());
-        // The update stopped the instance and could not start it again.
-        if (settings.path("restarts").asBoolean(false) && isStopped(requireInstance(region, instanceId))) {
-            start(region, current);
-        }
     }
 
     /**
@@ -1571,10 +1634,11 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         reconcileIamInstanceProfile(region, current, arnBefore, current.getIamInstanceProfileArn());
     }
 
-    private void restoreHostNames(String region, String instanceId, LaunchTemplateData.PrivateDnsNameOptions before) {
-        Instance current = requireInstance(region, instanceId);
+    private void restoreHostNames(StackResource resource, String region,
+                                  LaunchTemplateData.PrivateDnsNameOptions before) {
+        Instance current = requireInstance(region, resource.getPhysicalId());
         if (Ec2HostNames.changes(current, before)) {
-            changeHostNames(region, current, before);
+            changeHostNames(resource, region, current, before);
         }
     }
 
@@ -1691,21 +1755,27 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private void awaitTerminated(String region, String instanceId) {
+        awaitSettled(instanceId, "terminated", () -> isTerminatedOrGone(region, instanceId));
+    }
+
+    /** A container takes its time to stop, and the instance is {@code stopping} until then. */
+    private void awaitStopped(String region, String instanceId) {
+        awaitSettled(instanceId, "stopped", () -> isStopped(requireInstance(region, instanceId)));
+    }
+
+    private void awaitSettled(String instanceId, String state, BooleanSupplier settled) {
         long started = nanoTime.getAsLong();
-        while (true) {
-            if (isTerminatedOrGone(region, instanceId)) {
-                return;
-            }
-            if (nanoTime.getAsLong() - started >= TERMINATE_TIMEOUT.toNanos()) {
+        while (!settled.getAsBoolean()) {
+            if (nanoTime.getAsLong() - started >= SETTLE_TIMEOUT.toNanos()) {
                 throw new AwsException("ValidationError", "Instance " + instanceId
-                        + " did not reach terminated within " + TERMINATE_TIMEOUT.toSeconds() + "s", 400);
+                        + " did not reach " + state + " within " + SETTLE_TIMEOUT.toSeconds() + "s", 400);
             }
             try {
-                sleeper.sleep(TERMINATE_POLL);
+                sleeper.sleep(SETTLE_POLL);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 throw new AwsException("ValidationError",
-                        "Interrupted while waiting for instance " + instanceId + " to terminate", 400);
+                        "Interrupted while waiting for instance " + instanceId + " to reach " + state, 400);
             }
         }
     }

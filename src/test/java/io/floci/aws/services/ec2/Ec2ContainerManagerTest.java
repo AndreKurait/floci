@@ -990,7 +990,7 @@ class Ec2ContainerManagerTest {
     }
 
     @Test
-    void aContainerThatDoesNotStartRunsTheFailedStartHookOnceTheInstanceIsStopped() throws Exception {
+    void aContainerThatDoesNotStartRunsTheFailedStartHookBeforeTheInstanceIsStopped() throws Exception {
         DockerClient dockerClient = mock(DockerClient.class);
         when(dockerClient.startContainerCmd(TEST_CONTAINER_ID)).thenThrow(new IllegalStateException("daemon refused"));
         Ec2ContainerManager manager = managerWith(mock(ContainerLifecycleManager.class), dockerClient,
@@ -1003,8 +1003,8 @@ class Ec2ContainerManagerTest {
         manager.start(instance, null, () -> events.add("postStart"),
                 () -> events.add("failed while " + instance.getState().getName()));
 
-        awaitUntil(() -> !events.isEmpty(), Duration.ofSeconds(5));
-        assertEquals(List.of("failed while stopped"), events);
+        awaitUntil(() -> "stopped".equals(instance.getState().getName()), Duration.ofSeconds(5));
+        assertEquals(List.of("failed while pending"), events);
     }
 
     @Test

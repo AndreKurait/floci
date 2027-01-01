@@ -61,7 +61,7 @@ class SdkActionCallerTest {
         server.createContext("/", exchange -> {
             target.set(exchange.getRequestHeaders().getFirst("x-amz-target"));
             authorization.set(exchange.getRequestHeaders().getFirst("Authorization"));
-            byte[] answer = "{\"ok\":true}".getBytes(StandardCharsets.UTF_8);
+            byte[] answer = "{\"ConsumedCapacity\":{\"TableName\":\"t\"}}".getBytes(StandardCharsets.UTF_8);
             exchange.sendResponseHeaders(200, answer.length);
             exchange.getResponseBody().write(answer);
             exchange.close();
@@ -85,8 +85,8 @@ class SdkActionCallerTest {
         when(proxy.localApiEndpoint(URI.create("http://127.0.0.1:1")))
                 .thenReturn(URI.create("http://127.0.0.1:" + server.getAddress().getPort()));
 
-        assertTrue(actions.call("dynamodb", "putItem", mapper.readTree("{\"TableName\":\"t\"}"), "eu-west-1", CALLER)
-                .path("ok").booleanValue());
+        assertEquals("t", actions.call("dynamodb", "putItem", mapper.readTree("{\"TableName\":\"t\"}"), "eu-west-1",
+                CALLER).path("ConsumedCapacity").path("TableName").stringValue());
 
         assertEquals("DynamoDB_20120810.PutItem", target.get());
         assertTrue(authorization.get().contains("/eu-west-1/dynamodb/aws4_request"), authorization.get());
@@ -120,6 +120,32 @@ class SdkActionCallerTest {
                 + "(SDK Attempt Count: 1)", sdkMessage("kinesis", "ResourceNotFoundException", "No stream"));
         assertEquals("Service returned error code ResourceNotFound (Service: CloudWatch, Status Code: 404, "
                 + "Request ID: r) (SDK Attempt Count: 1)", sdkMessage("cloudwatch", "ResourceNotFound", ""));
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "kms, NotFoundException, Kms.NotFoundException", "ssm, ParameterNotFound, Ssm.ParameterNotFoundException",
+            "sqs, QueueDoesNotExist, Sqs.QueueDoesNotExistException", "kms, ValidationException, Kms.KmsException",
+            "dynamodb, ValidationException, DynamoDb.DynamoDbException",
+            "ssm, AccessDeniedException, Ssm.AccessDeniedException", "kms, AccessDeniedException, Kms.KmsException"
+    })
+    void anError_isNamedAsTheExceptionOfTheSdk(String service, String code, String expected) {
+        assertEquals(expected,
+                new SdkActionCaller.ServiceException(service, code, "m", 400, "r", null).exceptionName());
+    }
+
+    @Test
+    void anErrorWithoutAnExtendedRequestId_doesNotNameOne() {
+        assertEquals("m (Service: Kinesis, Status Code: 400, Request ID: r) (SDK Attempt Count: 1)",
+                new SdkActionCaller.ServiceException("kinesis", "X", "m", 400, "r", null).sdkMessage());
+    }
+
+    @Test
+    void anActionOfAJsonProtocol_answers() {
+        assertTrue(SdkActionCaller.answers("sqs", "listQueues"));
+        assertFalse(SdkActionCaller.answers("sqs", "nope"));
+        assertFalse(SdkActionCaller.answers("kinesis", "subscribeToShard"));
+        assertFalse(SdkActionCaller.answers("iam", "getRole"));
     }
 
     @Test

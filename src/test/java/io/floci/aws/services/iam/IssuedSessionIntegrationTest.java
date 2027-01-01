@@ -23,8 +23,10 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.stream.Stream;
 
+import static io.floci.aws.testing.IamTestPolicies.allow;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -168,6 +170,31 @@ class IssuedSessionIntegrationTest {
         }
     }
 
+    @Test
+    void verifyTakesNoPolicyMadeAgainUnderTheArnForTheSessionsOwn() throws Exception {
+        String inline = allow("\"s3:GetObject\"", "*");
+        for (String policy : new String[] {inline, null}) {
+            List<String> session = credentials(assume(policy, true));
+            verified(session, null).statusCode(200).body("sessionPolicyArns", equalTo(List.of(policyArn)));
+
+            query("iam", Map.of("Action", "DeletePolicy", "PolicyArn", policyArn)).statusCode(200);
+            query("iam", Map.of("Action", "CreatePolicy", "PolicyName", role, "PolicyDocument", inline)).statusCode(200)
+                    .body("CreatePolicyResponse.CreatePolicyResult.Policy.Arn", equalTo(policyArn));
+            ValidatableResponse again = verified(session, null);
+            if (policy == null) {
+                again.statusCode(403).body("code", equalTo("IssuedSessionVerificationFailed"));
+            } else {
+                again.statusCode(200).body("sessionPolicyPresent", equalTo(true))
+                        .body("sessionPolicy", equalTo(inline)).body("sessionPolicyArns", nullValue());
+            }
+        }
+    }
+
+    private static List<String> credentials(ValidatableResponse assumed) {
+        return Stream.of("AccessKeyId", "SessionToken", "SecretAccessKey")
+                .map(name -> field(assumed, "Credentials." + name)).toList();
+    }
+
     /** A tag set as transitive comes along when the session assumes the next role, the other one does not. */
     @Test
     void verifyNamesTheTagsOfTheSessionAndOfTheOnesBeforeIt() throws Exception {
@@ -295,6 +322,40 @@ class IssuedSessionIntegrationTest {
         query("iam", Map.of("Action", "DeleteAccessKey", "UserName", name, "AccessKeyId", key)).statusCode(200);
         query("iam", Map.of("Action", "DeleteUser", "UserName", name)).statusCode(200);
         verified(session, null).statusCode(403);
+    }
+
+    @Test
+    void aFederatedUserIsVerifiedWithItsPolicyAsLongAsItsIssuerExists() throws Exception {
+        String name = "verify-" + UUID.randomUUID();
+        String issuer = query("iam", Map.of("Action", "CreateUser", "UserName", name)).statusCode(200)
+                .extract().path("CreateUserResponse.CreateUserResult.User.Arn");
+        ValidatableResponse created = query("iam", Map.of("Action", "CreateAccessKey", "UserName", name)).statusCode(200);
+        String key = created.extract().path("CreateAccessKeyResponse.CreateAccessKeyResult.AccessKey.AccessKeyId");
+        String policy = """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:GetObject","Resource":"*"}]}""";
+        List<String> limited = federationToken(key, Map.of("Policy", policy));
+        List<String> unlimited = federationToken(key, Map.of());
+
+        verified(limited, null).statusCode(200).body("kind", equalTo("FEDERATED_USER"))
+                .body("principalArn", equalTo("arn:aws:sts::" + account + ":federated-user/visitor"))
+                .body("principalId", equalTo(account + ":visitor")).body("issuerArn", equalTo(issuer))
+                .body("sessionPolicyPresent", equalTo(true)).body("sessionPolicy", equalTo(policy));
+        verified(limited, Map.of("sessionToken", "another")).statusCode(403);
+        verified(unlimited, null).statusCode(403);
+        verified(federationToken(account, Map.of("Policy", policy)), null).statusCode(403);
+
+        query("iam", Map.of("Action", "DeleteAccessKey", "UserName", name, "AccessKeyId", key)).statusCode(200);
+        query("iam", Map.of("Action", "DeleteUser", "UserName", name)).statusCode(200);
+        verified(limited, null).statusCode(403);
+    }
+
+    private List<String> federationToken(String caller, Map<String, String> more) {
+        Map<String, String> params = new HashMap<>(Map.of("Action", "GetFederationToken", "Name", "visitor"));
+        params.putAll(more);
+        ValidatableResponse issued = given().header("Authorization", authorization("sts", caller)).formParams(params)
+                .post("/").then().statusCode(200);
+        return Stream.of("AccessKeyId", "SessionToken", "SecretAccessKey").map(field -> issued.extract().<String>path(
+                "GetFederationTokenResponse.GetFederationTokenResult.Credentials." + field)).toList();
     }
 
     /** The key, the token and the secret of a session that {@code caller}'s key gets from GetSessionToken. */

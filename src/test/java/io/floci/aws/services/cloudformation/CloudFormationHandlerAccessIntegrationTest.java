@@ -33,6 +33,7 @@ import software.amazon.awssdk.services.elasticloadbalancing.ElasticLoadBalancing
 import software.amazon.awssdk.services.elasticloadbalancing.model.LoadBalancerDescription;
 import software.amazon.awssdk.services.elasticloadbalancingv2.ElasticLoadBalancingV2Client;
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.AvailabilityZone;
+import software.amazon.awssdk.services.elasticloadbalancingv2.model.TargetHealthStateEnum;
 import software.amazon.awssdk.services.lambda.LambdaClient;
 import software.amazon.awssdk.services.lambda.model.GetFunctionUrlConfigResponse;
 import software.amazon.awssdk.services.sqs.SqsClient;
@@ -1260,7 +1261,9 @@ class CloudFormationHandlerAccessIntegrationTest {
         try (ElasticLoadBalancingV2Client client = AwsTestClients.create(ElasticLoadBalancingV2Client.builder(),
                 "test", Region.US_EAST_1)) {
             return client.describeTargetHealth(request -> request.targetGroupArn(physicalId("Group")))
-                    .targetHealthDescriptions().stream().map(health -> health.target().id()).toList();
+                    .targetHealthDescriptions().stream()
+                    .filter(health -> health.targetHealth().state() != TargetHealthStateEnum.DRAINING)
+                    .map(health -> health.target().id()).toList();
         }
     }
 

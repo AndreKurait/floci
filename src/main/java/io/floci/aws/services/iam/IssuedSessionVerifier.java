@@ -60,9 +60,11 @@ public class IssuedSessionVerifier {
      * Safe response only. Lookup does not authenticate; Verify authenticates the supplied proof only.
      * {@code ecsServiceArn} is present only for the role session of a task an ECS service launched, and
      * {@code sessionPolicy}, {@code sessionPolicyArns} and {@code sessionTags} only in Verify, for a session issued
-     * with them; the tags with the transitive ones of the sessions before it. {@code issuedAt} is what IAM evaluates
+     * with them, without a managed policy that was deleted since; the tags with the transitive ones of the sessions
+     * before it. {@code issuedAt} is what IAM evaluates
      * as the session's {@code aws:TokenIssueTime}, also only in Verify, and absent where the record has none. An IAM
-     * user has no role, and its own access key no end and no issue time.
+     * user has no role, and its own access key no end and no issue time. {@code issuerArn} is only a federated user's:
+     * the IAM user whose policies and permissions boundary bound the session beside its session policies.
      */
     @RegisterForReflection
     public record Identity(String correlationId, String operation, String kind, String accountId,
@@ -76,28 +78,35 @@ public class IssuedSessionVerifier {
                            @JsonInclude(JsonInclude.Include.NON_NULL) String sessionPolicy,
                            @JsonInclude(JsonInclude.Include.NON_EMPTY) List<String> sessionPolicyArns,
                            @JsonInclude(JsonInclude.Include.NON_EMPTY) Map<String, String> sessionTags,
-                           @JsonInclude(JsonInclude.Include.NON_NULL) String issuedAt) {}
+                           @JsonInclude(JsonInclude.Include.NON_NULL) String issuedAt,
+                           @JsonInclude(JsonInclude.Include.NON_NULL) String issuerArn) {}
 
     record Snapshot(String kind, String accessKey, String secret, String token, String account, String origin,
                             String roleArn, String roleId, String sessionName, String principalArn,
                             String principalId, Instant expiry, boolean policyPresent, String ecsServiceArn,
                             String sessionPolicy, List<String> sessionPolicyArns, Map<String, String> sessionTags,
-                            Instant issuedAt) {
+                            Instant issuedAt, String issuerArn) {
         @Override
         public String toString() {
             return "IssuedSessionSnapshot[redacted]";
         }
 
+        /** No longer once each policy of a session that had some is deleted: it is allowed nothing then, not all. */
+        boolean namesItsLimits() {
+            return !policyPresent || sessionPolicy != null || !sessionPolicyArns.isEmpty();
+        }
+
         Identity verified(String correlation, Instant expiration) {
             return new Identity(correlation, "Verify", kind, account, origin, roleArn, roleId,
                     sessionName, principalArn, principalId, Objects.toString(expiration, null), policyPresent, null,
-                    ecsServiceArn, sessionPolicy, sessionPolicyArns, sessionTags, Objects.toString(issuedAt, null));
+                    ecsServiceArn, sessionPolicy, sessionPolicyArns, sessionTags, Objects.toString(issuedAt, null),
+                    issuerArn);
         }
 
         Identity lookedUp(String correlation, Instant expiration, boolean includeAccessKey) {
             return new Identity(correlation, "Lookup", kind, account, origin, roleArn, roleId,
                     sessionName, principalArn, principalId, expiration.toString(), policyPresent,
-                    includeAccessKey ? accessKey : null, ecsServiceArn, null, List.of(), Map.of(), null);
+                    includeAccessKey ? accessKey : null, ecsServiceArn, null, List.of(), Map.of(), null, null);
         }
     }
 
@@ -106,13 +115,28 @@ public class IssuedSessionVerifier {
         require(initial.size() == 1);
         Snapshot session = initial.getFirst();
         verifyProof(session, request, clock, 900, 300, true);
-        require(initial.equals(signers(request.get("accessKeyId"))));
+        require(initial.equals(signers(request.get("accessKeyId"))) && session.namesItsLimits());
         return session.verified(request.get("correlationId"), stated(session.expiry()));
     }
 
-    /** The session of a role that signs with this key, else the Lambda function or the IAM user that does. */
+    /** The session of a role that signs with this key, else the Lambda function, the IAM user or the federated user. */
     private List<Snapshot> signers(String accessKeyId) {
-        return orUser(snapshots("accessKeyId", accessKeyId, null, true), accessKeyId);
+        List<Snapshot> found = orUser(snapshots("accessKeyId", accessKeyId, null, true), accessKeyId);
+        return !found.isEmpty() ? found
+                : iam.federatedUserCredential(accessKeyId).stream().map(this::federatedUser).toList();
+    }
+
+    /** A kind of its own and not {@code USER}: it may do less than the user who issued it. No key is derived for it. */
+    private Snapshot federatedUser(IamService.FederatedUserCredential found) {
+        SessionCredential session = found.session();
+        String account = session.getOriginAccountId();
+        String arn = session.getRoleArn();
+        String name = AwsArnUtils.parse(arn).resource().substring(StsResourceType.FEDERATED_USER.prefix().length());
+        return new Snapshot("FEDERATED_USER", session.getAccessKeyId(), session.getSecretAccessKey(),
+                session.getSessionToken(), account, account, null, null, null, arn, account + ":" + name,
+                session.getExpiration(), true, null, session.getSessionPolicyDocument(),
+                iam.currentSessionPolicyArns(session), session.getSessionTags(), session.getIssuedAt(),
+                found.issuer().getArn());
     }
 
     /** Whose signing key the derived signing key endpoint returns: a {@link #current} session, a function or a user. */
@@ -124,7 +148,7 @@ public class IssuedSessionVerifier {
         return !sessions.isEmpty() ? sessions : iam.userCredential(accessKeyId).stream().map(found -> new Snapshot(
                 "USER", accessKeyId, found.secretAccessKey(), found.sessionToken(), found.accountId(), found.accountId(),
                 null, null, null, found.user().getArn(), found.user().getUserId(), found.expiration(), false, null, null,
-                List.of(), Map.of(), found.issuedAt())).toList();
+                List.of(), Map.of(), found.issuedAt(), null)).toList();
     }
 
     /** Whether a proof names a role's or a user's key, with the token that a temporary one has. */
@@ -342,7 +366,7 @@ public class IssuedSessionVerifier {
                 session.getExpiration() == null ? Instant.MAX : session.getExpiration(),
                 session.getSessionPolicyDocument() != null || session.isManagedSessionPolicyPresent(),
                 task == null ? null : task.serviceArn(), session.getSessionPolicyDocument(),
-                session.getManagedSessionPolicyArns(), session.getSessionTags(), session.getIssuedAt());
+                iam.currentSessionPolicyArns(session), session.getSessionTags(), session.getIssuedAt(), null);
     }
 
     private static String[] validateStringToSign(String value, Clock clock, long maxAgeSeconds,

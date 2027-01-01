@@ -93,7 +93,7 @@ class WebSocketIntegrationCallerTest {
         sharedAuthorizer = spy(WebSocketCombinedAuthorizationMergeTest.overTheTables(config, direct));
         invoker = new WebSocketIntegrationInvoker(lambda, mock(AwsServiceRouter.class), mapper,
                 mock(VtlTemplateEngine.class), config, direct, new RegionResolver("us-east-1", OWNER), roles, callers,
-                sharedAuthorizer);
+                sharedAuthorizer, null);
 
     }
 

@@ -3,6 +3,7 @@ package io.floci.aws.services.apigatewayv2.proxy;
 import io.floci.aws.config.ContainerCaBundle;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.BoundedMaps;
+import io.floci.aws.core.common.ForwardedHeaderRelay;
 import io.floci.aws.core.common.Pem;
 import io.floci.aws.core.common.SsrfProtection;
 import io.floci.aws.services.apigatewayv2.model.Integration;
@@ -334,9 +335,12 @@ public class HttpProxyInvoker {
 
     private final HostResolver resolver;
 
+    /** Carries the forwarding headers of a request to Floci itself, or null. */
+    private final ForwardedHeaderRelay forwardedHeaders;
+
     @Inject
-    public HttpProxyInvoker(EmulatorConfig config) {
-        this(InetAddress::getAllByName, ContainerCaBundle.trustManagers(config).orElse(null));
+    public HttpProxyInvoker(EmulatorConfig config, ForwardedHeaderRelay forwardedHeaders) {
+        this(InetAddress::getAllByName, ContainerCaBundle.trustManagers(config).orElse(null), forwardedHeaders);
     }
 
     public HttpProxyInvoker() {
@@ -344,11 +348,13 @@ public class HttpProxyInvoker {
     }
 
     HttpProxyInvoker(HostResolver resolver) {
-        this(resolver, null);
+        this(resolver, null, null);
     }
 
-    private HttpProxyInvoker(HostResolver resolver, TrustManager[] trustManagers) {
+    private HttpProxyInvoker(HostResolver resolver, TrustManager[] trustManagers,
+                             ForwardedHeaderRelay forwardedHeaders) {
         this.resolver = resolver;
+        this.forwardedHeaders = forwardedHeaders;
         this.trustManagers = trustManagers;
         this.client = proxyClient(trustManagers == null ? null : ContainerCaBundle.sslContext(trustManagers));
     }
@@ -412,7 +418,9 @@ public class HttpProxyInvoker {
         // 5. Build java.net.http.HttpRequest
         if (pinned) {
             try {
-                return invokeHttpPinned(finalUrl, method, builder, options.timeout());
+                URI target = URI.create(finalUrl);
+                return invokePinned(resolveNonMetadataTarget(target.getHost())[0], target, method, builder,
+                        options.timeout(), null);
             } catch (PinnedHttpClient.InvalidRequestHeaderException e) {
                 LOG.warnv("HTTP_PROXY: {0}", e.getMessage());
                 return errorResult("Bad Gateway: " + e.getMessage());
@@ -461,7 +469,12 @@ public class HttpProxyInvoker {
         }
 
         try {
-            resolveNonMetadataTarget(hrb.build().uri().getHost());
+            URI target = hrb.build().uri();
+            InetAddress address = resolveNonMetadataTarget(target.getHost())[0];
+            if (forwardedHeaders != null && forwardedHeaders.reaches(address, target)) {
+                return invokePinned(address, target, method, builder, options.timeout(),
+                        clientFor(options).sslContext());
+            }
             HttpResponse<InputStream> resp =
                     clientFor(options).send(hrb.build(), HttpResponse.BodyHandlers.ofInputStream());
             byte[] body;
@@ -507,12 +520,8 @@ public class HttpProxyInvoker {
         return null;
     }
 
-    private ProxyResult invokeHttpPinned(String finalUrl, String method,
-                                         ProxyRequestBuilder builder, Duration timeout)
-            throws IOException {
-        URI uri = URI.create(finalUrl);
-        InetAddress[] targets = resolveNonMetadataTarget(uri.getHost());
-
+    private ProxyResult invokePinned(InetAddress address, URI uri, String method, ProxyRequestBuilder builder,
+                                     Duration timeout, SSLContext tls) throws IOException {
         Map<String, List<String>> requestHeaders = new LinkedHashMap<>();
         for (Map.Entry<String, List<String>> header : builder.headers().entrySet()) {
             if (!RESTRICTED.contains(header.getKey().toLowerCase(Locale.ROOT))) {
@@ -521,8 +530,8 @@ public class HttpProxyInvoker {
         }
 
         PinnedHttpClient.Response response = PinnedHttpClient.send(
-                targets[0], uri, method, firstHeader(builder, "Host"),
-                requestHeaders, builder.body(), timeout);
+                address, uri, method, firstHeader(builder, "Host"),
+                requestHeaders, builder.body(), timeout, tls, forwardedHeaders);
 
         Map<String, List<String>> respHeaders = new LinkedHashMap<>();
         for (Map.Entry<String, List<String>> header : response.headers().entrySet()) {

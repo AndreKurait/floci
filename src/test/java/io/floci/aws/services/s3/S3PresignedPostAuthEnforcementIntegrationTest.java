@@ -699,8 +699,8 @@ class S3PresignedPostAuthEnforcementIntegrationTest {
         if (encryption != null) {
             upload.multiPart("X-Amz-Server-Side-Encryption", encryption);
         }
-        upload.multiPart("file", "invalid.txt", "invalid".getBytes(StandardCharsets.UTF_8), "text/plain")
-        .when()
+        upload.multiPart("file", "invalid.txt", "invalid".getBytes(StandardCharsets.UTF_8), "text/plain");
+        upload.when()
             .post("/" + bucket)
         .then()
             .statusCode(400)

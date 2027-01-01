@@ -1917,6 +1917,11 @@ observed behavior. Floci translates only `X-Forwarded-For`: `X-Forwarded-Host`, 
 An ALB HTTP or HTTPS listener integration goes through the listener, which adds its own hop. An NLB TCP
 listener relays the request unchanged and does not add a hop.
 
+An `HTTP` or `HTTP_PROXY` integration of a REST, HTTP or WebSocket API whose URL leads to Floci's own port, or with
+[TLS](../configuration/tls.md) on to Floci under another port of its TLS proxy, makes a request from Floci to itself.
+What answers it there gets the headers the integration sends, but takes the source address and the scheme from that
+connection, also where Floci trusts a reverse proxy.
+
 ### Supported Operations
 
 | Category | Operations |

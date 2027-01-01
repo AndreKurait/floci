@@ -56,6 +56,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -312,7 +313,7 @@ class RedshiftServiceTest {
     }
 
     @Test
-    void aRestoreTakesTheNodesTheSnapshotKeptOfItsCluster() {
+    void aRestoreTakesTheNodesTheSnapshotKeptOfItsCluster() throws Exception {
         Cluster cluster = lifecycleCluster("available");
         cluster.setNumberOfNodes(4);
         when(snapshotBackend.get("snap-4")).thenReturn(Optional.empty());
@@ -332,8 +333,49 @@ class RedshiftServiceTest {
 
         // Catches: a copy of the snapshot that forgets the count.
         assertEquals(4, new Snapshot(snapshot).getNumberOfNodes());
-        snapshot.setNumberOfNodes(null);
+        ObjectNode withoutIt = JacksonConfig.jsonMapper().valueToTree(snapshot);
+        withoutIt.remove("numberOfNodes");
+        when(snapshotBackend.get("snap-4")).thenReturn(
+                Optional.of(JacksonConfig.jsonMapper().treeToValue(withoutIt, Snapshot.class)));
         assertEquals(1, service.restoreFromClusterSnapshot("restored-older", "snap-4").getNumberOfNodes());
+    }
+
+    @Test
+    void snapshotXmlResponsesEmitNumberOfNodesAndDefaultLegacyJson() throws Exception {
+        Cluster cluster = lifecycleCluster("available");
+        cluster.setNumberOfNodes(4);
+        when(snapshotBackend.get("snap-4")).thenReturn(Optional.empty());
+        doNothing().when(cm).takeSnapshot(eq("111111111111"), eq("warehouse"), eq("admin"), any(Path.class));
+
+        RedshiftQueryHandler query = new RedshiftQueryHandlerBuilder()
+                .service(service).regionResolver(regionResolver).build();
+        MultivaluedMap<String, String> createParams = RedshiftCalls.params("SnapshotIdentifier", "snap-4");
+        createParams.add("ClusterIdentifier", "warehouse");
+        String createXml = RedshiftCalls.body(query.handle("CreateClusterSnapshot", createParams));
+        assertTrue(createXml.contains("<NumberOfNodes>4</NumberOfNodes>"));
+
+        Snapshot created = service.createSnapshot("snap-4-copy-check", "warehouse");
+        created.setSnapshotType("automated");
+        created.setSqlDump(null);
+        when(snapshotBackend.get("snap-4-copy-check")).thenReturn(Optional.of(created));
+        targetSnapshotIsFree("snap-4-manual");
+        MultivaluedMap<String, String> copyParams = RedshiftCalls.params(
+                "SourceSnapshotIdentifier", "snap-4-copy-check");
+        copyParams.add("TargetSnapshotIdentifier", "snap-4-manual");
+        String copyXml = RedshiftCalls.body(query.handle("CopyClusterSnapshot", copyParams));
+        assertTrue(copyXml.contains("<NumberOfNodes>4</NumberOfNodes>"));
+
+        Snapshot legacy = JacksonConfig.jsonMapper().readValue(
+                "{\"snapshotIdentifier\":\"legacy-snap\",\"clusterIdentifier\":\"warehouse\","
+                        + "\"status\":\"available\",\"manualSnapshotRetentionPeriod\":-1,\"port\":5439,"
+                        + "\"masterUsername\":\"admin\"}",
+                Snapshot.class);
+        assertEquals(1, legacy.getNumberOfNodes());
+        when(snapshotBackend.get("legacy-snap")).thenReturn(Optional.of(legacy));
+        when(snapshotCopyBackend.get(anyString())).thenReturn(Optional.empty());
+        String describeXml = RedshiftCalls.body(query.handle("DescribeClusterSnapshots",
+                RedshiftCalls.params("SnapshotIdentifier", "legacy-snap")));
+        assertTrue(describeXml.contains("<NumberOfNodes>1</NumberOfNodes>"));
     }
 
     @Test
@@ -5313,6 +5355,12 @@ class RedshiftServiceTest {
         assertEquals(Optional.of(theirs), service.findSnapshotAt("arn:aws:redshift:us-east-1:222222222222:snapshot:c1/snap"));
         assertEquals(Optional.empty(), service.findSnapshotAt("arn:aws:redshift:eu-west-1:222222222222:snapshot:c1/snap"));
         assertEquals(Optional.empty(), stored.recorded("arn:aws:redshift:eu-west-1:222222222222:snapshot:*/snap", "KmsKeyId"));
+        for (String named : List.of("snapshot:c1/snap", "cluster:c1")) {
+            String arn = "arn:aws:redshift:us-east-1:222222222222:" + named;
+            assertTrue(stored.reachedInItsAccount(arn, "111111111111"));
+            assertFalse(stored.reachedInItsAccount(arn, "222222222222"));
+        }
+        assertFalse(stored.reachedInItsAccount("arn:aws:redshift:us-east-1:222222222222:namespace:ns", "111111111111"));
     }
 
     private static Snapshot snapshot(String cluster, String identifier, String arn) {
@@ -5744,8 +5792,9 @@ class RedshiftServiceTest {
         endpoint.setNetworkInterfaces(List.of(new EndpointAccess.NetworkInterface("eni-1", "subnet-9", null)));
         service.endpointVpcs((accountId, region, clusterIdentifier) ->
                 List.of(accountId, region, clusterIdentifier).equals(List.of("acc", "us-east-1", "c1"))
-                        ? List.of(endpoint) : List.of());
-        VpcResource endpointVpc = NamedVpcs.named("acc", "us-east-1", "vpc-2", "subnet-9");
+                        ? List.of(new AccountAwareStorageBackend.AccountEntry<>("holder", "key", endpoint))
+                        : List.of());
+        VpcResource endpointVpc = NamedVpcs.named("holder", "us-east-1", "vpc-2", "subnet-9");
         assertEquals(NamedVpcs.named("acc", "us-east-1", "vpc-1", "subnet-1", "subnet-2").and(endpointVpc),
                 validator.vpc());
         cluster.setClusterSubnetGroupName("gone");

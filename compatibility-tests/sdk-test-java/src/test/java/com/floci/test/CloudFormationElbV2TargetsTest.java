@@ -12,6 +12,7 @@ import software.amazon.awssdk.services.elasticloadbalancingv2.ElasticLoadBalanci
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.ElasticLoadBalancingV2Exception;
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.TargetDescription;
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.TargetHealthDescription;
+import software.amazon.awssdk.services.elasticloadbalancingv2.model.TargetHealthStateEnum;
 
 import java.util.List;
 import java.util.Map;
@@ -134,9 +135,11 @@ class CloudFormationElbV2TargetsTest {
         return TargetDescription.builder().id(id).port(port).availabilityZone("all").build();
     }
 
+    /** The registered targets of the group: one that left it is listed too while it drains. */
     private static List<TargetDescription> registered(String arn) {
-        return elb.describeTargetHealth(request -> request.targetGroupArn(arn)).targetHealthDescriptions()
-                .stream().map(TargetHealthDescription::target).toList();
+        return elb.describeTargetHealth(request -> request.targetGroupArn(arn)).targetHealthDescriptions().stream()
+                .filter(health -> health.targetHealth().state() != TargetHealthStateEnum.DRAINING)
+                .map(TargetHealthDescription::target).toList();
     }
 
     private static Map<String, String> outputs(Stack stack) {

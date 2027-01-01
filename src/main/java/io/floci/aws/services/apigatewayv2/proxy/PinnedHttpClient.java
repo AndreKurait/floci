@@ -1,7 +1,13 @@
 package io.floci.aws.services.apigatewayv2.proxy;
 
+import io.floci.aws.config.NetworkExposureGuard;
+import io.floci.aws.core.common.ForwardedHeaderRelay;
 import io.floci.aws.core.common.HttpHeaderFields;
 
+import javax.net.ssl.SNIHostName;
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLParameters;
+import javax.net.ssl.SSLSocket;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -20,7 +26,7 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * Sends one plain-HTTP request to an already checked {@link InetAddress} and reads the response
+ * Sends one HTTP/1.1 request to an already checked {@link InetAddress} and reads the response
  * off the socket.
  *
  * <p>The address is supplied by the caller, which resolves the integration host once and runs it
@@ -41,6 +47,7 @@ public final class PinnedHttpClient {
 
     private static final int CONNECT_TIMEOUT_MILLIS = 10_000;
     private static final int DEFAULT_HTTP_PORT = 80;
+    private static final int DEFAULT_HTTPS_PORT = 443;
     private static final int MAX_STATUS_LINE_PARTS = 3;
 
     /** Written by this client itself, so a caller-supplied copy would duplicate the header. */
@@ -111,35 +118,55 @@ public final class PinnedHttpClient {
      *                   because this client writes them itself
      * @param body       the request body, may be null or empty
      * @param timeout    how long to wait for the backend to respond
+     * @param tls        what an {@code https} target's certificate is held against, unused for {@code http}
+     * @param relay      carries the forwarding headers when the connection leads to Floci itself, or null
      * @throws InvalidRequestHeaderException before connecting, when the Host header or any header
      *                                       that would be written fails {@link #requireValidHeader}
      */
     public static Response send(InetAddress address, URI target, String method, String hostHeader,
-                                Map<String, List<String>> headers, byte[] body, Duration timeout)
-            throws IOException {
+                                Map<String, List<String>> headers, byte[] body, Duration timeout,
+                                SSLContext tls, ForwardedHeaderRelay relay) throws IOException {
         byte[] payload = body == null ? new byte[0] : body;
         String upperMethod = method.toUpperCase(Locale.ROOT);
-        int port = target.getPort() == -1 ? DEFAULT_HTTP_PORT : target.getPort();
+        boolean secure = "https".equalsIgnoreCase(target.getScheme());
+        int defaultPort = secure ? DEFAULT_HTTPS_PORT : DEFAULT_HTTP_PORT;
+        int port = target.getPort() == -1 ? defaultPort : target.getPort();
         if (hostHeader != null) {
             requireValidHeader("Host", hostHeader);
         }
         requireValidHeaders(headers);
 
-        try (Socket socket = new Socket()) {
-            socket.connect(new InetSocketAddress(address, port), CONNECT_TIMEOUT_MILLIS);
-            socket.setSoTimeout((int) Math.min(timeout.toMillis(), Integer.MAX_VALUE));
+        try (Socket connection = new Socket()) {
+            connection.connect(new InetSocketAddress(address, port), CONNECT_TIMEOUT_MILLIS);
+            connection.setSoTimeout((int) Math.min(timeout.toMillis(), Integer.MAX_VALUE));
+            boolean toFloci = relay != null && relay.reaches(connection.getInetAddress(), target);
+            Socket socket = secure ? secured(connection, target.getHost(), port, tls) : connection;
 
             OutputStream out = socket.getOutputStream();
             String requestHead = buildRequestHead(
                     target, upperMethod,
                     hostHeader == null ? hostAndPort(target) : hostHeader,
-                    headers, payload.length);
+                    headers, payload.length, toFloci ? relay : null);
             out.write(requestHead.getBytes(StandardCharsets.ISO_8859_1));
             out.write(payload);
             out.flush();
 
             return readResponse(socket.getInputStream(), upperMethod);
         }
+    }
+
+    /** TLS over {@code connection} as java.net.http has it: the certificate is trusted and names {@code host}. */
+    private static Socket secured(Socket connection, String host, int port, SSLContext tls) throws IOException {
+        String name = NetworkExposureGuard.unbracket(host);
+        SSLSocket socket = (SSLSocket) tls.getSocketFactory().createSocket(connection, name, port, true);
+        SSLParameters parameters = socket.getSSLParameters();
+        parameters.setEndpointIdentificationAlgorithm("HTTPS");
+        if (!NetworkExposureGuard.isIpLiteral(name)) {
+            parameters.setServerNames(List.of(new SNIHostName(name)));
+        }
+        socket.setSSLParameters(parameters);
+        socket.startHandshake();
+        return socket;
     }
 
     private static void requireValidHeaders(Map<String, List<String>> headers)
@@ -167,7 +194,8 @@ public final class PinnedHttpClient {
     }
 
     private static String buildRequestHead(URI target, String method, String hostHeader,
-                                           Map<String, List<String>> headers, int contentLength) {
+                                           Map<String, List<String>> headers, int contentLength,
+                                           ForwardedHeaderRelay relay) {
         String path = target.getRawPath();
         if (path == null || path.isBlank()) {
             path = "/";
@@ -185,8 +213,10 @@ public final class PinnedHttpClient {
                 if (CLIENT_OWNED_HEADERS.contains(header.getKey().toLowerCase(Locale.ROOT))) {
                     continue;
                 }
+                boolean carried = relay != null && relay.carries(header.getKey());
                 for (String value : header.getValue()) {
-                    request.append(header.getKey()).append(": ").append(value).append("\r\n");
+                    request.append(carried ? ForwardedHeaderRelay.HEADER : header.getKey()).append(": ")
+                            .append(carried ? relay.carried(header.getKey(), value) : value).append("\r\n");
                 }
             }
         }

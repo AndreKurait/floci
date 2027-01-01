@@ -37,6 +37,7 @@ import static io.floci.aws.testing.AlbFixtures.createTargetGroup;
 import static io.floci.aws.testing.AlbFixtures.deleteListener;
 import static io.floci.aws.testing.AlbFixtures.deleteLoadBalancer;
 import static io.floci.aws.testing.AlbFixtures.deleteTargetGroup;
+import static io.floci.aws.testing.AlbFixtures.deregisterTarget;
 import static io.floci.aws.testing.AlbFixtures.loadBalancerDnsName;
 import static io.floci.aws.testing.AlbFixtures.registerTarget;
 import static io.floci.aws.testing.AlbFixtures.withHealthCheck;
@@ -186,12 +187,7 @@ class ElbV2PreserveHostHeaderIntegrationTest {
                         new InputStreamReader(socket.getInputStream(), StandardCharsets.ISO_8859_1));
                 assertEquals(502, readStatus(input));
 
-                given().formParam("Action", "DeregisterTargets")
-                        .formParam("TargetGroupArn", targetGroupArn)
-                        .formParam("Targets.member.1.Id", "127.0.0.1")
-                        .formParam("Targets.member.1.Port", failedPort)
-                        .header("Authorization", AUTH)
-                        .post("/").then().statusCode(200);
+                deregisterTarget(targetGroupArn, "127.0.0.1", failedPort);
                 registerTarget(targetGroupArn, "127.0.0.1", backend.actualPort());
 
                 output.write(("GET /healthy HTTP/1.1\r\n"

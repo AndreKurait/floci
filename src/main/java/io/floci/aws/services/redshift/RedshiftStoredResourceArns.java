@@ -12,8 +12,8 @@ import java.util.Optional;
 
 /**
  * What IAM asks Redshift of the resources a request names: what a snapshot records as its {@code KmsKeyId}, the key a
- * restore asks KMS to decrypt with as the caller, the tags of the resource an ARN names, and whether a snapshot another
- * account holds is acted on there.
+ * restore asks KMS to decrypt with as the caller, the tags of the resource an ARN names, and whether a snapshot or a
+ * cluster another account holds is acted on there.
  */
 @ApplicationScoped
 public class RedshiftStoredResourceArns implements StoredResourceArns {
@@ -50,8 +50,9 @@ public class RedshiftStoredResourceArns implements StoredResourceArns {
     }
 
     /**
-     * A snapshot of another account, which a restore naming its {@code OwnerAccount} restores from that account, and
-     * never the caller's snapshot of that name: the tag handlers refuse an ARN of another account.
+     * A snapshot of another account, which a restore naming its {@code OwnerAccount} restores from that account, or a
+     * cluster of one, which an endpoint naming its {@code ResourceOwner} leads to with that account's authorization,
+     * and never the caller's snapshot or cluster of that name: the tag handlers refuse an ARN of another account.
      */
     @Override
     public boolean reachedInItsAccount(String arn, String accountId) {
@@ -60,6 +61,7 @@ public class RedshiftStoredResourceArns implements StoredResourceArns {
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
         return !parsed.accountId().isEmpty() && !parsed.accountId().equals(accountId)
-                && parsed.resource().startsWith(RedshiftResourceType.SNAPSHOT.prefix());
+                && (parsed.resource().startsWith(RedshiftResourceType.SNAPSHOT.prefix())
+                || parsed.resource().startsWith(RedshiftResourceType.CLUSTER.prefix()));
     }
 }

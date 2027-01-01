@@ -5540,6 +5540,34 @@ class IamRequestResourceEnforcementIntegrationTest {
         refused(restoreWithOwner(user, restored, source, ownerAccount), "redshift:RestoreFromClusterSnapshot");
     }
 
+    @Test
+    void aRedshiftEndpointOfAnotherAccountsClusterIsCheckedOnTheOwnersCluster() {
+        String cluster = "res-owned-" + suffix();
+        String ownerAccount = "111122223333";
+        String action = "redshift:CreateEndpointAccess";
+        String ownerCluster = "arn:aws:redshift:us-east-1:" + ownerAccount + ":cluster:" + cluster;
+        User user = user("res-redshift-endpoint-owner");
+
+        user.policy(allowOn(action, ownerCluster));
+        createEndpoint(user, cluster, ownerAccount).statusCode(400).body(containsString("AccessToClusterDenied"));
+        refused(createEndpoint(user, cluster, null), action);
+
+        user.policy(allowOn(action, "*") + ",{\"Effect\":\"Deny\",\"Action\":\"" + action + "\",\"Resource\":\""
+                + ownerCluster + "\"}");
+        refused(createEndpoint(user, cluster, ownerAccount), action);
+
+        user.policy(allowOn(action, REDSHIFT + "cluster:" + cluster));
+        refused(createEndpoint(user, cluster, ownerAccount), action);
+        createEndpoint(user, cluster, null).statusCode(404).body(containsString("ClusterNotFound"));
+    }
+
+    private static ValidatableResponse createEndpoint(User user, String cluster, String ownerAccount) {
+        RequestSpecification request = user.query("redshift", "CreateEndpointAccess")
+                .formParam("Version", "2012-12-01").formParam("ClusterIdentifier", cluster)
+                .formParam("EndpointName", "res-endpoint").formParam("SubnetGroupName", "default");
+        return (ownerAccount == null ? request : request.formParam("ResourceOwner", ownerAccount)).post("/").then();
+    }
+
     private static ValidatableResponse restoreWithOwner(User user, String cluster, String snapshotCluster,
                                                         String ownerAccount) {
         return user.query("redshift", "RestoreFromClusterSnapshot").formParam("Version", "2012-12-01")

@@ -154,6 +154,47 @@ class TlsProxyServerTest {
         assertFalse(proxy.listensOn("172.17.0.1"));
     }
 
+    /** A load balancer or cluster can have a name on the AWS HTTPS port, and none on Floci's own. */
+    @Test
+    @Timeout(20)
+    void tlsEndsAtTheApiWhereNobodyElseClaimsTheName() throws IOException {
+        int[] ports = FreePorts.anyInterfacePorts(3);
+        int own = ports[0];
+        int aws = ports[1];
+        proxy = new TlsProxyServer(vertx, configWith(true, own, aws), "127.0.0.1", 4510, 4511,
+                new ProxyPeerAddresses());
+        assertTrue(proxy.servesApiOverTls(aws, "balancer.example.test"));
+
+        proxy.routeServerNames(port -> true, (port, name, allowAliases) ->
+                name.equals("balancer.example.test") || name.equals("short")
+                        ? new ServerNameTarget(4512, "listener") : null);
+        assertTrue(proxy.registerTlsRoute(aws, this, host -> "shared.example.com".equals(host) ? 4513 : 0));
+        for (String claimed : List.of("balancer.example.test", "Balancer.Example.Test.", "short",
+                "shared.example.com")) {
+            assertFalse(proxy.servesApiOverTls(aws, claimed), claimed);
+            assertTrue(proxy.servesApiOverTls(own, claimed), claimed);
+        }
+        for (String other : List.of("localhost", "127.0.0.1", "[::1]", "other.example.com")) {
+            assertTrue(proxy.servesApiOverTls(aws, other), other);
+        }
+        assertFalse(proxy.servesApiOverTls(ports[2], "localhost"));
+    }
+
+    @Test
+    void ofAnotherHostsAddressesNoneIsFlocis() throws IOException {
+        proxy = new TlsProxyServer(vertx, configWith(false, 4566, 443), "0.0.0.0", 4510, 4511,
+                new ProxyPeerAddresses());
+        assertTrue(proxy.listensOnOwn(InetAddress.getByName("127.0.0.1")));
+        assertFalse(proxy.listensOnOwn(InetAddress.getByName("192.0.2.1")));
+        assertEquals(proxy.listensOnOwn(InetAddress.getLocalHost()),
+                proxy.listensOnOwn(InetAddress.getByName("0.0.0.0")));
+
+        proxy = new TlsProxyServer(vertx, configWith(false, 4566, 443), "127.0.0.1", 4510, 4511,
+                new ProxyPeerAddresses());
+        assertTrue(proxy.listensOnOwn(InetAddress.getByName("127.0.0.1")));
+        assertFalse(proxy.listensOnOwn(InetAddress.getByName("::1")));
+    }
+
     @Test
     @Timeout(20)
     void bindsTheConfiguredHost_notEveryInterface() throws Exception {
@@ -596,7 +637,7 @@ class TlsProxyServerTest {
         httpBackend = startMarkerBackend("PLAIN");
         proxy = new TlsProxyServer(vertx, config, bindHost, httpBackend.actualPort(), 4511, new ProxyPeerAddresses());
 
-        URI endpoint = proxy.localApiEndpoint(URI.create("http://127.0.0.1:4510/"));
+        URI endpoint = proxy.localApiEndpoint(URI.create("http://127.0.0.1:" + httpBackend.actualPort() + "/"));
 
         assertEquals("http", endpoint.getScheme());
         assertEquals(InetAddress.getByName(expectedHost), InetAddress.getByName(endpoint.getHost()));
@@ -606,6 +647,8 @@ class TlsProxyServerTest {
             socket.getOutputStream().write('G');
             assertEquals("PLAIN", new String(socket.getInputStream().readNBytes(5), StandardCharsets.UTF_8));
         }
+        URI elsewhere = URI.create("http://127.0.0.1:4512/");
+        assertEquals(elsewhere, proxy.localApiEndpoint(elsewhere), "a listener without the proxy is called directly");
     }
 
     // ---- helpers ----

@@ -1,8 +1,10 @@
 package io.floci.aws.services.elbv2.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -37,6 +39,8 @@ public class TargetGroup {
     private volatile Map<String, String> attributes = new LinkedHashMap<>();
     /** Requests and health checks read it while other calls register and deregister targets. */
     private volatile List<TargetDescription> targets = new CopyOnWriteArrayList<>();
+    @JsonInclude(JsonInclude.Include.NON_EMPTY)
+    private volatile List<DrainingTarget> drainingTargets = new ArrayList<>();
 
     public TargetGroup() {}
 
@@ -112,4 +116,8 @@ public class TargetGroup {
     public void setTargets(List<TargetDescription> targets) {
         this.targets = targets == null ? null : new CopyOnWriteArrayList<>(targets);
     }
+
+    /** The targets deregistered from this group that are still draining; {@link #getTargets()} holds the registered ones. */
+    public List<DrainingTarget> getDrainingTargets() { return drainingTargets; }
+    public void setDrainingTargets(List<DrainingTarget> drainingTargets) { this.drainingTargets = drainingTargets; }
 }

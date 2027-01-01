@@ -60,6 +60,9 @@ class CloudFormationLostEntryIntegrationTest extends CloudFormationEnforcementFi
               'DBInstanceClass':'db.t3.micro','MasterUsername':'admin_user','MasterUserPassword':'correct-horse-1'}}""";
     private static final String ROLE = "{'Fn::Sub':'arn:aws:iam::${AWS::AccountId}:role/passed'}";
     private static final String LISTENER = "{'Protocol':'TCP','LoadBalancerPort':'%1$s','InstancePort':'%1$s'}";
+    /** A deregistered target of the group is not listed as draining. */
+    private static final String LEAVES_AT_ONCE = "'TargetGroupAttributes':"
+            + "[{'Key':'deregistration_delay.timeout_seconds','Value':'0'}],";
     private static final String ALL = statement("Allow", "*", "*");
 
     @Inject
@@ -187,7 +190,8 @@ class CloudFormationLostEntryIntegrationTest extends CloudFormationEnforcementFi
                 new Entries("AWS::ElasticLoadBalancingV2::TargetGroup", "Targets", "{'Id':'10.0.1.11'}",
                         "{'Id':'10.0.1.12'}", "elasticloadbalancing:RegisterTargets",
                         "elasticloadbalancing:DeregisterTargets")
-                        .having("'Protocol':'HTTP','Port':80,'TargetType':'ip','VpcId':{'Ref':'Vpc'},", NETWORK)
+                        .having("'Protocol':'HTTP','Port':80,'TargetType':'ip','VpcId':{'Ref':'Vpc'}," + LEAVES_AT_ONCE,
+                                NETWORK)
                         .read("10.0.1.11", null, "elasticloadbalancing", "DescribeTargetHealth", "TargetGroupArn",
                                 "{Id}"),
                 new Entries("AWS::Events::Rule", "Targets", queue.formatted("first"), queue.formatted("second"),

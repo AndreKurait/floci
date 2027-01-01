@@ -77,7 +77,7 @@ class WebSocketCombinedAuthorizationMergeTest {
         WebSocketIntegrationInvoker invoker = new WebSocketIntegrationInvoker(lambda, mock(AwsServiceRouter.class),
                 JacksonConfig.jsonMapper(), mock(VtlTemplateEngine.class), config, legacy,
                 new RegionResolver(REGION, OWNER), mock(ServiceRoleCallAuthorizer.class),
-                mock(CallerCallAuthorizer.class), shared);
+                mock(CallerCallAuthorizer.class), shared, null);
         Integration integration = new Integration();
         integration.setIntegrationType(type);
         integration.setIntegrationUri("backend:live");
@@ -128,7 +128,7 @@ class WebSocketCombinedAuthorizationMergeTest {
         when(templates.evaluate(anyString(), any())).thenReturn(new VtlTemplateEngine.EvaluateResult("Action=SendMessage&MessageBody=hello", null, Map.of()));
         WebSocketIntegrationInvoker invoker = new WebSocketIntegrationInvoker(mock(LambdaService.class), router,
                 JacksonConfig.jsonMapper(), templates, config, legacy, new RegionResolver(REGION, OWNER),
-                mock(ServiceRoleCallAuthorizer.class), mock(CallerCallAuthorizer.class), shared);
+                mock(ServiceRoleCallAuthorizer.class), mock(CallerCallAuthorizer.class), shared, null);
         Integration integration = new Integration();
         integration.setIntegrationType("AWS");
         integration.setIntegrationUri("arn:aws:apigateway:us-east-1:sqs:path/111122223333/queue");

@@ -7,6 +7,7 @@ import io.floci.aws.services.lambdaweb.LambdaWebRoles;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.testing.LambdaCodeFixtures;
 import io.floci.aws.testing.PartitionCleanup;
+import io.floci.aws.testutil.AwsRequestSigner;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
@@ -86,7 +87,8 @@ class CloudFrontWebFunctionOriginServingTest {
         LambdaWebRoles.trustLambda(iamService, ROLE);
         LambdaWebCodeBuckets.create(s3Service, BUCKET);
         s3Service.putObject(BUCKET, "app.zip", LambdaCodeFixtures.nodeJsZip(""), "application/zip", Map.of());
-        String domain = given().contentType("application/json")
+        AwsRequestSigner owner = AwsRequestSigner.signedAs("000000000000", "test", "lambda");
+        String domain = given().filter(owner).contentType("application/json")
                 .body("""
                         {"functionName": "%s",
                          "revisionConfig": {
@@ -99,7 +101,7 @@ class CloudFrontWebFunctionOriginServingTest {
                 .when().put(BASE + "/web-functions")
                 .then().statusCode(202)
                 .extract().path("endpoint.domainName");
-        cleanup.register(() -> given().when().delete(BASE + "/web-functions/" + functionName));
+        cleanup.register(() -> given().filter(owner).when().delete(BASE + "/web-functions/" + functionName));
         return domain;
     }
 

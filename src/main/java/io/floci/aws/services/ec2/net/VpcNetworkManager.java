@@ -419,8 +419,25 @@ public class VpcNetworkManager implements AccountPurgeable {
         }
         vpc.effective = effective;
         vpc.substituted = rejection != null;
-        if (effective != null) {
-            vpc.ofOtherStates.addAll(addressesOfOtherStates(vpc.networkName));
+    }
+
+    /**
+     * Reads the VPC's {@link VpcBinding#ofOtherStates} before an address of its network is handed out, each time until
+     * Docker tells them: one it can't tell now would otherwise still be handed out once Docker has recovered. Docker
+     * knows no address of an isolated address space, so it isn't asked there.
+     */
+    private void readAddressesOfOtherStates(VpcBinding vpc) {
+        if (vpc.otherStatesRead || vpc.effective == null || isolatesAddressSpaces()) {
+            return;
+        }
+        synchronized (planLock) {
+            if (!vpc.otherStatesRead) {
+                addressesOfOtherStates(vpc.networkName).ifPresent(addresses -> {
+                    vpc.ofOtherStates.addAll(addresses);
+                    vpc.ofOtherStates.removeAll(vpc.restored);
+                    vpc.otherStatesRead = true;
+                });
+            }
         }
     }
 
@@ -602,7 +619,7 @@ public class VpcNetworkManager implements AccountPurgeable {
         if (!enabled() || subnetId == null) {
             return Optional.empty();
         }
-        SubnetBinding subnet = subnetBinding(accountId, region, subnetId);
+        SubnetBinding subnet = subnetHandingOut(accountId, region, subnetId);
         if (subnet == null || subnet.effective == null) {
             return Optional.empty();
         }
@@ -674,7 +691,8 @@ public class VpcNetworkManager implements AccountPurgeable {
         if (!enabled() || subnetId == null || address == null) {
             return false;
         }
-        SubnetBinding subnet = subnetBinding(accountId, region, subnetId);
+        SubnetBinding subnet = restoring ? subnetBinding(accountId, region, subnetId)
+                : subnetHandingOut(accountId, region, subnetId);
         if (subnet == null || subnet.effective == null) {
             return false;
         }
@@ -689,7 +707,7 @@ public class VpcNetworkManager implements AccountPurgeable {
             return false;
         }
         synchronized (subnet) {
-            if (subnet.held.contains(address) || !restoring && subnet.ofOtherStates.contains(address)
+            if (subnet.vpc.held.contains(address) || !restoring && subnet.vpc.ofOtherStates.contains(address)
                     || !subnet.leased.add(address)) {
                 if (restoring) {
                     LOG.warnv("Address {0} in subnet {1} is claimed by more than one instance; the later "
@@ -700,7 +718,8 @@ public class VpcNetworkManager implements AccountPurgeable {
             long offset = parsed.get().network() - subnet.effective.network();
             if (restoring) {
                 // Its recorded holder is this Floci's, whatever state directory made the container.
-                subnet.ofOtherStates.remove(address);
+                subnet.vpc.restored.add(address);
+                subnet.vpc.ofOtherStates.remove(address);
                 subnet.nextOffset = Math.max(subnet.nextOffset, offset + 1);
             }
             return true;
@@ -722,7 +741,7 @@ public class VpcNetworkManager implements AccountPurgeable {
         if (!enabled() || subnetId == null || count <= 0) {
             return List.of();
         }
-        SubnetBinding subnet = subnetBinding(accountId, region, subnetId);
+        SubnetBinding subnet = subnetHandingOut(accountId, region, subnetId);
         if (subnet == null || subnet.effective == null) {
             return List.of();
         }
@@ -755,7 +774,7 @@ public class VpcNetworkManager implements AccountPurgeable {
         if (!enabled() || subnetId == null || prefix == null) {
             return false;
         }
-        SubnetBinding subnet = subnetBinding(accountId, region, subnetId);
+        SubnetBinding subnet = subnetHandingOut(accountId, region, subnetId);
         if (subnet == null || subnet.effective == null) {
             return false;
         }
@@ -1016,17 +1035,19 @@ public class VpcNetworkManager implements AccountPurgeable {
     /**
      * The VPC whose network takes {@code address}, or null. Only an address this manager actually planned: a
      * synthesised address from Ec2Service's fallback would be outside the network's IPAM pool, and Docker would
-     * reject it, noisily, and after the container is already up.
+     * reject it, noisily, and after the container is already up. Or, with the subnet full, it is one a stopped
+     * container of another state directory needs to start again.
      */
     private VpcBinding attachableVpc(String accountId, String region, String vpcId, String subnetId, String address) {
         VpcBinding vpc = plannedVpc(accountId, region, vpcId);
         if (vpc == null || vpc.effective == null) {
             return null;
         }
-        SubnetBinding subnet = subnetBinding(accountId, region, subnetId);
+        SubnetBinding subnet = subnetHandingOut(accountId, region, subnetId);
         Optional<Cidr4> parsed = Cidr4.parse(address + "/32");
         if (subnet == null || subnet.effective == null || parsed.isEmpty()
-                || !subnet.effective.containsAddress(parsed.get().network())) {
+                || !subnet.effective.containsAddress(parsed.get().network())
+                || vpc.ofOtherStates.contains(address) && !subnet.leased.contains(address)) {
             return null;
         }
         return vpc;
@@ -1302,6 +1323,7 @@ public class VpcNetworkManager implements AccountPurgeable {
         if (vpc == null || vpc.effective == null) {
             return null;
         }
+        readAddressesOfOtherStates(vpc);
         return materialise(vpc) == null ? null : vpc;
     }
 
@@ -2339,11 +2361,15 @@ public class VpcNetworkManager implements AccountPurgeable {
                             new VpcNetworkOwner(accountId, region, vpcId), BridgeGatewayRelay.subnetsOfCreated(network));
                     continue;
                 }
-                if (!reap || holdsInstanceOfAnotherState(network.getId())) {
+                if (!reap) {
                     continue;
                 }
-                disconnectAll(network);
                 try {
+                    // Within the try: a network whose containers cannot be listed stays, and the others still go.
+                    if (holdsInstanceOfAnotherState(network.getId())) {
+                        continue;
+                    }
+                    disconnectAll(network);
                     dockerClient.removeNetworkCmd(network.getId()).exec();
                     DockerNetworkSubnets.PROCESS.unregisterOwned(network.getName());
                     removed++;
@@ -2392,13 +2418,15 @@ public class VpcNetworkManager implements AccountPurgeable {
 
     /**
      * The addresses on the network {@code networkName} of the containers there that were created on another state
-     * directory or are a {@link #seeded} instance's, none when there is no such network or Docker can't say. The default
-     * VPC's network has one name for every state directory, so this Floci's instances join it beside them. Docker refuses
-     * an address that a running container has, such as a stopped instance's network helper, and starts no container whose
-     * address another one has by then. That one the network's own inspection leaves out while it is stopped, so the
-     * containers are asked.
+     * directory or are a {@link #seeded} instance's, none when there is no such network. The default VPC's network has
+     * one name for every state directory, so this Floci's instances join it beside them. Docker refuses an address that
+     * a running container has, such as a stopped instance's network helper, and starts no container whose address
+     * another one has by then. That one the network's own inspection leaves out while it is stopped, so the containers
+     * are asked.
+     *
+     * @return empty when Docker can't say
      */
-    private Set<String> addressesOfOtherStates(String networkName) {
+    private Optional<Set<String>> addressesOfOtherStates(String networkName) {
         Set<String> addresses = new HashSet<>();
         try {
             for (Container container : dockerClient.listContainersCmd().withShowAll(true)
@@ -2417,10 +2445,12 @@ public class VpcNetworkManager implements AccountPurgeable {
                 }
             }
         } catch (RuntimeException e) {
-            LOG.debugv("Could not list the containers of other state directories on Docker network {0}: {1}",
+            LOG.warnv("Could not list the containers of other state directories on Docker network {0}: {1}. An"
+                    + " instance of this Floci can take the address of a stopped one of theirs, which then does not start.",
                     networkName, e.getMessage());
+            return Optional.empty();
         }
-        return addresses;
+        return Optional.of(addresses);
     }
 
     /**
@@ -2570,6 +2600,15 @@ public class VpcNetworkManager implements AccountPurgeable {
         return vpc == null ? null : vpc.subnets.get(subnetId);
     }
 
+    /** {@link #subnetBinding} for an address to hand out, after {@link #readAddressesOfOtherStates}. */
+    private SubnetBinding subnetHandingOut(String accountId, String region, String subnetId) {
+        SubnetBinding subnet = subnetBinding(accountId, region, subnetId);
+        if (subnet != null) {
+            readAddressesOfOtherStates(subnet.vpc);
+        }
+        return subnet;
+    }
+
     /**
      * Every IPv4 range the daemon has already reserved, so a declared CIDR can be checked before use.
      *
@@ -2672,6 +2711,10 @@ public class VpcNetworkManager implements AccountPurgeable {
          * containers' among them, so {@link #reservePrivateIp} gives a recorded holder its address all the same.
          */
         final Set<String> ofOtherStates = ConcurrentHashMap.newKeySet();
+        /** What {@link #reservePrivateIp} gave recorded holders: reading {@link #ofOtherStates} later leaves it out. */
+        final Set<String> restored = ConcurrentHashMap.newKeySet();
+        /** Whether Docker has told {@link #ofOtherStates}. */
+        volatile boolean otherStatesRead;
         volatile boolean planned;
         volatile boolean created;
         volatile String createdNetworkId;
@@ -2694,18 +2737,14 @@ public class VpcNetworkManager implements AccountPurgeable {
         final Cidr4 effective;
         final boolean substituted;
         final Set<String> leased = ConcurrentHashMap.newKeySet();
-        /** Its VPC's {@link VpcBinding#held}. */
-        final Set<String> held;
-        /** Its VPC's {@link VpcBinding#ofOtherStates}. */
-        final Set<String> ofOtherStates;
+        final VpcBinding vpc;
         /** Scaled to the block: a /29 cannot spare the ten addresses a /24 hands over freely. */
         final long firstOffset;
         long nextOffset;
 
         SubnetBinding(String subnetId, Cidr4 declared, Cidr4 effective, boolean substituted, VpcBinding vpc) {
             this.subnetId = subnetId;
-            this.held = vpc.held;
-            this.ofOtherStates = vpc.ofOtherStates;
+            this.vpc = vpc;
             this.declared = declared;
             this.effective = effective;
             this.substituted = substituted;
@@ -2715,7 +2754,7 @@ public class VpcNetworkManager implements AccountPurgeable {
 
         /** Whether the subnet must not hand out {@code address}: leased, or a container of its VPC's network has it. */
         boolean taken(String address) {
-            return leased.contains(address) || held.contains(address) || ofOtherStates.contains(address);
+            return leased.contains(address) || vpc.held.contains(address) || vpc.ofOtherStates.contains(address);
         }
     }
 }

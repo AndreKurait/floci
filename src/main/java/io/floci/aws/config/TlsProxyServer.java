@@ -328,6 +328,33 @@ public class TlsProxyServer {
         }
     }
 
+    /** Whether a connection Floci makes to {@code address} stays on this host and is one {@link #listensOn} accepts. */
+    public boolean listensOnOwn(InetAddress address) {
+        try {
+            // Java makes a connection to the wildcard address to the local host.
+            InetAddress target = address.isAnyLocalAddress() ? InetAddress.getLocalHost() : address;
+            return (target.isLoopbackAddress() || NetworkInterface.getByInetAddress(target) != null)
+                    && listensOn(target.getHostAddress());
+        } catch (SocketException | UnknownHostException e) {
+            return false;
+        }
+    }
+
+    /**
+     * Whether TLS to {@code host} ends at the API's own listener when it reaches the proxy's {@code port}: no load
+     * balancer, cluster or fallback takes it there. For an address a client sends no server name.
+     */
+    public boolean servesApiOverTls(int port, String host) {
+        if (port == config.port() || !reservesPort(port)) {
+            return reservesPort(port);
+        }
+        String name = NetworkExposureGuard.isIpLiteral(NetworkExposureGuard.unbracket(host))
+                ? null : normalizeHostname(host);
+        SharedTlsRoute shared = sharedTlsRoutes.get(port);
+        return fallbackHost == null && serverNameTarget(port, serverNameRoute(port), name, null) == null
+                && (shared == null || name == null || shared.backend().applyAsInt(name) <= 0);
+    }
+
     /** As above, waiting up to {@code timeoutMillis} for the bind's outcome when it is still pending. */
     public boolean routesServerNamesOn443(long timeoutMillis) {
         return config.tls().httpsPort() == 443 && routesServerNamesOnAwsHttpsPort(timeoutMillis);
@@ -363,7 +390,7 @@ public class TlsProxyServer {
 
     /** In-process API calls must enter the proxy that supplies the private listener's PROXY preface. */
     public URI localApiEndpoint(URI directListener) {
-        if (directListener == null || !config.tls().enabled()) {
+        if (directListener == null || !config.tls().enabled() || directListener.getPort() != httpBackendPort) {
             return directListener;
         }
         return localApiUri;
@@ -1026,8 +1053,12 @@ public class TlsProxyServer {
     }
 
     private ServerNameTarget serverNameTarget(int listenPort, ServerNameRoute route, Buffer buffer, String client) {
-        String serverName = route == null ? null : TlsClientHello.serverName(buffer);
-        if (serverName == null || endpointHosts.contains(serverName)) {
+        return serverNameTarget(listenPort, route, route == null ? null : TlsClientHello.serverName(buffer), client);
+    }
+
+    private ServerNameTarget serverNameTarget(int listenPort, ServerNameRoute route, String serverName,
+                                              String client) {
+        if (route == null || serverName == null || endpointHosts.contains(serverName)) {
             return null;
         }
         boolean allowAliases = endpointSuffixes.stream().noneMatch(suffix -> DomainNames.isWithin(serverName, suffix));

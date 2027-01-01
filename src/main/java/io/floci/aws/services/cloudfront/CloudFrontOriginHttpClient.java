@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudfront;
 
+import io.floci.aws.core.common.ForwardedHeaderRelay;
 import io.floci.aws.core.common.SsrfProtection;
 import io.floci.aws.core.common.ValidatingDnsResolver;
 import org.apache.hc.client5.http.ConnectTimeoutException;
@@ -19,6 +20,7 @@ import org.apache.hc.client5.http.impl.routing.DefaultRoutePlanner;
 import org.apache.hc.client5.http.protocol.HttpClientContext;
 import org.apache.hc.client5.http.routing.RoutingSupport;
 import org.apache.hc.client5.http.ssl.ClientTlsStrategyBuilder;
+import org.apache.hc.core5.http.ClassicHttpRequest;
 import org.apache.hc.core5.http.ClassicHttpResponse;
 import org.apache.hc.core5.http.Header;
 import org.apache.hc.core5.http.HeaderElement;
@@ -27,6 +29,9 @@ import org.apache.hc.core5.http.HttpException;
 import org.apache.hc.core5.http.HttpHost;
 import org.apache.hc.core5.http.HttpResponse;
 import org.apache.hc.core5.http.HttpVersion;
+import org.apache.hc.core5.http.impl.io.HttpRequestExecutor;
+import org.apache.hc.core5.http.io.HttpClientConnection;
+import org.apache.hc.core5.http.io.HttpResponseInformationCallback;
 import org.apache.hc.core5.http.io.entity.InputStreamEntity;
 import org.apache.hc.core5.http.message.MessageSupport;
 import org.apache.hc.core5.http.protocol.HttpContext;
@@ -36,13 +41,16 @@ import org.apache.hc.core5.util.Timeout;
 import org.jboss.logging.Logger;
 
 import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLSession;
 import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InterruptedIOException;
 import java.net.ConnectException;
 import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.net.SocketTimeoutException;
+import java.net.URI;
 import java.net.UnknownHostException;
 import java.net.http.HttpHeaders;
 import java.net.http.HttpRequest;
@@ -53,6 +61,7 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
@@ -90,9 +99,16 @@ final class CloudFrontOriginHttpClient implements AutoCloseable {
     private final DnsResolver resolver;
     /** The clock the completion budget reads, {@link System#nanoTime} unless a test supplies one. */
     private final LongSupplier nanoClock;
+    /** Carries the forwarding headers of a request whose connection leads to Floci itself, or null. */
+    private final ForwardedHeaderRelay relay;
 
-    CloudFrontOriginHttpClient(Collection<String> allowedPrivateOriginHosts) {
-        this(SystemDefaultDnsResolver.INSTANCE, allowedPrivateOriginHosts, (SSLContext) null);
+    CloudFrontOriginHttpClient(Collection<String> allowedPrivateOriginHosts, ForwardedHeaderRelay relay) {
+        this(SystemDefaultDnsResolver.INSTANCE, allowedPrivateOriginHosts, relay);
+    }
+
+    CloudFrontOriginHttpClient(DnsResolver delegate, Collection<String> allowedPrivateOriginHosts,
+                               ForwardedHeaderRelay relay) {
+        this(validatingResolver(delegate, allowedPrivateOriginHosts), null, System::nanoTime, relay);
     }
 
     CloudFrontOriginHttpClient(DnsResolver delegate, Collection<String> allowedPrivateOriginHosts) {
@@ -100,9 +116,8 @@ final class CloudFrontOriginHttpClient implements AutoCloseable {
     }
 
     /** Reaches Floci's own listener, whose address the private address check refuses. */
-    static CloudFrontOriginHttpClient toFloci() {
-        return new CloudFrontOriginHttpClient(SystemDefaultDnsResolver.INSTANCE, (SSLContext) null,
-                System::nanoTime);
+    static CloudFrontOriginHttpClient toFloci(ForwardedHeaderRelay relay) {
+        return new CloudFrontOriginHttpClient(SystemDefaultDnsResolver.INSTANCE, null, System::nanoTime, relay);
     }
 
     CloudFrontOriginHttpClient(
@@ -125,12 +140,13 @@ final class CloudFrontOriginHttpClient implements AutoCloseable {
             Collection<String> allowedPrivateOriginHosts,
             SSLContext sslContext,
             LongSupplier nanoClock) {
-        this(validatingResolver(delegate, allowedPrivateOriginHosts), sslContext, nanoClock);
+        this(validatingResolver(delegate, allowedPrivateOriginHosts), sslContext, nanoClock, null);
     }
 
-    private CloudFrontOriginHttpClient(
-            DnsResolver resolver, SSLContext sslContext, LongSupplier nanoClock) {
+    CloudFrontOriginHttpClient(
+            DnsResolver resolver, SSLContext sslContext, LongSupplier nanoClock, ForwardedHeaderRelay relay) {
         this.nanoClock = nanoClock;
+        this.relay = relay;
         this.resolver = resolver;
 
         ConnectionConfig connectionConfig = ConnectionConfig.custom()
@@ -169,6 +185,7 @@ final class CloudFrontOriginHttpClient implements AutoCloseable {
 
         this.client = HttpClients.custom()
                 .setConnectionManager(connectionManager)
+                .setRequestExecutor(relay == null ? new HttpRequestExecutor() : new RelayingExecutor(relay))
                 .setDefaultRequestConfig(requestConfig)
                 .setKeepAliveStrategy(new KeepAliveStrategy())
                 // A connection leaves the pool when its own keep-alive expires, so the evictor only
@@ -182,6 +199,35 @@ final class CloudFrontOriginHttpClient implements AutoCloseable {
                 .disableCookieManagement()
                 .setRoutePlanner(new DefaultRoutePlanner(DefaultSchemePortResolver.INSTANCE))
                 .build();
+    }
+
+    /** Sends a request's forwarding headers through the relay when its connection leads to Floci itself. */
+    private static final class RelayingExecutor extends HttpRequestExecutor {
+
+        private final ForwardedHeaderRelay relay;
+
+        RelayingExecutor(ForwardedHeaderRelay relay) {
+            this.relay = relay;
+        }
+
+        @Override
+        public ClassicHttpResponse execute(ClassicHttpRequest request, HttpClientConnection connection,
+                                           HttpResponseInformationCallback informationCallback, HttpContext context)
+                throws IOException, HttpException {
+            SSLSession tls = connection.getSSLSession();
+            if (connection.getRemoteAddress() instanceof InetSocketAddress remote && relay.reaches(
+                    remote.getAddress(), remote.getPort(),
+                    tls == null ? null : Objects.requireNonNullElse(tls.getPeerHost(), ""))) {
+                for (Header header : request.getHeaders()) {
+                    if (relay.carries(header.getName())) {
+                        request.removeHeader(header);
+                        request.addHeader(ForwardedHeaderRelay.HEADER,
+                                relay.carried(header.getName(), header.getValue()));
+                    }
+                }
+            }
+            return super.execute(request, connection, informationCallback, context);
+        }
     }
 
     /**
@@ -618,10 +664,25 @@ final class CloudFrontOriginHttpClient implements AutoCloseable {
     }
 
     /**
+     * The headers a request to {@code uri} made outside this client carries over a connection to {@code address}:
+     * those of {@link #originRequestHeaders(List, Map)}, through the relay when that leads to Floci itself.
+     */
+    List<CloudFrontOriginRequestBuilder.Header> originRequestHeaders(
+            URI uri, InetAddress address, List<CloudFrontOriginRequestBuilder.Header> forwardedHeaders,
+            Map<String, String> originHeaders) {
+        List<CloudFrontOriginRequestBuilder.Header> headers = originRequestHeaders(forwardedHeaders, originHeaders);
+        if (relay != null && relay.reaches(address, uri)) {
+            headers.replaceAll(header -> relay.carries(header.name()) ? new CloudFrontOriginRequestBuilder.Header(
+                    ForwardedHeaderRelay.HEADER, relay.carried(header.name(), header.value())) : header);
+        }
+        return headers;
+    }
+
+    /**
      * The headers an origin request carries: the forwarded headers, then the origin headers, each of
      * which replaces every same-named forwarded header.
      */
-    static List<CloudFrontOriginRequestBuilder.Header> originRequestHeaders(
+    private static List<CloudFrontOriginRequestBuilder.Header> originRequestHeaders(
             List<CloudFrontOriginRequestBuilder.Header> forwardedHeaders, Map<String, String> originHeaders) {
         Set<String> replaced = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
         replaced.addAll(originHeaders.keySet());

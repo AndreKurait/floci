@@ -7480,6 +7480,30 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
                                 session.getSessionToken(), session.getExpiration(), session.getIssuedAt()))));
     }
 
+    /** A live session of GetFederationToken and the IAM user whose access key asked for it. */
+    record FederatedUserCredential(SessionCredential session, IamUser issuer) {
+        @Override
+        public String toString() {
+            return "FederatedUserCredential[redacted]";
+        }
+    }
+
+    /**
+     * The session of a federated user that {@code accessKeyId} names, for a consumer that decides by itself what the
+     * session may do. Only one with an end and a session policy that it still has, whose issuer still exists: without a
+     * policy the issuer's own policies allow the session nothing, which a consumer that reads "no session policy" would
+     * take for no limit. And only one stored since Floci records the IDs of its managed session policies: an older one
+     * may have more limits than its record says.
+     */
+    Optional<FederatedUserCredential> federatedUserCredential(String accessKeyId) {
+        return acceptedSession(accessKeyId).filter(IamService::isFederatedUserSession)
+                .filter(session -> session.getExpiration() != null && session.getManagedSessionPolicyIds() != null)
+                .filter(session -> session.getSessionPolicyDocument() != null
+                        && !session.getSessionPolicyDocument().isBlank()
+                        || !currentSessionPolicyArns(session).isEmpty())
+                .flatMap(session -> issuingUser(session).map(user -> new FederatedUserCredential(session, user)));
+    }
+
     public record EksSessionIdentity(String accountId, String roleArn, String roleId, String instanceId) {}
 
     /** Returns only identity metadata, never the session secret or token. */
@@ -8890,12 +8914,23 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
      */
     private List<String> managedSessionPolicies(SessionCredential session) {
         return session.getManagedSessionPolicyArns().stream()
-                .map(arn -> managedSessionPolicy(session, arn)
-                        .filter(policy -> AwsManagedPolicies.isManagedPolicyArn(arn)
-                                || session.getManagedSessionPolicyIds() == null
-                                || session.getManagedSessionPolicyIds().contains(policy.getPolicyId()))
+                .map(arn -> currentSessionPolicy(session, arn)
                         .map(IamPolicy::getDefaultDocument).orElse(ALLOWS_NOTHING))
                 .toList();
+    }
+
+    /** The ARNs of those of its managed session policies that {@code session} still has, for who reads them itself. */
+    List<String> currentSessionPolicyArns(SessionCredential session) {
+        return session.getManagedSessionPolicyArns().stream()
+                .filter(arn -> currentSessionPolicy(session, arn).isPresent()).toList();
+    }
+
+    /** The policy {@code arn} names, if it is the one {@code session} was made with. */
+    private Optional<IamPolicy> currentSessionPolicy(SessionCredential session, String arn) {
+        return managedSessionPolicy(session, arn)
+                .filter(policy -> AwsManagedPolicies.isManagedPolicyArn(arn)
+                        || session.getManagedSessionPolicyIds() == null
+                        || session.getManagedSessionPolicyIds().contains(policy.getPolicyId()));
     }
 
     /** The policy {@code arn} names, one managed by AWS or one of the account of the session's role or user. */
