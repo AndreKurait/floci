@@ -33,7 +33,9 @@ import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.function.Predicate;
 
@@ -50,6 +52,8 @@ public class ReposiliteSidecarClient implements RepositorySidecarManager {
     private static final String FORMAT = "maven";
     private static final Logger LOG = Logger.getLogger(ReposiliteSidecarClient.class);
     private static final String MAVEN_SETTINGS_PATH = "/api/settings/domain/maven";
+    /** What a directory's path is appended to for the listing of what lies directly in it. */
+    private static final String DETAILS = "/api/maven/details";
     /**
      * {@link SidecarConcurrency#mapBounded}'s key for every {@code listPackageVersions} call: one
      * shared constant, since {@link ReposiliteSidecarManager} backs every CodeArtifact Maven
@@ -134,6 +138,11 @@ public class ReposiliteSidecarClient implements RepositorySidecarManager {
     @Override
     public Optional<byte[]> fetchPackageVersionAsset(String repositoryContainerId, String domain, String repository,
             String namespace, String packageName, String version, String assetName) {
+        if (CodeArtifactMavenController.isMavenMetadataFile(assetName)
+                && !listPackageVersionAssetNames(repositoryContainerId, domain, repository, namespace, packageName,
+                        version).contains(assetName)) {
+            return Optional.empty();
+        }
         HttpRequest request = packageVersionAssetRequest(repositoryContainerId, namespace, packageName, version,
                 assetName);
         HttpResponse<byte[]> response = send(request, BodyHandlers.ofByteArray());
@@ -147,6 +156,11 @@ public class ReposiliteSidecarClient implements RepositorySidecarManager {
     @Override
     public Optional<StreamedAsset> fetchPackageVersionAssetStreamed(String repositoryContainerId, String domain,
             String repository, String namespace, String packageName, String version, String assetName) {
+        if (CodeArtifactMavenController.isMavenMetadataFile(assetName)
+                && !listPackageVersionAssetNames(repositoryContainerId, domain, repository, namespace, packageName,
+                        version).contains(assetName)) {
+            return Optional.empty();
+        }
         HttpRequest request = packageVersionAssetRequest(repositoryContainerId, namespace, packageName, version,
                 assetName);
         HttpResponse<InputStream> response = send(request, BodyHandlers.ofInputStream());
@@ -181,8 +195,8 @@ public class ReposiliteSidecarClient implements RepositorySidecarManager {
     }
 
     /**
-     * {@code true} only when at least one real version subdirectory sits beneath the group/
-     * artifact directory, not merely whenever that directory answers at all: {@link
+     * {@code true} only when at least one real version subdirectory ({@link #isVersionDirectory}) sits beneath the
+     * group/artifact directory, not merely whenever that directory answers at all: {@link
      * #mergeExternalConnectionReleaseVersions} writes a {@code maven-metadata.xml} straight into
      * that same directory purely to advertise resolvable versions, with no version ever actually
      * retained there, so treating that file's presence alone as "exists" would make {@code
@@ -197,78 +211,86 @@ public class ReposiliteSidecarClient implements RepositorySidecarManager {
     public boolean packageExists(String repositoryContainerId, String domain, String repository, String namespace,
             String packageName) {
         String baseUrl = manager.ensureReady();
-        String path = "/api/maven/details" + packageDirectoryPath(repositoryContainerId, namespace, packageName);
-        HttpRequest request = HttpRequest.newBuilder(SidecarUriUtils.combine(URI.create(baseUrl), path))
-                .timeout(Duration.ofSeconds(30))
-                .header("Authorization", manager.basicAuthHeader())
-                .GET()
-                .build();
-        HttpResponse<String> response = send(request, BodyHandlers.ofString());
-        if (response.statusCode() == 404) {
-            return false;
-        }
-        if (response.statusCode() != 200) {
-            throw new IllegalStateException("Could not look up " + packageName + " on the Reposilite sidecar: "
-                    + "upstream returned " + response.statusCode());
-        }
-        for (JsonNode entry : readTree(response.body()).path("files")) {
-            if ("DIRECTORY".equals(JsonNodes.asText(entry.path("type")))) {
-                return true;
-            }
-        }
-        return false;
+        String directory = packageDirectoryPath(repositoryContainerId, namespace, packageName);
+        MavenDirectoryListing listing = fetchMavenDirectoryListing(baseUrl, DETAILS + directory);
+        return listing != null && listing.subdirectories().stream()
+                .anyMatch(subdirectory -> isVersionDirectory(baseUrl, directory, subdirectory));
     }
 
     /**
-     * Unlike {@link #packageExists}, a bare GET on the group/artifact directory, with no
-     * requirement that anything beneath it be a real version: a metadata-only merge (just a
-     * {@code maven-metadata.xml} file, no version subdirectory) still answers {@code 200} here,
-     * so {@code DeletePackage} actually removes it instead of skipping the delete and reporting
-     * success while leaving it fetchable.
+     * Unlike {@link #packageExists}, no requirement that anything in the group/artifact directory be a real version: a
+     * metadata-only merge (just a {@code maven-metadata.xml} file, no version subdirectory) still counts here, so
+     * {@code DeletePackage} actually removes it instead of skipping the delete and reporting success while leaving it
+     * fetchable. What else the directory can hold is not this package's: packages of a longer namespace, and the files
+     * of a version by its name ({@code com/foo} is {@code com:foo}'s directory and version {@code foo} of a package
+     * {@code com}'s too).
      */
     @Override
     public boolean hasAnyContentToDelete(String repositoryContainerId, String domain, String repository,
             String namespace, String packageName) {
         String baseUrl = manager.ensureReady();
-        HttpRequest request = HttpRequest.newBuilder(SidecarUriUtils.combine(URI.create(baseUrl),
-                        packageDirectoryPath(repositoryContainerId, namespace, packageName)))
-                .timeout(Duration.ofSeconds(30))
-                .header("Authorization", manager.basicAuthHeader())
-                .GET()
-                .build();
-        int status = send(request, BodyHandlers.discarding()).statusCode();
-        if (status == 404) {
-            return false;
-        }
-        if (status != 200) {
-            throw new IllegalStateException("Could not look up " + packageName + " on the Reposilite sidecar: "
-                    + "upstream returned " + status);
-        }
-        return true;
+        String directory = packageDirectoryPath(repositoryContainerId, namespace, packageName);
+        MavenDirectoryListing listing = fetchMavenDirectoryListing(baseUrl, DETAILS + directory);
+        return listing != null
+                && (listing.fileNames().stream().anyMatch(CodeArtifactMavenController::isMavenMetadataFile)
+                || listing.subdirectories().stream()
+                        .anyMatch(subdirectory -> isVersionDirectory(baseUrl, directory, subdirectory)));
     }
 
     /**
-     * Removes a whole package, every version at once: a single {@code DELETE} on the group/artifact
-     * directory. Confirmed against a live Reposilite container: it recursively removes everything
-     * beneath that path in one call. {@link #packageExists} is checked by the caller first, since
-     * Reposilite answers a confusing HTTP 500 for a {@code DELETE} on a path that was never there,
-     * not a 404.
+     * Removes a whole package, every version at once. The package {@code com:foo} and each package of the namespace
+     * {@code com.foo} share the directory {@code com/foo} (see {@link #listPackages}), and a {@code DELETE} of a
+     * directory removes everything beneath it, as confirmed against a live Reposilite container. A directory is
+     * therefore removed as one only where all in it is this package's; of one that holds another package's too, the
+     * package's metadata or the version's files go and the rest stays.
      */
     @Override
     public void deletePackage(String repositoryContainerId, String domain, String repository, String namespace,
             String packageName) {
         String baseUrl = manager.ensureReady();
-        HttpRequest request = HttpRequest.newBuilder(SidecarUriUtils.combine(URI.create(baseUrl),
-                        packageDirectoryPath(repositoryContainerId, namespace, packageName)))
+        String directory = packageDirectoryPath(repositoryContainerId, namespace, packageName);
+        MavenDirectoryListing listing = fetchMavenDirectoryListing(baseUrl, DETAILS + directory);
+        if (listing == null) {
+            return;
+        }
+        List<String> own = new ArrayList<>();
+        listing.fileNames().stream().filter(CodeArtifactMavenController::isMavenMetadataFile)
+                .forEach(file -> own.add(SidecarUriUtils.encodeSegment(file)));
+        boolean shared = own.size() < listing.fileNames().size();
+        for (Map.Entry<String, MavenDirectoryListing> subdirectory : subdirectories(baseUrl, directory, listing)
+                .entrySet()) {
+            String path = SidecarUriUtils.encodeSegment(subdirectory.getKey()) + "/";
+            MavenDirectoryListing version = subdirectory.getValue();
+            if (version.isVersion() && version.subdirectories().isEmpty()) {
+                own.add(path);
+                continue;
+            }
+            shared = true;
+            version.versionFiles().forEach(file -> own.add(path + SidecarUriUtils.encodeSegment(file)));
+        }
+        for (String path : shared ? own : List.of("")) {
+            delete(baseUrl, directory + path);
+        }
+    }
+
+    /** Removes the file at {@code path}, or the directory with everything beneath it. */
+    private void delete(String baseUrl, String path) {
+        HttpRequest request = HttpRequest.newBuilder(SidecarUriUtils.combine(URI.create(baseUrl), path))
                 .timeout(Duration.ofSeconds(30))
                 .header("Authorization", manager.basicAuthHeader())
                 .DELETE()
                 .build();
         HttpResponse<Void> response = send(request, BodyHandlers.discarding());
         if (response.statusCode() != 200) {
-            throw new IllegalStateException("Could not delete " + packageName
-                    + " from the Reposilite sidecar: upstream returned " + response.statusCode());
+            throw new IllegalStateException("Failed to delete " + path + " from Reposilite: HTTP "
+                    + response.statusCode());
         }
+    }
+
+    private boolean isVersionDirectory(String baseUrl, String packageDirectory, String subdirectory) {
+        MavenDirectoryListing listing = fetchMavenDirectoryListing(baseUrl,
+                DETAILS + packageDirectory + SidecarUriUtils.encodeSegment(subdirectory) + "/");
+        return listing != null && listing.isVersion();
     }
 
     private static String packageDirectoryPath(String repositoryContainerId, String namespace, String packageName) {
@@ -284,71 +306,29 @@ public class ReposiliteSidecarClient implements RepositorySidecarManager {
      * Reposilite has no per-GAV metadata beyond a directory listing, so this asks its own details
      * API (the same one {@link #isRepositoryServable} already relies on to distinguish "repository
      * not provisioned yet" from "path genuinely not there") for the version directory itself,
-     * rather than any one file inside it: a clean 200 there, directory listing or not, is enough to
-     * confirm the version exists, since Reposilite only serves a directory's details for a path it
-     * actually has.
+     * rather than any one file inside it. That the directory is there is not enough: it can be a
+     * package of a longer namespace ({@link #isVersionDirectory}).
      */
     @Override
     public boolean packageVersionExists(String repositoryContainerId, String domain, String repository,
             String namespace, String packageName, String version) {
-        String baseUrl = manager.ensureReady();
-        String path = versionDetailsPath(repositoryContainerId, namespace, packageName, version);
-        HttpRequest request = HttpRequest.newBuilder(SidecarUriUtils.combine(URI.create(baseUrl), path))
-                .timeout(Duration.ofSeconds(30))
-                .header("Authorization", manager.basicAuthHeader())
-                .GET()
-                .build();
-        int status = send(request, BodyHandlers.discarding()).statusCode();
-        if (status == 404) {
-            return false;
-        }
-        if (status != 200) {
-            throw new IllegalStateException("Could not look up " + packageName + " " + version + " on the "
-                    + "Reposilite sidecar: upstream returned " + status);
-        }
-        return true;
-    }
-
-    private static String versionDetailsPath(String repositoryContainerId, String namespace, String packageName,
-            String version) {
-        return "/api/maven/details" + packageDirectoryPath(repositoryContainerId, namespace, packageName)
-                + SidecarUriUtils.encodeSegment(version);
+        return isVersionDirectory(manager.ensureReady(),
+                packageDirectoryPath(repositoryContainerId, namespace, packageName), version);
     }
 
     /**
      * Reposilite's own details API, already relied on by {@link #packageVersionExists} to confirm
-     * a version directory exists, also lists every entry directly beneath it: this reads that same
-     * response's {@code files} array a second way, keeping only the {@code FILE} entries (never a
-     * subdirectory, though a plain Maven version directory never has one) and returning their
-     * names, for {@code CopyPackageVersions} to enumerate what it needs to fetch and copy without
-     * any generic-format {@code packageVersions} record to read an asset list from.
+     * a version directory exists, also lists every entry directly beneath it: this returns the names of
+     * those that are the version's own files, for {@code CopyPackageVersions} to enumerate what it needs
+     * to fetch and copy without any generic-format {@code packageVersions} record to read an asset list from.
      */
     @Override
     public List<String> listPackageVersionAssetNames(String repositoryContainerId, String domain, String repository,
             String namespace, String packageName, String version) {
-        String baseUrl = manager.ensureReady();
-        String path = versionDetailsPath(repositoryContainerId, namespace, packageName, version);
-        HttpRequest request = HttpRequest.newBuilder(SidecarUriUtils.combine(URI.create(baseUrl), path))
-                .timeout(Duration.ofSeconds(30))
-                .header("Authorization", manager.basicAuthHeader())
-                .GET()
-                .build();
-        HttpResponse<String> response = send(request, BodyHandlers.ofString());
-        if (response.statusCode() == 404) {
-            return List.of();
-        }
-        if (response.statusCode() != 200) {
-            throw new IllegalStateException("Could not list " + packageName + " " + version + " on the Reposilite "
-                    + "sidecar: upstream returned " + response.statusCode());
-        }
-        JsonNode details = readTree(response.body());
-        List<String> names = new ArrayList<>();
-        for (JsonNode entry : details.path("files")) {
-            if ("FILE".equals(JsonNodes.asText(entry.path("type")))) {
-                names.add(JsonNodes.asText(entry.path("name")));
-            }
-        }
-        return names;
+        MavenDirectoryListing listing = fetchMavenDirectoryListing(manager.ensureReady(),
+                DETAILS + packageDirectoryPath(repositoryContainerId, namespace, packageName)
+                        + SidecarUriUtils.encodeSegment(version));
+        return listing == null ? List.of() : listing.versionFiles();
     }
 
     /**
@@ -387,16 +367,15 @@ public class ReposiliteSidecarClient implements RepositorySidecarManager {
     }
 
     /**
-     * Enumerates every version directory beneath the artifact itself (the same {@code files}
-     * array {@link #listPackageVersionAssetNames} already reads one level down, here kept to its
-     * {@code DIRECTORY} entries, inverted from that method's own {@code FILE}-only filter), then
-     * asks each version's own details page (again the same endpoint {@link #packageVersionExists}
-     * already confirms existence through) for a representative publish time: the latest {@code
-     * lastModifiedTime} among its files, since a real {@code mvn deploy} writes the POM and the
-     * main artifact as two separate PUTs a moment apart and the later one is the more accurate
-     * "when this version became complete." A version directory with no {@code FILE} entries at
-     * all (never happens through a real deploy, but not assumed impossible) reports no timestamp
-     * rather than guessing one.
+     * Enumerates every directory beneath the artifact itself (the same {@code files} array {@link
+     * #listPackageVersionAssetNames} already reads one level down, here kept to its {@code DIRECTORY} entries, inverted
+     * from that method's own {@code FILE}-only filter), then asks each one's own details page (again the same endpoint
+     * {@link #packageVersionExists} already confirms existence through) whether it is a version, and not a package of a
+     * longer namespace, and for a representative publish time: the latest {@code lastModifiedTime} among its files,
+     * since a real {@code mvn deploy} writes the POM and the main artifact as two separate PUTs a moment apart and the
+     * later one is the more accurate "when this version became complete." A version directory with no {@code FILE}
+     * entries at all (never happens through a real deploy, but not assumed impossible) reports no timestamp rather than
+     * guessing one.
      *
      * <p>The per-version details requests run through {@link SidecarConcurrency#mapBounded}, not a
      * plain sequential loop: an artifact with many versions used to make every one of those
@@ -408,39 +387,65 @@ public class ReposiliteSidecarClient implements RepositorySidecarManager {
     public List<PackageVersionTimestamp> listPackageVersions(String repositoryContainerId, String domain,
             String repository, String namespace, String packageName) {
         String baseUrl = manager.ensureReady();
-        String artifactPath = "/api/maven/details" + packageDirectoryPath(repositoryContainerId, namespace,
-                packageName);
-        HttpRequest artifactRequest = HttpRequest.newBuilder(SidecarUriUtils.combine(URI.create(baseUrl),
-                        artifactPath))
-                .timeout(Duration.ofSeconds(30))
-                .header("Authorization", manager.basicAuthHeader())
-                .GET()
-                .build();
-        HttpResponse<String> artifactResponse = send(artifactRequest, BodyHandlers.ofString());
-        if (artifactResponse.statusCode() == 404) {
+        String directory = packageDirectoryPath(repositoryContainerId, namespace, packageName);
+        MavenDirectoryListing listing = fetchMavenDirectoryListing(baseUrl, DETAILS + directory);
+        if (listing == null) {
             return List.of();
         }
-        if (artifactResponse.statusCode() != 200) {
-            throw new IllegalStateException("Could not list versions of " + packageName + " on the Reposilite "
-                    + "sidecar: upstream returned " + artifactResponse.statusCode());
+        return subdirectories(baseUrl, directory, listing).entrySet().stream()
+                .filter(subdirectory -> subdirectory.getValue().isVersion())
+                .map(version -> new PackageVersionTimestamp(version.getKey(), version.getValue().latestFile()))
+                .toList();
+    }
+
+    /** The directories {@code listing} names beneath {@code directory}, each with its own listing. */
+    private Map<String, MavenDirectoryListing> subdirectories(String baseUrl, String directory,
+            MavenDirectoryListing listing) {
+        List<Optional<MavenDirectoryListing>> listed = SidecarConcurrency.mapBounded(SHARED_CONTAINER_KEY,
+                listing.subdirectories(), subdirectory -> Optional.ofNullable(fetchMavenDirectoryListing(baseUrl,
+                        DETAILS + directory + SidecarUriUtils.encodeSegment(subdirectory))));
+        Map<String, MavenDirectoryListing> byName = new LinkedHashMap<>();
+        for (int i = 0; i < listed.size(); i++) {
+            String name = listing.subdirectories().get(i);
+            listed.get(i).ifPresent(subdirectory -> byName.put(name, subdirectory));
         }
-        List<String> versions = new ArrayList<>();
-        for (JsonNode entry : readTree(artifactResponse.body()).path("files")) {
-            if ("DIRECTORY".equals(JsonNodes.asText(entry.path("type")))) {
-                versions.add(JsonNodes.asText(entry.path("name")));
-            }
-        }
-        return SidecarConcurrency.mapBounded(SHARED_CONTAINER_KEY, versions, version -> new PackageVersionTimestamp(
-                version, latestFileTimestamp(baseUrl, versionDetailsPath(repositoryContainerId, namespace,
-                        packageName, version))));
+        return byName;
     }
 
     /**
-     * One {@code /api/maven/details} response, split into what {@link #walkMavenDirectory} needs:
-     * which file names this directory holds directly, and which entries are subdirectories to
-     * possibly recurse into.
+     * One {@code /api/maven/details} response: which file names this directory holds directly, which entries are
+     * subdirectories to possibly recurse into, and when the latest of the files was written, {@code null} for none.
      */
-    private record MavenDirectoryListing(List<String> fileNames, List<String> subdirectories) {}
+    private record MavenDirectoryListing(List<String> fileNames, List<String> subdirectories, Instant latestFile) {
+
+        /**
+         * The files of the version the directory listed belongs to. Its {@code maven-metadata.xml} and that file's
+         * checksums are not among them where the directory holds further ones, as they are then those of the package it
+         * is as well.
+         *
+         * <p>Raised by Greptile's review: a real Maven snapshot version directory also holds its own
+         * maven-metadata.xml (listing that version's timestamped builds), alongside its real artifact files (jar, pom,
+         * checksums), so "has maven-metadata.xml" alone cannot tell that apart from an artifact-level directory with
+         * zero version directories of its own (see {@link #recordVersionAvailable}, the exact shape a native PUT
+         * straight to that file produces too). Only the latter shape, a directory whose files are entirely
+         * maven-metadata.xml and its checksum sidecars and nothing else, is no version's.
+         */
+        private List<String> versionFiles() {
+            List<String> assets = fileNames.stream()
+                    .filter(Predicate.not(CodeArtifactMavenController::isMavenMetadataFile)).toList();
+            return assets.isEmpty() || !subdirectories.isEmpty() ? assets : fileNames;
+        }
+
+        /**
+         * Whether the directory listed is a version's: it holds a real asset file, or nothing at all after a {@code
+         * DisposePackageVersions}. A package's or a namespace's holds only directories and {@code maven-metadata.xml}.
+         * One directory can be both, as {@code com/foo/bar/1.0} is for {@code com.foo:bar:1.0} and {@code
+         * com.foo.bar:1.0:2.0}.
+         */
+        private boolean isVersion() {
+            return !versionFiles().isEmpty() || (fileNames.isEmpty() && subdirectories.isEmpty());
+        }
+    }
 
     /**
      * Reposilite has no single list-everything endpoint (confirmed live: only the same one-level
@@ -488,7 +493,7 @@ public class ReposiliteSidecarClient implements RepositorySidecarManager {
         }
         String baseUrl = manager.ensureReady();
         List<PackageIdentifier> result = new ArrayList<>();
-        walkMavenDirectory(baseUrl, "/api/maven/details/" + SidecarUriUtils.encodeSegment(repositoryContainerId)
+        walkMavenDirectory(baseUrl, DETAILS + "/" + SidecarUriUtils.encodeSegment(repositoryContainerId)
                 + "/", List.of(), result);
         return result;
     }
@@ -510,34 +515,18 @@ public class ReposiliteSidecarClient implements RepositorySidecarManager {
             if (childListing == null) {
                 continue;
             }
-            // Raised by Greptile's review: a real Maven snapshot version directory also holds its
-            // own maven-metadata.xml (listing that version's timestamped builds), alongside its
-            // real artifact files (jar, pom, checksums), so "has maven-metadata.xml" alone cannot
-            // tell that apart from the artifact-level-metadata-only directory the check below
-            // exists for (one with no version directories of its own and, this time, no other real
-            // files alongside its metadata.xml either). Only the latter shape, a directory whose
-            // files are entirely maven-metadata.xml and its checksum sidecars and nothing else, is
-            // excluded from being treated as version-shaped; a snapshot version directory's own
-            // real artifact files keep it version-shaped exactly like any other.
-            boolean isArtifactMetadataOnly = childListing.fileNames().contains("maven-metadata.xml")
-                    && childListing.fileNames().stream().allMatch(name -> name.equals("maven-metadata.xml")
-                            || name.startsWith("maven-metadata.xml."));
-            if (childListing.subdirectories().isEmpty() && !isArtifactMetadataOnly) {
-                // This child holds no further directories of its own (real asset files, or none at
-                // all post-dispose) and is not artifact-metadata-only either: it is version-shaped,
-                // proving the current directory is (also) the group/artifact level itself,
-                // regardless of what its other children look like. An artifact-metadata-only child
-                // (an artifact-level directory with zero version directories of its own, see
-                // recordVersionAvailable's own javadoc, the exact shape a native PUT straight to
-                // that file produces) is never version-shaped, no matter how empty it otherwise
-                // looks; falling into the recurse below instead is what lets that child record
-                // itself through this same method's own metadata.xml short-circuit above, rather
+            if (childListing.isVersion()) {
+                // A version proves the current directory is (also) the group/artifact level itself, regardless of what
+                // its other children look like. An artifact-metadata-only child falls into the recurse below instead,
+                // which lets it record itself through this same method's own metadata.xml short-circuit above, rather
                 // than this directory being wrongly recorded as the package in its place.
                 if (!recordedAsPackage) {
                     recordMavenPackage(pathSegments, result);
                     recordedAsPackage = true;
                 }
-                continue;
+                if (childListing.subdirectories().isEmpty()) {
+                    continue;
+                }
             }
             List<String> nextSegments = new ArrayList<>(pathSegments);
             nextSegments.add(subdirectory);
@@ -569,44 +558,22 @@ public class ReposiliteSidecarClient implements RepositorySidecarManager {
         }
         List<String> fileNames = new ArrayList<>();
         List<String> subdirectories = new ArrayList<>();
+        Instant latestFile = null;
         for (JsonNode entry : readTree(response.body()).path("files")) {
             String type = JsonNodes.asText(entry.path("type"));
             String name = JsonNodes.asText(entry.path("name"));
             if ("FILE".equals(type)) {
                 fileNames.add(name);
+                if (entry.has("lastModifiedTime")) {
+                    double epochSeconds = JsonNodes.asDouble(entry.path("lastModifiedTime"), 0.0);
+                    Instant modified = Instant.ofEpochMilli(Math.round(epochSeconds * 1000.0));
+                    latestFile = latestFile == null || modified.isAfter(latestFile) ? modified : latestFile;
+                }
             } else if ("DIRECTORY".equals(type)) {
                 subdirectories.add(name);
             }
         }
-        return new MavenDirectoryListing(fileNames, subdirectories);
-    }
-
-    private Instant latestFileTimestamp(String baseUrl, String versionDetailsPath) {
-        HttpRequest request = HttpRequest.newBuilder(SidecarUriUtils.combine(URI.create(baseUrl), versionDetailsPath))
-                .timeout(Duration.ofSeconds(30))
-                .header("Authorization", manager.basicAuthHeader())
-                .GET()
-                .build();
-        HttpResponse<String> response = send(request, BodyHandlers.ofString());
-        if (response.statusCode() == 404) {
-            return null;
-        }
-        if (response.statusCode() != 200) {
-            throw new IllegalStateException("Could not read publish times for " + versionDetailsPath + " on the "
-                    + "Reposilite sidecar: upstream returned " + response.statusCode());
-        }
-        Instant latest = null;
-        for (JsonNode file : readTree(response.body()).path("files")) {
-            if (!"FILE".equals(JsonNodes.asText(file.path("type"))) || !file.has("lastModifiedTime")) {
-                continue;
-            }
-            double epochSeconds = JsonNodes.asDouble(file.path("lastModifiedTime"), 0.0);
-            Instant timestamp = Instant.ofEpochMilli(Math.round(epochSeconds * 1000.0));
-            if (latest == null || timestamp.isAfter(latest)) {
-                latest = timestamp;
-            }
-        }
-        return latest;
+        return new MavenDirectoryListing(fileNames, subdirectories, latestFile);
     }
 
     /**
@@ -1217,7 +1184,8 @@ public class ReposiliteSidecarClient implements RepositorySidecarManager {
         String baseUrl = manager.ensureReady();
         synchronized (provisioningLock) {
             for (JsonNode entry : topLevelEntries(baseUrl, repoId)) {
-                deleteEntry(baseUrl, repoId, JsonNodes.asText(entry.path("name")));
+                delete(baseUrl, "/" + repoId + "/"
+                        + SidecarUriUtils.encodeSegment(JsonNodes.asText(entry.path("name"))));
             }
             ArrayNode repositories = currentRepositories(baseUrl);
             ArrayNode remaining = mapper.createArrayNode();
@@ -1259,20 +1227,6 @@ public class ReposiliteSidecarClient implements RepositorySidecarManager {
         JsonNode details = readTree(response.body());
         return details.path("files").isArray() ? ((ArrayNode) details.path("files")).deepCopy()
                 : mapper.createArrayNode();
-    }
-
-    private void deleteEntry(String baseUrl, String repoId, String entryName) {
-        HttpRequest request = HttpRequest.newBuilder()
-                .uri(URI.create(baseUrl + "/" + repoId + "/" + entryName))
-                .timeout(Duration.ofSeconds(30))
-                .header("Authorization", manager.basicAuthHeader())
-                .DELETE()
-                .build();
-        HttpResponse<Void> response = send(request, BodyHandlers.discarding());
-        if (response.statusCode() != 200) {
-            throw new IllegalStateException("Failed to delete " + repoId + "/" + entryName
-                    + " from Reposilite: HTTP " + response.statusCode());
-        }
     }
 
     /**
