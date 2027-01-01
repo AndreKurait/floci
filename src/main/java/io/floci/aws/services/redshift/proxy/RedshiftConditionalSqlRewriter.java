@@ -9,6 +9,8 @@ import io.floci.aws.services.redshift.proxy.RedshiftDateSqlRewriter.RoutineConte
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
+import java.util.regex.Pattern;
+import java.util.stream.IntStream;
 
 /**
  * Rewrites Redshift conditional expressions ({@code NVL}, {@code NVL2}, {@code DECODE}) into standard
@@ -17,7 +19,9 @@ import java.util.Set;
  * {@code decode(text, text)} untouched.
  *
  * <p>A {@code DECODE} with several search values looks up the match with {@code floci_internal.decode_index},
- * so its first argument is written and evaluated once however deeply calls are nested.
+ * so its first argument is written and evaluated once however deeply calls are nested, and all values are compared as
+ * one common type. Every search value is evaluated for that, so when one is more than a literal and the first argument
+ * is a plain value, they are compared one after the other instead, up to the match.
  */
 final class RedshiftConditionalSqlRewriter {
 
@@ -29,6 +33,9 @@ final class RedshiftConditionalSqlRewriter {
 
     private static final Set<String> CHARACTER_TYPES = Set.of(
             "varchar", "char", "character", "nvarchar", "nchar", "bpchar", "text");
+
+    private static final Pattern NUMBER = Pattern.compile("[+-]?(\\d+\\.?\\d*|\\.\\d+)([eE][+-]?\\d+)?\\s*");
+    private static final Pattern PARAMETER = Pattern.compile("\\$\\d+");
 
     record ParsedCall(int closeParenIndex, List<String> args) {
     }
@@ -243,11 +250,15 @@ final class RedshiftConditionalSqlRewriter {
 
     private static String decodeBranches(List<String> args) {
         int pairs = (args.size() - 1) / 2;
-        if (pairs == 1) {
-            return " WHEN (" + args.get(0) + ") IS NOT DISTINCT FROM (" + args.get(1) + ") THEN (" + args.get(2) + ")";
+        StringBuilder branches = new StringBuilder();
+        if (pairs == 1 || comparesInOrder(args, pairs)) {
+            for (int pair = 0; pair < pairs; pair++) {
+                branches.append(" WHEN (").append(args.get(0)).append(") IS NOT DISTINCT FROM (")
+                        .append(args.get(pair * 2 + 1)).append(") THEN (").append(args.get(pair * 2 + 2)).append(")");
+            }
+            return branches.toString();
         }
         StringBuilder candidates = new StringBuilder("(" + args.get(0) + ")");
-        StringBuilder branches = new StringBuilder();
         for (int pair = 0; pair < pairs; pair++) {
             candidates.append(", (").append(args.get(pair * 2 + 1)).append(")");
             // decode_index counts the first argument as element 1, so the first search value is element 2.
@@ -255,6 +266,34 @@ final class RedshiftConditionalSqlRewriter {
                     .append(" THEN (").append(args.get(pair * 2 + 2)).append(")");
         }
         return " floci_internal.decode_index(ARRAY[" + candidates + "])" + branches;
+    }
+
+    private static boolean comparesInOrder(List<String> args, int pairs) {
+        return isPlainValue(args.get(0)) && hasOwnType(args.get(0))
+                && IntStream.range(0, pairs).anyMatch(pair -> !isLiteral(args.get(pair * 2 + 1)));
+    }
+
+    /** Whether an expression is a name, literal or parameter, maybe with a cast: nothing that costs to evaluate again. */
+    private static boolean isPlainValue(String expression) {
+        return RedshiftAuditSql.tokens(expression).stream().allMatch(token -> token.kind() != Kind.SYMBOL
+                || List.of(".", ":", "$").contains(token.text()));
+    }
+
+    /**
+     * Whether a repeated expression has the same type in every comparison. PostgreSQL gives a string literal or a
+     * parameter without a cast the type of what it is compared with, and refuses a parameter whose first comparison
+     * does not tell.
+     */
+    private static boolean hasOwnType(String expression) {
+        List<Token> tokens = RedshiftAuditSql.tokens(expression);
+        return !PARAMETER.matcher(expression.strip()).matches()
+                && (tokens.size() != 1 || tokens.getFirst().kind() != Kind.STRING);
+    }
+
+    private static boolean isLiteral(String expression) {
+        List<Token> tokens = RedshiftAuditSql.tokens(expression);
+        return NUMBER.matcher(expression).matches() || tokens.size() == 1
+                && (tokens.getFirst().kind() == Kind.STRING || RedshiftDateSqlRewriter.isWord(tokens.getFirst(), "null"));
     }
 
     /**

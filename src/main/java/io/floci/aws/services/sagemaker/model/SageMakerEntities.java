@@ -95,6 +95,7 @@ public final class SageMakerEntities {
         public Map<String, Object> algorithmSpecification = new LinkedHashMap<>();
         public List<Map<String, Object>> inputDataConfig = new ArrayList<>();
         public Map<String, Object> outputDataConfig = new LinkedHashMap<>();
+        public Map<String, String> environment = new LinkedHashMap<>();
         public Map<String, Object> resourceConfig = new LinkedHashMap<>();
         public Map<String, Object> stoppingCondition = new LinkedHashMap<>();
         /** The {@code VpcConfig} the request gave; null for none. */

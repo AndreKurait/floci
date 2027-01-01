@@ -128,6 +128,27 @@ public final class CopyStatementParser {
         }
     }
 
+    /** The one S3 object {@code s3://bucket/key} names. */
+    public record S3Location(String bucket, String key) {
+
+        private static final int SCHEME_LENGTH = "s3://".length();
+
+        /** Null when {@code uri} has no bucket or no key. */
+        static S3Location parse(String uri) {
+            int slash = uri.indexOf('/', SCHEME_LENGTH);
+            return slash <= SCHEME_LENGTH || slash == uri.length() - 1 ? null
+                    : new S3Location(uri.substring(SCHEME_LENGTH, slash), uri.substring(slash + 1));
+        }
+
+        String uri() {
+            return "s3://" + bucket + "/" + key;
+        }
+    }
+
+    /**
+     * @param jsonAuto  whether the data is JSON, also with {@code jsonPaths}
+     * @param jsonPaths the JSONPaths file of the statement, or null for {@code 'auto'} and any other format
+     */
     public record S3CopyFrom(
             String targetTable,
             List<String> columns,
@@ -145,7 +166,8 @@ public final class CopyStatementParser {
             CopyTransforms transforms,
             boolean defaultIamRoleRequested,
             AccessKeys accessKeys,
-            boolean parquet) implements S3Statement {
+            boolean parquet,
+            S3Location jsonPaths) implements S3Statement {
 
         public S3CopyFrom {
             if (transforms == null) {
@@ -172,7 +194,7 @@ public final class CopyStatementParser {
                 AccessKeys accessKeys) {
             this(targetTable, columns, bucket, keyOrPrefix, delimiter, headerLines, gzip, csv,
                     nullAs, iamRoleArn, jsonAuto, jsonAutoIgnoreCase, manifest, transforms,
-                    defaultIamRoleRequested, accessKeys, false);
+                    defaultIamRoleRequested, accessKeys, false, null);
         }
 
         public S3CopyFrom(
@@ -469,6 +491,8 @@ public final class CopyStatementParser {
     private static final Pattern CSV_PATTERN = Pattern.compile("(?i)\\b(?:FORMAT\\s+(?:AS\\s+)?)?CSV\\b");
     private static final Pattern JSON_AUTO_PATTERN = Pattern.compile(
             "(?i)\\b(?:FORMAT\\s+(?:AS\\s+)?)?JSON(?:\\s+AS)?\\s+['\"]auto(?:\\s+(ignorecase))?['\"]");
+    private static final Pattern JSON_PATHS_PATTERN = Pattern.compile(
+            "(?i)\\b(?:FORMAT\\s+(?:AS\\s+)?)?JSON(?:\\s+AS)?\\s+'(s3://[^']*+(?:''[^']*+)*+)'");
     private static final Pattern COMPUPDATE_PATTERN = Pattern.compile(
             "(?i)\\bCOMPUPDATE(?:\\s+(?:PRESET|ON|OFF|TRUE|FALSE))?\\b");
     private static final Pattern STATUPDATE_PATTERN = Pattern.compile(
@@ -827,6 +851,7 @@ public final class CopyStatementParser {
         boolean gzip = false;
         boolean jsonAuto = false;
         boolean jsonAutoIgnoreCase = false;
+        S3Location jsonPaths = null;
         boolean manifest = false;
         String nullAs = null;
         String delimiter = null;
@@ -869,6 +894,7 @@ public final class CopyStatementParser {
         Matcher csvMatcher = CSV_PATTERN.matcher(options);
         Matcher gzipMatcher = GZIP_PATTERN.matcher(options);
         Matcher jsonAutoMatcher = JSON_AUTO_PATTERN.matcher(options);
+        Matcher jsonPathsMatcher = JSON_PATHS_PATTERN.matcher(options);
         Matcher manifestMatcher = MANIFEST_PATTERN.matcher(options);
         Matcher ignoreHeaderMatcher = IGNOREHEADER_PATTERN.matcher(options);
         Matcher headerMatcher = HEADER_PATTERN.matcher(options);
@@ -924,6 +950,17 @@ public final class CopyStatementParser {
                 jsonAuto = true;
                 jsonAutoIgnoreCase = jsonAutoMatcher.group(1) != null;
                 offset = jsonAutoMatcher.end();
+            } else if (matchClause(jsonPathsMatcher, offset, len)) {
+                if (seenJson || seenCsv || parquet) {
+                    return null;
+                }
+                seenJson = true;
+                jsonAuto = true;
+                jsonPaths = S3Location.parse(unescapeSingleQuotes(jsonPathsMatcher.group(1)));
+                if (jsonPaths == null) {
+                    return null;
+                }
+                offset = jsonPathsMatcher.end();
             } else if (matchClause(manifestMatcher, offset, len)) {
                 if (seenManifest) {
                     return null;
@@ -1130,7 +1167,7 @@ public final class CopyStatementParser {
 
         return new S3CopyFrom(table, columns, bucket, keyOrPrefix, delimiter, headerLines, gzip, csv,
                 nullAs, iamRoleArn, jsonAuto, jsonAutoIgnoreCase, manifest, transforms, auth.defaultIamRoleRequested,
-                auth.accessKeys(), parquet);
+                auth.accessKeys(), parquet, jsonPaths);
     }
 
     /**

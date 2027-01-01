@@ -400,6 +400,11 @@ public class SageMakerEndpointManager implements ContainerTeardown, Resettable, 
         tar.closeArchiveEntry();
     }
 
+    static void addDirectory(TarArchiveOutputStream tar, String path) throws Exception {
+        tar.putArchiveEntry(new TarArchiveEntry(path + "/"));
+        tar.closeArchiveEntry();
+    }
+
     private void waitForPing(EndpointResource endpoint) throws Exception {
         long deadline = System.currentTimeMillis() + PING_TIMEOUT.toMillis();
         URI uri = URI.create("http://" + endpoint.invokeHost + ":" + endpoint.invokePort + "/ping");

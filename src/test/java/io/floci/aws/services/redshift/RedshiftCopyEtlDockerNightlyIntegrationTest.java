@@ -277,6 +277,31 @@ class RedshiftCopyEtlDockerNightlyIntegrationTest {
     }
 
     @ParameterizedTest
+    @ValueSource(strings = {"simple", "extended"})
+    void jsonPathsMapNestedValuesAndArraysToTheColumns(String mode) throws Exception {
+        String table = table();
+        put(table + "-objects", "{\"id\":1,\"user\":{\"name\":\"one\",\"tags\":[\"a\"]}}\n{\"id\":2,\"user\":{\"tags\":[]}}\n");
+        put(table + "-arrays", "[\"two\",2]\n[\"three\",3]\n");
+        put("paths/" + table + "-objects", "{\"jsonpaths\":[\"$['id']\",\"$['user']['name']\"]}");
+        put("paths/" + table + "-tags", "{\"jsonpaths\":[\"$.id\",\"$.user.tags[0]\"]}");
+        put("paths/" + table + "-arrays", "{\"jsonpaths\":[\"$[0]\",\"$[1]\"]}");
+        try (Connection connection = connect(mode); Statement statement = connection.createStatement()) {
+            statement.execute("CREATE TABLE " + table + " (id int, name text)");
+            String paths = "FORMAT AS JSON 's3://" + id + "/paths/" + table;
+            assertEquals(2, statement.executeUpdate(copy(table, table + "-objects", paths + "-objects'")));
+            assertEquals(2, statement.executeUpdate(copy(table + " (name, id)", table + "-arrays", paths + "-arrays'")));
+            assertEquals(1, statement.executeUpdate(copy(table, table + "-objects", paths + "-tags' MAXERROR 2")));
+            assertThrows(SQLException.class, () -> statement.executeUpdate(
+                    copy(table + " (id)", table + "-objects", paths + "-objects'")));
+            try (ResultSet rows = statement.executeQuery("SELECT string_agg(id || ':' || coalesce(name, 'NULL'), ',' "
+                    + "ORDER BY id, name) FROM " + table)) {
+                assertTrue(rows.next());
+                assertEquals("1:a,1:one,2:two,2:NULL,3:three", rows.getString(1));
+            }
+        }
+    }
+
+    @ParameterizedTest
     @ValueSource(strings = {"extended"})
     void failedImplicitBatchRollsBackStatementsBeforeAndAfterCopy(String mode) throws Exception {
         String table = table();

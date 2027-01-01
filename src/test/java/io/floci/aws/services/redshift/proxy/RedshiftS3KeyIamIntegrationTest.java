@@ -97,6 +97,24 @@ class RedshiftS3KeyIamIntegrationTest {
         assertEquals("1,a\n", copy(copy, role));
     }
 
+    // Catches: the JSONPaths file is read as Floci itself, whatever its key lets the role do.
+    @Test
+    void aCopyReadsItsJsonPathsFileOnlyAsARoleThatMayDecryptWithItsKey() throws Exception {
+        put("paths/columns.json", "{\"jsonpaths\":[\"$.id\"]}");
+        String dataKey = createKey();
+        encryptWith(dataKey);
+        put("in/data.json", "{\"id\":1}");
+        String reads = reads() + "," + statement("Allow", "kms:Decrypt", dataKey);
+        String role = createRole(reads);
+        String copy = "COPY t (id) FROM 's3://" + bucket + "/in/' IAM_ROLE '" + role + "' JSON 's3://" + bucket
+                + "/paths/columns.json'";
+
+        assertDenied(() -> copy(copy, role));
+
+        allow(role, reads + "," + statement("Allow", "kms:Decrypt", key));
+        assertEquals("1\n", copy(copy, role));
+    }
+
     @Test
     void aCopyWithAccessKeysReadsAnEncryptedObjectOnlyAsAUserWhoMayDecryptWithItsKey() throws Exception {
         put("in/data.csv", "1,a\n");

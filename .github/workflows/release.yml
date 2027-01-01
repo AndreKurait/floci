@@ -175,7 +175,7 @@ jobs:
         # The flag only exists on Mandrel, so it is passed here rather than in application.yml.
         # The heap, its small young generation and the compact object headers fit the builder into a
         # 16 GB runner: native-build-swap.sh says why and what was measured.
-        run: ./mvnw clean package -Dnative -DskipTests -B -Dquarkus.native.native-image-xmx=13g -Dquarkus.native.additional-build-args-append="-march=x86-64-v2,-H:-AOTSingleCallsiteInline,-J-XX:+UseCompactObjectHeaders,-J-XX:MaxNewSize=2g,-H:+UnlockExperimentalVMOptions,-H:DeadlockWatchdogInterval=20,-H:-UnlockExperimentalVMOptions"
+        run: ./mvnw clean package -Dnative -DskipTests -B -Dquarkus.native.native-image-xmx=12g -Dquarkus.native.additional-build-args-append="-march=x86-64-v2,-H:-AOTSingleCallsiteInline,-J-XX:+UseCompactObjectHeaders,-J-XX:MaxNewSize=512m,-H:+UnlockExperimentalVMOptions,-H:DeadlockWatchdogInterval=20,-H:-UnlockExperimentalVMOptions"
 
       - name: Record native build memory
         # GC share, peak RSS and image size in the job summary, with a warning near the limit.
@@ -266,7 +266,7 @@ jobs:
         # The flag only exists on Mandrel, so it is passed here rather than in application.yml.
         # The heap, its small young generation and the compact object headers fit the builder into a
         # 16 GB runner: native-build-swap.sh says why and what was measured.
-        run: ./mvnw clean package -Dnative -DskipTests -B -Dquarkus.native.native-image-xmx=13g -Dquarkus.native.additional-build-args-append="-H:-AOTSingleCallsiteInline,-J-XX:+UseCompactObjectHeaders,-J-XX:MaxNewSize=2g,-H:+UnlockExperimentalVMOptions,-H:DeadlockWatchdogInterval=20,-H:-UnlockExperimentalVMOptions"
+        run: ./mvnw clean package -Dnative -DskipTests -B -Dquarkus.native.native-image-xmx=12g -Dquarkus.native.additional-build-args-append="-H:-AOTSingleCallsiteInline,-J-XX:+UseCompactObjectHeaders,-J-XX:MaxNewSize=512m,-H:+UnlockExperimentalVMOptions,-H:DeadlockWatchdogInterval=20,-H:-UnlockExperimentalVMOptions"
 
       - name: Record native build memory
         # GC share, peak RSS and image size in the job summary, with a warning near the limit.
@@ -346,7 +346,7 @@ jobs:
         # inherit optional AArch64 features (notably LSE) from the GitHub-hosted build runner.
         # The heap, its small young generation and the compact object headers fit the builder into a
         # 16 GB runner: native-build-swap.sh says why and what was measured.
-        run: ./mvnw clean package -Dnative -DskipTests -B -Dquarkus.native.native-image-xmx=13g -Dquarkus.native.additional-build-args-append="-march=armv8-a,-H:-AOTSingleCallsiteInline,-J-XX:+UseCompactObjectHeaders,-J-XX:MaxNewSize=2g,-H:+UnlockExperimentalVMOptions,-H:DeadlockWatchdogInterval=20,-H:-UnlockExperimentalVMOptions"
+        run: ./mvnw clean package -Dnative -DskipTests -B -Dquarkus.native.native-image-xmx=12g -Dquarkus.native.additional-build-args-append="-march=armv8-a,-H:-AOTSingleCallsiteInline,-J-XX:+UseCompactObjectHeaders,-J-XX:MaxNewSize=512m,-H:+UnlockExperimentalVMOptions,-H:DeadlockWatchdogInterval=20,-H:-UnlockExperimentalVMOptions"
 
       - name: Record native build memory
         # GC share, peak RSS and image size in the job summary, with a warning near the limit.

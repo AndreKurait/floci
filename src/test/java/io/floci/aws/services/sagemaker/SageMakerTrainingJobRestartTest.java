@@ -2,9 +2,11 @@ package io.floci.aws.services.sagemaker;
 
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.async.ResultCallback;
+import com.github.dockerjava.api.command.CopyArchiveFromContainerCmd;
 import com.github.dockerjava.api.command.InspectContainerCmd;
 import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.command.LogContainerCmd;
+import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.Frame;
 import com.github.dockerjava.api.model.StreamType;
 import io.floci.aws.config.EmulatorConfig;
@@ -24,6 +26,7 @@ import io.floci.aws.services.sagemaker.model.SageMakerEntities.TrainingJobResour
 import io.floci.aws.testutil.SharedDaemon;
 import io.floci.core.docker.ContainerDetector;
 import io.floci.core.storage.InMemoryStorage;
+import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -32,6 +35,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.ObjectMapper;
 
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.HashMap;
@@ -48,6 +52,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -71,6 +76,7 @@ class SageMakerTrainingJobRestartTest {
     private static final String OTHER_ACCOUNT = "111111111111";
     private static final String JOB = "forecast";
     private static final String KEY = REGION + "::" + JOB;
+    private static final String FAILURE_FILE = "/opt/ml/output/failure";
     private static final String NO_CONTAINER =
             "Floci has no container of the training job any more, so its exit code is not known";
 
@@ -102,6 +108,7 @@ class SageMakerTrainingJobRestartTest {
         service = new SageMakerService(new InMemoryStorage<String, ModelResource>(),
                 new InMemoryStorage<String, EndpointConfigResource>(), new InMemoryStorage<String, EndpointResource>(),
                 jobs, new RegionResolver(REGION, ACCOUNT), mapper, mock(SageMakerEndpointManager.class), runner);
+        when(lifecycle.stop(any(), anyInt())).thenReturn(true);
     }
 
     @AfterEach
@@ -132,6 +139,27 @@ class SageMakerTrainingJobRestartTest {
         verify(lifecycle).stopAndRemove(eq(SharedDaemon.HELD_ID), any());
     }
 
+    // Catches: the failure file being read only for a job that Floci followed from its start.
+    @Test
+    void aJobWhoseContainerHasEndedFailsForTheReasonInItsFailureFile() throws Exception {
+        InspectContainerResponse.ContainerState container = ownContainer(ACCOUNT);
+        when(container.getRunning()).thenReturn(false);
+        when(container.getExitCodeLong()).thenReturn(3L);
+        ByteArrayOutputStream archive = new ByteArrayOutputStream();
+        try (TarArchiveOutputStream tar = new TarArchiveOutputStream(archive)) {
+            SageMakerEndpointManager.addFile(tar, "failure", "column y is missing\n".getBytes(StandardCharsets.UTF_8));
+        }
+        CopyArchiveFromContainerCmd copy = docker.copyArchiveFromContainerCmd(SharedDaemon.HELD_ID, FAILURE_FILE);
+        doReturn(new ByteArrayInputStream(archive.toByteArray())).when(copy).exec();
+        training(ACCOUNT);
+
+        service.restorePersistedRuntime();
+
+        TrainingJobResource ended = awaitEnd(ACCOUNT);
+        assertEquals("Failed", ended.trainingJobStatus);
+        assertEquals("column y is missing", ended.failureReason);
+    }
+
     // Catches: a job whose container is gone staying InProgress for ever, or taken for one that exited.
     @Test
     void aJobWhoseContainerIsGoneFailsAndSaysSo() throws Exception {
@@ -149,12 +177,15 @@ class SageMakerTrainingJobRestartTest {
     // Catches: a job reported otherwise than it ended because Floci stopped after storing that and before the status.
     @ParameterizedTest
     @CsvSource({
-            "false, s3://artifacts/model.tar.gz, , Completed",
-            "false, , out of time, Failed",
-            "true, s3://artifacts/model.tar.gz, , Completed",
-            "true, , out of time, Failed"})
-    void aJobWhoseRunHadStoredHowItEndedEndsThatWay(boolean containerLeft, String artifacts, String reason,
-                                                    String status) throws Exception {
+            "false, Training, s3://artifacts/model.tar.gz, , Completed, Completed",
+            "false, MaxRuntimeExceeded, s3://artifacts/model.tar.gz, , Stopped, MaxRuntimeExceeded",
+            "false, Training, , exit code 3, Failed, Failed",
+            "true, Training, s3://artifacts/model.tar.gz, , Completed, Completed",
+            "true, MaxRuntimeExceeded, s3://artifacts/model.tar.gz, , Stopped, MaxRuntimeExceeded",
+            "true, Training, , exit code 3, Failed, Failed"})
+    void aJobWhoseRunHadStoredHowItEndedEndsThatWay(boolean containerLeft, String storedStatus, String artifacts,
+                                                    String reason, String status, String secondaryStatus)
+            throws Exception {
         if (containerLeft) {
             // What the removal that Floci's stop cut short makes of it.
             InspectContainerResponse.ContainerState container = ownContainer(ACCOUNT);
@@ -164,6 +195,7 @@ class SageMakerTrainingJobRestartTest {
             daemon(SharedDaemon.holding("someone-elses", Map.of()));
         }
         TrainingJobResource job = training(ACCOUNT);
+        job.secondaryStatus = storedStatus;
         job.modelArtifactsS3ModelArtifacts = artifacts;
         job.failureReason = reason;
 
@@ -171,6 +203,7 @@ class SageMakerTrainingJobRestartTest {
 
         TrainingJobResource ended = awaitEnd(ACCOUNT);
         assertEquals(status, ended.trainingJobStatus);
+        assertEquals(secondaryStatus, ended.secondaryStatus);
         assertEquals(reason, ended.failureReason);
         assertEquals(artifacts, ended.modelArtifactsS3ModelArtifacts);
         verify(lifecycle, times(containerLeft ? 1 : 0)).stopAndRemove(SharedDaemon.HELD_ID, null);
@@ -208,9 +241,28 @@ class SageMakerTrainingJobRestartTest {
         service.restorePersistedRuntime();
 
         TrainingJobResource ended = awaitEnd(ACCOUNT);
-        assertEquals("Failed", ended.trainingJobStatus);
-        assertEquals("Training job exceeded StoppingCondition.MaxRuntimeInSeconds", ended.failureReason);
+        assertEquals("Stopped", ended.trainingJobStatus);
+        assertEquals("MaxRuntimeExceeded", ended.secondaryStatus);
+        assertNull(ended.failureReason);
+        verify(lifecycle).stop(SharedDaemon.HELD_ID, 120);
         verify(lifecycle).stopAndRemove(eq(SharedDaemon.HELD_ID), any());
+    }
+
+    // Catches: the exit code of a container that was being stopped at its time limit failing the job after a restart.
+    @Test
+    void aJobFlociWasStoppingAtItsTimeLimitEndsThatWay() throws Exception {
+        InspectContainerResponse.ContainerState container = ownContainer(ACCOUNT);
+        when(container.getRunning()).thenReturn(false);
+        when(container.getExitCodeLong()).thenReturn(143L);
+        training(ACCOUNT).secondaryStatus = "MaxRuntimeExceeded";
+
+        service.restorePersistedRuntime();
+
+        TrainingJobResource ended = awaitEnd(ACCOUNT);
+        assertEquals("Stopped", ended.trainingJobStatus);
+        assertEquals("MaxRuntimeExceeded", ended.secondaryStatus);
+        assertNull(ended.failureReason);
+        assertEquals("s3://artifacts/runs/forecast/output/model.tar.gz", ended.modelArtifactsS3ModelArtifacts);
     }
 
     // Catches: a job ended because Docker did not answer at once, or no longer followed after that.
@@ -332,8 +384,10 @@ class SageMakerTrainingJobRestartTest {
         training(ACCOUNT);
 
         service.stopTrainingJob(mapper.createObjectNode().put("TrainingJobName", JOB), REGION);
+        service.restorePersistedRuntime();
 
-        assertEquals("Stopped", jobs.getForAccount(ACCOUNT, KEY).orElseThrow().trainingJobStatus);
+        assertEquals("Stopped", awaitEnd(ACCOUNT).trainingJobStatus);
+        verify(lifecycle, never()).stop(any(), anyInt());
         verify(lifecycle, never()).stopAndRemove(any(), any());
     }
 
@@ -444,23 +498,26 @@ class SageMakerTrainingJobRestartTest {
     }
 
     // Catches: a stop that Floci's own stop cut short leaving the container training, or the job failed or stopping.
-    @Test
-    void aJobThatWasBeingStoppedIsStopped() throws Exception {
-        when(ownContainer(ACCOUNT).getRunning()).thenReturn(true);
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aJobThatWasBeingStoppedIsStopped(boolean stillRuns) throws Exception {
+        InspectContainerResponse.ContainerState container = ownContainer(ACCOUNT);
+        when(container.getRunning()).thenReturn(stillRuns);
+        when(container.getExitCodeLong()).thenReturn(143L);
         training(ACCOUNT);
         service.stopTrainingJob(mapper.createObjectNode().put("TrainingJobName", JOB), REGION);
-        assertEquals(List.of("InProgress", "Stopping", "Stopped"), storedStatuses);
-        TrainingJobResource job = jobs.getForAccount(ACCOUNT, KEY).orElseThrow();
-        job.trainingJobStatus = "Stopping";
-        job.secondaryStatus = "Stopping";
+        assertEquals(List.of("InProgress", "Stopping"), storedStatuses);
         runner.clear();
 
         service.restorePersistedRuntime();
 
         TrainingJobResource ended = awaitEnd(ACCOUNT);
         assertEquals("Stopped", ended.trainingJobStatus);
+        assertEquals("Stopped", ended.secondaryStatus);
         assertNull(ended.failureReason);
-        verify(lifecycle, times(2)).stopAndRemove(SharedDaemon.HELD_ID, null);
+        assertEquals("s3://artifacts/runs/forecast/output/model.tar.gz", ended.modelArtifactsS3ModelArtifacts);
+        verify(lifecycle).stop(SharedDaemon.HELD_ID, 120);
+        verify(lifecycle).stopAndRemove(eq(SharedDaemon.HELD_ID), any());
     }
 
     // Catches: a stop asked for while Docker does not answer leaving the container training.
@@ -474,8 +531,7 @@ class SageMakerTrainingJobRestartTest {
         CountDownLatch refused = dockerIsSilent();
         silent.set(!followed);
         // A stop that Docker does not answer is only logged.
-        doAnswer(stop -> silent.get() ? null : running.getAndSet(false)).when(lifecycle)
-                .stopAndRemove(SharedDaemon.HELD_ID, null);
+        doAnswer(stop -> !silent.get() && running.getAndSet(false)).when(lifecycle).stop(SharedDaemon.HELD_ID, 120);
         training(ACCOUNT);
         service.restorePersistedRuntime();
         if (followed) {
@@ -503,7 +559,7 @@ class SageMakerTrainingJobRestartTest {
         AtomicBoolean running = new AtomicBoolean(true);
         when(container.getRunning()).thenAnswer(state -> running.get());
         when(container.getExitCodeLong()).thenReturn(143L);
-        doAnswer(stop -> running.getAndSet(false)).when(lifecycle).stopAndRemove(SharedDaemon.HELD_ID, null);
+        doAnswer(stop -> running.getAndSet(false)).when(lifecycle).stop(SharedDaemon.HELD_ID, 120);
         training(ACCOUNT);
         service.restorePersistedRuntime();
         verify(logStreamer, timeout(5000)).attachFromNowForAccount(any(), any(), any(), any(), any(), any());
@@ -556,6 +612,8 @@ class SageMakerTrainingJobRestartTest {
         SharedDaemon.asks(lifecycle, daemon);
         when(daemon.copyArchiveFromContainerCmd(SharedDaemon.HELD_ID, "/opt/ml/model").exec())
                 .thenReturn(new ByteArrayInputStream(new byte[1024]));
+        when(daemon.copyArchiveFromContainerCmd(SharedDaemon.HELD_ID, FAILURE_FILE).exec())
+                .thenThrow(new NotFoundException("Could not find the file " + FAILURE_FILE));
         LogContainerCmd log = mock(LogContainerCmd.class, RETURNS_SELF);
         when(daemon.logContainerCmd(SharedDaemon.HELD_ID)).thenReturn(log);
         when(log.exec(any())).thenAnswer(reading -> {
