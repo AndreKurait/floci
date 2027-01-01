@@ -26,6 +26,8 @@ final class ElbV2DefaultAttributes {
 
     /** Target group protocols that belong to an Application Load Balancer. */
     private static final Set<String> APPLICATION_PROTOCOLS = Set.of("HTTP", "HTTPS");
+    static final String DELETION_PROTECTION = "deletion_protection.enabled";
+    static final String PRESERVE_CLIENT_IP = "preserve_client_ip.enabled";
     /** Target group protocols that belong to a Network Load Balancer. */
     private static final Set<String> NETWORK_PROTOCOLS = Set.of("TCP", "TLS", "UDP", "TCP_UDP");
     /** Network protocols whose target groups close connections when the deregistration delay ends, by default. */
@@ -39,7 +41,7 @@ final class ElbV2DefaultAttributes {
         // Supported by every type: deletion protection and cross-zone load balancing, and nothing
         // else. Cross-zone is on for an ALB and off for the others, which is the one default that
         // differs by type rather than the key simply not existing.
-        defaults.put("deletion_protection.enabled", "false");
+        defaults.put(DELETION_PROTECTION, "false");
         defaults.put("load_balancing.cross_zone.enabled", "application".equals(type) ? "true" : "false");
 
         // Access logs are an Application and Network Load Balancer attribute. A Gateway Load
@@ -97,10 +99,20 @@ final class ElbV2DefaultAttributes {
             defaults.put("proxy_protocol_v2.enabled", "false");
             String protocol = tg.getProtocol() == null ? "" : tg.getProtocol().toUpperCase();
             if (NETWORK_PROTOCOLS.contains(protocol)) {
-                defaults.put(CONNECTION_TERMINATION, String.valueOf(DATAGRAM_PROTOCOLS.contains(protocol)));
+                // Network Load Balancer target groups: client IP preservation is off by default for IP
+                // targets over TCP or TLS and on otherwise (it cannot be turned off for UDP or TCP_UDP).
+                boolean datagrams = DATAGRAM_PROTOCOLS.contains(protocol);
+                defaults.put(PRESERVE_CLIENT_IP,
+                        String.valueOf(datagrams || !"ip".equalsIgnoreCase(tg.getTargetType())));
+                defaults.put(CONNECTION_TERMINATION, String.valueOf(datagrams));
             }
         }
         return defaults;
+    }
+
+    /** Whether the group's targets see the address of the client whose connection a Network Load Balancer hands on. */
+    static boolean preservesClientAddress(TargetGroup tg) {
+        return Boolean.parseBoolean(merge(forTargetGroup(tg), tg.getAttributes()).get(PRESERVE_CLIENT_IP));
     }
 
     /** Whether {@code tg} belongs to an Application Load Balancer: an HTTP or HTTPS target group. */

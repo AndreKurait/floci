@@ -28,12 +28,18 @@ public class SdkActionTaskInvoker {
                 && SdkActionCaller.answers(integration.service(), integration.api());
     }
 
-    /** Throws {@link SdkActionCaller.TimedOutException} when the service does not answer within {@code timeout}. */
-    JsonNode invoke(StatesIntegration integration, JsonNode input, String region, String roleArn, Duration timeout) {
+    /**
+     * Calls the service as {@code roleArn} in {@code accountId}, the account the task's calls run in.
+     *
+     * @throws SdkActionCaller.TimedOutException when the service does not answer within {@code timeout}
+     */
+    JsonNode invoke(StatesIntegration integration, JsonNode input, String region, String roleArn, String accountId,
+                    Duration timeout) {
         JsonNode request = request(integration, input);
         try {
             return caller.call(integration.service(), integration.api(), request, region,
-                    new SdkActionCaller.Caller(roleArn, UUID.randomUUID().toString().replace("-", "")), timeout);
+                    new SdkActionCaller.Caller(roleArn, UUID.randomUUID().toString().replace("-", ""), accountId),
+                    timeout);
         } catch (SdkActionCaller.TimedOutException e) {
             throw e;
         } catch (SdkActionCaller.ServiceException e) {

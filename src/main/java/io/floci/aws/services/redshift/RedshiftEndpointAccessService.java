@@ -82,6 +82,27 @@ public class RedshiftEndpointAccessService implements Resettable {
             owned.removeOfCluster(accountId, clusterIdentifier);
             ownedAuthorizations.removeOfCluster(accountId, clusterIdentifier);
         });
+        redshift.endpointVpcs(this::leadingTo);
+    }
+
+    /**
+     * The endpoints that lead to a cluster of {@code accountId} from a VPC EC2 knows, each with the account that holds
+     * it; read without this service's lock. One of another account leads there only while the cluster's owner has
+     * authorized it, as on its creation.
+     */
+    private List<AccountEntry<EndpointAccess>> leadingTo(String accountId, String region, String clusterIdentifier) {
+        return endpoints.scanAllAccountEntries(key -> true).stream()
+                .filter(entry -> accountId.equals(entry.value().getResourceOwner())
+                        && clusterIdentifier.equals(entry.value().getClusterIdentifier())
+                        && region.equals(entry.value().getRegion()) && given(entry.value().getVpcId()))
+                .filter(entry -> accountId.equals(entry.accountId()) || authorizations
+                        .getForAccount(accountId, authStorageKey(region, clusterIdentifier, entry.accountId()))
+                        .filter(authorization -> covers(authorization, entry.value().getVpcId())).isPresent())
+                .toList();
+    }
+
+    private static boolean covers(EndpointAuthorization authorization, String vpcId) {
+        return authorization.isAllowedAllVpcs() || vpcId != null && authorization.getAllowedVpcs().contains(vpcId);
     }
 
     // Observing startup builds this lazy bean at boot, so its removal listener is registered before any
@@ -302,10 +323,7 @@ public class RedshiftEndpointAccessService implements Resettable {
                 throw accessDenied(caller, clusterIdentifier, owner);
             }
             subnetGroup = redshift.describeClusterSubnetGroups(subnetGroupName).getFirst();
-            EndpointAuthorization auth = authOpt.get();
-            boolean vpcAllowed = auth.isAllowedAllVpcs()
-                    || (subnetGroup.getVpcId() != null && auth.getAllowedVpcs().contains(subnetGroup.getVpcId()));
-            if (!vpcAllowed) {
+            if (!covers(authOpt.get(), subnetGroup.getVpcId())) {
                 throw accessDenied(caller, clusterIdentifier, owner);
             }
             cluster = clusterOpt.get();

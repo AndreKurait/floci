@@ -2,6 +2,7 @@ package io.floci.aws.services.s3;
 
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudtrail.CloudTrailLogWriter;
+import io.floci.aws.testing.CloudTrailRequests;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.PartitionCleanup;
@@ -17,20 +18,27 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Base64;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import java.util.zip.GZIPInputStream;
 
 import static io.floci.aws.testing.EnforcementFixtures.createKmsKeyNamed;
@@ -57,11 +65,19 @@ class S3PresignedPostIamOnlyEnforcementIntegrationTest {
     private static final String REGION = "us-east-1";
     /** A non-default account, distinct from the configured {@code 000000000000} default. */
     private static final String NON_DEFAULT_ACCOUNT = "222233334444";
+    private static final String ALLOW_PUT_OBJECT = """
+            {"Version":"2012-10-17","Statement":[
+              {"Effect":"Allow","Action":"s3:PutObject","Resource":"*"}
+            ]}""";
     private static final DateTimeFormatter AMZ_DATE_FMT =
             DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss'Z'").withZone(ZoneOffset.UTC);
 
     @Inject
     CloudTrailLogWriter trailWriter;
+
+    /** The application's clock, which a test build keeps apart from the system's: a form's age is read from it. */
+    @Inject
+    Clock clock;
 
     @RegisterExtension
     final PartitionCleanup cleanup = new PartitionCleanup();
@@ -273,6 +289,63 @@ class S3PresignedPostIamOnlyEnforcementIntegrationTest {
     }
 
     /**
+     * "presigned POSTs use POST authentication": a form naming a credential is decided as that credential's
+     * principal, so a policy reads it as a POST whichever of the other signing fields it leaves out.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"", "x-amz-signature", "x-amz-date", "x-amz-algorithm", "policy"})
+    void aFormNamingACredentialIsCheckedAsPostAuthentication(String missing) {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String bucket = "presigned-post-auth-type-" + suffix;
+        String userName = "presigned-post-auth-type-user-" + suffix;
+        createBucketAsRoot(bucket);
+        String accessKeyId = createUser(userName);
+        putUserPolicy(userName, "AllowPutObject", ALLOW_PUT_OBJECT);
+        postForm(bucket, accessKeyId, clock.instant(), missing).statusCode(204);
+
+        putUserPolicy(userName, "DenyPost", denyPutObjectWhere("StringEquals", "s3:authType", "POST"));
+
+        postForm(bucket, accessKeyId, clock.instant(), missing)
+                .statusCode(403)
+                .body("Error.Code", equalTo("AccessDenied"));
+    }
+
+    /** The age of a form's date is the same whether or not the form carries a signature. */
+    @Test
+    void aFormWithoutASignatureIsHeldToTheSignatureAgeAPolicyAllows() {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String bucket = "presigned-post-age-" + suffix;
+        String userName = "presigned-post-age-user-" + suffix;
+        createBucketAsRoot(bucket);
+        String accessKeyId = createUser(userName);
+        putUserPolicy(userName, "AllowPutObject", ALLOW_PUT_OBJECT);
+        putUserPolicy(userName, "DenyOld", denyPutObjectWhere("NumericGreaterThan", "s3:signatureAge", "600000"));
+
+        postForm(bucket, accessKeyId, clock.instant(), "x-amz-signature").statusCode(204);
+        postForm(bucket, accessKeyId, clock.instant().minus(1, ChronoUnit.HOURS), "x-amz-signature")
+                .statusCode(403)
+                .body("Error.Code", equalTo("AccessDenied"));
+    }
+
+    /** A form that leaves a signing field out names no signature version, so a policy asking for one refuses it. */
+    @Test
+    void aFormWithoutASignatureNamesNoSignatureVersion() {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String bucket = "presigned-post-version-" + suffix;
+        String userName = "presigned-post-version-user-" + suffix;
+        createBucketAsRoot(bucket);
+        String accessKeyId = createUser(userName);
+        putUserPolicy(userName, "AllowPutObject", ALLOW_PUT_OBJECT);
+        putUserPolicy(userName, "DenyUnsigned",
+                denyPutObjectWhere("StringNotEquals", "s3:signatureversion", "AWS4-HMAC-SHA256"));
+
+        postForm(bucket, accessKeyId, clock.instant(), "").statusCode(204);
+        postForm(bucket, accessKeyId, clock.instant(), "x-amz-signature")
+                .statusCode(403)
+                .body("Error.Code", equalTo("AccessDenied"));
+    }
+
+    /**
      * Regression for the multi-account gap found in review on #3504: {@code AccountContextFilter}
      * runs before the multipart body is parsed, so for a presigned POST it sets the ambient
      * request account to the configured default. An IAM user (and access key) created in a
@@ -305,14 +378,17 @@ class S3PresignedPostIamOnlyEnforcementIntegrationTest {
                 .body("Error.Code", equalTo("AccessDenied"));
     }
 
-    /** Allow counterpart of {@link #presignedPostIsDeniedForNonDefaultAccountKeyWhenIdentityPolicyDenies}. */
+    /**
+     * Allow counterpart of {@link #presignedPostIsDeniedForNonDefaultAccountKeyWhenIdentityPolicyDenies}: the form is
+     * served in its signer's account, so it finds that account's bucket, whose policy decides with the signer's.
+     */
     @Test
-    void presignedPostSucceedsForNonDefaultAccountKeyWhenIdentityPolicyAllows() {
+    void presignedPostIsDecidedByTheBucketOfItsSignersAccount() {
         String suffix = UUID.randomUUID().toString().substring(0, 8);
         String bucket = "presigned-post-iam-allow-xacct-" + suffix;
         String userName = "presigned-post-allowed-xacct-user-" + suffix;
 
-        createBucketAsRoot(bucket);
+        createBucketAsRootOf(NON_DEFAULT_ACCOUNT, bucket);
         String accessKeyId = createUser(userName, NON_DEFAULT_ACCOUNT);
         putUserPolicy(userName, "AllowPutObject", """
                 {"Version":"2012-10-17","Statement":[
@@ -328,6 +404,51 @@ class S3PresignedPostIamOnlyEnforcementIntegrationTest {
                 .post("/" + bucket)
         .then()
                 .statusCode(204);
+
+        putBucketPolicy(NON_DEFAULT_ACCOUNT, bucket, putObjectPolicy("Deny", bucket));
+        postForm(bucket, accessKeyId, clock.instant(), null).statusCode(403)
+                .body("Error.Code", equalTo("AccessDenied"));
+    }
+
+    /**
+     * A form finds no bucket of another account than its signer's, whatever that bucket's policy says, as the signer's
+     * other requests find none, and stores nothing there.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"none", "Allow", "Deny"})
+    void presignedPostFindsNoBucketOfAnotherAccount(String bucketPolicy) {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String bucket = "presigned-post-other-bucket-" + suffix;
+        String userName = "presigned-post-other-bucket-user-" + suffix;
+        createBucketAsRoot(bucket);
+        if (!"none".equals(bucketPolicy)) {
+            putBucketPolicy("test", bucket, putObjectPolicy(bucketPolicy, bucket));
+        }
+        String accessKeyId = createUser(userName, NON_DEFAULT_ACCOUNT);
+        putUserPolicy(userName, "AllowPutObject", ALLOW_PUT_OBJECT, NON_DEFAULT_ACCOUNT);
+
+        postForm(bucket, accessKeyId, clock.instant(), null).statusCode(404)
+                .body("Error.Code", equalTo("NoSuchBucket"));
+        given()
+                .header("Authorization", auth("test", "s3"))
+        .when()
+                .get("/" + bucket + "/posted.txt")
+        .then()
+                .statusCode(404);
+    }
+
+    /** A form credential S3 cannot read is refused. */
+    @Test
+    void aFormCredentialNamingTwoKeysIsRefused() {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String bucket = "presigned-post-two-keys-" + suffix;
+        String userName = "presigned-post-two-keys-user-" + suffix;
+        createBucketAsRoot(bucket);
+        String accessKeyId = createUser(userName);
+        putUserPolicy(userName, "AllowPutObject", ALLOW_PUT_OBJECT);
+
+        postForm(bucket, "another Credential=" + accessKeyId, clock.instant(), null).statusCode(403)
+                .body("Error.Code", equalTo("AccessDenied"));
     }
 
     /**
@@ -390,6 +511,7 @@ class S3PresignedPostIamOnlyEnforcementIntegrationTest {
         String userName = "presigned-post-trail-user-" + suffix;
         createBucketAsRoot(bucket, region);
         createBucketAsRoot(logBucket, region);
+        CloudTrailRequests.acceptLogFiles(given().header("Authorization", auth("test", "s3", region)), logBucket);
         cloudTrail(region, "CreateTrail", "{\"Name\":\"" + trail + "\",\"S3BucketName\":\"" + logBucket + "\"}");
         cloudTrail(region, "PutEventSelectors", """
                 {"TrailName":"%s","EventSelectors":[{"ReadWriteType":"All","IncludeManagementEvents":false,
@@ -444,42 +566,71 @@ class S3PresignedPostIamOnlyEnforcementIntegrationTest {
         String bucket = "presigned-post-encryption-" + suffix;
         String userName = "presigned-post-encryption-user-" + suffix;
         String alias = "alias/approved-" + suffix;
-        String keyArn = createKmsKeyNamed(RestAssured.port, auth("test", "kms"), alias);
-        String value = field.endsWith("key-id") ? keyArn : "aws:kms";
-        boolean isDenied = "Deny".equals(effect);
-        createBucketAsRoot(bucket);
-        String accessKeyId = createUser(userName);
-        if (isDenied) {
-            putUserPolicy(userName, "AllowPutObject", """
+        boolean aliasCreated = false;
+        String keyArn = given().header("Authorization", auth("test", "kms"))
+                .header("X-Amz-Target", "TrentService.CreateKey").contentType("application/x-amz-json-1.1")
+                .body("{}").post("/").then().statusCode(200).extract().path("KeyMetadata.Arn");
+        try {
+            given().header("Authorization", auth("test", "kms"))
+                    .header("X-Amz-Target", "TrentService.CreateAlias").contentType("application/x-amz-json-1.1")
+                    .body("{\"AliasName\":\"" + alias + "\",\"TargetKeyId\":\"" + keyArn + "\"}")
+                    .post("/").then().statusCode(200);
+            aliasCreated = true;
+            String value = field.endsWith("key-id") ? keyArn : "aws:kms";
+            boolean isDenied = "Deny".equals(effect);
+            createBucketAsRoot(bucket);
+            String accessKeyId = createUser(userName);
+            putUserPolicy(userName, "EncryptOwnedKey", """
                     {"Version":"2012-10-17","Statement":[
-                      {"Effect":"Allow","Action":"s3:PutObject","Resource":"*"}
-                    ]}""");
+                      {"Effect":"Allow","Action":"kms:GenerateDataKey","Resource":"%s"}
+                    ]}""".formatted(keyArn));
+            if (isDenied) {
+                putUserPolicy(userName, "AllowPutObject", """
+                        {"Version":"2012-10-17","Statement":[
+                          {"Effect":"Allow","Action":"s3:PutObject","Resource":"*"}
+                        ]}""");
+            }
+            putUserPolicy(userName, "EncryptionCondition", """
+                    {"Version":"2012-10-17","Statement":[
+                      {"Effect":"%s","Action":"s3:PutObject","Resource":"arn:aws:s3:::%s/*",
+                       "Condition":{"StringEquals":{"s3:%s":"%s"}}}
+                    ]}""".formatted(effect, bucket, field, value));
+
+            given()
+                    .header(field, "header-only-value")
+                    .multiPart("key", "encrypted.txt")
+                    .multiPart("x-amz-credential", presignedCredential(accessKeyId))
+                    .multiPart("X-Amz-Server-Side-Encryption", encryption)
+                    .multiPart("X-Amz-Server-Side-Encryption-Aws-Kms-Key-Id", alias)
+                    .multiPart("file", "encrypted.txt", "encrypted".getBytes(StandardCharsets.UTF_8), "text/plain")
+            .when()
+                    .post("/" + bucket)
+            .then()
+                    .statusCode(isDenied ? 403 : 204);
+
+            given()
+                    .header("Authorization", auth("test", "s3"))
+            .when()
+                    .get("/" + bucket + "/encrypted.txt")
+            .then()
+                    .statusCode(isDenied ? 404 : 200);
+        } finally {
+            try {
+                if (aliasCreated) {
+                    given().header("Authorization", auth("test", "kms"))
+                            .header("X-Amz-Target", "TrentService.DeleteAlias")
+                            .contentType("application/x-amz-json-1.1")
+                            .body("{\"AliasName\":\"" + alias + "\"}")
+                            .post("/").then().statusCode(200);
+                }
+            } finally {
+                given().header("Authorization", auth("test", "kms"))
+                    .header("X-Amz-Target", "TrentService.ScheduleKeyDeletion")
+                    .contentType("application/x-amz-json-1.1")
+                    .body("{\"KeyId\":\"" + keyArn + "\",\"PendingWindowInDays\":7}")
+                    .post("/").then().statusCode(200);
+            }
         }
-        putUserPolicy(userName, "EncryptionCondition", """
-                {"Version":"2012-10-17","Statement":[
-                  {"Effect":"%s","Action":"s3:PutObject","Resource":"arn:aws:s3:::%s/*",
-                   "Condition":{"StringEquals":{"s3:%s":"%s"}}},
-                  {"Effect":"Allow","Action":"kms:GenerateDataKey","Resource":"%s"}
-                ]}""".formatted(effect, bucket, field, value, keyArn));
-
-        given()
-                .header(field, "header-only-value")
-                .multiPart("key", "encrypted.txt")
-                .multiPart("x-amz-credential", presignedCredential(accessKeyId))
-                .multiPart("X-Amz-Server-Side-Encryption", encryption)
-                .multiPart("X-Amz-Server-Side-Encryption-Aws-Kms-Key-Id", alias)
-                .multiPart("file", "encrypted.txt", "encrypted".getBytes(StandardCharsets.UTF_8), "text/plain")
-        .when()
-                .post("/" + bucket)
-        .then()
-                .statusCode(isDenied ? 403 : 204);
-
-        given()
-                .header("Authorization", auth("test", "s3"))
-        .when()
-                .get("/" + bucket + "/encrypted.txt")
-        .then()
-                .statusCode(isDenied ? 404 : 200);
     }
 
     /**
@@ -597,7 +748,7 @@ class S3PresignedPostIamOnlyEnforcementIntegrationTest {
     }
 
     /**
-     * A form's KMS key is read where S3 reads it, in the account of the form's credential and the bucket's Region: an
+     * A form's KMS key is read where S3 reads it, in the account of the form's credential and its bucket's Region: an
      * alias of the same name naming another key in the Region the form is signed for, or in the default account, does
      * not stand in for it.
      */
@@ -610,7 +761,7 @@ class S3PresignedPostIamOnlyEnforcementIntegrationTest {
         String keyArn = createKmsKeyNamed(RestAssured.port, auth(NON_DEFAULT_ACCOUNT, "kms", "eu-west-1"), alias);
         createKmsKeyNamed(RestAssured.port, auth(NON_DEFAULT_ACCOUNT, "kms"), alias);
         createKmsKeyNamed(RestAssured.port, auth("test", "kms", "eu-west-1"), alias);
-        createBucketAsRoot(bucket, "eu-west-1");
+        createBucketAsRootOf(NON_DEFAULT_ACCOUNT, bucket, "eu-west-1");
         String accessKeyId = createUser(userName, NON_DEFAULT_ACCOUNT);
         putUserPolicy(userName, "AllowTheKey", """
                 {"Version":"2012-10-17","Statement":[
@@ -665,29 +816,6 @@ class S3PresignedPostIamOnlyEnforcementIntegrationTest {
     }
 
     /**
-     * A form signed by another account than the one whose bucket it writes to asks KMS for the key it names as any
-     * form does: the bucket is read where the write reads it, not in the form's account, where no such bucket is.
-     */
-    @Test
-    void presignedPostSignedInAnotherAccountNeedsGenerateDataKeyOnTheKeyItNames() {
-        String suffix = UUID.randomUUID().toString().substring(0, 8);
-        String bucket = "presigned-post-other-account-" + suffix;
-        String userName = "presigned-post-other-account-user-" + suffix;
-        String account = Long.toString(ThreadLocalRandom.current().nextLong(300_000_000_000L, 1_000_000_000_000L));
-        String keyArn = createKmsKeyNamed(RestAssured.port, auth("test", "kms"), "alias/post-other-account-" + suffix);
-        createBucketAsRoot(bucket);
-        String accessKeyId = createUser(userName, account);
-        putUserPolicy(userName, "AllowPutObjectOnly", """
-                {"Version":"2012-10-17","Statement":[
-                  {"Effect":"Allow","Action":"s3:PutObject","Resource":"arn:aws:s3:::%s/*"}
-                ]}""".formatted(bucket), account);
-
-        postUnderKey(bucket, "keyed.txt", accessKeyId, keyArn).statusCode(403)
-                .body("Error.Code", equalTo("AccessDenied"))
-                .body("Error.Message", containsString("kms:GenerateDataKey"));
-    }
-
-    /**
      * A form choosing an S3 Bucket Key asks KMS with its bucket's ARN as the encryption context, as a PutObject
      * choosing one does, so a grant for the bucket's context covers it and not a form choosing none.
      */
@@ -728,6 +856,7 @@ class S3PresignedPostIamOnlyEnforcementIntegrationTest {
                 "alias/post-key-trail-" + suffix);
         createBucketAsRoot(bucket, region);
         createBucketAsRoot(logBucket, region);
+        CloudTrailRequests.acceptLogFiles(given().header("Authorization", auth("test", "s3", region)), logBucket);
         cloudTrail(region, "CreateTrail", "{\"Name\":\"" + trail + "\",\"S3BucketName\":\"" + logBucket + "\"}");
         cloudTrail(region, "PutEventSelectors", """
                 {"TrailName":"%s","EventSelectors":[{"ReadWriteType":"All","IncludeManagementEvents":false,
@@ -789,7 +918,7 @@ class S3PresignedPostIamOnlyEnforcementIntegrationTest {
         String bucket = "presigned-post-managed-key-" + suffix;
         String userName = "presigned-post-managed-key-user-" + suffix;
         String account = Long.toString(ThreadLocalRandom.current().nextLong(300_000_000_000L, 1_000_000_000_000L));
-        createBucketAsRoot(bucket);
+        createBucketAsRootOf(account, bucket);
         String accessKeyId = createUser(userName, account);
         putUserPolicy(userName, "AllowItsManagedKey", """
                 {"Version":"2012-10-17","Statement":[
@@ -821,8 +950,8 @@ class S3PresignedPostIamOnlyEnforcementIntegrationTest {
         String suffix = UUID.randomUUID().toString().substring(0, 8);
         String bucket = "presigned-post-default-key-" + suffix;
         String account = Long.toString(ThreadLocalRandom.current().nextLong(300_000_000_000L, 1_000_000_000_000L));
-        cleanup.register(() -> EnforcementFixtures.removeBucket(RestAssured.port, auth("test", "s3"), bucket));
-        createBucketAsRoot(bucket);
+        cleanup.register(() -> EnforcementFixtures.removeBucket(RestAssured.port, auth(account, "s3"), bucket));
+        createBucketAsRootOf(account, bucket);
         String deniedName = "presigned-post-default-key-deny-" + suffix;
         cleanup.register(() -> EnforcementFixtures.removeUser(RestAssured.port, auth(account, "iam"), deniedName));
         String denied = createUser(deniedName, account);
@@ -842,7 +971,7 @@ class S3PresignedPostIamOnlyEnforcementIntegrationTest {
         postNamingNoKey(bucket, "refused.txt", denied).statusCode(403);
         postNamingNoKey(bucket, "written.txt", allowed).statusCode(204);
         given()
-                .header("Authorization", auth("test", "s3"))
+                .header("Authorization", auth(account, "s3"))
         .when()
                 .get("/" + bucket + "/refused.txt")
         .then()
@@ -950,9 +1079,57 @@ class S3PresignedPostIamOnlyEnforcementIntegrationTest {
         return records;
     }
 
+    private static String denyPutObjectWhere(String operator, String key, String value) {
+        return """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Deny","Action":"s3:PutObject","Resource":"*","Condition":{"%s":{"%s":"%s"}}}
+                ]}""".formatted(operator, key, value);
+    }
+
+    /** Posts a form dated {@code date} with every field a presigned POST has but {@code missing}. */
+    private static ValidatableResponse postForm(String bucket, String accessKeyId, Instant date, String missing) {
+        String amzDate = AMZ_DATE_FMT.format(date);
+        Map<String, String> fields = new LinkedHashMap<>();
+        fields.put("key", "posted.txt");
+        fields.put("x-amz-credential", accessKeyId + "/" + amzDate.substring(0, 8) + "/" + REGION
+                + "/s3/aws4_request");
+        fields.put("x-amz-algorithm", "AWS4-HMAC-SHA256");
+        fields.put("x-amz-date", amzDate);
+        fields.remove(missing);
+        // Every field of the form but its signature "must appear in the list of conditions".
+        String conditions = fields.keySet().stream().map(name -> ",[\"starts-with\",\"$" + name + "\",\"\"]")
+                .collect(Collectors.joining());
+        String policy = """
+                {"expiration":"%s","conditions":[{"bucket":"%s"}%s]}""".formatted(
+                Instant.now().plus(1, ChronoUnit.HOURS).truncatedTo(ChronoUnit.SECONDS), bucket, conditions);
+        fields.put("policy", Base64.getEncoder().encodeToString(policy.getBytes(StandardCharsets.UTF_8)));
+        fields.put("x-amz-signature", "0".repeat(64));
+        fields.remove(missing);
+        RequestSpecification form = given();
+        fields.forEach(form::multiPart);
+        return form.multiPart("file", "posted.txt", "posted".getBytes(StandardCharsets.UTF_8), "text/plain")
+        .when()
+                .post("/" + bucket)
+        .then();
+    }
+
+    /** A bucket policy whose one statement gives another account {@code effect} on writing to {@code bucket}. */
+    private static String putObjectPolicy(String effect, String bucket) {
+        return """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"%s","Principal":{"AWS":"arn:aws:iam::%s:root"},"Action":"s3:PutObject",
+                   "Resource":"arn:aws:s3:::%s/*"}
+                ]}""".formatted(effect, NON_DEFAULT_ACCOUNT, bucket);
+    }
+
     private static void putBucketPolicy(String bucket, String policyDocument) {
+        putBucketPolicy("test", bucket, policyDocument);
+    }
+
+    /** Puts the policy as the root {@code rootKey} names. */
+    private static void putBucketPolicy(String rootKey, String bucket, String policyDocument) {
         given()
-                .header("Authorization", auth("test", "s3"))
+                .header("Authorization", auth(rootKey, "s3"))
                 .contentType("application/json")
                 .body(policyDocument)
         .when()
@@ -972,8 +1149,13 @@ class S3PresignedPostIamOnlyEnforcementIntegrationTest {
     }
 
     private static void createBucketAsRoot(String bucket) {
+        createBucketAsRootOf("test", bucket);
+    }
+
+    /** Creates the bucket as the root {@code rootKey} names, {@code test} or an account's ID. */
+    private static void createBucketAsRootOf(String rootKey, String bucket) {
         given()
-                .header("Authorization", auth("test", "s3"))
+                .header("Authorization", auth(rootKey, "s3"))
         .when()
                 .put("/" + bucket)
         .then()
@@ -981,8 +1163,12 @@ class S3PresignedPostIamOnlyEnforcementIntegrationTest {
     }
 
     private static void createBucketAsRoot(String bucket, String region) {
+        createBucketAsRootOf("test", bucket, region);
+    }
+
+    private static void createBucketAsRootOf(String rootKey, String bucket, String region) {
         given()
-                .header("Authorization", auth("test", "s3", region))
+                .header("Authorization", auth(rootKey, "s3", region))
                 .body("<CreateBucketConfiguration><LocationConstraint>" + region
                         + "</LocationConstraint></CreateBucketConfiguration>")
         .when()

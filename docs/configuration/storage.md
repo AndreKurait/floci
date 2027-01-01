@@ -48,14 +48,22 @@ Most stores under `persistent` mode are rewritten in full on every change, which
 current after every call but makes the cost of one write grow with the size of the store.
 Append-heavy stores are journaled instead: a change is appended to a `.wal` file next to the
 store, and the store's JSON file is rewritten from memory on the `FLOCI_STORAGE_WAL_COMPACTION_INTERVAL_MS`
-cadence and at shutdown, and only when something changed. Today this applies to CloudWatch Logs
+cadence, as soon as the journal is larger than both 64 MB and four times the JSON file, and at shutdown, and only
+when something changed. Today this applies to CloudWatch Logs
 events (`cwlogs-events.json` with `cwlogs-events.wal`), CloudWatch metric datapoints
-(`cwmetrics.json` with `cwmetrics.wal`), which services such as SQS publish every minute, and the
+(`cwmetrics.json` with `cwmetrics.wal`), which services such as SQS publish every minute, the
 S3 object index (`s3-objects.json` with `s3-objects.wal`), which holds the metadata of every
-object in every bucket. After a clean shutdown the JSON file holds every entry; while Floci runs it can be up to
-one compaction interval behind, and the journal is replayed on the next start. An existing
-`cwlogs-events.json`, `cwmetrics.json` or `s3-objects.json` from an older version is picked up as the first snapshot
-without any migration.
+object in every bucket, CloudFormation stacks (`cloudformation-stacks.json` with
+`cloudformation-stacks.wal`), each written before and after every resource an operation makes, CodeDeploy
+deployments (`codedeploy-deployments.json` with `codedeploy-deployments.wal`), each written with every lifecycle event,
+and the history of DynamoDB's point-in-time recovery (`dynamodb-point-in-time.json` with `dynamodb-point-in-time.wal`),
+which takes a record with every write to a table that has it enabled.
+After a clean
+shutdown the JSON file holds every entry; while Floci runs it can be up to one compaction interval behind, and the
+journal is replayed on the next start. Stop Floci cleanly before you go back to a version that keeps one of these
+stores in its JSON file alone: that version does not read the journal a kill leaves behind. An existing
+`cwlogs-events.json`, `cwmetrics.json`, `s3-objects.json`, `cloudformation-stacks.json`,
+`codedeploy-deployments.json` or `dynamodb-point-in-time.json` from an older version is picked up as the first snapshot without any migration. Beside each journal Floci keeps `<name>.wal.base`, which names the JSON file the journal continues and the journal's first record. A journal whose JSON file is not the one its base names, because a build without journals wrote the file, yields to that file: its values stand, a value only the journal holds is added when its last change is a write, and the journal is set aside as `<name>.wal.stale-<id>.journal` with its base as `<name>.wal.stale-<id>.journal.base`. A reset and an account purge leave those files on disk; a reset removes the base of the journal it clears.
 
 ## WAL recovery archives
 
@@ -63,9 +71,21 @@ When a checkpoint or background compaction recovers pending removals after a fai
 
 This also applies to the journaled stores under `persistent` mode described above.
 
-## A `journal.wal` that cannot be read
+This build's journaled stores, in `wal` mode and under `persistent` mode, use their own journal writer, which does not create these archives yet.
 
-In `wal` mode, Rekognition's indexed faces, Security Hub findings and DynamoDB items kept per table are journaled in the `journal.wal` of the store's folder. When it holds a record that cannot be read, for example because a newer version wrote it, Floci does not open the store and leaves its files as they are. It then does not start, or, when the store is opened by the first request to its service, answers the requests that need it with an error. The log names the journal and the place in it. Start the newer version again, or stop Floci and move the journal away to go on without the changes in it. This also applies to a journal left behind when the mode was changed. Only what a crash leaves at the end, an incomplete record or one that is zero from some byte on, is cut off.
+## Going back to an earlier version
+
+A newer version of Floci can store members that an older one does not know. The older one reads such a record without them and logs a `WARN` that names the file, the member and its class once. When it writes the record again, the members are gone, so keep a copy of the data directory before you go back.
+
+A member whose loss would let a request through, delete data or restore wrong data has a name that begins with `must-`, and is stored only where it says something. A version that does not know it does not open the store, as described in the next section.
+
+## A store file or journal that cannot be read
+
+When the JSON file of a store cannot be read, or its `.wal` journal holds a record that cannot be read, for example because of a value only a newer version knows, Floci does not open the store and leaves its files as they are. It then does not start, or, for a service that opens its stores on the first request, answers that service's requests with an error. The log names the file and the place in it. Start the newer version again, put back a copy of the file, or stop Floci and move the file away to go on without what it holds. This applies to every mode but `memory`, to the journaled stores under `persistent` mode and to the stores that keep a folder of files with a `journal.wal`: Rekognition's indexed faces, Security Hub findings and DynamoDB items kept per table. Only what a crash leaves at the end of a journal, an incomplete record or one that is zero from some byte on, is cut off.
+
+A flush of a `hybrid` store, and the compaction of a journal, put the new file on the disk before it replaces the old one, so a power failure leaves one of the two. The few changes a `hybrid` store saves at once are covered from its next flush on. A `persistent` store does not wait for the disk on each change, so a change survives a stop or crash of Floci, but not always a power failure of the host: on some file systems that can leave an empty file, which is then not loaded either.
+
+Waiting for the disk takes time for each store that changed, about 3 ms on the network SSD volume it was measured on. A reset or a shutdown with 20 changed stores takes about 0.1 seconds, one with 500 changed stores 1.3 seconds in `hybrid` and 1.9 seconds in `wal` mode. A slower disk multiplies this, and Docker by default kills a container that takes more than 10 seconds to stop. At a shutdown in `hybrid` mode only the stores changed since their last flush count.
 
 ## Versioned regional datasets
 
@@ -81,12 +101,29 @@ old backup value. An interrupted import without a ready receipt is retried from 
 input. A ready receipt with missing or invalid data fails to open instead of silently restoring
 older state. Memory mode performs the same ownership conversion in memory without disk metadata.
 
-Published Region prefixes retain their previous interpretation. Other legacy keys belong to
-the default Region, even when their first path segment resembles a custom Region. For example,
-`lab-cd-1/item` stays a default-Region logical key unless explicitly mapped. Its original format
-cannot distinguish that key from an old custom-Region record named `item`.
+Earlier images could leave a dataset in that state after a reset in `wal` mode, or in `persistent`
+mode for a store that keeps a journal. If the error names a missing snapshot and the emulator was
+reset before its last stop, write `{}` into the file the error names: the store then opens with what
+its journal holds. Do not delete the directory, which would import the original files again. Floci
+cannot tell this state from a lost snapshot, so without such a reset restore the file from a backup.
 
-To recover known custom-Region ownership, set `FLOCI_STORAGE_REGION_MIGRATION_FILE` to a JSON file
+The import reads the files the store's current mode uses. Files another mode left are read only when
+the current mode has none, or when they are a journal of the same file that is not older than it. A copy
+of a data directory therefore has to keep the times of its files, as `cp -a` does.
+
+Published Region prefixes, and the prefix of the configured default Region, retain their previous
+interpretation. Other legacy keys belong to the default Region, even when their first path segment
+resembles a custom Region. For example, `lab-cd-1/item` stays a default-Region logical key unless
+explicitly mapped. Its original format cannot distinguish that key from an old custom-Region record
+named `item`, so the Region `lab-cd-1` still finds the record too, as `item`. It is one record: a
+write or a deletion of `item` in `lab-cd-1` replaces or removes it. Records written since the import
+are visible in their own Region only.
+
+The default Region at the first import is recorded in the receipt. Records without a Region stay in
+that Region when the configured default changes later. Records without an account go to the default account
+configured at the first import (`FLOCI_DEFAULT_ACCOUNT_ID`), and stay in it too.
+
+To give such records to their custom Region alone, set `FLOCI_STORAGE_REGION_MIGRATION_FILE` to a JSON file
 (`floci.storage.region-migration-file` in YAML):
 
 ```json
@@ -107,6 +144,11 @@ account and Region. Inspect the original record before assigning ownership: mapp
 storage identities and preserve values, including any stored ARN or Region fields. They are
 not a cross-Region resource-copy API.
 
+A mapping whose `file` is not in the data directory is an error and is not skipped, because it may be a
+mistyped name: the services with versioned regional datasets answer with an error until it is corrected, and
+the log names the file. A store that was never used has no file, so leave out mappings for it. Earlier
+versions wrote an empty file for every `hybrid` store at a shutdown; a mapping that names such a file is accepted.
+
 Mappings apply when the dataset opens after a restart. Missing sources, duplicate sources or
 targets, and occupied targets stop the migration before a new generation becomes active.
 Mappings added later are applied to the current generation, preserving newer writes, rather
@@ -119,8 +161,11 @@ generations `ready.json` does not name, such as the staging copy of a failed imp
 generation a later mapping import replaced, so at most one extra generation exists while an
 import runs. Retain the entire
 versioned directory when backing up data. Do not delete a readiness receipt to force another
-import: newer writes exist only in the versioned dataset. Older binaries do not read this layout;
-keep a pre-upgrade backup for any downgrade. Existing backend write, deletion and atomic-batch
+import: newer writes exist only in the versioned dataset. An older Floci does not know this
+layout: started on an upgraded data directory, it shows the records as they were at the upgrade and
+gives no error, and what it changes there is not seen after upgrading again. The upgrade logs
+`Imported <file> into the regional layout` for each file this applies to. Keep a pre-upgrade backup
+for any downgrade. Existing backend write, deletion and atomic-batch
 semantics continue to apply after migration.
 
 ## Per-Service Override
@@ -172,12 +217,14 @@ of them can have the same directory. What a [seeded record](shared-core.md) name
 | Service | Directory | Files |
 | --- | --- | --- |
 | Lambda | `FLOCI_SERVICES_LAMBDA_CODE_PATH` | Code of functions and web functions, content of layers |
-| Redshift, Redshift Serverless | `FLOCI_STORAGE_PERSISTENT_PATH` | Dumps of snapshots |
+| Redshift, Redshift Serverless | `FLOCI_STORAGE_PERSISTENT_PATH` | Dumps of snapshots, saved databases of namespaces |
 | Timestream for InfluxDB | `FLOCI_STORAGE_PERSISTENT_PATH` | Backups |
 
-The next run in `memory` mode uses the directory again, but does not clean up all the files in it. Where Floci cannot
-lock a numbered directory, for example on a filesystem without file locks, it logs a warning and uses one with a random
-name, which no later run uses again. You can delete `@memory` while no Floci in `memory` mode runs.
+Redshift's dumps and saved databases go when the run stops, or at the next start in `memory` mode if it was killed. The
+next run uses the directory again, but does not clean up all of Lambda's files or InfluxDB's backups in it. Where Floci
+cannot lock a numbered directory, for example on a filesystem without file locks, it logs a warning and uses one with a
+random name, which no later run uses again or cleans up. You can delete `@memory` while no Floci in `memory` mode runs. A
+version of Floci from before this directory neither reads nor deletes it.
 
 ## Recommended Profiles
 
@@ -293,14 +340,15 @@ By default volumes survive resource deletion, matching real AWS behavior.
 
 | `FLOCI_STORAGE_MODE` | Volume on resource delete |
 |---|---|
-| `memory` | **Always removed**, as memory mode implies no persistence across restarts. The ECR registry's volume can stay, see below |
+| `memory` | **Removed**, as memory mode implies no persistence across restarts, but for the volumes named below |
 | `persistent` / `hybrid` / `wal` | Retained (default) — remove with `FLOCI_STORAGE_PRUNE_VOLUMES_ON_DELETE=true` |
 
-Every Floci in a resource namespace uses the same volume for its [ECR registry](../services/ecr.md#emulation-behavior),
+Every Floci on one port in a resource namespace uses the same volume for its [ECR registry](../services/ecr.md#emulation-behavior),
 so that volume can hold another Floci's images. It stays, in `memory` mode and with
-`FLOCI_STORAGE_PRUNE_VOLUMES_ON_DELETE=true` too, when
-[another data directory](docker.md#several-data-directories-on-one-port) created it, or when it has no data
-directory's label and this run of Floci did not make it.
+`FLOCI_STORAGE_PRUNE_VOLUMES_ON_DELETE=true` too, when a Floci on another port or with
+[another state directory](docker.md#several-state-directories-on-one-port) created it. Without a state directory's
+label it goes only when this run of Floci made it and no other Floci has used the registry since. The volumes of
+[seeded resources](shared-core.md#memory-seed-files) stay too.
 
 ```bash
 # Remove named volumes immediately when a resource is deleted (useful in CI with persistent mode)
@@ -357,6 +405,20 @@ FLOCI_STORAGE_HOST_PERSISTENT_PATH=/absolute/host/path/data
     names and relative paths are not supported and will be silently ignored, falling back to
     named-volume mode.
 
+### SQS writes during emulator reset
+
+Emulator reset stops admission of new SQS mutations and wakes long polls before clearing
+storage. It drains complete admitted operations, including queue metadata, message and
+FIFO deduplication writes. New mutations receive `ServiceUnavailable` (HTTP 503) while
+reset is in progress. If an operation cannot drain within five seconds, reset fails before
+its storage wipe and admission resumes. This is local emulator lifecycle behavior, not an
+AWS SQS API operation.
+
+If reset recovery cannot read the remaining persistent SQS stores, admission resumes but
+an admitted operation must retry the complete message and FIFO state reload before it
+can mutate state. A failed retry propagates its storage error without running that
+operation; recovery succeeds automatically once those stores can be read again.
+
 ### WAL write failures
 
 Ordinary WAL puts, batches of puts, and deletions encode their records, then append and
@@ -375,7 +437,8 @@ whole replacement must replay together. Atomic batches retain their forced-log c
 boundary. Values already stored must not be mutated in place before a write, as with the
 existing atomic-batch contract.
 
-Flushing the writer does not establish a host-power-loss guarantee: snapshot replacement,
-directory metadata and retiring the old log require their own durability protocol. Hybrid
+Flushing the writer does not establish a host-power-loss guarantee: the last records,
+directory metadata and retiring the old log require their own durability protocol. Only the
+snapshot of a compaction is synced before it replaces the old one. Hybrid
 storage retains its asynchronous flush policy, and DynamoDB uses a separate per-table
 journal.

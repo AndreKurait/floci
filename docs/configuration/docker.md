@@ -8,11 +8,13 @@ Built-in helper Dockerfiles may declare additional source files in a sibling
 `<Dockerfile>.files` manifest, with one filename per line. The local builder includes
 those files from the Dockerfile's classpath directory in its Docker build context.
 Blank lines are ignored; duplicate, missing, and non-basename filenames fail the build.
-Set executable permissions in the Dockerfile when needed.
+The publishing workflow stages the same declared files in an empty directory, so an
+undeclared `COPY` input fails in both build paths. Files use mode `0644`; set executable
+permissions in the Dockerfile when needed.
 
 The helper cache label covers the Dockerfile and every declared file, so changing
-source invalidates the cached image even when the Dockerfile is unchanged. For multiple files,
-the local builder hashes the concatenated
+source invalidates the cached image even when the Dockerfile is unchanged. Local
+and published builds use the same digest: for multiple files, hash the concatenated
 `filename`, NUL, content SHA-256, and newline records in filename order. Dockerfile-only
 helpers keep their existing Dockerfile SHA-256 label. Custom image references remain
 the caller's responsibility and do not trigger a local build.
@@ -78,12 +80,26 @@ The entrypoint needs to start as root to read the socket's group and to honour t
 !!! warning "The mounted socket is root on the host"
     Whoever controls a Docker daemon can start a container with the host's `/` mounted in it. Access to the socket of a rootful daemon is therefore access to the host as root, and Docker's own guidance is that [only trusted users should control the daemon](https://docs.docker.com/engine/security/#docker-daemon-attack-surface).
 
-    Floci drives that daemon for whoever calls its API, and it accepts any credentials. That includes code running in the containers it starts: a Lambda function or an ECS task reaches Floci over the Docker network, whichever host address port 4566 is published on. Some services also start privileged containers, among them EKS in real mode, [EC2 instances](../services/ec2.md#instance-execution-model) once `FLOCI_SERVICES_EC2_ALLOW_PRIVILEGED_INSTANCES` is set and security-group enforcement is off, CodeBuild builds with `privilegedMode` once `FLOCI_SERVICES_CODEBUILD_ALLOW_PRIVILEGED_CONTAINERS` is set, and ECS tasks once `FLOCI_SERVICES_ECS_ALLOW_PRIVILEGED_CONTAINERS` is set.
+    In its default configuration, Floci drives that daemon for whoever calls its API, and it accepts any credentials. That includes code running in the containers it starts: a Lambda function or an ECS task reaches Floci over the Docker network, whichever host address port 4566 is published on. Some services also start privileged containers, among them EKS in real mode, [EC2 instances](../services/ec2.md#instance-execution-model) once `FLOCI_SERVICES_EC2_ALLOW_PRIVILEGED_INSTANCES` is set and security-group enforcement is off, CodeBuild builds with `privilegedMode` once `FLOCI_SERVICES_CODEBUILD_ALLOW_PRIVILEGED_CONTAINERS` is set, and ECS tasks once `FLOCI_SERVICES_ECS_ALLOW_PRIVILEGED_CONTAINERS` is set.
 
     To limit who gets that access:
 
     - Publish Floci's port on loopback only, as [Network Exposure](environment-variables.md#network-exposure) describes. The ports Floci publishes for the containers it starts then stay on loopback too: see [Published Port Address](#published-port-address).
     - Run only code you would run as root on that machine, or mount the socket of a daemon that is not root: see [Running on Rootless Docker](#running-on-rootless-docker).
+
+## DNS on Internal Bridges
+
+A managed container on an internal Docker bridge keeps Docker peer DNS first,
+followed by its explicitly configured DNS servers. The resolver file is mounted
+read-only before the native entrypoint starts, so non-root users, read-only root
+filesystems and container restarts do not need a startup wrapper.
+
+Containers with an explicit resolver mount, inherited volumes, a special network
+mode, or a security-group namespace helper keep their existing resolver.
+Unused resolver volumes are reclaimed during ordered teardown; Docker references
+and an in-flight container creation prevent early removal. Failed resolver
+preparation stops workload creation, and a cleanup failure preserves the original
+preparation error.
 
 ## Connection Pool
 
@@ -149,6 +165,8 @@ floci:
 
 Environment variable: `FLOCI_DOCKER_IMAGE_PULL_TIMEOUT_SECONDS`
 
+On a host without internet access, load the images Floci starts before the first launch. Floci names most of its own images by a tag and a digest, such as `registry:2@sha256:…`. It does not pull such an image when the Docker daemon has one with this digest under any repository name, as after a pull from a mirror. `docker load` keeps an image's tag but drops its digest. When no registry can be reached, Floci then uses the local image of the tag and logs a warning, because it cannot tell whether it is the same version.
+
 To see how close Floci is to those limits, it logs a line every `pool-gauge-interval-seconds` (60 by default) while a pool is in use, and nothing while both are idle. Each pool reports its leased, available and pending connections against its limit and its open streams by kind and by the service whose container each one follows, followed by the number of docker-java stream threads:
 
 ```
@@ -160,6 +178,9 @@ A stream is `unattributed` when it follows no container (an exec, an image pull 
 Each open stream has its own virtual reader thread. For routine monitoring, use `stream threads` in the pool log to count active readers without collecting stack traces.
 
 When you need individual stacks, `jcmd <pid> Thread.dump_to_file -format=json <file>` includes virtual threads that a plain `jstack` omits. The JDK rates this dump as medium impact, with the cost depending on the number of threads. [Java 25 `jcmd` reference](https://docs.oracle.com/en/java/javase/25/docs/specs/man/jcmd.html)
+
+!!! warning "This dump can crash Floci"
+    On a busy Floci, `Thread.dump_to_file` can crash the JVM, and Floci with it. It was seen once in 148 dumps, taken every 10 seconds in the plain format, with Temurin 25.0.5.1+2 while many EC2 instances launched and terminated. The fault is in the JVM. Do not take this dump of a Floci that has to keep running.
 
 A `pending` above 0 means calls are waiting for a connection, and a call that waits longer than `connection-request-timeout-seconds` fails. To turn the lines off, set the interval to 0:
 
@@ -196,6 +217,10 @@ floci:
 ```
 
 Environment variables: `FLOCI_DOCKER_MAX_CONCURRENT_LAUNCHES`, `FLOCI_DOCKER_LAUNCH_SLOT_TIMEOUT_SECONDS`
+
+Within that limit, EC2 launches and starts as many instances at once as Floci sees CPUs, from 8 to 16, and terminates as many beside
+them, from 4 to 16. The others wait for one of them to finish, however long that takes; a launched instance is `pending` meanwhile. No request
+waits for that, and terminating an instance whose launch still waits ends the launch at once.
 
 ### Per-service container budgets
 
@@ -370,7 +395,7 @@ floci:
 
 ## Sharing a Docker daemon
 
-Two Floci deployments can use different API ports on the same Docker daemon and still choose the same names for containers and volumes. Examples include the default ECR registry container, the containers for an MWAA environment, and the JobManager, TaskManager and savepoint volume for a Flink application. If container names collide, starting a resource in one deployment can remove the other deployment's running container.
+Two Floci deployments can use different API ports on the same Docker daemon and still choose the same names for containers and volumes. Examples include the default ECR registry container, the containers for an MWAA environment, and the JobManager, TaskManager and savepoint volume for a Flink application. If the names collide, the second deployment leaves the first one's container alone and cannot start its own ([Several State Directories on One Port](#several-state-directories-on-one-port)).
 
 Set `FLOCI_DOCKER_RESOURCE_NAMESPACE` to a different value for each deployment before creating resources. For example, namespaces `blue` and `green` give the default ECR registry containers the names `floci-aws-blue-ecr-registry` and `floci-aws-green-ecr-registry`. A [native binary running outside a container](../getting-started/installation.md#where-state-goes) already defaults to `host-<port>`.
 
@@ -384,7 +409,7 @@ Every container and volume Floci creates carries three reserved labels for disco
 | `floci_emulator` | `floci-aws` | Per-emulator discriminator |
 | `floci_namespace` | *(the configured namespace)* | Only present when `resource-namespace` is set |
 
-Add your own labels with `extra-labels` — they are applied to every container **and** volume Floci creates (Lambda functions and code volumes, RDS databases, ElastiCache, OpenSearch, MSK, ECS, ...):
+Add your own labels with `extra-labels` — they are applied to every container, volume **and** network Floci creates (Lambda functions and code volumes, RDS databases, ElastiCache, OpenSearch, MSK, ECS, ...):
 
 ```yaml
 floci:
@@ -431,12 +456,16 @@ The same key set is used by Floci's GCP, Azure and OCI emulators, each with its 
 
 ### Internal Labels
 
+One label is yours to set, on containers you run yourself: `io.floci.host` names the roles such a container takes from the [instance metadata service](../services/ec2.md#containers-floci-did-not-start).
+
 Floci also stamps bookkeeping labels it reads back itself: which Floci deployment owns a container or network, which process run created an ECS container, and which containers belong to the security-group sandbox. Each key Floci used before it adopted the `io.floci.*` namespace is still written next to its new key with the same value, and read when the new key is missing, so resources created by an earlier version keep being found. *Legacy: still written, prefer the new key.*
 
 | Label | Legacy alias | On | Value |
 |---|---|---|---|
 | `io.floci.owner` | `floci_owner_port` | ECS task containers, ECS credentials proxies, EC2 instance containers, security-group helpers | The owning deployment: `<namespace>/<port>`, or the bare API port without a resource namespace |
 | `io.floci.owner` | `floci_vpc_owner_port` | EC2 VPC networks | As above |
+| `io.floci.state` | | Everything with `io.floci.owner` | The owning deployment's state directory: `<namespace>/<ID>`, or the bare ID without a resource namespace. Absent when Floci keeps its state in memory. For EC2, EMR Serverless, Redshift and Amazon Managed Service for Prometheus [their own storage mode](#changing-the-api-port) decides |
+| `io.floci.state-moved` | | An empty volume for each API port a state directory was used on before | `<state>@<owner>`, with the two values above |
 | `io.floci.ecs.run` | `floci.ecs-run` | ECS task containers and their security-group helpers | The process run that created the container |
 | `io.floci.ecs.credentials-proxy` | `floci.ecs-task-role-credentials-proxy` | ECS credentials proxies | `true` |
 | `io.floci.security-group.helper` | `floci.security-group-helper` | Security-group helpers | `true` |
@@ -445,13 +474,25 @@ Floci also stamps bookkeeping labels it reads back itself: which Floci deploymen
 | `io.floci.service=ec2` and `io.floci.component=vpc-network` | `floci_component=ec2-vpc` | EC2 VPC networks | |
 | `io.floci.resource-id` | `floci_vpc_id` | EC2 VPC networks | The VPC id |
 | `io.floci.region` | `floci_vpc_region` | EC2 VPC networks | The VPC's region |
-| `io.floci.state` | _(none)_ | Every container, volume and network, and the images EMR's bootstrap actions leave | The ID of the [data directory](#several-data-directories-on-one-port), when it has one |
+| `io.floci.component=backend-network` and `io.floci.service` | `floci.component` | [Backend networks](#backend-networks) | The service the network backs |
+| `io.floci.owner` | `floci_owner_port` | Backend networks | The owning deployment, as above |
+| `io.floci.backend-network` | | A service's backing containers | The service whose backend network the container may join |
 
 Startup cleanup acts on an object only when every owner key it carries, new or legacy, names this deployment. An object whose new and legacy labels disagree was relabelled outside Floci and is left alone with a warning.
 
-### Several Data Directories on One Port
+### Changing the API Port
 
-At its start Floci removes what earlier runs on its API port left in Docker and no record names. It leaves alone what was created on another data directory (`FLOCI_STORAGE_PERSISTENT_PATH`): EC2 instances and the VPC networks they are on, the volumes, kept histories and bootstrap images of EMR, and the kept histories of EMR Serverless. The ECR registry's volume stays too when a Floci in `memory` mode stops. A warning names the ID of the other data directory, and these commands show what stays:
+Floci knows its containers, volumes and networks by its API port and resource namespace, or by its state directory. A Floci started on the same `floci.storage.persistent-path` with another port still finds what it created before: it keeps using its volumes and running EC2 instances, and closes the ports and removes the helper containers it no longer needs.
+
+- The state directory's ID is in its file `docker-state-id`, with the place the file was written to. A copied or restored directory gets an ID of its own when a Floci starts on it, so two Flocis on copies of one directory never take each other's containers. Give them different ports or [resource namespaces](environment-variables.md).
+- The names of VPC networks, their routers and transit gateway links contain the port the state directory was first used on, also after the port changes.
+- Another Floci may use the port once the first one has moved. It leaves alone what the first one created there, which the empty `io.floci.state-moved` volumes tell it.
+- With `floci.storage.mode: memory`, and for what a version of Floci without the `io.floci.state` label created, only the port and the resource namespace count, so change the port only after removing those containers and volumes.
+- EC2, EMR Serverless, Redshift and Amazon Managed Service for Prometheus follow their own storage mode where one is set, such as `FLOCI_STORAGE_SERVICES_EC2_MODE`: with `persistent`, `hybrid` or `wal`, what they create names the state directory also while `floci.storage.mode` is `memory`.
+
+### Several State Directories on One Port
+
+At its start Floci removes what earlier runs left and no record names. It leaves alone what was created on another state directory with the same port: EC2 instances and the VPC networks they are on, the volumes, kept histories and bootstrap images of EMR, and the kept histories of EMR Serverless. The ECR registry's volume stays too when a Floci without a state directory stops. So a second project on the port, or a run with `floci.storage.mode: memory` between two others, takes nothing from the first one. A warning names the ID of the other state directory, and these commands show what stays:
 
 ```bash
 docker ps -a --filter label=io.floci.state=<ID>
@@ -460,17 +501,20 @@ docker network ls --filter label=io.floci.state=<ID>
 docker images --filter label=io.floci.state=<ID>
 ```
 
-- The ID is in the file `docker-state-id` of the data directory. Floci creates it when EC2, ECR, EMR or EMR Serverless keeps its records there, and a [state reset](endpoints.md#state-reset) leaves it. The next Floci started on that directory uses what its records name and removes the rest. If the directory is gone, remove what stays yourself.
-- A copy of a data directory has the same ID. On the same port, a Floci on the copy removes what the original created since the copy was made, so delete the file `docker-state-id` in the copy first.
-- What a version of Floci without this label created goes by the port and the resource namespace alone.
-- A VPC network that stays keeps its address range, so a VPC of the same range gets another one, as next to every other Docker network of that range. The default VPC is the same one in every data directory: instances share its network with those of the other directory, and get none of their addresses. `DeleteVpc` leaves the network while an instance of the other directory is on it.
-- What carries a name you choose is the same for every Floci in one resource namespace, on any port: an EKS cluster's data, the savepoints of a Managed Service for Apache Flink application, an MWAA environment and the repositories in the ECR registry. Give Flocis that use the same names a namespace each (`FLOCI_DOCKER_RESOURCE_NAMESPACE`, see [Environment Variables](environment-variables.md)).
+- A service that keeps its state in memory leaves alone what it created while its records were in the state directory, also on that same directory. Start Floci with the service's former storage mode to use it again.
+- The ID is in the file `docker-state-id` of the other directory. The next Floci started on that directory uses what its records name and removes the rest. If the directory is gone, remove what stays yourself.
+- A state directory that was moved, renamed, copied or restored counts as another one than before, and so does one whose disk got another device number, as after a change of the host's disks. On the same port, a Floci on it still uses and removes what its records name. What no record names, such as an instance whose launch a crash interrupted, stays until you remove it.
+- A VPC network that stays keeps its address range, so a VPC of the same range gets another one, as next to every other Docker network of that range. The default VPC is the same one in every state directory: instances share its network with those of the other directory, and get none of their addresses.
+- A Redshift cluster and a Redshift Serverless workgroup have their data in their container, whose name has the account and the name you chose. `CreateCluster`, `RestoreFromClusterSnapshot` and `CreateWorkgroup` fail with the reason while the container of that name belongs to another state directory. Choose another name, or remove the container to give up its data.
+- An EKS cluster has its data in a volume, whose name has the name you chose. A new cluster is `FAILED`, with the reason in `health.issues`, while the volume or the node container of that name belongs to another state directory. Choose another name, or remove both to give up their data.
+- What carries a name you choose is the same for every Floci on the Docker daemon: the savepoints of a Managed Service for Apache Flink application, an MWAA environment and the ECR registry. Another port does not separate them: a Floci on another port leaves the other's alone and cannot start its own. Give each such Floci a [resource namespace](environment-variables.md) of its own (`FLOCI_DOCKER_RESOURCE_NAMESPACE`).
+- The metrics of Amazon Managed Service for Prometheus are in one volume for every Floci on the port. It belongs to the state directory whose Floci created it. A Floci on another one leaves the volume at a state reset, and has Cortex delete only the workspaces that it deleted itself. The Floci on the owner's directory has Cortex delete the workspaces of the others that have rule groups or an alert manager definition, when it first uses Cortex after a start. Its reset removes the volume with the metrics of all of them.
 
 ## Docker Network
 
 Containers spawned by Floci (Lambda, RDS, ElastiCache, OpenSearch, MSK, ECS) need to be on the same Docker network to communicate with each other and with Floci itself.
 
-When Floci itself runs inside Docker and no network is configured, it automatically detects the current container's Docker network and uses it for spawned containers. You only need to set this manually when you want to force a specific network.
+When Floci itself runs inside Docker and no shared network is configured, it prefers the network selected when its container was created. Attaching managed VPC networks later does not move service endpoints or embedded DNS after a restart. Set the shared network explicitly when service containers should use a different attachment.
 
 Set the shared network at the top level:
 
@@ -484,14 +528,53 @@ Environment variable: `FLOCI_DOCKER_NETWORK`
 
 Individual services can override the network with their own `docker-network` setting (e.g. `floci.services.lambda.docker-network`).
 
+Spawned containers join the declared network at creation, including when they publish host
+ports. Floci does not add Docker's default bridge as a side effect of publishing ports.
+Services such as EC2 may explicitly attach additional networks, including their VPC network.
+
 A network mode of `host`, `none` or `container:<id>` places the spawned containers in that network namespace instead of on a Docker network. Docker publishes no host ports there, so a container on the host network serves its own port directly on the host (an OpenSearch domain listens on `9200` rather than on a port from its configured range), and Floci reaches it via `localhost`. A container placed in another container's namespace (`container:<id>`) is reached through that container's address instead: its IP on the Docker network, or `localhost` when it is itself on the host network.
 
 !!! tip
     In Docker Compose, the default network name is `<project-name>_default`. If your compose file is in a directory named `myapp`, the network is `myapp_default`.
 
+### Backend networks
+
+Some services keep their data in a backing container that accepts every connection that reaches it, because Floci checks each caller's credentials in front of it: the database behind an Aurora DSQL cluster is one. These containers never join the shared network above. Each such service gets a Docker network of its own, `floci-aws-backend-<service>` (with the resource namespace after `floci-aws-` when one is set), which only that service's backing containers and Floci are on:
+
+- Floci in a container: the network is internal (`--internal`), and Floci's own container joins it, as it joins a VPC's network. Floci reaches each backend at its address there. Nothing on it reaches other networks or the outside; the Docker host is still reachable at the network's gateway. A backend that calls Floci back, as AppSync's GraphQL sidecar resolves fields and Cortex's Alertmanager publishes to Floci's SNS, reaches Floci at Floci's address on that network, so Floci's API must listen on every address there (the image's default). Floci finds its own container by the ID in `/etc/hostname`. A `hostname:` set on it replaces that ID, so Floci cannot join: a service's first backend then fails with an error that says so, unless the service's key below names a network Floci is on.
+- Floci running natively, or in a container on host networking: the network is an ordinary bridge, and each backend still publishes its port on `127.0.0.1` only. Docker's isolation between bridge networks keeps the containers on every other network, Docker's default bridge among them, off it.
+
+| Service | Network | Key that places the backend elsewhere |
+|---|---|---|
+| Aurora DSQL | `floci-aws-backend-dsql` | `floci.services.dsql.docker-network` |
+| AWS Amplify Gen 3 (the databases of a backend, its Data API and the sign-in container) | `floci-aws-backend-amplifygen3` | None |
+| ElastiCache (Valkey and Redis) | `floci-aws-backend-elasticache` | `floci.services.elasticache.docker-network` |
+| CodeArtifact (Reposilite, Verdaccio, pypiserver, BaGetter, Kellnr) | `floci-aws-backend-codeartifact` | `floci.services.codeartifact.docker-network` |
+| AppSync (the GraphQL sidecar) | `floci-aws-backend-appsync` | `floci.services.appsync.graphql-docker-network` |
+| MemoryDB | `floci-aws-backend-memorydb` | `floci.services.memorydb.docker-network` |
+| ECR (the backing `registry:2`, behind Floci's registry data plane) | `floci-aws-backend-ecr` | `floci.services.ecr.docker-network` |
+| Neptune (Gremlin Server and Neo4j) | `floci-aws-backend-neptune` | `floci.services.neptune.docker-network` |
+| MSK (the Redpanda broker, and the Karapace REST bridge that fronts it for a pipe or a Redshift streaming view) | `floci-aws-backend-msk` | `floci.services.msk.docker-network` |
+| Managed Service for Prometheus (the Cortex container) | `floci-aws-backend-aps` | None; `floci.services.aps.cortex-url` uses a Cortex you run instead |
+| Managed Service for Prometheus (the Random Cut Forest sidecar) | `floci-aws-backend-aps` | None; `floci.services.aps.rcf-url` uses a sidecar you run instead |
+| Verified Permissions (the Cedar sidecar) | `floci-aws-backend-verifiedpermissions` | None; `floci.services.verifiedpermissions.cedar-url` uses a sidecar you run instead |
+
+`floci.docker.network` alone no longer places these backends. A service's own `docker-network` key still does, and then Floci makes no network for it: use it only for a network your workloads are not on. No other container may join a backend network: a Lambda, ECS or other service key, or an additional Docker network, that names one fails the launch with an error naming the network. A backend container can still connect to Floci's own listeners, among them IMDS and the ECS and EKS credential endpoints, but obtains no credentials from them: IMDS answers only a registered instance's own address, and the credential endpoints require a task's unguessable credentials URI or a service account's token. Backend networks keep workloads away from the backends, but a backend container can still reach services listening on the Docker host at its network's gateway address, internal network or not: a backend that a client can make connect out must not be left able to.
+
+`floci.docker.backends-on-docker-network` (`FLOCI_DOCKER_BACKENDS_ON_DOCKER_NETWORK`, default `false`) puts the backends of the services above that have no `docker-network` key set on `floci.docker.network` instead, with no backend network made or joined. With this set, the backing containers of ECR, DSQL, Amplify Gen 3, ElastiCache, MemoryDB, MSK, Neptune, AppSync, AMP, Verified Permissions and CodeArtifact sit on that shared network, where any container on it can connect to them directly. Those backends accept a connection without Floci's checks, so a direct connection bypasses IAM, ElastiCache and MemoryDB authentication, ACL users and restricted commands, Neptune's IAM database authentication and AMP's tenant isolation, and reaches an MSK cluster from outside its VPC. Use it only on a network where every container is trusted. Floci logs a warning naming the network the first time it places each service's backend there.
+
+Kafka clients connect to an MSK broker itself, so its relays join its backend network too: each holds a broker's address in the cluster's VPC, or publishes the broker's host listener. An internal network carries no published port, so with Floci in a container the relay that publishes a host listener is also on `floci-aws-backend-msk-publish`, a routed network that no other container joins, with traffic between its containers turned off. Each relay forwards the ports it serves and nothing else; see [MSK](../services/msk.md#how-it-works).
+
+The [sign-in container](../services/amplifygen3.md#sign-in) of Amplify Gen 3 installs its packages from the npm registry, which an internal network does not lead to. With Floci in a container it is therefore also on `floci-aws-backend-amplifygen3-publish`, a routed network of the same kind, where it publishes no port.
+
+Floci uses an existing network of the name only when it made it for that service, and fails the service's first backend with an error otherwise. It removes a backend network on `/state/reset` and at shutdown once no backend is on it. Each network takes one of the Docker daemon's address ranges, of which a default daemon has about thirty: when they run out, Floci's error names the ways out (remove unused networks, widen the daemon's `default-address-pools`, or set the service's `docker-network` key).
+
+!!! note
+    Natively, as for every port published on `127.0.0.1`, a workload with `NET_ADMIN` can still reach a backend's port on a Linux host where Docker enabled `route_localnet` on its bridges: with the userland proxy turned off, and on Docker Engine before 28. Floci does not change it. On hosts that run untrusted workloads, keep the userland proxy on with a current engine, or run Floci in a container, where the backend network is internal and publishes nothing.
+
 ## Published Port Address
 
-Some containers Floci starts have their port published on the host by Docker: OpenSearch domains, Amazon MQ brokers, EKS API servers, MSK brokers, the web console, EC2 instance SSH and the ports their security groups open, and, when Floci runs outside a container, the database and cache backends behind its proxies. Several of them have no authentication of their own, so Docker publishes them only as widely as Floci's own API is reachable:
+Some containers Floci starts have their port published on the host by Docker: OpenSearch domains, Amazon MQ brokers, EKS API servers, the host listeners of MSK brokers, the web console, EC2 instance SSH and the ports their security groups open, and, when Floci runs outside a container, the database and cache backends behind its proxies. Several of them have no authentication of their own, so Docker publishes them only as widely as Floci's own API is reachable:
 
 - Floci outside a container: on `127.0.0.1` while Floci listens on loopback, which is the default, and on every interface once `QUARKUS_HTTP_HOST` names another address.
 - Floci in a container: on `127.0.0.1` when its port `4566` is published on loopback only (`"127.0.0.1:4566:4566"`) or not published at all, and on every interface otherwise, as with the usual `"4566:4566"`. Otherwise includes `4566` published on one LAN address (`"192.168.1.20:4566:4566"`) or on IPv4 only (`"0.0.0.0:4566:4566"`): the endpoints services report name `localhost`, which a port bound on one LAN address wouldn't answer, and a single binding can't tell an IPv4-only mapping from the usual one on a daemon without IPv6. Set the address below to narrow them. Floci finds its own container by the id in `/etc/hostname`; when it can't inspect it (a `hostname:` set on the service replaces that id), it publishes on every interface and logs a warning naming the setting below.
@@ -635,4 +718,4 @@ caller keeps its existing failure handling after retries are exhausted.
 | `FLOCI_DOCKER_EXTRA_LABELS_0__KEY` | _(unset)_ | Label key for extra-label entry 0, applied to every Floci-created container and volume (increment the index for more) |
 | `FLOCI_DOCKER_EXTRA_LABELS_0__VALUE` | _(unset)_ | Label value for extra-label entry 0 |
 | `FLOCI_DOCKER_NETWORK` | _(unset)_ | Shared Docker network for all container-based services |
-| `FLOCI_SERVICES_LAMBDA_CONTAINER_NAME_PREFIX` | `floci` | Base name prefix for spawned Lambda containers and code volumes (e.g. `acme` → `acme-<function>-<id>` containers, `acme-code-<function>-<hash>` volumes; with `FLOCI_DOCKER_RESOURCE_NAMESPACE` set, the namespace follows the prefix and a short hash of it ends the volume name, e.g. `acme-<namespace>-code-<function>-<hash>-<namespace hash>`). Must be a valid Docker name segment (`[A-Za-z0-9][A-Za-z0-9_.-]*`); invalid values are ignored with a warning. See the [Lambda docs](../services/lambda.md#configuration) |
+| `FLOCI_SERVICES_LAMBDA_CONTAINER_NAME_PREFIX` | `floci` | Base name prefix for spawned Lambda containers and code volumes (e.g. `acme` → `acme-<function>-<id>` containers, `acme-code-<hash>` volumes; with `FLOCI_DOCKER_RESOURCE_NAMESPACE` set, the namespace follows the prefix and a short hash of it ends the volume name, e.g. `acme-<namespace>-code-<hash>-<namespace hash>`). Must be a valid Docker name segment (`[A-Za-z0-9][A-Za-z0-9_.-]*`); invalid values are ignored with a warning. See the [Lambda docs](../services/lambda.md#configuration) |

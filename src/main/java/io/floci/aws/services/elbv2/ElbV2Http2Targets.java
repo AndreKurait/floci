@@ -12,6 +12,7 @@ import io.vertx.core.http.HttpServerResponse;
 import io.vertx.core.http.HttpVersion;
 import io.vertx.core.http.PoolOptions;
 import io.vertx.core.http.RequestOptions;
+import io.vertx.core.http.StreamResetException;
 import io.vertx.core.net.HostAndPort;
 import org.jboss.logging.Logger;
 
@@ -40,7 +41,8 @@ final class ElbV2Http2Targets {
     ElbV2Http2Targets(Vertx vertx, int keepAliveTimeoutSeconds) {
         HttpClientOptions options = clientOptions().setConnectTimeout(10_000)
                 .setHttp2KeepAliveTimeout(keepAliveTimeoutSeconds);
-        options.getInitialSettings().setMaxHeaderListSize(ElbV2DataPlane.MAX_RESPONSE_HEADER_SIZE);
+        // An answer may have as large a header as a request, as before targets had a client of their own.
+        options.getInitialSettings().setMaxHeaderListSize(ElbV2DataPlane.MAX_REQUEST_HEADER_SIZE);
         client = vertx.createHttpClient(options, new PoolOptions().setHttp2MaxSize(MAX_CONNECTIONS_PER_TARGET));
     }
 
@@ -66,21 +68,24 @@ final class ElbV2Http2Targets {
      * @param target           the target's address, and the request's method and URI
      * @param authority        the host the target is told the client asked for
      * @param cookies          the {@code Set-Cookie} headers the load balancer adds to the response
+     * @param forwardResets    whether the error code of a target's {@code RST_STREAM} reaches the client
      * @param connectionFailed takes the failure when no HTTP/2 connection to the target could be opened
+     * @param connection       what counts as open to the target until this exchange ends
      */
     void forward(HttpServerRequest req, RequestOptions target, String authority, ElbV2ForwardedHeaders forwarded,
-                 List<String> cookies, ElbV2AccessLogEntry accessLog, Consumer<Throwable> connectionFailed,
-                 ElbV2TargetDrains.Connection connection) {
+                 List<String> cookies, ElbV2AccessLogEntry accessLog, boolean forwardResets,
+                 Consumer<Throwable> connectionFailed, ElbV2TargetDrains.Connection connection) {
         client.request(target)
                 .onSuccess(upstream -> {
                     if (connection.closeWith(() -> {
                         upstream.reset(CANCEL);
                         connection.done();
                     })) {
-                        failed(req, accessLog, new AtomicBoolean(req.response().closed()), connection);
+                        failed(req, new StreamResetException(CANCEL), forwardResets, accessLog,
+                                new AtomicBoolean(req.response().closed()), connection);
                         return;
                     }
-                    exchange(req, upstream, authority, forwarded, cookies, accessLog, connection);
+                    exchange(req, upstream, authority, forwarded, cookies, accessLog, forwardResets, connection);
                 })
                 .onFailure(error -> {
                     connection.done();
@@ -91,7 +96,8 @@ final class ElbV2Http2Targets {
     /** A client that cancels its request, or goes away, takes the request to the target with it. */
     private static void exchange(HttpServerRequest req, HttpClientRequest upstream, String authority,
                                  ElbV2ForwardedHeaders forwarded, List<String> cookies,
-                                 ElbV2AccessLogEntry accessLog, ElbV2TargetDrains.Connection connection) {
+                                 ElbV2AccessLogEntry accessLog, boolean forwardResets,
+                                 ElbV2TargetDrains.Connection connection) {
         HttpServerResponse response = req.response();
         AtomicBoolean clientGone = new AtomicBoolean(response.closed());
         if (clientGone.get()) {
@@ -110,8 +116,9 @@ final class ElbV2Http2Targets {
             connection.done();
         });
         upstream.response()
-                .onSuccess(answer -> relay(req, upstream, answer, cookies, accessLog, clientGone, connection))
-                .onFailure(error -> failed(req, accessLog, clientGone, connection));
+                .onSuccess(answer -> relay(req, upstream, answer, cookies, accessLog, forwardResets, clientGone,
+                        connection))
+                .onFailure(error -> failed(req, error, forwardResets, accessLog, clientGone, connection));
         accessLog.dispatched(false);
         if (streams(req)) {
             upstream.writeHead();
@@ -153,8 +160,8 @@ final class ElbV2Http2Targets {
      * would not find the status in headers sent apart from it.
      */
     private static void relay(HttpServerRequest req, HttpClientRequest upstream, HttpClientResponse answer,
-                              List<String> cookies, ElbV2AccessLogEntry accessLog, AtomicBoolean clientGone,
-                              ElbV2TargetDrains.Connection connection) {
+                              List<String> cookies, ElbV2AccessLogEntry accessLog, boolean forwardResets,
+                              AtomicBoolean clientGone, ElbV2TargetDrains.Connection connection) {
         if (clientGone.get()) {
             connection.done();
             return;
@@ -176,18 +183,29 @@ final class ElbV2Http2Targets {
                 })
                 .onFailure(error -> {
                     upstream.reset(CANCEL);
-                    failed(req, accessLog, clientGone, connection);
+                    failed(req, error, forwardResets, accessLog, clientGone, connection);
                 });
     }
 
     /**
      * The target ended the request with an error: the client gets a 502, which hides the target's error code, or, once
-     * its response has started, the end of that response.
+     * its response has started, the end of that response. A group that forwards resets has the client's stream end with
+     * the target's own code instead.
      */
-    private static void failed(HttpServerRequest req, ElbV2AccessLogEntry accessLog, AtomicBoolean clientGone,
+    private static void failed(HttpServerRequest req, Throwable error, boolean forwardResets,
+                               ElbV2AccessLogEntry accessLog, AtomicBoolean clientGone,
                                ElbV2TargetDrains.Connection connection) {
         connection.done();
         if (clientGone.get()) {
+            return;
+        }
+        // The load balancer's own reset of a target that has drained is no error code of the target's.
+        if (forwardResets && !connection.closed() && error instanceof StreamResetException reset) {
+            if (!req.response().headWritten()) {
+                accessLog.targetFailed(null);
+            }
+            accessLog.finish();
+            req.response().reset(reset.getCode());
             return;
         }
         if (!req.response().headWritten()) {

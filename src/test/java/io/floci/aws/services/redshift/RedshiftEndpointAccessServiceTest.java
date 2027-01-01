@@ -664,4 +664,77 @@ class RedshiftEndpointAccessServiceTest {
         assertEquals(2, auths.size());
         assertTrue(auths.stream().allMatch(auth -> auth.getEndpointCount() == 1));
     }
+
+    // Catches: a deleted endpoint, one of another account, Region or cluster, or one without a VPC, whose VPC still
+    // reaches the cluster.
+    @Test
+    void onlyTheEndpointsOfTheClusterLeadToItWhileTheyLast() {
+        RedshiftService.EndpointVpcs leading = endpointVpcs();
+        create("first-vpc");
+        create("second-vpc");
+        create("other-cluster", "sales");
+        EndpointAccess withoutVpc = create("without-vpc");
+        withoutVpc.setVpcId(null);
+        store.put(REGION + "::without-vpc", withoutVpc);
+
+        assertEquals(List.of("first-vpc", "second-vpc"),
+                namesLeadingTo(leading, CLUSTER));
+        assertEquals(List.of(), leading.leadingTo("210987654321", REGION, CLUSTER));
+        assertEquals(List.of(), leading.leadingTo(ACCOUNT_ID, "eu-west-1", CLUSTER));
+
+        service.deleteEndpointAccess("first-vpc");
+        assertEquals(List.of("second-vpc"), namesLeadingTo(leading, CLUSTER));
+    }
+
+    // Catches: an endpoint another account made under an authorization that does not let its VPC in, or is taken for
+    // one of the cluster's account, or still lets it in when the authorization is gone.
+    @Test
+    void anotherAccountsEndpointLeadsToTheClusterFromItsOwnVpcWhileItIsAuthorized() {
+        RedshiftService.EndpointVpcs leading = endpointVpcs();
+        service.authorizeEndpointAccess(CLUSTER, GRANTEE_ID, List.of(VPC_ID, "vpc-other"));
+        when(regionResolver.getAccountId()).thenReturn(GRANTEE_ID);
+        service.createEndpointAccess("grantee-vpc", CLUSTER, ACCOUNT_ID, SUBNET_GROUP, List.of());
+
+        assertEquals(List.of(GRANTEE_ID + "/grantee-vpc"), leading.leadingTo(ACCOUNT_ID, REGION, CLUSTER).stream()
+                .map(entry -> entry.accountId() + "/" + entry.value().getEndpointName()).toList());
+        assertEquals(List.of(), leading.leadingTo(GRANTEE_ID, REGION, CLUSTER),
+                "the endpoint leads to no cluster of that name in the account that holds it");
+
+        String authorization = RedshiftEndpointAccessService.authStorageKey(REGION, CLUSTER, GRANTEE_ID);
+        EndpointAuthorization elsewhere = new EndpointAuthorization(
+                authStore.getForAccount(ACCOUNT_ID, authorization).orElseThrow());
+        elsewhere.setAllowedVpcs(List.of("vpc-other"));
+        authStore.putForAccount(ACCOUNT_ID, authorization, elsewhere);
+        assertEquals(List.of(), namesLeadingTo(leading, CLUSTER));
+
+        authStore.deleteForAccount(ACCOUNT_ID, authorization);
+        assertEquals(List.of(), namesLeadingTo(leading, CLUSTER));
+    }
+
+    @Test
+    void aForcedRevokeTakesTheGranteesWayToTheCluster() {
+        RedshiftService.EndpointVpcs leading = endpointVpcs();
+        service.authorizeEndpointAccess(CLUSTER, GRANTEE_ID, List.of());
+        when(regionResolver.getAccountId()).thenReturn(GRANTEE_ID);
+        service.createEndpointAccess("grantee-vpc", CLUSTER, ACCOUNT_ID, SUBNET_GROUP, List.of());
+        assertEquals(List.of("grantee-vpc"), namesLeadingTo(leading, CLUSTER));
+
+        when(regionResolver.getAccountId()).thenReturn(ACCOUNT_ID);
+        service.revokeEndpointAccess(CLUSTER, GRANTEE_ID, List.of(), true);
+
+        assertEquals(List.of(), namesLeadingTo(leading, CLUSTER));
+    }
+
+    private RedshiftService.EndpointVpcs endpointVpcs() {
+        service.registerWithClusters();
+        ArgumentCaptor<RedshiftService.EndpointVpcs> captor =
+                ArgumentCaptor.forClass(RedshiftService.EndpointVpcs.class);
+        verify(redshift).endpointVpcs(captor.capture());
+        return captor.getValue();
+    }
+
+    private static List<String> namesLeadingTo(RedshiftService.EndpointVpcs leading, String cluster) {
+        return leading.leadingTo(ACCOUNT_ID, REGION, cluster).stream()
+                .map(entry -> entry.value().getEndpointName()).sorted().toList();
+    }
 }

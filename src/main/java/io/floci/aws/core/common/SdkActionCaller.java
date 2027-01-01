@@ -1,5 +1,6 @@
 package io.floci.aws.core.common;
 
+import io.floci.aws.config.TlsProxyServer;
 import io.floci.aws.core.common.auth.LocalAwsSigningSession;
 import io.floci.aws.services.iam.IamService;
 import io.quarkus.vertx.http.HttpServer;
@@ -30,8 +31,8 @@ import java.util.Optional;
 @ApplicationScoped
 public class SdkActionCaller {
 
-    /** A role session a call is made as. */
-    public record Caller(String roleArn, String sessionName) {
+    /** A role session a call is made as, for a resource of {@code sourceAccount}, the account the call runs in. */
+    public record Caller(String roleArn, String sessionName, String sourceAccount) {
     }
 
     /** The error a service answered. */
@@ -88,14 +89,16 @@ public class SdkActionCaller {
 
     private final IamService iam;
     private final HttpServer httpServer;
+    private final TlsProxyServer proxy;
     private final ObjectMapper mapper;
     private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3))
             .followRedirects(HttpClient.Redirect.NEVER).build();
 
     @Inject
-    public SdkActionCaller(IamService iam, HttpServer httpServer, ObjectMapper mapper) {
+    public SdkActionCaller(IamService iam, HttpServer httpServer, TlsProxyServer proxy, ObjectMapper mapper) {
         this.iam = iam;
         this.httpServer = httpServer;
+        this.proxy = proxy;
         this.mapper = mapper;
     }
 
@@ -141,7 +144,7 @@ public class SdkActionCaller {
                          Duration timeout) {
         JsonNode model = written(service, action)
                 .orElseThrow(() -> new IllegalArgumentException("No request is written for " + service + ":" + action));
-        URI listener = httpServer.getLocalBaseUri();
+        URI listener = proxy.localApiEndpoint(httpServer.getLocalBaseUri());
         if (listener == null) {
             throw new AwsException("ServiceUnavailable", "The listener is not ready.", 503);
         }
@@ -174,8 +177,8 @@ public class SdkActionCaller {
                                       String region, String signingName, Caller caller, Duration timeout) {
         return RequestScopes.callAs(AwsArnUtils.parse(caller.roleArn()).accountId(), region, () -> {
             try {
-                return LocalAwsSigningSession.sendAsRole(http, iam, caller.roleArn(), caller.sessionName(), method,
-                        uri, payload, region, signingName, headers, timeout);
+                return LocalAwsSigningSession.sendServiceCallAsRole(http, iam, caller.roleArn(), caller.sessionName(),
+                        caller.sourceAccount(), method, uri, payload, region, signingName, headers, timeout);
             } catch (HttpTimeoutException e) {
                 throw new TimedOutException("The call did not complete: " + e.getMessage());
             } catch (IOException e) {

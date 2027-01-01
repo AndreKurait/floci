@@ -4,6 +4,7 @@ import io.floci.aws.services.redshift.container.RedshiftContainerHandle;
 import io.floci.aws.services.redshift.container.RedshiftContainerManager;
 import io.floci.aws.services.redshift.proxy.RedshiftProxyManager;
 import io.floci.aws.testing.RedshiftContainerMocks;
+import io.floci.aws.testing.StubbedMocks;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
@@ -49,9 +50,13 @@ class RedshiftSnapshotSharingIntegrationTest {
 
     @BeforeEach
     void prepareRuntime() {
-        when(containerManager.start(anyString(), anyString(), anyString(), anyString(), any(), any()))
+        containerManager = StubbedMocks.install(RedshiftContainerManager.class, this::stubRuntime);
+    }
+
+    private void stubRuntime(RedshiftContainerManager mock) {
+        when(mock.start(anyString(), anyString(), anyString(), anyString(), any(), any()))
                 .thenReturn(new RedshiftContainerHandle("mock-container", "cluster", "localhost", 5432));
-        RedshiftContainerMocks.writeSnapshotDumps(containerManager, DUMP);
+        RedshiftContainerMocks.writeSnapshotDumps(mock, DUMP);
     }
 
     @Test
@@ -61,10 +66,13 @@ class RedshiftSnapshotSharingIntegrationTest {
         String restored = "share-restored";
         String refused = "share-refused";
         AtomicReference<String> restoredDump = new AtomicReference<>();
-        doAnswer(invocation -> {
-            restoredDump.set(Files.readString(invocation.getArgument(3, Path.class)));
-            return null;
-        }).when(containerManager).restoreSnapshot(eq(CALLER), eq(restored), eq("admin"), any(Path.class));
+        containerManager = StubbedMocks.install(RedshiftContainerManager.class, mock -> {
+            stubRuntime(mock);
+            doAnswer(invocation -> {
+                restoredDump.set(Files.readString(invocation.getArgument(3, Path.class)));
+                return null;
+            }).when(mock).restoreSnapshot(eq(CALLER), eq(restored), eq("admin"), any(Path.class));
+        });
         try (RedshiftClient owner = client(OWNER); RedshiftClient caller = client(CALLER)) {
             createCluster(owner, source);
             try {

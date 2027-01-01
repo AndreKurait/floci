@@ -100,6 +100,7 @@ public final class AlbFixtures {
                 .formParam("Protocol", protocol)
                 .formParam("Port", targetPort)
                 .formParam("TargetType", targetType)
+                .formParam("VpcId", "vpc-0a1b2c3d4e5f60718")
                 .header("Authorization", auth(account));
         if ("HTTP".equals(protocol) || "HTTPS".equals(protocol)) {
             request.formParam("HealthCheckPath", HEALTH_CHECK_PATH);
@@ -153,16 +154,25 @@ public final class AlbFixtures {
 
     /** Sets how long a target deregistered from {@code targetGroupArn} drains before it leaves. */
     public static void setDeregistrationDelay(String targetGroupArn, long seconds) {
-        modifyTargetGroupAttribute(targetGroupArn, "deregistration_delay.timeout_seconds", String.valueOf(seconds));
+        setDeregistrationDelay(DEFAULT_ACCOUNT, targetGroupArn, seconds);
+    }
+
+    public static void setDeregistrationDelay(String account, String targetGroupArn, long seconds) {
+        modifyTargetGroupAttribute(account, targetGroupArn, "deregistration_delay.timeout_seconds",
+                String.valueOf(seconds));
     }
 
     public static void modifyTargetGroupAttribute(String targetGroupArn, String key, String value) {
+        modifyTargetGroupAttribute(DEFAULT_ACCOUNT, targetGroupArn, key, value);
+    }
+
+    private static void modifyTargetGroupAttribute(String account, String targetGroupArn, String key, String value) {
         given()
                 .formParam("Action", "ModifyTargetGroupAttributes")
                 .formParam("TargetGroupArn", targetGroupArn)
                 .formParam("Attributes.member.1.Key", key)
                 .formParam("Attributes.member.1.Value", value)
-                .header("Authorization", auth(DEFAULT_ACCOUNT))
+                .header("Authorization", auth(account))
             .when()
                 .post("/")
             .then()

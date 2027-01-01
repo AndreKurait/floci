@@ -156,6 +156,11 @@ public class ElbV2TargetDrains {
             }
         }
 
+        /** Whether the load balancer closed it, or was to, as its target left the group. */
+        synchronized boolean closed() {
+            return closed;
+        }
+
         /** The request or connection is over, so nothing is left to close. */
         void done() {
             synchronized (this) {

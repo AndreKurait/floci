@@ -10,21 +10,29 @@ import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerExecStubs;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
-import io.floci.aws.core.common.docker.StateDirectories;
-import io.floci.aws.core.common.docker.StateDirectoryId;
 import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
 import io.floci.aws.services.emrserverless.EmrServerlessSparkRunner;
 import io.floci.aws.services.emrserverless.FakeAwsCli;
+import io.floci.aws.services.emrserverless.LogFolder;
+import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.ServiceRoleRequestAuthorizer.ServiceRole;
+import io.floci.aws.services.iam.model.IamRole;
+import io.floci.aws.services.lambda.LambdaExecutionRoleTrust;
 import io.floci.aws.services.lambda.launcher.BootstrapProcess;
 import io.floci.aws.services.lambda.launcher.LambdaExecutionRoleCredentials;
 import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.services.s3.ServiceRoleS3Access;
 import io.floci.aws.services.s3.model.S3Object;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testing.RunnableFile;
+import io.floci.aws.testing.UnenforcedS3Access;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -44,6 +52,8 @@ import java.util.stream.Stream;
 import java.util.zip.GZIPInputStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyMap;
@@ -52,6 +62,7 @@ import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.RETURNS_SELF;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -81,9 +92,11 @@ class EmrBootstrapRunnerTest {
     private final ContainerBuilder.Builder spec = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
     private final LaunchedContainerAwsEnv awsEnv = mock(LaunchedContainerAwsEnv.class);
     private final LambdaExecutionRoleCredentials roleCredentials = mock(LambdaExecutionRoleCredentials.class);
+    private final EmrRoleTrust roleTrust = mock(EmrRoleTrust.class);
     private final S3Service s3 = mock(S3Service.class);
     private final EmrBootstrapRunner runner =
-            new EmrBootstrapRunner(builder, lifecycle, awsEnv, roleCredentials, s3, config);
+            new EmrBootstrapRunner(builder, lifecycle, awsEnv, roleCredentials, roleTrust,
+                    UnenforcedS3Access.over(s3), config);
     // What the runner put in S3, by bucket and key, gunzipped: read as it is put, as its files then go.
     private final Map<String, String> uploaded = new LinkedHashMap<>();
 
@@ -95,7 +108,8 @@ class EmrBootstrapRunnerTest {
         when(lifecycle.createAndStart(any()))
                 .thenReturn(new ContainerLifecycleManager.ContainerInfo(CONTAINER, Map.of()));
         when(roleCredentials.forRole(any(), any(), any())).thenReturn(Optional.empty());
-        when(awsEnv.sdkBaselineEnv(REGION, Optional.empty(), Optional.empty(), ACCOUNT)).thenReturn(ENV);
+        when(awsEnv.sdkBaselineEnv(REGION, Optional.empty(), Optional.empty(), ACCOUNT,
+                LaunchedContainerAwsEnv.Launch.of("EMR"))).thenReturn(ENV);
         // The container runs the release image, under whatever name an image-registry-base gave it.
         when(docker.inspectContainerCmd(CONTAINER).exec().getImageId()).thenReturn(RELEASE_IMAGE_ID);
         when(docker.inspectImageCmd(RELEASE_IMAGE_ID).exec().getConfig().getUser()).thenReturn("hadoop");
@@ -104,13 +118,69 @@ class EmrBootstrapRunnerTest {
         script("bucket", "bootstrap/install.sh");
         script("bucket", "bootstrap/jars.sh");
         when(s3.putObjectFromStream(anyString(), anyString(), any(InputStream.class), eq("application/x-gzip"),
-                anyMap())).thenAnswer(put -> {
+                anyMap(), any())).thenAnswer(put -> {
                     try (GZIPInputStream gunzip = new GZIPInputStream(put.<InputStream>getArgument(2))) {
                         uploaded.put(put.getArgument(0) + "/" + put.getArgument(1),
                                 new String(gunzip.readAllBytes(), StandardCharsets.UTF_8));
                     }
                     return null;
                 });
+    }
+
+    @Test
+    void anotherAccountsRoleRunsNoActionUnderEnforcement() {
+        String otherAccountsRole = "arn:aws:iam::444455556666:role/emr-ec2";
+        IamService iam = mock(IamService.class);
+        when(iam.findRole("444455556666", "emr-ec2")).thenReturn(Optional.of(
+                new IamRole("AROAEMR", "emr-ec2", "/", otherAccountsRole, "{}")));
+        when(config.services().iam().enforcementEnabled()).thenReturn(true);
+        EmrBootstrapRunner enforcing = new EmrBootstrapRunner(builder, lifecycle, awsEnv,
+                new LambdaExecutionRoleCredentials(iam, mock(LambdaExecutionRoleTrust.class), config), roleTrust,
+                UnenforcedS3Access.over(s3), config);
+        BootstrapRunner.Bootstrap bootstrap = new BootstrapRunner.Bootstrap("j-1", ACCOUNT, REGION, "emr-7.5.0", null,
+                null, otherAccountsRole, List.of(action("s3://bucket/bootstrap/install.sh")), null);
+
+        BootstrapRunner.Outcome outcome = enforcing.run(bootstrap, () -> false);
+
+        assertEquals(BootstrapRunner.Outcome.couldNotRun(
+                "The role " + otherAccountsRole + " belongs to another account."), outcome);
+        verify(lifecycle, never()).createAndStart(any());
+        verify(iam, never()).registerLambdaExecutionRoleSession(any(), any(), any(), any(), any(), any(), any(),
+                any(), any());
+    }
+
+    @Test
+    void aRoleTheClusterMayNotHaveRunsNoAction() {
+        String role = "arn:aws:iam::" + ACCOUNT + ":role/emr-ec2";
+        doThrow(new IllegalArgumentException("The role " + role + " does not trust ec2.amazonaws.com."))
+                .when(roleTrust).requireInstanceRole(role, ACCOUNT, REGION);
+
+        BootstrapRunner.Outcome outcome = runner.run(new BootstrapRunner.Bootstrap("j-1", ACCOUNT, REGION,
+                "emr-7.5.0", null, null, role, List.of(action("s3://bucket/bootstrap/install.sh")), null), () -> false);
+
+        assertEquals(BootstrapRunner.Outcome.couldNotRun("The role " + role + " does not trust ec2.amazonaws.com."),
+                outcome);
+        verify(roleCredentials, never()).forRole(any(), any(), any());
+        verify(lifecycle, never()).createAndStart(any());
+    }
+
+    @Test
+    void aRoleIamDoesNotHoldRunsNoActionUnderEnforcement() {
+        String missingRole = "arn:aws:iam::" + ACCOUNT + ":role/missing";
+        IamService iam = mock(IamService.class);
+        when(config.services().iam().enforcementEnabled()).thenReturn(true);
+        EmrBootstrapRunner enforcing = new EmrBootstrapRunner(builder, lifecycle, awsEnv,
+                new LambdaExecutionRoleCredentials(iam, mock(LambdaExecutionRoleTrust.class), config), roleTrust,
+                UnenforcedS3Access.over(s3), config);
+        BootstrapRunner.Bootstrap bootstrap = new BootstrapRunner.Bootstrap("j-1", ACCOUNT, REGION, "emr-7.5.0", null,
+                null, missingRole, List.of(action("s3://bucket/bootstrap/install.sh")), null);
+
+        BootstrapRunner.Outcome outcome = enforcing.run(bootstrap, () -> false);
+
+        assertEquals(BootstrapRunner.Outcome.couldNotRun("The role " + missingRole + " does not exist."), outcome);
+        verify(lifecycle, never()).createAndStart(any());
+        verify(iam, never()).registerLambdaExecutionRoleSession(any(), any(), any(), any(), any(), any(), any(),
+                any(), any());
     }
 
     // Catches: a bootstrap action, a user's script with no timeout, holding a control-plane connection for
@@ -233,6 +303,33 @@ class EmrBootstrapRunnerTest {
         assertEquals(1, commands.size());
     }
 
+    // Catches: a script read, or a log written, as nobody in particular rather than as the cluster's instances do.
+    @Test
+    void theScriptsAreReadAndTheLogsWrittenAsTheInstanceProfilesRole() {
+        List<List<String>> commands = ContainerExecStubs.completeEveryExec(docker, CONTAINER, 0, "installed\n", "");
+        ServiceRole role = new ServiceRole("arn:aws:iam::" + ACCOUNT + ":role/emr-ec2", ACCOUNT, "ec2.amazonaws.com",
+                "arn:aws:ec2:" + REGION + ":" + ACCOUNT + ":instance/" + EmrService.ec2InstanceId(1));
+        ServiceRoleS3Access access = mock(ServiceRoleS3Access.class);
+        when(access.read(role, REGION, "bucket", "bootstrap/install.sh", null)).thenReturn(
+                new S3Object("bucket", "bootstrap/install.sh", "echo".getBytes(StandardCharsets.UTF_8), "text/plain"));
+        when(access.read(role, REGION, "bucket", "bootstrap/refused.sh", null)).thenThrow(
+                new AwsException("AccessDenied", "The role may not read it", 403));
+        EmrBootstrapRunner asRole = new EmrBootstrapRunner(builder, lifecycle, awsEnv, roleCredentials, roleTrust,
+                access, config);
+
+        BootstrapRunner.Outcome outcome = asRole.run(new BootstrapRunner.Bootstrap("j-1", ACCOUNT, REGION,
+                "emr-7.5.0", null, null, role.arn(), List.of(action("s3://bucket/bootstrap/install.sh"),
+                action("s3://bucket/bootstrap/refused.sh")), new LogFolder("s3://logs/j-1/", "log-key")), () -> false);
+
+        assertEquals(BootstrapRunner.Outcome.notDownloaded(2, "The role may not read it"), outcome);
+        verify(access).write(eq(role), eq(REGION), eq("logs"), eq("j-1/1/stdout.gz"), any(InputStream.class),
+                eq("application/x-gzip"), eq("log-key"));
+        verify(access).write(eq(role), eq(REGION), eq("logs"), eq("j-1/1/stderr.gz"), any(InputStream.class),
+                eq("application/x-gzip"), eq("log-key"));
+        // The node's files and the first action.
+        assertEquals(2, commands.size());
+    }
+
     @Test
     void aClusterThatEndsWhileAnActionRunsStopsTheBootstrapThere() {
         List<List<String>> commands = ContainerExecStubs.completeEveryExec(docker, CONTAINER, 0, "", "");
@@ -258,7 +355,9 @@ class EmrBootstrapRunnerTest {
         when(docker.inspectImageCmd(repository + ":j-1-1-2").exec().getId()).thenReturn(nodeImage);
 
         BootstrapRunner.Outcome outcome = runner.run(bootstrap(null, action("s3://bucket/bootstrap/install.sh"))
-                .onNode("1-2", "CORE", "s3://logs/j-1/node/i-00000000000000003/bootstrap-actions/"), () -> false);
+                .onNode("1-2", "CORE",
+                        new LogFolder("s3://logs/j-1/node/i-00000000000000003/bootstrap-actions/", null)),
+                () -> false);
 
         // Apart from the primary node's, and from each other node's, with a session of its own.
         assertEquals(BootstrapRunner.Outcome.succeeded(nodeImage), outcome);
@@ -270,6 +369,32 @@ class EmrBootstrapRunnerTest {
         verify(lifecycle).commit(eq(CONTAINER), eq(repository), eq("j-1-1-2"), eq("hadoop"), any());
         assertTrue(uploaded.containsKey("logs/j-1/node/i-00000000000000003/bootstrap-actions/1/stdout.gz"),
                 uploaded.toString());
+    }
+
+    // Catches: a bootstrap action on its cluster's network, where the relay answers its instance-metadata
+    // requests, being kept from asking for them.
+    @Test
+    void anActionOnItsClustersMetadataNetworkIsNotKeptFromInstanceMetadata() {
+        ContainerExecStubs.completeEveryExec(docker, CONTAINER, 0, "", "");
+        when(awsEnv.sdkBaselineEnv(REGION, Optional.empty(), Optional.empty(), ACCOUNT,
+                LaunchedContainerAwsEnv.Launch.of("EMR").withMetadataServed(true))).thenReturn(ENV);
+
+        runner.run(bootstrap(null, action("s3://bucket/bootstrap/install.sh"))
+                .onMetadata("emr-j-1-metadata", "169.254.169.254"), () -> false);
+
+        verify(awsEnv).sdkBaselineEnv(REGION, Optional.empty(), Optional.empty(), ACCOUNT,
+                LaunchedContainerAwsEnv.Launch.of("EMR").withMetadataServed(true));
+    }
+
+    // Catches: a bootstrap action off the metadata network, which no relay answers, being left free to ask for it.
+    @Test
+    void anActionOffAnyMetadataNetworkIsKeptFromInstanceMetadata() {
+        ContainerExecStubs.completeEveryExec(docker, CONTAINER, 0, "", "");
+
+        runner.run(bootstrap(null, action("s3://bucket/bootstrap/install.sh")), () -> false);
+
+        verify(awsEnv).sdkBaselineEnv(REGION, Optional.empty(), Optional.empty(), ACCOUNT,
+                LaunchedContainerAwsEnv.Launch.of("EMR"));
     }
 
     @Test
@@ -353,23 +478,9 @@ class EmrBootstrapRunnerTest {
         verify(lifecycle, never()).removeImage(IMAGE_ID);
     }
 
-    // Catches: an image that does not name its data directory, which any other Floci on the port then removes.
+    // Catches: a start on the same port that removes the images of the clusters another state directory keeps.
     @Test
-    void theImageCarriesTheIdOfTheDataDirectory(@TempDir Path directory) {
-        when(config.storage().persistentPath()).thenReturn(directory.toString());
-        StateDirectories.start(config, Set.of("emr"));
-        String id = StateDirectoryId.of(config).orElseThrow();
-        ContainerExecStubs.completeEveryExec(docker, CONTAINER, 0, "", "");
-
-        runner.run(bootstrap(null, action("s3://bucket/bootstrap/install.sh")), () -> false);
-
-        verify(lifecycle).commit(eq(CONTAINER), anyString(), eq("j-1"), eq("hadoop"),
-                argThat(labels -> id.equals(labels.get(ContainerStorageHelper.STATE_LABEL))));
-    }
-
-    // Catches: a start on the same port that removes the images of the clusters another data directory keeps.
-    @Test
-    void theImagesAnotherDataDirectoryKeepsStay() {
+    void theImagesAnotherStateDirectoryKeepsStay() {
         Image other = mock(Image.class);
         when(other.getId()).thenReturn(IMAGE_ID);
         when(other.getLabels()).thenReturn(Map.of(ContainerStorageHelper.STATE_LABEL, "0".repeat(32)));
@@ -378,6 +489,85 @@ class EmrBootstrapRunnerTest {
         runner.removeImages(Set.of());
 
         verify(lifecycle, never()).removeImage(anyString());
+    }
+
+    // Catches: a run in memory removes the image that the nodes of a cluster from a state directory's files start from.
+    @Test
+    void aRunInMemoryKeepsTheImageOfAClusterThatASeedFileNames() {
+        String madeId = "sha256:" + "4".repeat(64);
+        String unknownId = "sha256:" + "5".repeat(64);
+        when(config.storage().mode()).thenReturn("memory");
+        when(docker.inspectImageCmd(IMAGE_ID).exec().getConfig().getLabels())
+                .thenReturn(Map.of(ContainerStorageHelper.STATE_LABEL, "0".repeat(32)));
+        when(docker.inspectImageCmd(madeId).exec().getConfig().getLabels()).thenReturn(Map.of());
+        when(docker.inspectImageCmd(unknownId).exec()).thenThrow(new IllegalStateException("no answer"));
+        when(lifecycle.removeImage(madeId)).thenReturn(true);
+
+        assertTrue(runner.removeImage(IMAGE_ID));
+        assertTrue(runner.removeImage(madeId));
+        assertFalse(runner.removeImage(unknownId));
+
+        verify(lifecycle).removeImage(madeId);
+        verify(lifecycle, never()).removeImage(IMAGE_ID);
+        verify(lifecycle, never()).removeImage(unknownId);
+    }
+
+    // Catches: as above, but where an earlier version of Floci made the image, whose labels name no state directory.
+    @ParameterizedTest
+    @CsvSource({"memory, false", "persistent, true"})
+    void onlyARunInMemoryKeepsTheImagesItsRecordsNamedAsItStarted(String mode, boolean goes) {
+        when(config.storage().mode()).thenReturn(mode);
+        Image named = mock(Image.class);
+        when(named.getId()).thenReturn(IMAGE_ID);
+        when(docker.listImagesCmd().withLabelFilter(anyMap()).exec()).thenReturn(List.of(named));
+        when(docker.inspectImageCmd(IMAGE_ID).exec().getConfig().getLabels()).thenReturn(Map.of());
+        runner.namedAtStart(Set.of(IMAGE_ID));
+
+        runner.removeImages(Set.of());
+
+        verify(lifecycle, times(goes ? 1 : 0)).removeImage(IMAGE_ID);
+    }
+
+    // Catches: a closed account's bootstrap runs on, or is taken for over while it may still leave its image.
+    @Test
+    void aPurgeStopsTheAccountsBootstrapAndIsNotOverWhileThatEnds() {
+        when(config.services().emr().runnerMode()).thenReturn("docker");
+        ContainerExecStubs.completeEveryExec(docker, CONTAINER, 0, "", "");
+        List<Class<?>> failures = new ArrayList<>();
+        when(s3.getObject("bucket", "bootstrap/install.sh")).thenAnswer(reading -> {
+            runner.purgeAccount("111111111111");
+            verify(lifecycle, never()).stopAndRemove(CONTAINER, null, 0);
+            failures.add(assertThrows(IllegalStateException.class, () -> runner.purgeAccount(ACCOUNT)).getClass());
+            return content("#!/bin/bash\n");
+        });
+
+        BootstrapRunner.Outcome outcome = runner.run(bootstrap(null, action("s3://bucket/bootstrap/install.sh")),
+                () -> false);
+
+        assertEquals(List.of(IllegalStateException.class), failures);
+        assertEquals(BootstrapRunner.Outcome.halted(), outcome);
+        verify(lifecycle).stopAndRemove(CONTAINER, null, 0);
+        runner.purgeAccount(ACCOUNT);
+    }
+
+    // Catches: the images a closed account's bootstraps left stay, or one Docker keeps is taken for removed.
+    @Test
+    void aPurgeRemovesTheAccountsBootstrapImagesAndFailsWhileOneStays() {
+        when(config.services().emr().runnerMode()).thenReturn("docker");
+        Image inUse = mock(Image.class);
+        when(inUse.getId()).thenReturn("sha256:in-use");
+        Image image = mock(Image.class);
+        when(image.getId()).thenReturn(IMAGE_ID);
+        when(docker.listImagesCmd().withLabelFilter(Map.of(ContainerStorageHelper.COMPONENT_LABEL, "emr-bootstrap",
+                ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config),
+                ContainerStorageHelper.ACCOUNT_LABEL, ACCOUNT)).exec()).thenReturn(List.of(inUse, image));
+        when(lifecycle.removeImage(IMAGE_ID)).thenReturn(true);
+
+        assertThrows(IllegalStateException.class, () -> runner.purgeAccount(ACCOUNT));
+        verify(lifecycle).removeImage(IMAGE_ID);
+
+        when(lifecycle.removeImage("sha256:in-use")).thenReturn(true);
+        runner.purgeAccount(ACCOUNT);
     }
 
     @Test
@@ -443,8 +633,7 @@ class EmrBootstrapRunnerTest {
         Path image = Files.createDirectory(directory.resolve("image"));
         FakeAwsCli.write(image, "2.38.0");
         Path work = Files.createDirectory(directory.resolve("work"));
-        Path here = Files.writeString(work.resolve("aws"), "#!/bin/sh\nprintf 'here|'\nprintf '%s|' \"$@\"\n");
-        assertTrue(here.toFile().setExecutable(true));
+        Path here = RunnableFile.write(work.resolve("aws"), "#!/bin/sh\nprintf 'here|'\nprintf '%s|' \"$@\"\n");
         Path folders = Files.createDirectory(directory.resolve("folders"));
         Files.createDirectory(folders.resolve("aws"));
 
@@ -513,6 +702,7 @@ class EmrBootstrapRunnerTest {
 
     private static BootstrapRunner.Bootstrap bootstrap(String logFolder, BootstrapRunner.Action... actions) {
         return new BootstrapRunner.Bootstrap("j-1", ACCOUNT, REGION, "emr-7.5.0", null, null,
-                "arn:aws:iam::" + ACCOUNT + ":role/emr-ec2", List.of(actions), logFolder);
+                "arn:aws:iam::" + ACCOUNT + ":role/emr-ec2", List.of(actions),
+                logFolder != null ? new LogFolder(logFolder, null) : null);
     }
 }

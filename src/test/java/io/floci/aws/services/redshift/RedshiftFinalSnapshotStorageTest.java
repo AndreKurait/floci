@@ -25,6 +25,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Map;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowServiceCalls;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
@@ -163,6 +164,25 @@ class RedshiftFinalSnapshotStorageTest {
     }
 
     @Test
+    void aClusterWhoseContainerTeardownFailedStaysDeletingAndIsNotBroughtBackEmpty() {
+        Fixture fixture = fixture();
+        seedCluster(fixture);
+        doThrow(new IllegalStateException("container removal failed"))
+                .when(fixture.manager()).stop(anyString(), anyString());
+        assertThrows(IllegalStateException.class, () -> delete(fixture));
+
+        Fixture restarted = fixture();
+        restarted.service().onStart(null);
+
+        assertEquals("deleting",
+                restarted.service().describeClusters("final-cluster").getFirst().getClusterStatus());
+        verify(restarted.manager(), never()).adoptOrStart(any(), any(), any(), any(), any(), any());
+        assertDoesNotThrow(() -> restarted.service().deleteCluster("final-cluster"));
+        assertTrue(restarted.service().describeClusters(null).isEmpty());
+        assertTrue(restarted.service().getSnapshot("final-backup").isPresent());
+    }
+
+    @Test
     void deleteClusterAttachesFinalSnapshotCleanupFailureToTheProxyStopFailure() {
         Fixture fixture = fixture();
         seedCluster(fixture);
@@ -207,7 +227,8 @@ class RedshiftFinalSnapshotStorageTest {
         when(dockerHost.resolve()).thenReturn("localhost");
         RedshiftService service = new RedshiftService(factory, manager, config,
                 new RegionResolver("us-east-1", ACCOUNT), proxy, dockerHost, new RedshiftCredentialBroker(), null,
-                JacksonConfig.jsonMapper(), null, null, null, null, null, null, null, null, null, access);
+                JacksonConfig.jsonMapper(), null, null, null, null, null, null, null, allowServiceCalls(), null,
+                null, access);
         return new Fixture(service, manager, proxy, config, factory);
     }
 

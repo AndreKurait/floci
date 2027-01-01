@@ -3,6 +3,9 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.CfnHandlerAccess;
+import io.floci.aws.services.cloudformation.CfnResourceAccess;
+import io.floci.aws.services.cloudformation.CfnResourceAccesses;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.elbv2.ElbV2Service;
@@ -12,11 +15,13 @@ import io.floci.aws.services.elbv2.model.Listener;
 import io.floci.aws.services.elbv2.model.LoadBalancer;
 import io.floci.aws.services.elbv2.model.Rule;
 import io.floci.aws.services.elbv2.model.RuleCondition;
+import io.floci.aws.services.elbv2.model.SubnetAddresses;
 import io.floci.aws.services.elbv2.model.TargetDescription;
 import io.floci.aws.services.elbv2.model.TargetGroup;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
@@ -39,15 +44,18 @@ import java.util.stream.Collectors;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
@@ -71,14 +79,20 @@ class ElbV2CfnProvisionerTest {
             "arn:aws:elasticloadbalancing:us-east-1:000000000000:listener/app/web/50dc6c495c0c9188/f2f7dc8efc522ab2";
     private static final String RULE_ARN = LISTENER_ARN.replace(":listener/", ":listener-rule/") + "/9683b2d02a6cabee";
 
+    private static final String HEALTH_SNAPSHOT = "__FlociTargetGroupHealthUpdateSnapshot";
+    private static final String TAG_KEYS = "__FlociElbV2TagKeys";
+    private static final String TAGS_SNAPSHOT = "__FlociElbV2TagsUpdateSnapshot";
+    private static final String PRIOR_TEAM_TAG =
+            "{\"touched\":[\"team\"],\"tags\":{\"team\":\"a\"},\"tagKeys\":null}";
+
     private static final List<String> TWO_SUBNETS = List.of("subnet-1", "subnet-2");
     private static final String DECLARED_TARGETS = "__FlociTargetGroupTargets";
     private static final String DECLARED_TARGETS_PRIOR = "__FlociTargetGroupTargetsPrior";
     private static final String TARGETS_SNAPSHOT = CfnRollback.TARGET_GROUP_TARGETS_UPDATE_SNAPSHOT_ATTR;
-    private static final String HEALTH_SNAPSHOT = ElbV2CfnProvisioner.HEALTH_UPDATE_SNAPSHOT_ATTR;
+    
 
     private final ElbV2Service elb = mock(ElbV2Service.class);
-    private final ElbV2CfnProvisioner provisioner = new ElbV2CfnProvisioner(elb);
+    private final ElbV2CfnProvisioner provisioner = new ElbV2CfnProvisioner(elb, CfnResourceAccesses.unchecked());
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     /** The target group the Targets tests provision: on port 80, nothing registered until a test registers targets. */
     private final TargetGroup group = targetGroupOnPort80();
@@ -86,6 +100,9 @@ class ElbV2CfnProvisionerTest {
     private final StackResource tgResource = resource("AWS::ElasticLoadBalancingV2::TargetGroup", "Tg");
     /** The previous resource the engine restores when a target group update fails. */
     private final StackResource restored = new StackResource();
+
+    private final TargetGroup healthGroup = targetGroup("web-tg");
+    private final StackResource healthResource = resource("AWS::ElasticLoadBalancingV2::TargetGroup", "Group");
 
     @BeforeEach
     void defaultListenerLoadBalancer() {
@@ -104,10 +121,10 @@ class ElbV2CfnProvisionerTest {
         if (update) {
             when(elb.describeListeners(REGION, null, List.of(LISTENER_ARN))).thenReturn(List.of(listener(LB_ARN)));
             when(elb.modifyListener(eq(REGION), eq(LISTENER_ARN), isNull(), isNull(), isNull(),
-                    anyList(), anyList(), isNull())).thenReturn(listener(LB_ARN));
+                    anyList(), anyList(), isNull(), isNull())).thenReturn(listener(LB_ARN));
         } else {
             when(elb.createListener(eq(REGION), eq(LB_ARN), isNull(), isNull(), isNull(),
-                    anyList(), anyList(), isNull(), eq(Map.of()))).thenReturn(listener(LB_ARN));
+                    anyList(), anyList(), isNull(), isNull(), eq(Map.of()))).thenReturn(listener(LB_ARN));
         }
         StackResource resource = resource("AWS::ElasticLoadBalancingV2::Listener", "Listener");
 
@@ -118,10 +135,10 @@ class ElbV2CfnProvisionerTest {
         assertEquals(LISTENER_ARN, resource.getAttributes().get("ListenerArn"));
         if (update) {
             verify(elb).modifyListener(eq(REGION), eq(LISTENER_ARN), isNull(), isNull(), isNull(),
-                    anyList(), anyList(), isNull());
+                    anyList(), anyList(), isNull(), isNull());
         } else {
             verify(elb).createListener(eq(REGION), eq(LB_ARN), isNull(), isNull(), isNull(),
-                    anyList(), anyList(), isNull(), eq(Map.of()));
+                    anyList(), anyList(), isNull(), isNull(), eq(Map.of()));
         }
     }
 
@@ -132,14 +149,14 @@ class ElbV2CfnProvisionerTest {
         lb.setType("gateway");
         when(elb.describeLoadBalancers(REGION, List.of(LB_ARN), null, null, null)).thenReturn(List.of(lb));
         when(elb.createListener(eq(REGION), eq(LB_ARN), eq(protocol), isNull(), isNull(),
-                anyList(), anyList(), isNull(), eq(Map.of()))).thenReturn(listener(LB_ARN));
+                anyList(), anyList(), isNull(), isNull(), eq(Map.of()))).thenReturn(listener(LB_ARN));
         StackResource resource = resource("AWS::ElasticLoadBalancingV2::Listener", "Listener");
 
         provisioner.provision(resource, mapper.createObjectNode().put("LoadBalancerArn", LB_ARN)
                 .put("Protocol", protocol), ctx());
 
         verify(elb).createListener(eq(REGION), eq(LB_ARN), eq(protocol), isNull(), isNull(),
-                anyList(), anyList(), isNull(), eq(Map.of()));
+                anyList(), anyList(), isNull(), isNull(), eq(Map.of()));
     }
 
     private ProvisionContext ctx() {
@@ -153,6 +170,7 @@ class ElbV2CfnProvisionerTest {
             return node == null || node.isMissingNode() || node.isNull() ? null : JsonNodes.asText(node);
         });
         when(engine.resolveNode(any())).thenAnswer(inv -> inv.getArgument(0));
+        when(engine.omitNoValue(any())).thenAnswer(inv -> inv.getArgument(0));
         when(engine.resolveNodeOmittingNoValue(any())).thenAnswer(inv -> inv.getArgument(0));
         // resolveStringList delegates to the real engine method; for the literal arrays these
         // tests use it just walks the array and calls resolve(...) per element, stubbed above.
@@ -208,8 +226,31 @@ class ElbV2CfnProvisionerTest {
         Rule rule = new Rule();
         rule.setRuleArn(listenerArn.equals(LISTENER_ARN) ? RULE_ARN : RULE_ARN.replace("/web/", "/other/"));
         rule.setListenerArn(listenerArn);
+        rule.setPriority("1");
         rule.setDefault(false);
         return rule;
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"{\"Targets\":{}}", "{\"Targets\":[{}]}",
+            "{\"Targets\":[{\"Id\":[],\"Port\":8080}]}",
+            "{\"Targets\":[{\"Id\":\"i-1\",\"Port\":\"not-a-port\"}]}"})
+    void malformedTargetModelsFailBeforeAnyServiceMutation(String json) throws Exception {
+        when(anyCreateTargetGroup(elb)).thenReturn(group);
+        AwsException failure = assertThrows(AwsException.class,
+                () -> provisioner.provision(tgResource, mapper.readTree(json), ctx()));
+        assertEquals(400, failure.getHttpStatus());
+        anyCreateTargetGroup(verify(elb, never()));
+        verify(elb, never()).registerTargets(any(), any(), any());
+    }
+
+    @Test
+    void aModeledTargetConvertsItsTextPortAndRetainsItsZone() throws Exception {
+        when(anyCreateTargetGroup(elb)).thenReturn(group);
+        provisioner.provision(tgResource, mapper.readTree("""
+                {"Targets":[{"Id":"i-123","Port":"8080","AvailabilityZone":"all"}]}
+                """), ctx());
+        assertEquals(List.of("i-123:8080:all"), registeredBy(1));
     }
 
     @Test
@@ -220,10 +261,12 @@ class ElbV2CfnProvisionerTest {
     }
 
     @Test
-    void loadBalancerExposesExactlyTheSchemaAttributes() {
+    void loadBalancerExposesExactlyTheDocumentedAttributes() {
+        LoadBalancer balancer = loadBalancerOn("web", "subnet-1", "subnet-2");
+        balancer.setSecurityGroups(List.of("sg-1", "sg-2"));
         when(elb.createLoadBalancer(eq(REGION), eq("web"), eq("internet-facing"), eq("application"), isNull(),
-                eq(List.of("subnet-1", "subnet-2")), eq(List.of("sg-1")), eq(Map.of("env", "test"))))
-                .thenReturn(loadBalancerOn("web", "subnet-1", "subnet-2"));
+                eq(List.of("subnet-1", "subnet-2")), eq(List.of("sg-1")), eq(Map.of("env", "test")), anyMap()))
+                .thenReturn(balancer);
         ObjectNode props = mapper.createObjectNode().put("Name", "web").put("Scheme", "internet-facing")
                 .put("Type", "application");
         props.putArray("Subnets").add("subnet-1").add("subnet-2");
@@ -236,16 +279,18 @@ class ElbV2CfnProvisionerTest {
         assertEquals(LB_ARN, r.getPhysicalId());
         // Fn::GetAtt resolves no __Floci key, so those are the hidden bookkeeping, not attributes.
         assertEquals(Set.of("LoadBalancerArn", "DNSName", "CanonicalHostedZoneID", "LoadBalancerName",
-                "LoadBalancerFullName"), r.getAttributes().keySet().stream()
+                "LoadBalancerFullName", "SecurityGroups"), r.getAttributes().keySet().stream()
                 .filter(key -> !key.startsWith("__Floci")).collect(Collectors.toSet()));
         assertEquals("app/web/50dc6c495c0c9188", r.getAttributes().get("LoadBalancerFullName"));
         assertEquals("web", r.getAttributes().get("LoadBalancerName"));
         assertEquals("Z35SXDOTRQ7X7K", r.getAttributes().get("CanonicalHostedZoneID"));
+        assertEquals("sg-1,sg-2", r.getAttributes().get("SecurityGroups"));
     }
 
     @Test
     void anUnnamedLoadBalancerGetsAnElbSafeNameAndKeepsItOnUpdate() {
-        when(elb.createLoadBalancer(eq(REGION), anyString(), isNull(), isNull(), isNull(), eq(TWO_SUBNETS), anyList(), any()))
+        when(elb.createLoadBalancer(eq(REGION), anyString(), isNull(), isNull(), isNull(), eq(TWO_SUBNETS), anyList(),
+                any(), anyMap()))
                 .thenAnswer(inv -> loadBalancer(inv.getArgument(1)));
         StackResource created = resource("AWS::ElasticLoadBalancingV2::LoadBalancer", "Alb_With_Underscores");
         provisioner.provision(created, onTwoSubnets(mapper.createObjectNode()), ctx());
@@ -260,12 +305,13 @@ class ElbV2CfnProvisionerTest {
         provisioner.provision(updated, onTwoSubnets(mapper.createObjectNode()), ctx(LB_ARN));
 
         verify(elb, Mockito.times(2)).createLoadBalancer(eq(REGION), eq(generated), isNull(), isNull(),
-                isNull(), eq(TWO_SUBNETS), anyList(), any());
+                isNull(), eq(TWO_SUBNETS), anyList(), any(), anyMap());
     }
 
     @Test
-    void aDuplicateLoadBalancerNameIsReusedNotFailed() {
-        when(elb.createLoadBalancer(eq(REGION), eq("web"), isNull(), isNull(), isNull(), anyList(), anyList(), any()))
+    void theLoadBalancerTheResourceHasUnderTheNameIsKept() {
+        when(elb.createLoadBalancer(eq(REGION), eq("web"), isNull(), isNull(), isNull(), anyList(), anyList(),
+                any(), anyMap()))
                 .thenThrow(new AwsException("DuplicateLoadBalancerName", "exists", 400));
         when(elb.describeLoadBalancers(REGION, null, List.of("web"), null, null)).thenReturn(List.of(loadBalancer("web")));
 
@@ -293,7 +339,7 @@ class ElbV2CfnProvisionerTest {
 
         assertEquals(TG_ARN, tgResource.getPhysicalId());
         assertEquals(Set.of("TargetGroupArn", "TargetGroupName", "TargetGroupFullName", "LoadBalancerArns",
-                DECLARED_TARGETS, ElbV2CfnProvisioner.TAG_KEYS_ATTR), tgResource.getAttributes().keySet());
+                DECLARED_TARGETS, "__FlociElbV2TagKeys"), tgResource.getAttributes().keySet());
         assertEquals("targetgroup/web-tg/73e2d6bc24d8a067", tgResource.getAttributes().get("TargetGroupFullName"));
         assertEquals(mapper.valueToTree(List.of(LB_ARN)), loadBalancerArns(tgResource));
     }
@@ -321,7 +367,7 @@ class ElbV2CfnProvisionerTest {
     @Test
     void listenerDefaultsToHttp80AndParsesCertificatesAndForwardAction() {
         when(elb.createListener(eq(REGION), eq(LB_ARN), eq("HTTP"), eq(80), isNull(), eq(List.of("arn:aws:acm:cert")),
-                anyList(), isNull(), eq(Map.of()))).thenReturn(listener(LB_ARN));
+                anyList(), isNull(), isNull(), eq(Map.of()))).thenReturn(listener(LB_ARN));
         ObjectNode props = mapper.createObjectNode().put("LoadBalancerArn", LB_ARN);
         props.putArray("Certificates").addObject().put("CertificateArn", "arn:aws:acm:cert");
         ObjectNode action = props.putArray("DefaultActions").addObject().put("Type", "forward").put("Order", 1);
@@ -331,11 +377,11 @@ class ElbV2CfnProvisionerTest {
         provisioner.provision(r, props, ctx());
 
         assertEquals(LISTENER_ARN, r.getPhysicalId());
-        assertEquals(Set.of("ListenerArn"), r.getAttributes().keySet());
+        assertEquals(Set.of("ListenerArn", TAG_KEYS), r.getAttributes().keySet());
         @SuppressWarnings("unchecked")
         ArgumentCaptor<List<Action>> actions = ArgumentCaptor.forClass(List.class);
         verify(elb).createListener(eq(REGION), eq(LB_ARN), eq("HTTP"), eq(80), isNull(), anyList(), actions.capture(),
-                isNull(), eq(Map.of()));
+                isNull(), isNull(), eq(Map.of()));
         Action parsed = actions.getValue().get(0);
         assertEquals("forward", parsed.getType());
         assertEquals(TG_ARN, parsed.getTargetGroups().get(0).getTargetGroupArn());
@@ -346,7 +392,7 @@ class ElbV2CfnProvisionerTest {
     void anUnchangedListenerIsModifiedInPlace() {
         when(elb.describeListeners(REGION, null, List.of(LISTENER_ARN))).thenReturn(List.of(listener(LB_ARN)));
         when(elb.modifyListener(eq(REGION), eq(LISTENER_ARN), eq("HTTPS"), eq(443), eq("ELBSecurityPolicy-2016-08"),
-                anyList(), anyList(), isNull())).thenReturn(listener(LB_ARN));
+                anyList(), anyList(), isNull(), isNull())).thenReturn(listener(LB_ARN));
 
         StackResource r = resource("AWS::ElasticLoadBalancingV2::Listener", "Listener");
         provisioner.provision(r, mapper.createObjectNode().put("LoadBalancerArn", LB_ARN).put("Protocol", "HTTPS")
@@ -354,7 +400,7 @@ class ElbV2CfnProvisionerTest {
 
         assertEquals(LISTENER_ARN, r.getPhysicalId());
         verify(elb, never()).createListener(anyString(), anyString(), anyString(), anyInt(), any(), anyList(), anyList(),
-                any(), any());
+                any(), any(), any());
     }
 
     @Test
@@ -362,13 +408,13 @@ class ElbV2CfnProvisionerTest {
         String otherLb = LB_ARN.replace("/web/", "/other/");
         when(elb.describeListeners(REGION, null, List.of(LISTENER_ARN))).thenReturn(List.of(listener(LB_ARN)));
         when(elb.createListener(eq(REGION), eq(otherLb), eq("HTTP"), eq(80), isNull(), anyList(), anyList(), isNull(),
-                eq(Map.of()))).thenReturn(listener(otherLb));
+                isNull(), eq(Map.of()))).thenReturn(listener(otherLb));
 
         StackResource r = resource("AWS::ElasticLoadBalancingV2::Listener", "Listener");
         r = update(r, LISTENER_ARN, mapper.createObjectNode().put("LoadBalancerArn", otherLb));
 
         verify(elb, never()).modifyListener(anyString(), anyString(), anyString(), anyInt(), any(), anyList(), anyList(),
-                any());
+                any(), any());
         // The displaced listener outlives provision and is deleted by the committed-update cleanup.
         verify(elb, never()).deleteListener(anyString(), anyString());
         assertTrue(provisioner.hasReplacementUpdate(r));
@@ -378,7 +424,7 @@ class ElbV2CfnProvisionerTest {
 
         InOrder order = inOrder(elb);
         order.verify(elb).createListener(eq(REGION), eq(otherLb), eq("HTTP"), eq(80), isNull(), anyList(), anyList(),
-                isNull(), eq(Map.of()));
+                isNull(), isNull(), eq(Map.of()));
         order.verify(elb).deleteListener(REGION, LISTENER_ARN);
         assertEquals(new UpdateCleanupResult(true, true, LISTENER_ARN, 0, null), cleanup);
         provisioner.clearUpdate(r);
@@ -390,7 +436,7 @@ class ElbV2CfnProvisionerTest {
         when(elb.describeListeners(REGION, null, List.of(LISTENER_ARN)))
                 .thenThrow(new AwsException("ListenerNotFound", "gone", 400));
         when(elb.createListener(eq(REGION), eq(LB_ARN), eq("HTTP"), eq(80), isNull(), anyList(), anyList(), isNull(),
-                eq(Map.of()))).thenReturn(listener(LB_ARN));
+                isNull(), eq(Map.of()))).thenReturn(listener(LB_ARN));
 
         StackResource r = resource("AWS::ElasticLoadBalancingV2::Listener", "Listener");
         provisioner.provision(r, mapper.createObjectNode().put("LoadBalancerArn", LB_ARN), ctx(LISTENER_ARN));
@@ -398,9 +444,108 @@ class ElbV2CfnProvisionerTest {
         assertEquals(LISTENER_ARN, r.getPhysicalId());
     }
 
+    private static final String USE_EXISTING_SECRET = "UseExistingClientSecret";
+
+    /** A listener's properties with an authenticate-oidc action whose secret is {@code secret}, none when null. */
+    private ObjectNode signInListener(String loadBalancerArn, String secret) {
+        ObjectNode props = mapper.createObjectNode().put("LoadBalancerArn", loadBalancerArn);
+        ObjectNode config = props.putArray("DefaultActions").addObject().put("Type", "authenticate-oidc")
+                .putObject("AuthenticateOidcConfig").put("Issuer", "https://login").put("ClientId", "client")
+                .put("AuthorizationEndpoint", "https://login/authorize").put("TokenEndpoint", "https://login/token")
+                .put("UserInfoEndpoint", "https://login/userinfo");
+        if (secret != null) {
+            config.put("ClientSecret", secret);
+        }
+        return props;
+    }
+
+    private static ObjectNode oidcConfig(ObjectNode props) {
+        return (ObjectNode) props.path("DefaultActions").path(0).path("AuthenticateOidcConfig");
+    }
+
+    @Test
+    void aListenersOidcActionKeepsItsSettingsAndGetsTheDefaultsOfTheOthers() {
+        when(elb.createListener(anyString(), anyString(), anyString(), anyInt(), any(), anyList(), anyList(), any(),
+                any(), any())).thenReturn(listener(LB_ARN));
+        ObjectNode props = signInListener(LB_ARN, "s3cret");
+        oidcConfig(props).put("SessionTimeout", 60).put("OnUnauthenticatedRequest", "deny")
+                .putObject("AuthenticationRequestExtraParams").put("prompt", "login");
+        StackResource r = resource("AWS::ElasticLoadBalancingV2::Listener", "Listener");
+
+        provisioner.provision(r, props, ctx());
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<Action>> actions = ArgumentCaptor.forClass(List.class);
+        verify(elb).createListener(anyString(), anyString(), anyString(), anyInt(), any(), anyList(),
+                actions.capture(), any(), any(), any());
+        Action oidc = actions.getValue().getFirst();
+        assertEquals("https://login", oidc.getOidcIssuer());
+        assertEquals("https://login/authorize", oidc.getOidcAuthorizationEndpoint());
+        assertEquals("https://login/token", oidc.getOidcTokenEndpoint());
+        assertEquals("https://login/userinfo", oidc.getOidcUserInfoEndpoint());
+        assertEquals("client", oidc.getOidcClientId());
+        assertEquals("s3cret", oidc.getOidcClientSecret());
+        assertEquals(60, oidc.getOidcSessionTimeout());
+        assertEquals("deny", oidc.getOidcOnUnauthenticatedRequest());
+        assertEquals(Map.of("prompt", "login"), oidc.getOidcAuthenticationRequestExtraParams());
+        assertEquals("openid", oidc.getOidcScope());
+        assertEquals("AWSELBAuthSessionCookie", oidc.getOidcSessionCookieName());
+        assertFalse(r.getAttributes().toString().contains("s3cret"), r.getAttributes().toString());
+    }
+
+    @Test
+    void aSignInActionWithoutItsSettingsIsRefusedBeforeTheListenerOrRuleIsMade() {
+        ObjectNode listener = mapper.createObjectNode().put("LoadBalancerArn", LB_ARN);
+        listener.putArray("DefaultActions").addObject().put("Type", "authenticate-oidc");
+        ObjectNode rule = mapper.createObjectNode().put("ListenerArn", LISTENER_ARN).put("Priority", "10");
+        rule.putArray("Actions").addObject().put("Type", "authenticate-cognito");
+
+        assertRefused("Issuer is required.", "Listener", listener, ctx());
+        assertRefused("ClientSecret is required.", "Listener", signInListener(LB_ARN, null), ctx());
+        assertRefused("UserPoolArn is required.", "ListenerRule", rule, ctx());
+
+        verify(elb, never()).createListener(anyString(), anyString(), anyString(), anyInt(), any(), anyList(),
+                anyList(), any(), any(), any());
+        verify(elb, never()).createRule(anyString(), anyString(), anyList(), anyInt(), anyList(), anyList(), any());
+    }
+
+    @Test
+    void aChangedListenerKeepsItsClientSecretOnlyWhenTheTemplateAsksForIt() {
+        Action stored = new Action();
+        stored.setType("authenticate-oidc");
+        stored.setOidcClientSecret("s3cret");
+        Listener prior = listener(LB_ARN);
+        prior.setDefaultActions(List.of(stored));
+        when(elb.describeListeners(REGION, null, List.of(LISTENER_ARN))).thenReturn(List.of(prior));
+        when(elb.modifyListener(anyString(), anyString(), anyString(), anyInt(), any(), anyList(), anyList(), any(), any()))
+                .thenReturn(prior);
+
+        assertRefused("ClientSecret is required unless UseExistingClientSecret is true.", "Listener",
+                signInListener(LB_ARN, null), ctx(LISTENER_ARN));
+        ObjectNode moved = signInListener(LB_ARN.replace("/web/", "/other/"), null);
+        oidcConfig(moved).put(USE_EXISTING_SECRET, true);
+        assertRefused("ClientSecret is required.", "Listener", moved, ctx(LISTENER_ARN));
+        ObjectNode kept = signInListener(LB_ARN, null);
+        oidcConfig(kept).put(USE_EXISTING_SECRET, true);
+        provisioner.provision(resource("AWS::ElasticLoadBalancingV2::Listener", "Listener"), kept, ctx(LISTENER_ARN));
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<Action>> actions = ArgumentCaptor.forClass(List.class);
+        verify(elb).modifyListener(anyString(), anyString(), anyString(), anyInt(), any(), anyList(),
+                actions.capture(), any(), any());
+        assertEquals("s3cret", actions.getValue().getFirst().getOidcClientSecret());
+    }
+
+    private void assertRefused(String message, String type, ObjectNode props, ProvisionContext ctx) {
+        AwsException refused = assertThrows(AwsException.class, () -> provisioner.provision(
+                resource("AWS::ElasticLoadBalancingV2::" + type, type), props, ctx));
+        assertEquals("ValidationError", refused.getErrorCode());
+        assertEquals(message, refused.getMessage());
+    }
+
     @Test
     void ruleParsesConditionsAndExposesRuleArnAndIsDefault() {
-        when(elb.createRule(eq(REGION), eq(LISTENER_ARN), anyList(), eq(10), anyList(), eq(Map.of())))
+        when(elb.createRule(eq(REGION), eq(LISTENER_ARN), anyList(), eq(10), anyList(), anyList(), eq(Map.of())))
                 .thenReturn(rule(LISTENER_ARN));
         ObjectNode props = mapper.createObjectNode().put("ListenerArn", LISTENER_ARN).put("Priority", "10");
         ArrayNode conditions = props.putArray("Conditions");
@@ -415,11 +560,12 @@ class ElbV2CfnProvisionerTest {
         provisioner.provision(r, props, ctx());
 
         assertEquals(RULE_ARN, r.getPhysicalId());
-        assertEquals(Set.of("RuleArn", "IsDefault"), r.getAttributes().keySet());
+        assertEquals(Set.of("RuleArn", "IsDefault", TAG_KEYS), r.getAttributes().keySet());
         assertEquals("false", r.getAttributes().get("IsDefault"));
         @SuppressWarnings("unchecked")
         ArgumentCaptor<List<RuleCondition>> conds = ArgumentCaptor.forClass(List.class);
-        verify(elb).createRule(eq(REGION), eq(LISTENER_ARN), conds.capture(), eq(10), anyList(), eq(Map.of()));
+        verify(elb).createRule(eq(REGION), eq(LISTENER_ARN), conds.capture(), eq(10), anyList(), anyList(),
+                eq(Map.of()));
         assertEquals(List.of("/api/*"), conds.getValue().get(0).getPathPatternValues());
         assertEquals("X-Env", conds.getValue().get(1).getHttpHeaderName());
         assertEquals("v", conds.getValue().get(2).getQueryStringValues().get(0).getKey());
@@ -439,8 +585,8 @@ class ElbV2CfnProvisionerTest {
             assertEquals("ValidationError", error.getErrorCode());
             assertEquals(400, error.getHttpStatus());
         }
-        verify(elb, never()).createRule(anyString(), anyString(), anyList(), anyInt(), anyList(), any());
-        verify(elb, never()).modifyRule(anyString(), anyString(), anyList(), anyList());
+        verify(elb, never()).createRule(anyString(), anyString(), anyList(), anyInt(), anyList(), anyList(), any());
+        verify(elb, never()).modifyRule(anyString(), anyString(), anyList(), anyList(), any());
     }
 
     @ParameterizedTest
@@ -457,8 +603,8 @@ class ElbV2CfnProvisionerTest {
             assertEquals(400, error.getHttpStatus());
             assertEquals("One or more provided condition regex values are not valid", error.getMessage());
         }
-        verify(elb, never()).createRule(anyString(), anyString(), anyList(), anyInt(), anyList(), any());
-        verify(elb, never()).modifyRule(anyString(), anyString(), anyList(), anyList());
+        verify(elb, never()).createRule(anyString(), anyString(), anyList(), anyInt(), anyList(), anyList(), any());
+        verify(elb, never()).modifyRule(anyString(), anyString(), anyList(), anyList(), any());
     }
 
     @ParameterizedTest
@@ -480,8 +626,8 @@ class ElbV2CfnProvisionerTest {
                     + " for config of type 'PathPatternConfig'",
                     error.getMessage());
         }
-        verify(elb, never()).createRule(anyString(), anyString(), anyList(), anyInt(), anyList(), any());
-        verify(elb, never()).modifyRule(anyString(), anyString(), anyList(), anyList());
+        verify(elb, never()).createRule(anyString(), anyString(), anyList(), anyInt(), anyList(), anyList(), any());
+        verify(elb, never()).modifyRule(anyString(), anyString(), anyList(), anyList(), any());
     }
 
     @ParameterizedTest
@@ -527,16 +673,16 @@ class ElbV2CfnProvisionerTest {
             assertEquals(400, error.getHttpStatus());
             assertEquals(expectedMessages.get(i), error.getMessage());
         }
-        verify(elb, never()).createRule(anyString(), anyString(), anyList(), anyInt(), anyList(), any());
-        verify(elb, never()).modifyRule(anyString(), anyString(), anyList(), anyList());
+        verify(elb, never()).createRule(anyString(), anyString(), anyList(), anyInt(), anyList(), anyList(), any());
+        verify(elb, never()).modifyRule(anyString(), anyString(), anyList(), anyList(), any());
     }
 
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void ruleParsesPathPatternRegexValues(boolean update) {
         when(elb.describeRules(REGION, null, List.of(RULE_ARN))).thenReturn(List.of(rule(LISTENER_ARN)));
-        when(elb.modifyRule(eq(REGION), eq(RULE_ARN), anyList(), anyList())).thenReturn(rule(LISTENER_ARN));
-        when(elb.createRule(eq(REGION), eq(LISTENER_ARN), anyList(), eq(75), anyList(), eq(Map.of())))
+        when(elb.modifyRule(eq(REGION), eq(RULE_ARN), anyList(), anyList(), any())).thenReturn(rule(LISTENER_ARN));
+        when(elb.createRule(eq(REGION), eq(LISTENER_ARN), anyList(), eq(75), anyList(), anyList(), eq(Map.of())))
                 .thenReturn(rule(LISTENER_ARN));
         ObjectNode props = mapper.createObjectNode().put("ListenerArn", LISTENER_ARN).put("Priority", "75");
         props.putArray("Conditions").addObject().put("Field", "path-pattern").putObject("PathPatternConfig")
@@ -551,9 +697,10 @@ class ElbV2CfnProvisionerTest {
         @SuppressWarnings("unchecked")
         ArgumentCaptor<List<RuleCondition>> conds = ArgumentCaptor.forClass(List.class);
         if (update) {
-            verify(elb).modifyRule(eq(REGION), eq(RULE_ARN), conds.capture(), anyList());
+            verify(elb).modifyRule(eq(REGION), eq(RULE_ARN), conds.capture(), anyList(), any());
         } else {
-            verify(elb).createRule(eq(REGION), eq(LISTENER_ARN), conds.capture(), eq(75), anyList(), eq(Map.of()));
+            verify(elb).createRule(eq(REGION), eq(LISTENER_ARN), conds.capture(), eq(75), anyList(), anyList(),
+                    eq(Map.of()));
         }
         assertEquals(List.of("^/api/(items|orders)(/.*)?$", "/a", "/b"),
                 conds.getValue().get(0).getPathPatternRegexValues());
@@ -563,17 +710,17 @@ class ElbV2CfnProvisionerTest {
     @Test
     void anUnchangedRuleIsModifiedInPlaceAndAMovedRuleIsReplaced() {
         when(elb.describeRules(REGION, null, List.of(RULE_ARN))).thenReturn(List.of(rule(LISTENER_ARN)));
-        when(elb.modifyRule(eq(REGION), eq(RULE_ARN), anyList(), anyList())).thenReturn(rule(LISTENER_ARN));
+        when(elb.modifyRule(eq(REGION), eq(RULE_ARN), anyList(), anyList(), any())).thenReturn(rule(LISTENER_ARN));
         StackResource same = resource("AWS::ElasticLoadBalancingV2::ListenerRule", "Rule");
         same = update(same, RULE_ARN, mapper.createObjectNode().put("ListenerArn", LISTENER_ARN));
-        verify(elb).modifyRule(eq(REGION), eq(RULE_ARN), anyList(), anyList());
+        verify(elb).modifyRule(eq(REGION), eq(RULE_ARN), anyList(), anyList(), any());
 
         String otherListener = LISTENER_ARN.replace("/web/", "/other/");
-        when(elb.createRule(eq(REGION), eq(otherListener), anyList(), eq(1), anyList(), eq(Map.of())))
+        when(elb.createRule(eq(REGION), eq(otherListener), anyList(), eq(1), anyList(), anyList(), eq(Map.of())))
                 .thenReturn(rule(otherListener));
         StackResource moved = resource("AWS::ElasticLoadBalancingV2::ListenerRule", "Rule");
         moved = update(moved, RULE_ARN, mapper.createObjectNode().put("ListenerArn", otherListener));
-        verify(elb).createRule(eq(REGION), eq(otherListener), anyList(), eq(1), anyList(), eq(Map.of()));
+        verify(elb).createRule(eq(REGION), eq(otherListener), anyList(), eq(1), anyList(), anyList(), eq(Map.of()));
         assertFalse(provisioner.hasReplacementUpdate(same), "an in-place update owes no cleanup");
         assertEquals(RULE_ARN, provisioner.updateCleanupPhysicalId(moved));
         assertEquals(new UpdateCleanupResult(true, true, RULE_ARN, 0, null), provisioner.completeUpdate(moved));
@@ -581,10 +728,356 @@ class ElbV2CfnProvisionerTest {
     }
 
     @Test
+    void aListenerIsCreatedWithItsAlpnPolicyAndTagsAndTheStackOwnsTheTagKeys() {
+        when(elb.createListener(eq(REGION), eq(LB_ARN), eq("TLS"), eq(443), isNull(), anyList(), anyList(),
+                eq(List.of("HTTP2Preferred")), isNull(), eq(Map.of("env", "test")))).thenReturn(listener(LB_ARN));
+        ObjectNode props = mapper.createObjectNode().put("LoadBalancerArn", LB_ARN).put("Protocol", "TLS")
+                .put("Port", "443");
+        props.putArray("AlpnPolicy").add("HTTP2Preferred");
+        props.putArray("Tags").addObject().put("Key", "env").put("Value", "test");
+
+        StackResource r = resource("AWS::ElasticLoadBalancingV2::Listener", "Listener");
+        provisioner.provision(r, props, ctx());
+
+        assertEquals(LISTENER_ARN, r.getPhysicalId());
+        assertEquals("[\"env\"]", r.getAttributes().get(TAG_KEYS));
+        verify(elb, never()).addTags(anyList(), any());
+        verify(elb, never()).removeTags(anyList(), anyList());
+    }
+
+    @Test
+    void anUpdatedListenerGetsItsAlpnPolicyAndTheTagsTheStackOwnsReconciled() {
+        when(elb.describeListeners(REGION, null, List.of(LISTENER_ARN))).thenReturn(List.of(listener(LB_ARN)));
+        when(elb.modifyListener(eq(REGION), eq(LISTENER_ARN), eq("HTTP"), eq(80), isNull(), anyList(), anyList(),
+                eq(List.of("HTTP1Only")), isNull())).thenReturn(listener(LB_ARN));
+        when(elb.describeTags(List.of(LISTENER_ARN)))
+                .thenReturn(Map.of(LISTENER_ARN, Map.of("old", "1", "kept", "1", "outside", "x")));
+        StackResource r = resource("AWS::ElasticLoadBalancingV2::Listener", "Listener");
+        r.getAttributes().put(TAG_KEYS, "[\"old\",\"kept\"]");
+        ObjectNode props = mapper.createObjectNode().put("LoadBalancerArn", LB_ARN);
+        props.putArray("AlpnPolicy").add("HTTP1Only");
+        ArrayNode tags = props.putArray("Tags");
+        tags.addObject().put("Key", "kept").put("Value", "1");
+        tags.addObject().put("Key", "new").put("Value", "2");
+
+        provisioner.provision(r, props, ctx(LISTENER_ARN));
+
+        verify(elb).removeTags(List.of(LISTENER_ARN), List.of("old"));
+        verify(elb).addTags(List.of(LISTENER_ARN), Map.of("kept", "1", "new", "2"));
+        assertEquals("[\"kept\",\"new\"]", r.getAttributes().get(TAG_KEYS));
+    }
+
+    @Test
+    void anUpdatedListenerDeclaringTheTagsItAlreadyHasChangesNone() {
+        when(elb.describeListeners(REGION, null, List.of(LISTENER_ARN))).thenReturn(List.of(listener(LB_ARN)));
+        when(elb.modifyListener(eq(REGION), eq(LISTENER_ARN), eq("HTTP"), eq(80), isNull(), anyList(), anyList(),
+                isNull(), isNull())).thenReturn(listener(LB_ARN));
+        when(elb.describeTags(List.of(LISTENER_ARN))).thenReturn(Map.of(LISTENER_ARN, Map.of("kept", "1")));
+        StackResource r = resource("AWS::ElasticLoadBalancingV2::Listener", "Listener");
+        r.getAttributes().put(TAG_KEYS, "[\"kept\"]");
+        ObjectNode props = mapper.createObjectNode().put("LoadBalancerArn", LB_ARN);
+        props.putArray("Tags").addObject().put("Key", "kept").put("Value", "1");
+
+        provisioner.provision(r, props, ctx(LISTENER_ARN));
+
+        verify(elb, never()).addTags(anyList(), any());
+        verify(elb, never()).removeTags(anyList(), anyList());
+    }
+
+    @Test
+    void aListenerWhoseTagsAreAllDroppedLosesTheOnesTheStackOwnedAndKeepsTheOthers() {
+        when(elb.describeListeners(REGION, null, List.of(LISTENER_ARN))).thenReturn(List.of(listener(LB_ARN)));
+        when(elb.modifyListener(eq(REGION), eq(LISTENER_ARN), eq("HTTP"), eq(80), isNull(), anyList(), anyList(),
+                isNull(), isNull())).thenReturn(listener(LB_ARN));
+        when(elb.describeTags(List.of(LISTENER_ARN)))
+                .thenReturn(Map.of(LISTENER_ARN, Map.of("owned", "1", "outside", "x")));
+        StackResource r = resource("AWS::ElasticLoadBalancingV2::Listener", "Listener");
+        r.getAttributes().put(TAG_KEYS, "[\"owned\"]");
+
+        provisioner.provision(r, mapper.createObjectNode().put("LoadBalancerArn", LB_ARN), ctx(LISTENER_ARN));
+
+        verify(elb).removeTags(List.of(LISTENER_ARN), List.of("owned"));
+        verify(elb, never()).addTags(anyList(), any());
+        assertEquals("[]", r.getAttributes().get(TAG_KEYS));
+    }
+
+    @Test
+    void aRuleIsCreatedWithItsTags() {
+        when(elb.createRule(eq(REGION), eq(LISTENER_ARN), anyList(), eq(10), anyList(), anyList(),
+                eq(Map.of("env", "test"))))
+                .thenReturn(rule(LISTENER_ARN));
+        ObjectNode props = mapper.createObjectNode().put("ListenerArn", LISTENER_ARN).put("Priority", "10");
+        props.putArray("Tags").addObject().put("Key", "env").put("Value", "test");
+
+        StackResource r = resource("AWS::ElasticLoadBalancingV2::ListenerRule", "Rule");
+        provisioner.provision(r, props, ctx());
+
+        assertEquals(RULE_ARN, r.getPhysicalId());
+        assertEquals("[\"env\"]", r.getAttributes().get(TAG_KEYS));
+        verify(elb, never()).addTags(anyList(), any());
+    }
+
+    @Test
+    void anUpdatedRuleGetsTheTagsTheStackOwnsReconciled() {
+        when(elb.describeRules(REGION, null, List.of(RULE_ARN))).thenReturn(List.of(rule(LISTENER_ARN)));
+        when(elb.modifyRule(eq(REGION), eq(RULE_ARN), anyList(), anyList(), any())).thenReturn(rule(LISTENER_ARN));
+        when(elb.describeTags(List.of(RULE_ARN)))
+                .thenReturn(Map.of(RULE_ARN, Map.of("old", "1", "changed", "1", "outside", "x")));
+        StackResource r = resource("AWS::ElasticLoadBalancingV2::ListenerRule", "Rule");
+        r.getAttributes().put(TAG_KEYS, "[\"old\",\"changed\"]");
+        ObjectNode props = mapper.createObjectNode().put("ListenerArn", LISTENER_ARN);
+        ArrayNode tags = props.putArray("Tags");
+        tags.addObject().put("Key", "changed").put("Value", "2");
+        tags.addObject().put("Key", "added").put("Value", "y");
+
+        provisioner.provision(r, props, ctx(RULE_ARN));
+
+        verify(elb).removeTags(List.of(RULE_ARN), List.of("old"));
+        verify(elb).addTags(List.of(RULE_ARN), Map.of("changed", "2", "added", "y"));
+        assertEquals("[\"changed\",\"added\"]", r.getAttributes().get(TAG_KEYS));
+    }
+
+    @Test
+    void aRuleMovedToAnotherListenerIsCreatedWithItsTagsAndTagsNothingElse() {
+        String otherListener = LISTENER_ARN.replace("/web/", "/other/");
+        when(elb.describeRules(REGION, null, List.of(RULE_ARN))).thenReturn(List.of(rule(LISTENER_ARN)));
+        when(elb.createRule(eq(REGION), eq(otherListener), anyList(), eq(1), anyList(), anyList(),
+                eq(Map.of("env", "test"))))
+                .thenReturn(rule(otherListener));
+        ObjectNode props = mapper.createObjectNode().put("ListenerArn", otherListener);
+        props.putArray("Tags").addObject().put("Key", "env").put("Value", "test");
+        StackResource r = resource("AWS::ElasticLoadBalancingV2::ListenerRule", "Rule");
+        r.getAttributes().put(TAG_KEYS, "[\"env\"]");
+
+        provisioner.provision(r, props, ctx(RULE_ARN));
+
+        verify(elb, never()).addTags(anyList(), any());
+        verify(elb, never()).removeTags(anyList(), anyList());
+    }
+
+    @Test
+    void aFailedUpdateGivesAListenerItsPriorTagsBack() {
+        when(elb.describeListeners(REGION, null, List.of(LISTENER_ARN))).thenReturn(List.of(listener(LB_ARN)));
+        when(elb.modifyListener(eq(REGION), eq(LISTENER_ARN), eq("HTTP"), eq(80), isNull(), anyList(), anyList(),
+                isNull(), isNull())).thenReturn(listener(LB_ARN));
+        when(elb.describeTags(List.of(LISTENER_ARN))).thenReturn(Map.of(LISTENER_ARN, Map.of("old", "1")));
+        StackResource r = resource("AWS::ElasticLoadBalancingV2::Listener", "Listener");
+        r.getAttributes().put(TAG_KEYS, "[\"old\"]");
+        ObjectNode props = mapper.createObjectNode().put("LoadBalancerArn", LB_ARN);
+        props.putArray("Tags").addObject().put("Key", "new").put("Value", "2");
+        provisioner.provision(r, props, ctx(LISTENER_ARN));
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(elb).removeTags(List.of(LISTENER_ARN), List.of("new"));
+        verify(elb).addTags(List.of(LISTENER_ARN), Map.of("old", "1"));
+        assertEquals("[\"old\"]", r.getAttributes().get(TAG_KEYS));
+    }
+
+    @Test
+    void aFailedUpdateGivesARuleItsPriorTagsBack() {
+        when(elb.describeRules(REGION, null, List.of(RULE_ARN))).thenReturn(List.of(rule(LISTENER_ARN)));
+        when(elb.modifyRule(eq(REGION), eq(RULE_ARN), anyList(), anyList(), any())).thenReturn(rule(LISTENER_ARN));
+        when(elb.describeTags(List.of(RULE_ARN))).thenReturn(Map.of(RULE_ARN, Map.of("old", "1")));
+        StackResource r = resource("AWS::ElasticLoadBalancingV2::ListenerRule", "Rule");
+        r.getAttributes().put(TAG_KEYS, "[\"old\"]");
+        ObjectNode props = mapper.createObjectNode().put("ListenerArn", LISTENER_ARN);
+        props.putArray("Tags").addObject().put("Key", "new").put("Value", "2");
+        provisioner.provision(r, props, ctx(RULE_ARN));
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(elb).removeTags(List.of(RULE_ARN), List.of("new"));
+        verify(elb).addTags(List.of(RULE_ARN), Map.of("old", "1"));
+        assertEquals("[\"old\"]", r.getAttributes().get(TAG_KEYS));
+    }
+
+    /** What the rollback gives the listener back is what it had, also where no template named it. */
+    @ParameterizedTest
+    @CsvSource(nullValues = "none", textBlock = """
+            HTTP,  none, TCP,   none, '{"Protocol":"HTTP"}'
+            HTTPS, old,  HTTPS, new,  '{"SslPolicy":"old"}'
+            HTTPS, old,  HTTP,  none, '{"Protocol":"HTTPS","SslPolicy":"old"}'
+            HTTP,  none, HTTPS, new,  '{"Protocol":"HTTP"}'
+            HTTPS, old,  HTTPS, none, none
+            HTTP,  none, none,  none, none
+            """)
+    void theRollbackOfAListenerAsksForTheProtocolAndPolicyItGivesBack(String held, String heldPolicy, String protocol,
+                                                                      String policy, String undone) {
+        Listener current = listener(LB_ARN);
+        current.setProtocol(held);
+        current.setSslPolicy(heldPolicy);
+        when(elb.describeListeners(REGION, null, List.of(LISTENER_ARN))).thenReturn(List.of(current));
+        when(elb.modifyListener(any(), any(), any(), any(), any(), any(), any(), any(), any())).thenReturn(current);
+        CfnResourceAccess access = mock(CfnResourceAccess.class);
+        when(access.enforces()).thenReturn(true);
+        CfnHandlerWork work = new CfnHandlerWork(access, new CfnHandlerAccess(CfnResourceAccesses.unchecked()),
+                provisioner, false);
+        StackResource r = resource("AWS::ElasticLoadBalancingV2::Listener", "Listener");
+        r.setPhysicalId(LISTENER_ARN);
+
+        provisioner.provision(r, mapper.createObjectNode().put("LoadBalancerArn", LB_ARN).put("Protocol", protocol)
+                .put("Port", "443").put("SslPolicy", policy), new ProvisionContext(ctx().engine(), REGION,
+                "000000000000", "my-stack", LISTENER_ARN, event -> { }, null, null, null, null, null, null,
+                new CfnPassedRoles(null, false), work));
+
+        String calls = r.getAttributes().get(CfnHandlerWork.CALLS_ATTR);
+        ObjectNode call = undone == null ? null : mapper.createObjectNode()
+                .put("operation", "elasticloadbalancing:ModifyListener");
+        if (call != null) {
+            call.putObject("body").put("ListenerArn", LISTENER_ARN).setAll((ObjectNode) mapper.readTree(undone));
+        }
+        assertEquals(call == null ? null : mapper.createArrayNode().add(call),
+                calls == null ? null : mapper.readTree(calls));
+    }
+
+    @Test
+    void anUpdateRefusedAtItsFirstStepAsksForNoUndo() {
+        AwsException refused = new AwsException("ValidationError", "refused", 400);
+        when(elb.describeListeners(REGION, null, List.of(LISTENER_ARN))).thenReturn(List.of(listener(LB_ARN)));
+        when(elb.modifyListener(any(), any(), any(), any(), any(), any(), any(), any(), any())).thenThrow(refused);
+        assertUndoIsNotAskedFor("Listener", LISTENER_ARN, "LoadBalancerArn", LB_ARN);
+
+        when(elb.describeRules(REGION, null, List.of(RULE_ARN))).thenReturn(List.of(rule(LISTENER_ARN)));
+        when(elb.modifyRule(any(), any(), any(), any(), any())).thenThrow(refused);
+        assertUndoIsNotAskedFor("ListenerRule", RULE_ARN, "ListenerArn", LISTENER_ARN);
+    }
+
+    private void assertUndoIsNotAskedFor(String type, String arn, String property, String value) {
+        ObjectNode props = mapper.createObjectNode().put(property, value);
+        props.putArray("Tags").addObject().put("Key", "new").put("Value", "2");
+        ProvisionContexts.assertUndoIsNotAskedFor(provisioner,
+                resource("AWS::ElasticLoadBalancingV2::" + type, "One"), props, ctx(arn));
+    }
+
+    // Catches: a rule given a new priority whose actions were then refused kept the new priority, so a
+    // rule that answered first no longer did after the failed update, and nothing moved it back.
+    @Test
+    void aRuleWhoseActionsAreRefusedAfterItsNewPriorityTookGetsItsPriorityBack() {
+        Rule current = rule(LISTENER_ARN);
+        current.setPriority("10");
+        when(elb.describeRules(REGION, null, List.of(RULE_ARN))).thenReturn(List.of(current));
+        keepPriority(current);
+        AwsException refused = new AwsException("TargetGroupNotFound", "no such target group", 400);
+        when(elb.modifyRule(eq(REGION), eq(RULE_ARN), anyList(), anyList(), any())).thenThrow(refused);
+        ObjectNode props = mapper.createObjectNode().put("ListenerArn", LISTENER_ARN).put("Priority", "20");
+        props.putArray("Actions").addObject().put("Type", "forward").put("TargetGroupArn", TG_ARN);
+
+        AwsException thrown = assertThrows(AwsException.class, () -> provisioner.provision(
+                resource("AWS::ElasticLoadBalancingV2::ListenerRule", "Rule"), props, ctx(RULE_ARN)));
+
+        assertSame(refused, thrown);
+        InOrder order = inOrder(elb);
+        order.verify(elb).setRulePriorities(REGION, Map.of(RULE_ARN, 20));
+        order.verify(elb).modifyRule(eq(REGION), eq(RULE_ARN), anyList(), anyList(), any());
+        order.verify(elb).setRulePriorities(REGION, Map.of(RULE_ARN, 10));
+    }
+
+    /** The service describes the rule it keeps, so setting the priority changes what the description says. */
+    private void keepPriority(Rule current) {
+        doAnswer(invocation -> {
+            Map<String, Integer> priorities = invocation.getArgument(1);
+            current.setPriority(String.valueOf(priorities.get(RULE_ARN)));
+            return null;
+        }).when(elb).setRulePriorities(eq(REGION), anyMap());
+    }
+
+    /** Gives {@code current} the actions of a modification, and those a rollback puts back. */
+    private void keepActions(Rule current) {
+        when(elb.modifyRule(eq(REGION), eq(RULE_ARN), anyList(), anyList(), any())).thenAnswer(modify -> {
+            current.setActions(modify.getArgument(3));
+            return current;
+        });
+        doAnswer(restore -> {
+            current.setActions(restore.<Rule>getArgument(2).getActions());
+            return null;
+        }).when(elb).restoreRuleSettings(eq(REGION), eq(RULE_ARN), any());
+    }
+
+    // Catches: a rule changed before its own tags were refused kept the change, in a stack that said it had rolled back.
+    @Test
+    void aRuleWhoseNewTagsAreRefusedGetsItsActionsBack() {
+        Rule current = rule(LISTENER_ARN);
+        when(elb.describeRules(REGION, null, List.of(RULE_ARN))).thenReturn(List.of(current));
+        keepActions(current);
+        when(elb.describeTags(List.of(RULE_ARN))).thenReturn(Map.of(RULE_ARN, Map.of()));
+        AwsException refused = new AwsException("TooManyTags", "too many", 400);
+        doThrow(refused).when(elb).addTags(List.of(RULE_ARN), Map.of("new", "2"));
+        ObjectNode props = mapper.createObjectNode().put("ListenerArn", LISTENER_ARN);
+        props.putArray("Actions").addObject().put("Type", "forward").put("TargetGroupArn", TG_ARN);
+        props.putArray("Tags").addObject().put("Key", "new").put("Value", "2");
+
+        assertSame(refused, assertThrows(AwsException.class, () -> provisioner.provision(
+                resource("AWS::ElasticLoadBalancingV2::ListenerRule", "Rule"), props, ctx(RULE_ARN))));
+
+        verify(elb).modifyRule(eq(REGION), eq(RULE_ARN), anyList(), anyList(), any());
+        assertEquals(List.of(), current.getActions());
+    }
+
+    // Catches: a rule whose earlier priority another rule had taken kept the failed update's actions too.
+    @Test
+    void aRuleWhosePriorityIsTakenGetsItsActionsBackAndIsOwedThePriority() {
+        Rule current = rule(LISTENER_ARN);
+        current.setPriority("10");
+        when(elb.describeRules(REGION, null, List.of(RULE_ARN))).thenReturn(List.of(current));
+        keepActions(current);
+        keepPriority(current);
+        ObjectNode props = mapper.createObjectNode().put("ListenerArn", LISTENER_ARN).put("Priority", "20");
+        props.putArray("Actions").addObject().put("Type", "forward").put("TargetGroupArn", TG_ARN);
+        StackResource r = resource("AWS::ElasticLoadBalancingV2::ListenerRule", "Rule");
+        provisioner.provision(r, props, ctx(RULE_ARN));
+        AwsException taken = new AwsException("PriorityInUse", "taken meanwhile", 400);
+        doThrow(taken).when(elb).setRulePriorities(REGION, Map.of(RULE_ARN, 10));
+
+        assertSame(taken, assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(r)));
+        assertEquals(List.of(), current.getActions());
+
+        // Once the priority is free, a ContinueUpdateRollback completes it.
+        keepPriority(current);
+        assertTrue(provisioner.rollbackUpdate(r));
+        assertEquals("10", current.getPriority());
+    }
+
+    @Test
+    void aRuleThatKeepsItsPriorityHasNoPriorityToGiveBack() {
+        Rule current = rule(LISTENER_ARN);
+        current.setPriority("10");
+        when(elb.describeRules(REGION, null, List.of(RULE_ARN))).thenReturn(List.of(current));
+        when(elb.modifyRule(eq(REGION), eq(RULE_ARN), anyList(), anyList(), any()))
+                .thenThrow(new AwsException("TargetGroupNotFound", "no such target group", 400));
+        ObjectNode props = mapper.createObjectNode().put("ListenerArn", LISTENER_ARN).put("Priority", "10");
+
+        assertThrows(AwsException.class, () -> provisioner.provision(
+                resource("AWS::ElasticLoadBalancingV2::ListenerRule", "Rule"), props, ctx(RULE_ARN)));
+
+        verify(elb, never()).setRulePriorities(anyString(), any());
+    }
+
+    @Test
+    void aRuleWhosePriorityCannotBeGivenBackReportsTheRefusedActionsAndKeepsTheOtherFailure() {
+        Rule current = rule(LISTENER_ARN);
+        current.setPriority("10");
+        when(elb.describeRules(REGION, null, List.of(RULE_ARN))).thenReturn(List.of(current));
+        AwsException refused = new AwsException("TargetGroupNotFound", "no such target group", 400);
+        when(elb.modifyRule(eq(REGION), eq(RULE_ARN), anyList(), anyList(), any())).thenThrow(refused);
+        keepPriority(current);
+        AwsException taken = new AwsException("PriorityInUse", "taken meanwhile", 400);
+        doThrow(taken).when(elb).setRulePriorities(REGION, Map.of(RULE_ARN, 10));
+        ObjectNode props = mapper.createObjectNode().put("ListenerArn", LISTENER_ARN).put("Priority", "20");
+
+        AwsException thrown = assertThrows(AwsException.class, () -> provisioner.provision(
+                resource("AWS::ElasticLoadBalancingV2::ListenerRule", "Rule"), props, ctx(RULE_ARN)));
+
+        assertSame(refused, thrown);
+        assertEquals(List.of(taken), List.of(thrown.getSuppressed()));
+    }
+
+    @Test
     void aRenamedLoadBalancerIsReplacedAndTheOldOneCleanedUpUnlessRetained() {
         LoadBalancer renamed = loadBalancer("web-v2");
         renamed.setLoadBalancerArn(LB_ARN.replace("/web/", "/web-v2/"));
-        when(elb.createLoadBalancer(eq(REGION), eq("web-v2"), isNull(), isNull(), isNull(), eq(TWO_SUBNETS), anyList(), any()))
+        when(elb.createLoadBalancer(eq(REGION), eq("web-v2"), isNull(), isNull(), isNull(), eq(TWO_SUBNETS), anyList(),
+                any(), anyMap()))
                 .thenReturn(renamed);
 
         StackResource r = resource("AWS::ElasticLoadBalancingV2::LoadBalancer", "Alb");
@@ -610,7 +1103,7 @@ class ElbV2CfnProvisionerTest {
         String otherLb = LB_ARN.replace("/web/", "/other/");
         when(elb.describeListeners(REGION, null, List.of(LISTENER_ARN))).thenReturn(List.of(listener(LB_ARN)));
         when(elb.createListener(eq(REGION), eq(otherLb), eq("HTTP"), eq(80), isNull(), anyList(), anyList(), isNull(),
-                eq(Map.of()))).thenReturn(listener(otherLb));
+                isNull(), eq(Map.of()))).thenReturn(listener(otherLb));
         doThrow(new AwsException("ResourceInUse", "still forwarding", 400)).when(elb).deleteListener(REGION, LISTENER_ARN);
         StackResource r = resource("AWS::ElasticLoadBalancingV2::Listener", "Listener");
         r = update(r, LISTENER_ARN, mapper.createObjectNode().put("LoadBalancerArn", otherLb));
@@ -631,7 +1124,7 @@ class ElbV2CfnProvisionerTest {
         String otherLb = LB_ARN.replace("/web/", "/other/");
         when(elb.describeListeners(REGION, null, List.of(LISTENER_ARN))).thenReturn(List.of(listener(LB_ARN)));
         when(elb.createListener(eq(REGION), eq(otherLb), eq("HTTP"), eq(80), isNull(), anyList(), anyList(), isNull(),
-                eq(Map.of()))).thenReturn(listener(otherLb));
+                isNull(), eq(Map.of()))).thenReturn(listener(otherLb));
         StackResource r = resource("AWS::ElasticLoadBalancingV2::Listener", "Listener");
         r.getAttributes().put("ListenerArn", LISTENER_ARN);
         r = update(r, LISTENER_ARN, mapper.createObjectNode().put("LoadBalancerArn", otherLb));
@@ -646,9 +1139,82 @@ class ElbV2CfnProvisionerTest {
         assertFalse(provisioner.hasReplacementUpdate(r));
     }
 
+    /** The name of the load balancer it replaces stays taken unless the template gives another one or another type. */
+    @ParameterizedTest
+    @CsvSource(value = {"Type, application, network, -", "Scheme, internal, internet-facing, -",
+            "Type, application, network, web"}, nullValues = "-")
+    void anotherTypeOrSchemeReplacesALoadBalancer(String property, String before, String after, String name) {
+        LoadBalancer other = loadBalancer("other");
+        other.setLoadBalancerArn(LB_ARN.replace("/web/", "/other/"));
+        when(elb.createLoadBalancer(any(), any(), any(), any(), any(), anyList(), anyList(), any(), anyMap()))
+                .thenReturn(other);
+        ObjectNode props = onTwoSubnets(mapper.createObjectNode().put(property, after));
+        if (name != null) {
+            props.put("Name", name);
+        }
+        ObjectNode prior = props.deepCopy().put(property, before);
+        StackResource r = resource("AWS::ElasticLoadBalancingV2::LoadBalancer", "Alb");
+        r.getAttributes().put("LoadBalancerName", "web");
+        r = ProvisionContexts.provisionUpdate(provisioner, withId(r, LB_ARN), props,
+                ProvisionContexts.standalone(LB_ARN, prior));
+
+        ArgumentCaptor<String> made = ArgumentCaptor.forClass(String.class);
+        verify(elb).createLoadBalancer(eq(REGION), made.capture(), any(), any(), any(), anyList(), anyList(), any(),
+                anyMap());
+        assertEquals(name != null, "web".equals(made.getValue()), made.getValue());
+        assertEquals(other.getLoadBalancerArn(), r.getPhysicalId());
+        assertEquals(LB_ARN, provisioner.updateCleanupPhysicalId(r));
+        verify(elb, never()).describeLoadBalancers(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void aReplacementUnderATakenNameIsRefusedAndChangesNothing() {
+        AwsException taken = new AwsException("DuplicateLoadBalancerName", "exists", 400);
+        when(elb.createLoadBalancer(any(), any(), any(), any(), any(), anyList(), anyList(), any(), anyMap()))
+                .thenThrow(taken);
+        ObjectNode props = onTwoSubnets(mapper.createObjectNode().put("Name", "web").put("Scheme", "internal"));
+        ObjectNode prior = props.deepCopy();
+        prior.remove("Scheme");
+        StackResource r = resource("AWS::ElasticLoadBalancingV2::LoadBalancer", "Alb");
+        r.getAttributes().put("LoadBalancerName", "web");
+
+        assertSame(taken, assertThrows(AwsException.class, () -> provisioner.provision(withId(r, LB_ARN), props,
+                ProvisionContexts.standalone(LB_ARN, prior))));
+
+        verify(elb, never()).describeLoadBalancers(any(), any(), any(), any(), any());
+        assertEquals(LB_ARN, r.getPhysicalId());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"Port, 80, 8080", "Protocol, HTTP, HTTPS", "ProtocolVersion, HTTP1, GRPC", "VpcId, vpc-1, vpc-2",
+            "TargetType, ip, instance", "IpAddressType, ipv4, ipv6"})
+    void anotherCreateOnlySettingReplacesATargetGroup(String property, String before, String after) {
+        TargetGroup other = targetGroup("other");
+        other.setTargetGroupArn(TG_ARN.replace("/web-tg/", "/other/"));
+        when(anyCreateTargetGroup(elb)).thenReturn(other);
+        ObjectNode props = mapper.createObjectNode().put("Port", "80").put(property, after);
+        ObjectNode prior = props.deepCopy().put(property, before);
+        StackResource r = resource("AWS::ElasticLoadBalancingV2::TargetGroup", "Group");
+        r.getAttributes().put("TargetGroupName", "web-tg");
+
+        r = ProvisionContexts.provisionUpdate(provisioner, withId(r, TG_ARN), props,
+                ProvisionContexts.standalone(TG_ARN, prior));
+
+        verify(elb).createTargetGroup(eq(REGION), argThat(name -> !"web-tg".equals(name)), any(), any(), any(), any(),
+                any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any());
+        assertEquals(other.getTargetGroupArn(), r.getPhysicalId());
+        assertEquals(TG_ARN, provisioner.updateCleanupPhysicalId(r));
+    }
+
+    private static StackResource withId(StackResource r, String physicalId) {
+        r.setPhysicalId(physicalId);
+        return r;
+    }
+
     @Test
     void anUnchangedLoadBalancerOrTargetGroupHasNothingToRollBack() {
-        when(elb.createLoadBalancer(eq(REGION), eq("web"), isNull(), isNull(), isNull(), anyList(), anyList(), any()))
+        when(elb.createLoadBalancer(eq(REGION), eq("web"), isNull(), isNull(), isNull(), anyList(), anyList(),
+                any(), anyMap()))
                 .thenThrow(new AwsException("DuplicateLoadBalancerName", "exists", 400));
         when(elb.describeLoadBalancers(REGION, null, List.of("web"), null, null)).thenReturn(List.of(loadBalancer("web")));
         StackResource lb = resource("AWS::ElasticLoadBalancingV2::LoadBalancer", "Alb");
@@ -673,9 +1239,14 @@ class ElbV2CfnProvisionerTest {
     }
 
     private StackResource keptLoadBalancerUpdatedTo(LoadBalancer existing, String... subnets) {
-        when(elb.createLoadBalancer(eq(REGION), eq("web"), isNull(), isNull(), isNull(), anyList(), anyList(), any()))
+        when(elb.createLoadBalancer(eq(REGION), eq("web"), isNull(), isNull(), isNull(), anyList(), anyList(),
+                any(), anyMap()))
                 .thenThrow(new AwsException("DuplicateLoadBalancerName", "exists", 400));
         when(elb.describeLoadBalancers(REGION, null, List.of("web"), null, null)).thenReturn(List.of(existing));
+        doAnswer(invocation -> {
+            existing.setAvailabilityZones(loadBalancerOn("web", subnets).getAvailabilityZones());
+            return null;
+        }).when(elb).setSubnets(REGION, LB_ARN, List.of(subnets), Map.of(), null);
         ObjectNode props = mapper.createObjectNode().put("Name", "web");
         ArrayNode subnetList = props.putArray("Subnets");
         for (String subnet : subnets) {
@@ -692,11 +1263,11 @@ class ElbV2CfnProvisionerTest {
         StackResource lb = keptLoadBalancerUpdatedTo(loadBalancerOn("web", "subnet-1", "subnet-2"),
                 "subnet-1", "subnet-3");
 
-        verify(elb).setSubnets(REGION, LB_ARN, List.of("subnet-1", "subnet-3"));
+        verify(elb).setSubnets(REGION, LB_ARN, List.of("subnet-1", "subnet-3"), Map.of(), null);
         assertEquals(LB_ARN, lb.getPhysicalId());
 
         assertTrue(provisioner.rollbackUpdate(lb));
-        verify(elb).restoreSubnetSnapshot(REGION, LB_ARN, List.of("subnet-1", "subnet-2"));
+        verify(elb).restoreSubnetSnapshot(REGION, LB_ARN, List.of("subnet-1", "subnet-2"), Map.of());
     }
 
     /** The subnets a load balancer is on, as its hidden uses attributes record them. */
@@ -713,7 +1284,7 @@ class ElbV2CfnProvisionerTest {
     @Test
     void theLoadBalancerRecordsTheSubnetsItIsOnAcrossAMoveAndAMoveBack() {
         when(elb.createLoadBalancer(eq(REGION), eq("web"), isNull(), isNull(), isNull(),
-                eq(List.of("subnet-1", "subnet-2")), anyList(), any()))
+                eq(List.of("subnet-1", "subnet-2")), anyList(), any(), anyMap()))
                 .thenReturn(loadBalancerOn("web", "subnet-1", "subnet-2"));
         ObjectNode props = mapper.createObjectNode().put("Name", "web");
         props.putArray("Subnets").add("subnet-1").add("subnet-2");
@@ -736,7 +1307,8 @@ class ElbV2CfnProvisionerTest {
      */
     @Test
     void anUpdateThatNamesNoSubnetsLeavesTheKeptLoadBalancerOnItsSubnets() {
-        when(elb.createLoadBalancer(eq(REGION), eq("web"), isNull(), isNull(), isNull(), anyList(), anyList(), any()))
+        when(elb.createLoadBalancer(eq(REGION), eq("web"), isNull(), isNull(), isNull(), anyList(), anyList(),
+                any(), anyMap()))
                 .thenThrow(new AwsException("DuplicateLoadBalancerName", "exists", 400));
         when(elb.describeLoadBalancers(REGION, null, List.of("web"), null, null))
                 .thenReturn(List.of(loadBalancerOn("web", "subnet-1", "subnet-2")));
@@ -747,7 +1319,7 @@ class ElbV2CfnProvisionerTest {
 
         assertEquals(Set.of("subnet-1", "subnet-2"), usedSubnets(lb));
         assertTrue(provisioner.rollbackUpdate(lb));
-        verify(elb, never()).setSubnets(anyString(), anyString(), anyList());
+        verify(elb, never()).setSubnets(anyString(), anyString(), anyList(), anyMap(), any());
     }
 
     /**
@@ -758,11 +1330,11 @@ class ElbV2CfnProvisionerTest {
     @Test
     void aRollbackMovesALoadBalancerSavedWithoutSubnetsBackOntoNone() {
         StackResource lb = keptLoadBalancerUpdatedTo(loadBalancerOn("web"), "subnet-1", "subnet-2");
-        verify(elb).setSubnets(REGION, LB_ARN, List.of("subnet-1", "subnet-2"));
+        verify(elb).setSubnets(REGION, LB_ARN, List.of("subnet-1", "subnet-2"), Map.of(), null);
 
         assertTrue(provisioner.rollbackUpdate(lb));
 
-        verify(elb).restoreSubnetSnapshot(REGION, LB_ARN, List.of());
+        verify(elb).restoreSubnetSnapshot(REGION, LB_ARN, List.of(), Map.of());
         assertEquals(Set.of(), usedSubnets(lb));
     }
 
@@ -772,7 +1344,7 @@ class ElbV2CfnProvisionerTest {
                 "subnet-2", "subnet-1");
 
         assertTrue(provisioner.rollbackUpdate(lb));
-        verify(elb, never()).setSubnets(anyString(), anyString(), anyList());
+        verify(elb, never()).setSubnets(anyString(), anyString(), anyList(), anyMap(), any());
     }
 
     @Test
@@ -784,8 +1356,8 @@ class ElbV2CfnProvisionerTest {
         provisioner.completeUpdate(lb);
 
         assertTrue(provisioner.rollbackUpdate(lb));
-        verify(elb).setSubnets(REGION, LB_ARN, List.of("subnet-1", "subnet-3"));
-        verify(elb, never()).restoreSubnetSnapshot(REGION, LB_ARN, List.of("subnet-1", "subnet-2"));
+        verify(elb).setSubnets(REGION, LB_ARN, List.of("subnet-1", "subnet-3"), Map.of(), null);
+        verify(elb, never()).restoreSubnetSnapshot(REGION, LB_ARN, List.of("subnet-1", "subnet-2"), Map.of());
     }
 
     @Test
@@ -793,12 +1365,12 @@ class ElbV2CfnProvisionerTest {
         StackResource lb = keptLoadBalancerUpdatedTo(loadBalancerOn("web", "subnet-1", "subnet-2"),
                 "subnet-1", "subnet-3");
         doThrow(new AwsException("SubnetNotFound", "The subnet ID 'subnet-2' does not exist", 400)).doNothing()
-                .when(elb).restoreSubnetSnapshot(REGION, LB_ARN, List.of("subnet-1", "subnet-2"));
+                .when(elb).restoreSubnetSnapshot(REGION, LB_ARN, List.of("subnet-1", "subnet-2"), Map.of());
 
         AwsException failure = assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(lb));
         assertEquals("SubnetNotFound", failure.getErrorCode());
         assertTrue(provisioner.rollbackUpdate(lb));
-        verify(elb, times(2)).restoreSubnetSnapshot(REGION, LB_ARN, List.of("subnet-1", "subnet-2"));
+        verify(elb, times(2)).restoreSubnetSnapshot(REGION, LB_ARN, List.of("subnet-1", "subnet-2"), Map.of());
     }
 
     @Test
@@ -809,7 +1381,7 @@ class ElbV2CfnProvisionerTest {
         provisioner.clearUpdate(lb);
 
         assertTrue(provisioner.rollbackUpdate(lb));
-        verify(elb, never()).restoreSubnetSnapshot(REGION, LB_ARN, List.of("subnet-1", "subnet-2"));
+        verify(elb, never()).restoreSubnetSnapshot(REGION, LB_ARN, List.of("subnet-1", "subnet-2"), Map.of());
     }
 
     @Test
@@ -822,33 +1394,42 @@ class ElbV2CfnProvisionerTest {
         provisioner.provision(lb, props, ctx(LB_ARN));
 
         assertTrue(provisioner.rollbackUpdate(lb));
-        verify(elb, never()).restoreSubnetSnapshot(REGION, LB_ARN, List.of("subnet-1", "subnet-2"));
+        verify(elb, never()).restoreSubnetSnapshot(REGION, LB_ARN, List.of("subnet-1", "subnet-2"), Map.of());
     }
 
     @Test
-    void aCreateThatFindsTheNameTakenLeavesThatLoadBalancerOnItsSubnetsAndTags() {
-        when(elb.createLoadBalancer(eq(REGION), eq("web"), isNull(), isNull(), isNull(), anyList(), anyList(), any()))
-                .thenThrow(new AwsException("DuplicateLoadBalancerName", "exists", 400));
+    void aLoadBalancerOfSomebodyElseIsNotTakenOver() {
+        AwsException taken = new AwsException("DuplicateLoadBalancerName", "exists", 400);
+        when(elb.createLoadBalancer(eq(REGION), eq("web"), isNull(), isNull(), isNull(), anyList(), anyList(),
+                any(), anyMap())).thenThrow(taken);
         when(elb.describeLoadBalancers(REGION, null, List.of("web"), null, null))
                 .thenReturn(List.of(loadBalancerOn("web", "subnet-1", "subnet-2")));
         ObjectNode props = mapper.createObjectNode().put("Name", "web");
         props.putArray("Subnets").add("subnet-3").add("subnet-4");
-        props.putArray("Tags").addObject().put("Key", "team").put("Value", "a");
+        StackResource r = resource("AWS::ElasticLoadBalancingV2::LoadBalancer", "Alb");
 
-        provisioner.provision(resource("AWS::ElasticLoadBalancingV2::LoadBalancer", "Alb"), props, ctx());
+        assertSame(taken, assertThrows(AwsException.class, () -> provisioner.provision(r, props, ctx())));
 
-        verify(elb, never()).setSubnets(anyString(), anyString(), anyList());
-        verify(elb, never()).addTags(anyList(), any());
+        assertNull(r.getPhysicalId(), "the stack would delete what it has no part in");
+        // An update whose own load balancer is gone meets another one under the name as well.
+        assertSame(taken, assertThrows(AwsException.class,
+                () -> provisioner.provision(r, props, ctx(LB_ARN.replace("/web/", "/gone/")))));
+        verify(elb, never()).setSubnets(anyString(), anyString(), anyList(), anyMap(), any());
     }
 
     @Test
-    void subnetMappingsGiveTheSubnetsWhenSubnetsIsAbsent() {
+    void subnetMappingsGiveTheSubnetsAndTheirAddressesWhenSubnetsIsAbsent() {
         when(elb.createLoadBalancer(eq(REGION), eq("nlb"), isNull(), eq("network"), isNull(),
-                eq(List.of("subnet-1", "subnet-2")), anyList(), any())).thenReturn(loadBalancer("nlb"));
+                eq(List.of("subnet-1", "subnet-2", "subnet-3")), anyList(), any(),
+                eq(Map.of("subnet-1", new SubnetAddresses("eipalloc-1", null, "2001:db8::1234"),
+                        "subnet-3", new SubnetAddresses(null, "10.0.3.8", null)))))
+                .thenReturn(loadBalancer("nlb"));
         ObjectNode props = mapper.createObjectNode().put("Name", "nlb").put("Type", "network");
         ArrayNode mappings = props.putArray("SubnetMappings");
-        mappings.addObject().put("SubnetId", "subnet-1").put("AllocationId", "eipalloc-1");
+        mappings.addObject().put("SubnetId", "subnet-1").put("AllocationId", "eipalloc-1")
+                .put("IPv6Address", "2001:db8::1234");
         mappings.addObject().put("SubnetId", "subnet-2");
+        mappings.addObject().put("SubnetId", "subnet-3").put("PrivateIPv4Address", "10.0.3.8");
 
         StackResource r = resource("AWS::ElasticLoadBalancingV2::LoadBalancer", "Nlb");
         provisioner.provision(r, props, ctx());
@@ -870,7 +1451,8 @@ class ElbV2CfnProvisionerTest {
 
         assertEquals("InvalidRequest", e.getErrorCode());
         assertTrue(e.getMessage().contains("#/SubnetMappings/0: required key [SubnetId] not found"), e.getMessage());
-        verify(elb, never()).createLoadBalancer(anyString(), anyString(), any(), any(), any(), anyList(), anyList(), any());
+        verify(elb, never()).createLoadBalancer(anyString(), anyString(), any(), any(), any(), anyList(), anyList(),
+                any(), anyMap());
     }
 
     /** The same mapping on an update of a kept load balancer fails before it is moved anywhere. */
@@ -886,8 +1468,9 @@ class ElbV2CfnProvisionerTest {
         AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(lb, props, ctx(LB_ARN)));
 
         assertTrue(e.getMessage().contains("#/SubnetMappings/1: required key [SubnetId] not found"), e.getMessage());
-        verify(elb, never()).createLoadBalancer(anyString(), anyString(), any(), any(), any(), anyList(), anyList(), any());
-        verify(elb, never()).setSubnets(anyString(), anyString(), anyList());
+        verify(elb, never()).createLoadBalancer(anyString(), anyString(), any(), any(), any(), anyList(), anyList(),
+                any(), anyMap());
+        verify(elb, never()).setSubnets(anyString(), anyString(), anyList(), anyMap(), any());
     }
 
     /**
@@ -897,7 +1480,7 @@ class ElbV2CfnProvisionerTest {
     @Test
     void aBlankSubnetIdIsPassedOnRatherThanDropped() {
         when(elb.createLoadBalancer(eq(REGION), eq("nlb"), isNull(), eq("network"), isNull(),
-                eq(List.of(" ")), anyList(), any()))
+                eq(List.of(" ")), anyList(), any(), anyMap()))
                 .thenThrow(new AwsException("SubnetNotFound", "The subnet ID ' ' does not exist", 400));
         ObjectNode props = mapper.createObjectNode().put("Name", "nlb").put("Type", "network");
         props.putArray("SubnetMappings").addObject().put("SubnetId", " ");
@@ -915,12 +1498,12 @@ class ElbV2CfnProvisionerTest {
     @Test
     void anUpdateWithABlankSubnetIdIsRefusedByTheMoveAndKeepsNoSnapshot() {
         when(elb.createLoadBalancer(eq(REGION), eq("web"), isNull(), eq("network"), isNull(), anyList(), anyList(),
-                any())).thenThrow(new AwsException("DuplicateLoadBalancerName", "exists", 400));
+                any(), anyMap())).thenThrow(new AwsException("DuplicateLoadBalancerName", "exists", 400));
         LoadBalancer kept = loadBalancerOn("web", "subnet-1", "subnet-2");
         kept.setType("network");
         when(elb.describeLoadBalancers(REGION, null, List.of("web"), null, null)).thenReturn(List.of(kept));
         doThrow(new AwsException("SubnetNotFound", "The subnet ID ' ' does not exist", 400))
-                .when(elb).setSubnets(REGION, LB_ARN, List.of(" "));
+                .when(elb).setSubnets(REGION, LB_ARN, List.of(" "), Map.of(), null);
         ObjectNode props = mapper.createObjectNode().put("Name", "web").put("Type", "network");
         props.putArray("SubnetMappings").addObject().put("SubnetId", " ");
         StackResource lb = resource("AWS::ElasticLoadBalancingV2::LoadBalancer", "Nlb");
@@ -947,14 +1530,15 @@ class ElbV2CfnProvisionerTest {
 
         assertEquals("ValidationError", e.getErrorCode());
         assertEquals("You can specify either subnets or subnet mappings, not both", e.getMessage());
-        verify(elb, never()).createLoadBalancer(anyString(), anyString(), any(), any(), any(), anyList(), anyList(), any());
+        verify(elb, never()).createLoadBalancer(anyString(), anyString(), any(), any(), any(), anyList(), anyList(),
+                any(), anyMap());
     }
 
     /** An empty {@code SubnetMappings} beside {@code Subnets}, as an Fn::If that drops each leaves, is allowed. */
     @Test
     void anEmptySubnetMappingsBesideSubnetsIsAllowed() {
         when(elb.createLoadBalancer(eq(REGION), eq("alb"), isNull(), isNull(), isNull(),
-                eq(List.of("subnet-1", "subnet-2")), anyList(), any())).thenReturn(loadBalancer("alb"));
+                eq(List.of("subnet-1", "subnet-2")), anyList(), any(), anyMap())).thenReturn(loadBalancer("alb"));
         ObjectNode props = mapper.createObjectNode().put("Name", "alb");
         props.putArray("Subnets").add("subnet-1").add("subnet-2");
         props.putArray("SubnetMappings");
@@ -977,20 +1561,72 @@ class ElbV2CfnProvisionerTest {
         AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(lb, props, ctx(LB_ARN)));
 
         assertEquals("ValidationError", e.getErrorCode());
-        verify(elb, never()).createLoadBalancer(anyString(), anyString(), any(), any(), any(), anyList(), anyList(), any());
-        verify(elb, never()).setSubnets(anyString(), anyString(), anyList());
+        verify(elb, never()).createLoadBalancer(anyString(), anyString(), any(), any(), any(), anyList(), anyList(),
+                any(), anyMap());
+        verify(elb, never()).setSubnets(anyString(), anyString(), anyList(), anyMap(), any());
+    }
+
+    /** A stack that goes back gives a listener and a rule the actions they had, also ones a new request may not ask for. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aStackThatGoesBackTakesTheFormerActionsOfAListenerAndARule(boolean created) {
+        String listenerType = "AWS::ElasticLoadBalancingV2::Listener";
+        String ruleType = "AWS::ElasticLoadBalancingV2::ListenerRule";
+        when(elb.describeListeners(REGION, null, List.of(LISTENER_ARN))).thenReturn(List.of(listener(LB_ARN)));
+        when(elb.describeRules(REGION, null, List.of(RULE_ARN))).thenReturn(List.of(rule(LISTENER_ARN)));
+        when(elb.createListener(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), eq(true)))
+                .thenReturn(listener(LB_ARN));
+        when(elb.createRule(any(), any(), any(), anyInt(), any(), any(), any(), eq(true)))
+                .thenReturn(rule(LISTENER_ARN));
+        ObjectNode listener = mapper.createObjectNode().put("LoadBalancerArn", LB_ARN);
+        listener.putArray("DefaultActions").addObject().put("Type", "forward").put("TargetGroupArn", TG_ARN);
+        ObjectNode rule = mapper.createObjectNode().put("ListenerArn", LISTENER_ARN).put("Priority", "1");
+        rule.putArray("Conditions").addObject().put("Field", "path-pattern").putArray("Values").add("/a/*");
+        rule.set("Actions", listener.get("DefaultActions"));
+        ObjectNode otherListener = listener.deepCopy();
+        otherListener.withArray("DefaultActions").addObject().put("Type", "fixed-response");
+        ObjectNode otherRule = rule.deepCopy();
+        otherRule.withArray("Actions").addObject().put("Type", "fixed-response");
+
+        provisioner.provision(withId(resource(listenerType, "Listener"), created ? null : LISTENER_ARN), listener,
+                ProvisionContexts.goingBack(listenerType, created ? null : LISTENER_ARN, otherListener, listener));
+        provisioner.provision(withId(resource(ruleType, "Rule"), created ? null : RULE_ARN), rule,
+                ProvisionContexts.goingBack(ruleType, created ? null : RULE_ARN, otherRule, rule));
+
+        verify(elb, times(created ? 1 : 0)).createListener(eq(REGION), eq(LB_ARN), eq("HTTP"), eq(80), isNull(),
+                anyList(), anyList(), isNull(), isNull(), eq(Map.of()), eq(true));
+        verify(elb, times(created ? 1 : 0)).createRule(eq(REGION), eq(LISTENER_ARN), anyList(), eq(1), anyList(),
+                eq(List.of()), eq(Map.of()), eq(true));
+        verify(elb, times(created ? 0 : 1)).modifyListener(eq(REGION), eq(LISTENER_ARN), eq("HTTP"), eq(80), isNull(),
+                anyList(), anyList(), isNull(), isNull(), eq(true));
+        verify(elb, times(created ? 0 : 1)).modifyRule(eq(REGION), eq(RULE_ARN), anyList(), anyList(), any(), eq(true));
     }
 
     @Test
-    void anInPlaceListenerUpdateIsNotRolledBackHere() {
-        when(elb.describeListeners(REGION, null, List.of(LISTENER_ARN))).thenReturn(List.of(listener(LB_ARN)));
-        when(elb.modifyListener(eq(REGION), eq(LISTENER_ARN), eq("HTTP"), eq(8080), isNull(), anyList(), anyList(), isNull()))
-                .thenReturn(listener(LB_ARN));
-        StackResource r = resource("AWS::ElasticLoadBalancingV2::Listener", "Listener");
-        r = update(r, LISTENER_ARN,
+    void anInPlaceListenerUpdateIsRolledBackToTheListenersEarlierSettings() {
+        Listener stored = listener(LB_ARN);
+        stored.setPort(80);
+        when(elb.describeListeners(REGION, null, List.of(LISTENER_ARN))).thenReturn(List.of(stored));
+        when(elb.modifyListener(eq(REGION), eq(LISTENER_ARN), eq("HTTP"), eq(8080), isNull(), anyList(), anyList(),
+                isNull(), isNull()))
+                .thenAnswer(modify -> {
+                    stored.setPort(8080);
+                    return stored;
+                });
+        StackResource r = update(resource("AWS::ElasticLoadBalancingV2::Listener", "Listener"), LISTENER_ARN,
                 mapper.createObjectNode().put("LoadBalancerArn", LB_ARN).put("Port", "8080"));
 
-        assertFalse(provisioner.rollbackUpdate(r), "no replacement means nothing this helper can undo");
+        // A restore that fails is owed until a ContinueUpdateRollback completes it.
+        doThrow(new AwsException("CertificateNotFound", "gone", 400)).doNothing()
+                .when(elb).restoreListenerSettings(eq(REGION), eq(LISTENER_ARN), any());
+        assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(r));
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        ArgumentCaptor<Listener> restored = ArgumentCaptor.forClass(Listener.class);
+        verify(elb, times(2)).restoreListenerSettings(eq(REGION), eq(LISTENER_ARN), restored.capture());
+        assertEquals(80, restored.getValue().getPort());
+        assertTrue(provisioner.rollbackUpdate(r));
+        verify(elb, times(2)).restoreListenerSettings(any(), any(), any());
         verify(elb, never()).deleteListener(anyString(), anyString());
     }
 
@@ -998,7 +1634,8 @@ class ElbV2CfnProvisionerTest {
     void aRollbackWhoseDeleteFailsStillPointsTheResourceAtThePriorAndPropagates() {
         LoadBalancer renamed = loadBalancer("web-v2");
         renamed.setLoadBalancerArn(LB_ARN.replace("/web/", "/web-v2/"));
-        when(elb.createLoadBalancer(eq(REGION), eq("web-v2"), isNull(), isNull(), isNull(), eq(TWO_SUBNETS), anyList(), any()))
+        when(elb.createLoadBalancer(eq(REGION), eq("web-v2"), isNull(), isNull(), isNull(), eq(TWO_SUBNETS), anyList(),
+                any(), anyMap()))
                 .thenReturn(renamed);
         doThrow(new AwsException("ResourceInUse", "listeners attached", 400))
                 .when(elb).deleteLoadBalancer(REGION, renamed.getLoadBalancerArn());
@@ -1031,7 +1668,8 @@ class ElbV2CfnProvisionerTest {
         String orphanArn = LB_ARN.replace("/web/", "/web-v2/");
         LoadBalancer renamed = loadBalancer("web-v2");
         renamed.setLoadBalancerArn(orphanArn);
-        when(elb.createLoadBalancer(eq(REGION), eq("web-v2"), isNull(), isNull(), isNull(), eq(TWO_SUBNETS), anyList(), any()))
+        when(elb.createLoadBalancer(eq(REGION), eq("web-v2"), isNull(), isNull(), isNull(), eq(TWO_SUBNETS), anyList(),
+                any(), anyMap()))
                 .thenReturn(renamed);
         doThrow(new AwsException("ResourceInUse", "listeners attached", 400)).when(elb).deleteLoadBalancer(REGION, orphanArn);
         StackResource r = resource("AWS::ElasticLoadBalancingV2::LoadBalancer", "Alb");
@@ -1042,7 +1680,8 @@ class ElbV2CfnProvisionerTest {
         assertEquals(LB_ARN, r.getPhysicalId());
 
         // The next update keeps the name: nothing replaced, but the orphan is still owed.
-        when(elb.createLoadBalancer(eq(REGION), eq("web"), isNull(), isNull(), isNull(), anyList(), anyList(), any()))
+        when(elb.createLoadBalancer(eq(REGION), eq("web"), isNull(), isNull(), isNull(), anyList(), anyList(),
+                any(), anyMap()))
                 .thenThrow(new AwsException("DuplicateLoadBalancerName", "exists", 400));
         when(elb.describeLoadBalancers(REGION, null, List.of("web"), null, null)).thenReturn(List.of(loadBalancer("web")));
         r = update(r, LB_ARN, mapper.createObjectNode().put("Name", "web"));
@@ -1055,7 +1694,8 @@ class ElbV2CfnProvisionerTest {
         // A later replacement adds the prior to the same list; the committed cleanup deletes both.
         LoadBalancer third = loadBalancer("web-v3");
         third.setLoadBalancerArn(LB_ARN.replace("/web/", "/web-v3/"));
-        when(elb.createLoadBalancer(eq(REGION), eq("web-v3"), isNull(), isNull(), isNull(), eq(TWO_SUBNETS), anyList(), any()))
+        when(elb.createLoadBalancer(eq(REGION), eq("web-v3"), isNull(), isNull(), isNull(), eq(TWO_SUBNETS), anyList(),
+                any(), anyMap()))
                 .thenReturn(third);
         r = update(r, LB_ARN, onTwoSubnets(mapper.createObjectNode().put("Name", "web-v3")));
         Mockito.reset(elb);
@@ -1072,7 +1712,8 @@ class ElbV2CfnProvisionerTest {
         String orphanArn = LB_ARN.replace("/web/", "/web-v2/");
         LoadBalancer renamed = loadBalancer("web-v2");
         renamed.setLoadBalancerArn(orphanArn);
-        when(elb.createLoadBalancer(eq(REGION), eq("web-v2"), isNull(), isNull(), isNull(), eq(TWO_SUBNETS), anyList(), any()))
+        when(elb.createLoadBalancer(eq(REGION), eq("web-v2"), isNull(), isNull(), isNull(), eq(TWO_SUBNETS), anyList(),
+                any(), anyMap()))
                 .thenReturn(renamed);
         doThrow(new AwsException("ResourceInUse", "listeners attached", 400)).when(elb).deleteLoadBalancer(REGION, orphanArn);
         StackResource r = resource("AWS::ElasticLoadBalancingV2::LoadBalancer", "Alb");
@@ -1082,7 +1723,8 @@ class ElbV2CfnProvisionerTest {
         assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(replacement));
         LoadBalancer third = loadBalancer("web-v3");
         third.setLoadBalancerArn(LB_ARN.replace("/web/", "/web-v3/"));
-        when(elb.createLoadBalancer(eq(REGION), eq("web-v3"), isNull(), isNull(), isNull(), eq(TWO_SUBNETS), anyList(), any()))
+        when(elb.createLoadBalancer(eq(REGION), eq("web-v3"), isNull(), isNull(), isNull(), eq(TWO_SUBNETS), anyList(),
+                any(), anyMap()))
                 .thenReturn(third);
         r = update(r, LB_ARN, onTwoSubnets(mapper.createObjectNode().put("Name", "web-v3")));
 
@@ -1106,7 +1748,8 @@ class ElbV2CfnProvisionerTest {
         String orphanArn = LB_ARN.replace("/web/", "/web-v2/");
         LoadBalancer renamed = loadBalancer("web-v2");
         renamed.setLoadBalancerArn(orphanArn);
-        when(elb.createLoadBalancer(eq(REGION), eq("web-v2"), isNull(), isNull(), isNull(), eq(TWO_SUBNETS), anyList(), any()))
+        when(elb.createLoadBalancer(eq(REGION), eq("web-v2"), isNull(), isNull(), isNull(), eq(TWO_SUBNETS), anyList(),
+                any(), anyMap()))
                 .thenReturn(renamed);
         doThrow(new AwsException("ResourceInUse", "listeners attached", 400)).when(elb).deleteLoadBalancer(REGION, orphanArn);
         StackResource r = resource("AWS::ElasticLoadBalancingV2::LoadBalancer", "Alb");
@@ -1123,7 +1766,8 @@ class ElbV2CfnProvisionerTest {
         // A later replacement lists the prior beside the exhausted orphan; its delete fails once.
         LoadBalancer third = loadBalancer("web-v3");
         third.setLoadBalancerArn(LB_ARN.replace("/web/", "/web-v3/"));
-        when(elb.createLoadBalancer(eq(REGION), eq("web-v3"), isNull(), isNull(), isNull(), eq(TWO_SUBNETS), anyList(), any()))
+        when(elb.createLoadBalancer(eq(REGION), eq("web-v3"), isNull(), isNull(), isNull(), eq(TWO_SUBNETS), anyList(),
+                any(), anyMap()))
                 .thenReturn(third);
         r = update(r, LB_ARN, onTwoSubnets(mapper.createObjectNode().put("Name", "web-v3")));
         doThrow(new AwsException("ResourceInUse", "listeners attached", 400)).when(elb).deleteLoadBalancer(REGION, LB_ARN);
@@ -1148,7 +1792,8 @@ class ElbV2CfnProvisionerTest {
         String orphanArn = LB_ARN.replace("/web/", "/web-v2/");
         LoadBalancer renamed = loadBalancer("web-v2");
         renamed.setLoadBalancerArn(orphanArn);
-        when(elb.createLoadBalancer(eq(REGION), eq("web-v2"), isNull(), isNull(), isNull(), eq(TWO_SUBNETS), anyList(), any()))
+        when(elb.createLoadBalancer(eq(REGION), eq("web-v2"), isNull(), isNull(), isNull(), eq(TWO_SUBNETS), anyList(),
+                any(), anyMap()))
                 .thenReturn(renamed);
         doThrow(new AwsException("ResourceInUse", "listeners attached", 400)).when(elb).deleteLoadBalancer(REGION, orphanArn);
         StackResource prior = resource("AWS::ElasticLoadBalancingV2::LoadBalancer", "Alb");
@@ -1338,6 +1983,52 @@ class ElbV2CfnProvisionerTest {
         verifyHealthRestored(1);
     }
 
+    /** An update of the kept group from {@code prior} to {@code props}, each of them health check settings. */
+    private void healthUpdated(ObjectNode prior, ObjectNode props) throws Exception {
+        priorHealth();
+        keptTargetGroupUpdatedTo(List.of(), props, null,
+                ProvisionContexts.update(REGION, "000000000000", "my-stack", TG_ARN, prior.toString()));
+    }
+
+    @Test
+    void droppedHealthSettingsGoBackToTheirDefaultsAndARollbackRestoresThem() throws Exception {
+        group.setProtocol("HTTP");
+        group.setTargetType("ip");
+        healthUpdated(changedHealth().put("Port", "80"), declaring());
+
+        verify(elb).modifyTargetGroup(REGION, TG_ARN, "HTTP", "traffic-port", true, "/", 30, 5, 5, 2, "200", null);
+        assertTrue(provisioner.rollbackUpdate(tgResource));
+        verifyHealthRestored(1);
+    }
+
+    @Test
+    void aTcpGroupThatDropsItsHttpCheckGetsATcpCheckWithoutPathAndMatcher() throws Exception {
+        group.setProtocol("TCP");
+        group.setTargetType("ip");
+        healthUpdated(changedHealth().put("Port", "80"), declaring());
+
+        verify(elb).modifyTargetGroup(REGION, TG_ARN, "TCP", "traffic-port", true, null, 30, 5, 5, 2, null, null);
+    }
+
+    @Test
+    void aDroppedMatcherOfAGrpcGroupGoesBackToTheGrpcDefault() throws Exception {
+        group.setProtocol("HTTP");
+        group.setProtocolVersion("GRPC");
+        ObjectNode prior = declaring().put("HealthCheckProtocol", "HTTP");
+        prior.putObject("Matcher").put("GrpcCode", "0-5");
+        healthUpdated(prior, declaring().put("HealthCheckProtocol", "HTTP"));
+
+        verify(elb).modifyTargetGroup(REGION, TG_ARN, "HTTP", null, null, null, null, null, null, null, "200", "12");
+    }
+
+    @Test
+    void onlyTheDroppedHealthSettingIsReset() throws Exception {
+        healthUpdated(declaring().put("HealthCheckIntervalSeconds", 11).put("HealthCheckPort", "81"),
+                declaring().put("HealthCheckPort", "82"));
+
+        verify(elb).modifyTargetGroup(REGION, TG_ARN, null, "82", null, null, 30, null, null, null, null, null);
+    }
+
     @Test
     void matcherUpdateIncludesTheGrpcCodeAndRestoresItOnRollback() {
         group.setHealthCheckProtocol("HTTP");
@@ -1354,16 +2045,24 @@ class ElbV2CfnProvisionerTest {
                 argThat(saved -> "0".equals(saved.getGrpcMatcher()) && "200".equals(saved.getMatcher())));
     }
 
-    @ParameterizedTest
-    @ValueSource(booleans = {false, true})
-    void createOrDuplicateWithoutPriorOwnershipDoesNotModifyHealth(boolean duplicate) {
+    @Test
+    void aTargetGroupOfSomebodyElseIsNotTakenOver() {
+        AwsException taken = new AwsException("DuplicateTargetGroupName", "exists", 400);
+        when(anyCreateTargetGroup(elb)).thenThrow(taken);
+        when(elb.describeTargetGroups(REGION, null, null, List.of("web-tg"))).thenReturn(List.of(group));
+        ObjectNode props = changedHealth(target("10.0.0.5", 80, null)).put("Name", "web-tg");
+
+        assertSame(taken, assertThrows(AwsException.class, () -> provisioner.provision(tgResource, props, ctx())));
+
+        assertNull(tgResource.getPhysicalId(), "the stack would delete what it has no part in");
+        verify(elb, never()).registerTargets(any(), any(), anyList());
+        verify(elb, never()).deleteTargetGroup(any(), any());
+    }
+
+    @Test
+    void aCreateDoesNotModifyHealth() {
         priorHealth();
-        if (duplicate) {
-            when(anyCreateTargetGroup(elb)).thenThrow(new AwsException("DuplicateTargetGroupName", "exists", 400));
-            when(elb.describeTargetGroups(REGION, null, null, List.of("web-tg"))).thenReturn(List.of(group));
-        } else {
-            when(anyCreateTargetGroup(elb)).thenReturn(group);
-        }
+        when(anyCreateTargetGroup(elb)).thenReturn(group);
         provisioner.provision(tgResource, changedHealth().put("Name", "web-tg"), ctx());
 
         verify(elb, never()).modifyTargetGroup(any(), any(), any(), any(), any(),
@@ -1381,6 +2080,91 @@ class ElbV2CfnProvisionerTest {
         verifyHealthRestored(1);
         assertFalse(tgResource.getAttributes().containsKey(HEALTH_SNAPSHOT));
         verify(elb, never()).deleteTargetGroup(any(), any());
+    }
+
+    @Test
+    void anUpdateSendsNoAttributeValueTheTargetGroupHas() {
+        when(elb.describeTargetGroupAttributes(REGION, TG_ARN))
+                .thenReturn(Map.of("proxy_protocol_v2.enabled", "false", "earlier.key", "x"));
+        ObjectNode desired = declaring();
+        desired.putArray("TargetGroupAttributes")
+                .add(mapper.createObjectNode().put("Key", "earlier.key").put("Value", "x"))
+                .add(mapper.createObjectNode().put("Key", "proxy_protocol_v2.enabled").put("Value", "true"));
+
+        keptTargetGroupUpdatedTo(List.of(), desired, null);
+
+        verify(elb).modifyTargetGroupAttributes(REGION, TG_ARN, Map.of("proxy_protocol_v2.enabled", "true"));
+    }
+
+    @Test
+    void registrationFailureRestoresDeclaredAttributesAndHealthIndependently() {
+        priorHealth();
+        when(elb.describeTargetGroupAttributes(REGION, TG_ARN))
+                .thenReturn(Map.of("proxy_protocol_v2.enabled", "false"));
+        ObjectNode desired = changedHealth(target("10.0.0.5", 70000, null));
+        desired.putArray("TargetGroupAttributes").addObject()
+                .put("Key", "proxy_protocol_v2.enabled").put("Value", "true");
+        AwsException refusal = refusingRegistration();
+
+        assertSame(refusal, assertThrows(AwsException.class,
+                () -> keptTargetGroupUpdatedTo(List.of(), desired, null)));
+
+        verify(elb).modifyTargetGroupAttributes(REGION, TG_ARN, Map.of("proxy_protocol_v2.enabled", "true"));
+        verify(elb).restoreTargetGroupAttributes(REGION, TG_ARN, Map.of("proxy_protocol_v2.enabled", "false"));
+        verifyHealthRestored(1);
+        verify(elb, never()).deregisterTargets(any(), any(), any());
+        assertFalse(tgResource.getAttributes().containsKey(CfnRollback.TARGET_GROUP_ATTRIBUTES_UPDATE_SNAPSHOT_ATTR));
+        assertFalse(tgResource.getAttributes().containsKey(HEALTH_SNAPSHOT));
+    }
+
+    // Catches: a stack an earlier version left in the middle of an update, whose former attribute is refused by now.
+    @ParameterizedTest
+    @ValueSource(strings = {"AWS::ElasticLoadBalancingV2::LoadBalancer", "AWS::ElasticLoadBalancingV2::TargetGroup"})
+    void theAttributesOfAnEarlierVersionsUpdateArePutBackUnchecked(String type) {
+        StackResource r = resource(type, "Res");
+        boolean loadBalancer = type.endsWith("LoadBalancer");
+        r.setPhysicalId(loadBalancer ? LB_ARN : TG_ARN);
+        r.getAttributes().put(ElbV2CfnProvisioner.ATTRIBUTES_UPDATE_SNAPSHOT_ATTR,
+                "{\"slow_start.duration_seconds\":\"30\"}");
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        Map<String, String> prior = Map.of("slow_start.duration_seconds", "30");
+        if (loadBalancer) {
+            verify(elb).restoreLoadBalancerAttributes(REGION, LB_ARN, prior);
+        } else {
+            verify(elb).restoreTargetGroupAttributes(REGION, TG_ARN, prior);
+        }
+        assertFalse(r.getAttributes().containsKey(ElbV2CfnProvisioner.ATTRIBUTES_UPDATE_SNAPSHOT_ATTR));
+    }
+
+    @Test
+    void failedAttributeUndoStillRestoresHealthAndCarriesItsSnapshotForRetry() {
+        priorHealth();
+        Map<String, String> prior = Map.of("proxy_protocol_v2.enabled", "false");
+        when(elb.describeTargetGroupAttributes(REGION, TG_ARN)).thenReturn(prior);
+        ObjectNode desired = changedHealth(target("10.0.0.5", 70000, null));
+        desired.putArray("TargetGroupAttributes").addObject()
+                .put("Key", "proxy_protocol_v2.enabled").put("Value", "true");
+        AwsException undoFailure = internalFailure();
+        doThrow(undoFailure).doNothing().when(elb).restoreTargetGroupAttributes(REGION, TG_ARN, prior);
+        AwsException refusal = refusingRegistration();
+
+        assertSame(refusal, assertThrows(AwsException.class,
+                () -> keptTargetGroupUpdatedTo(List.of(), desired, null)));
+
+        assertEquals(List.of(undoFailure), List.of(refusal.getSuppressed()));
+        verifyHealthRestored(1);
+        assertTrue(tgResource.getAttributes().containsKey(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR));
+        assertTrue(tgResource.getAttributes().containsKey(CfnRollback.TARGET_GROUP_ATTRIBUTES_UPDATE_SNAPSHOT_ATTR));
+        restored.setPhysicalId(TG_ARN);
+        restored.setResourceType(tgResource.getResourceType());
+        provisioner.mergeFailedUpdateResourceTracking(restored, tgResource);
+        assertTrue(restored.getAttributes().containsKey(CfnRollback.TARGET_GROUP_ATTRIBUTES_UPDATE_SNAPSHOT_ATTR));
+        assertTrue(provisioner.rollbackUpdate(restored));
+        verify(elb, times(2)).restoreTargetGroupAttributes(REGION, TG_ARN, prior);
+        assertFalse(restored.getAttributes().containsKey(CfnRollback.TARGET_GROUP_ATTRIBUTES_UPDATE_SNAPSHOT_ATTR));
+        verify(elb, never()).deregisterTargets(any(), any(), any());
     }
 
     @Test
@@ -1433,16 +2217,31 @@ class ElbV2CfnProvisionerTest {
         tgResource.setPhysicalId(TG_ARN);
         tgResource.getAttributes().put(ElbV2CfnProvisioner.ATTRIBUTES_UPDATE_SNAPSHOT_ATTR,
                 "{\"stickiness.enabled\":\"false\"}");
-        tgResource.getAttributes().put(ElbV2CfnProvisioner.TAGS_UPDATE_SNAPSHOT_ATTR,
-                "{\"touched\":[\"team\"],\"tags\":{\"team\":\"a\"},\"tagKeys\":null}");
+        tgResource.getAttributes().put(TAGS_SNAPSHOT, PRIOR_TEAM_TAG);
         doThrow(internalFailure()).when(elb).restoreTargetGroupAttributes(REGION, TG_ARN,
                 Map.of("stickiness.enabled", "false"));
 
         assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(tgResource));
 
         verify(elb).addTags(List.of(TG_ARN), Map.of("team", "a"));
-        assertFalse(tgResource.getAttributes().containsKey(ElbV2CfnProvisioner.TAGS_UPDATE_SNAPSHOT_ATTR));
+        assertFalse(tgResource.getAttributes().containsKey(TAGS_SNAPSHOT));
         assertTrue(tgResource.getAttributes().containsKey(ElbV2CfnProvisioner.ATTRIBUTES_UPDATE_SNAPSHOT_ATTR));
+    }
+
+    @Test
+    void failedTagUndoStillRestoresTheAttributesOfALoadBalancerAndRetainsTheTagRetry() {
+        StackResource balancer = resource("AWS::ElasticLoadBalancingV2::LoadBalancer", "Alb");
+        balancer.setPhysicalId(LB_ARN);
+        balancer.getAttributes().put(ElbV2CfnProvisioner.ATTRIBUTES_UPDATE_SNAPSHOT_ATTR,
+                "{\"idle_timeout.timeout_seconds\":\"60\"}");
+        balancer.getAttributes().put(TAGS_SNAPSHOT, PRIOR_TEAM_TAG);
+        doThrow(internalFailure()).when(elb).addTags(List.of(LB_ARN), Map.of("team", "a"));
+
+        assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(balancer));
+
+        verify(elb).restoreLoadBalancerAttributes(REGION, LB_ARN, Map.of("idle_timeout.timeout_seconds", "60"));
+        assertFalse(balancer.getAttributes().containsKey(ElbV2CfnProvisioner.ATTRIBUTES_UPDATE_SNAPSHOT_ATTR));
+        assertTrue(balancer.getAttributes().containsKey(TAGS_SNAPSHOT));
     }
 
     @Test
@@ -1502,15 +2301,19 @@ class ElbV2CfnProvisionerTest {
      * none recorded when it is null.
      */
     private void keptTargetGroupUpdatedTo(List<TargetDescription> onTheGroup, ObjectNode props, String record) {
+        keptTargetGroupUpdatedTo(onTheGroup, props, record, ctx(TG_ARN));
+    }
+
+    private void keptTargetGroupUpdatedTo(List<TargetDescription> onTheGroup, ObjectNode props, String record,
+                                          ProvisionContext ctx) {
         registered(onTheGroup);
-        when(anyCreateTargetGroup(elb)).thenThrow(new AwsException("DuplicateTargetGroupName", "exists", 400));
-        when(elb.describeTargetGroups(REGION, null, null, List.of("web-tg"))).thenReturn(List.of(group));
+        when(elb.getTargetGroup(REGION, TG_ARN)).thenReturn(group);
         tgResource.setPhysicalId(TG_ARN);
         tgResource.getAttributes().put("TargetGroupName", "web-tg");
         if (record != null) {
             tgResource.getAttributes().put(DECLARED_TARGETS, record);
         }
-        provisioner.provision(tgResource, props, ctx(TG_ARN));
+        provisioner.provision(tgResource, props, ctx);
     }
 
     /**
@@ -1698,10 +2501,13 @@ class ElbV2CfnProvisionerTest {
         order.verify(elb).registerTargets(eq(REGION), eq(TG_ARN), anyList());
         order.verify(elb).deregisterTargets(eq(REGION), eq(TG_ARN), anyList());
         assertEquals(recordOf(target("10.0.0.2")), tgResource.getAttributes().get(DECLARED_TARGETS));
+        verify(elb).requireAllowedTargets(eq(REGION), eq(TG_ARN), anyList());
 
         assertTrue(provisioner.rollbackUpdate(tgResource));
 
         assertSecondTargetSwappedBack();
+        // What the group had goes back whatever it was, so a target registered before the check does too.
+        verify(elb).requireAllowedTargets(eq(REGION), eq(TG_ARN), anyList());
         assertEquals(recordOf(target("10.0.0.1")), tgResource.getAttributes().get(DECLARED_TARGETS));
         assertFalse(tgResource.getAttributes().containsKey(DECLARED_TARGETS_PRIOR));
         assertFalse(tgResource.getAttributes().containsKey(TARGETS_SNAPSHOT));
@@ -1806,4 +2612,117 @@ class ElbV2CfnProvisionerTest {
         StackResource r = resource("AWS::ElasticLoadBalancingV2::TrustStore", "Ts");
         assertThrows(IllegalStateException.class, () -> provisioner.provision(r, mapper.createObjectNode(), ctx()));
     }
+
+    private ObjectNode changedHealth() {
+        ObjectNode props = mapper.createObjectNode().put("Name", "web-tg")
+                .put("HealthCheckProtocol", "HTTP").put("HealthCheckPort", "8888")
+                .put("HealthCheckEnabled", false).put("HealthCheckPath", "/ready")
+                .put("HealthCheckIntervalSeconds", 15).put("HealthCheckTimeoutSeconds", 4)
+                .put("HealthyThresholdCount", 4).put("UnhealthyThresholdCount", 5);
+        props.putObject("Matcher").put("HttpCode", "200-299");
+        return props;
+    }
+
+    private void priorHealth(boolean stays) {
+        healthGroup.setHealthCheckProtocol("TCP");
+        healthGroup.setHealthCheckPort("traffic-port");
+        healthGroup.setHealthCheckEnabled(true);
+        healthGroup.setHealthCheckPath("/");
+        healthGroup.setHealthCheckIntervalSeconds(30);
+        healthGroup.setHealthCheckTimeoutSeconds(5);
+        healthGroup.setHealthyThresholdCount(5);
+        healthGroup.setUnhealthyThresholdCount(2);
+        healthGroup.setMatcher("200");
+        when(elb.describeTargetGroups(REGION, null, List.of(TG_ARN), null)).thenReturn(List.of(healthGroup));
+        Mockito.doAnswer(call -> {
+            List<TargetDescription> rows = call.getArgument(2);
+            healthGroup.getTargets().addAll(rows);
+            return null;
+        }).when(elb).registerTargets(eq(REGION), eq(TG_ARN), anyList());
+        if (stays) {
+            when(elb.getTargetGroup(REGION, TG_ARN)).thenReturn(healthGroup);
+        } else {
+            when(elb.createTargetGroup(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(),
+                    any(), any(), any(), any(), any(), any(), any(), any(), any())).thenReturn(healthGroup);
+        }
+    }
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    
+
+    @Test
+    void failedAttributeUndoStillRestoresHealthAndRetainsAttributeRetry() {
+        priorHealth(true);
+        ObjectNode props = changedHealth();
+        props.putArray("TargetGroupAttributes").addObject().put("Key", "deregistration_delay.timeout_seconds")
+                .put("Value", "10");
+        when(elb.describeTargetGroupAttributes(REGION, TG_ARN))
+                .thenReturn(Map.of("deregistration_delay.timeout_seconds", "300"));
+        provisioner.provision(healthResource, props, ctx(TG_ARN));
+        doThrow(new AwsException("InternalFailure", "restore failed", 500)).doNothing()
+                .when(elb).restoreTargetGroupAttributes(eq(REGION), eq(TG_ARN), any());
+        assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(healthResource));
+        verifyHealthRestored(1);
+        assertFalse(healthResource.getAttributes().containsKey(HEALTH_SNAPSHOT));
+        assertTrue(healthResource.getAttributes().containsKey(CfnRollback.TARGET_GROUP_ATTRIBUTES_UPDATE_SNAPSHOT_ATTR));
+        assertTrue(provisioner.rollbackUpdate(healthResource));
+        verifyHealthRestored(1);
+    }
+
+    
+
+
+    
+
+    @Test
+    void updateWithoutHealthFieldsLeavesHealthUnchanged() {
+        priorHealth(true);
+        provisioner.provision(healthResource, mapper.createObjectNode().put("Name", "web-tg"), ctx(TG_ARN));
+        verify(elb, never()).modifyTargetGroup(any(), any(), any(), any(), any(),
+                any(), any(), any(), any(), any(), any());
+        assertFalse(healthResource.getAttributes().containsKey(HEALTH_SNAPSHOT));
+    }
+
+    @Test
+    void anUpdateWritesTheTargetControlPortAndItsRollbackRestoresIt() {
+        priorHealth(true);
+        when(elb.targetControlPort(REGION, TG_ARN)).thenReturn(8000);
+        provisioner.provision(healthResource,
+                mapper.createObjectNode().put("Name", "web-tg").put("TargetControlPort", 9000), ctx(TG_ARN));
+        verify(elb).setTargetControlPort(REGION, TG_ARN, 9000);
+        assertTrue(healthResource.getAttributes().containsKey(CfnRollback.TARGET_GROUP_CONTROL_PORT_UPDATE_SNAPSHOT_ATTR));
+        assertTrue(provisioner.rollbackUpdate(healthResource));
+        verify(elb).restoreTargetControlPort(REGION, TG_ARN, 8000);
+        assertFalse(healthResource.getAttributes()
+                .containsKey(CfnRollback.TARGET_GROUP_CONTROL_PORT_UPDATE_SNAPSHOT_ATTR));
+    }
+
+    @Test
+    void aNewTargetGroupGetsTheDeclaredTargetControlPort() {
+        priorHealth(false);
+        provisioner.provision(healthResource,
+                mapper.createObjectNode().put("Name", "web-tg").put("TargetControlPort", 9000), ctx());
+        verify(elb).setTargetControlPort(REGION, TG_ARN, 9000);
+        assertFalse(healthResource.getAttributes()
+                .containsKey(CfnRollback.TARGET_GROUP_CONTROL_PORT_UPDATE_SNAPSHOT_ATTR));
+    }
+
+    @Test
+    void anUpdateThatDropsTheTargetControlPortLeavesTheStoredPort() {
+        priorHealth(true);
+        when(elb.targetControlPort(REGION, TG_ARN)).thenReturn(8000);
+        provisioner.provision(healthResource, mapper.createObjectNode().put("Name", "web-tg"), ctx(TG_ARN));
+        verify(elb, never()).setTargetControlPort(any(), any(), any());
+        verify(elb, never()).restoreTargetControlPort(any(), any(), any());
+    }
+
 }

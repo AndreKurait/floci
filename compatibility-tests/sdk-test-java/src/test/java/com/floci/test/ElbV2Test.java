@@ -120,6 +120,7 @@ class ElbV2Test {
         } catch (Exception ignored) {}
         try {
             if (lbArn != null) {
+                setDeletionProtection("false");
                 elb.deleteLoadBalancer(DeleteLoadBalancerRequest.builder().loadBalancerArn(lbArn).build());
             }
         } catch (Exception ignored) {}
@@ -215,13 +216,7 @@ class ElbV2Test {
     @Order(5)
     @DisplayName("ModifyLoadBalancerAttributes - set deletion_protection.enabled")
     void modifyLoadBalancerAttributes() {
-        elb.modifyLoadBalancerAttributes(ModifyLoadBalancerAttributesRequest.builder()
-                .loadBalancerArn(lbArn)
-                .attributes(LoadBalancerAttribute.builder()
-                        .key("deletion_protection.enabled")
-                        .value("true")
-                        .build())
-                .build());
+        setDeletionProtection("true");
 
         DescribeLoadBalancerAttributesResponse resp = elb.describeLoadBalancerAttributes(
                 DescribeLoadBalancerAttributesRequest.builder().loadBalancerArn(lbArn).build());
@@ -229,6 +224,16 @@ class ElbV2Test {
         boolean found = resp.attributes().stream()
                 .anyMatch(a -> "deletion_protection.enabled".equals(a.key()) && "true".equals(a.value()));
         assertThat(found).isTrue();
+    }
+
+    private static void setDeletionProtection(String value) {
+        elb.modifyLoadBalancerAttributes(ModifyLoadBalancerAttributesRequest.builder()
+                .loadBalancerArn(lbArn)
+                .attributes(LoadBalancerAttribute.builder()
+                        .key("deletion_protection.enabled")
+                        .value(value)
+                        .build())
+                .build());
     }
 
     @Test
@@ -321,7 +326,8 @@ class ElbV2Test {
                 .name(TG_NAME)
                 .protocol(ProtocolEnum.HTTP)
                 .port(80)
-                .targetType(TargetTypeEnum.INSTANCE)
+                .vpcId(TestFixtures.defaultVpcId())
+                .targetType(TargetTypeEnum.IP)
                 .build());
 
         assertThat(resp.targetGroups()).hasSize(1);
@@ -354,6 +360,7 @@ class ElbV2Test {
                 .name(TG_NAME)
                 .protocol(ProtocolEnum.HTTP)
                 .port(80)
+                .vpcId(TestFixtures.defaultVpcId())
                 .build()))
                 .isInstanceOf(DuplicateTargetGroupNameException.class);
     }
@@ -386,13 +393,13 @@ class ElbV2Test {
 
     @Test
     @Order(14)
-    @DisplayName("RegisterTargets - registers two instance IDs")
+    @DisplayName("RegisterTargets - registers two IP addresses")
     void registerTargets() {
         elb.registerTargets(RegisterTargetsRequest.builder()
                 .targetGroupArn(tgArn)
                 .targets(
-                        TargetDescription.builder().id("i-00000000001").port(8080).build(),
-                        TargetDescription.builder().id("i-00000000002").port(8080).build()
+                        TargetDescription.builder().id("10.0.0.11").port(8080).build(),
+                        TargetDescription.builder().id("10.0.0.12").port(8080).build()
                 )
                 .build());
     }
@@ -419,7 +426,7 @@ class ElbV2Test {
                 DescribeTargetHealthRequest.builder()
                         .targetGroupArn(tgArn)
                         .targets(TargetDescription.builder()
-                                .id("i-1234567890abcdef0")
+                                .id("10.0.0.13")
                                 .port(8080)
                                 .build())
                         .build());
@@ -498,15 +505,24 @@ class ElbV2Test {
 
     @Test
     @Order(22)
-    @DisplayName("CreateListener - duplicate port throws DuplicateListenerException")
+    @DisplayName("CreateListener - the same settings give the listener again, others on its port throw")
     void createListenerDuplicatePort() {
-        assertThatThrownBy(() -> elb.createListener(CreateListenerRequest.builder()
+        CreateListenerRequest same = CreateListenerRequest.builder()
                 .loadBalancerArn(lbArn)
                 .protocol(ProtocolEnum.HTTP)
                 .port(80)
                 .defaultActions(Action.builder()
                         .type(ActionTypeEnum.FORWARD)
                         .targetGroupArn(tgArn)
+                        .build())
+                .build();
+        assertThat(elb.createListener(same).listeners()).singleElement()
+                .satisfies(listener -> assertThat(listener.listenerArn()).isEqualTo(listenerArn));
+
+        assertThatThrownBy(() -> elb.createListener(same.toBuilder()
+                .defaultActions(Action.builder()
+                        .type(ActionTypeEnum.FIXED_RESPONSE)
+                        .fixedResponseConfig(response -> response.statusCode("200"))
                         .build())
                 .build()))
                 .isInstanceOf(DuplicateListenerException.class);
@@ -795,8 +811,12 @@ class ElbV2Test {
 
     @Test
     @Order(62)
-    @DisplayName("DeleteLoadBalancer - removes the load balancer")
+    @DisplayName("DeleteLoadBalancer - removes the load balancer once its deletion protection is off")
     void deleteLoadBalancer() {
+        assertThatThrownBy(() -> elb.deleteLoadBalancer(request -> request.loadBalancerArn(lbArn)))
+                .isInstanceOf(OperationNotPermittedException.class);
+        setDeletionProtection("false");
+
         elb.deleteLoadBalancer(DeleteLoadBalancerRequest.builder().loadBalancerArn(lbArn).build());
         lbArn = null;
 

@@ -173,9 +173,10 @@ class RedshiftResizeIntegrationTest {
                             .masterUsername("admin")
                             .masterUserPassword("Secret123"))).statusCode());
 
+            // A multi-node cluster has to say how many nodes it has.
             assertEquals(400, assertThrows(RedshiftException.class,
                     () -> client.createCluster(request -> request
-                            .clusterIdentifier(identifier + "-multi")
+                            .clusterIdentifier(identifier + "-bad")
                             .clusterType("multi-node")
                             .nodeType("dc2.large")
                             .masterUsername("admin")

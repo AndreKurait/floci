@@ -3,7 +3,9 @@ package io.floci.aws.services.redshift;
 import io.floci.aws.services.redshift.container.RedshiftContainerHandle;
 import io.floci.aws.services.redshift.container.RedshiftContainerManager;
 import io.floci.aws.services.redshift.proxy.RedshiftProxyManager;
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.RedshiftContainerMocks;
+import io.floci.aws.testing.StubbedMocks;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
@@ -28,6 +30,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static io.floci.aws.testing.AwsSdkErrors.assertAwsError;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
@@ -48,9 +51,13 @@ class RedshiftFinalSnapshotIntegrationTest {
 
     @BeforeEach
     void prepareRuntime() {
-        when(containerManager.start(anyString(), anyString(), anyString(), anyString(), any(), any()))
+        containerManager = StubbedMocks.install(RedshiftContainerManager.class, this::stubRuntime);
+    }
+
+    private void stubRuntime(RedshiftContainerManager mock) {
+        when(mock.start(anyString(), anyString(), anyString(), anyString(), any(), any()))
                 .thenReturn(new RedshiftContainerHandle("mock-container", "cluster", "localhost", 5432));
-        RedshiftContainerMocks.writeSnapshotDumps(containerManager, DUMP);
+        RedshiftContainerMocks.writeSnapshotDumps(mock, DUMP);
     }
 
     @ParameterizedTest
@@ -60,10 +67,13 @@ class RedshiftFinalSnapshotIntegrationTest {
         String backup = "sdk-final-backup";
         String restored = "sdk-final-restored";
         AtomicReference<String> restoredDump = new AtomicReference<>();
-        doAnswer(invocation -> {
-            restoredDump.set(Files.readString(invocation.getArgument(3, Path.class)));
-            return null;
-        }).when(containerManager).restoreSnapshot(eq(ACCOUNT), eq(restored), eq("admin"), any(Path.class));
+        containerManager = StubbedMocks.install(RedshiftContainerManager.class, mock -> {
+            stubRuntime(mock);
+            doAnswer(invocation -> {
+                restoredDump.set(Files.readString(invocation.getArgument(3, Path.class)));
+                return null;
+            }).when(mock).restoreSnapshot(eq(ACCOUNT), eq(restored), eq("admin"), any(Path.class));
+        });
         try (RedshiftClient client = client(ACCOUNT); RedshiftClient other = client("222222222222")) {
             create(client, source);
             try {
@@ -123,17 +133,47 @@ class RedshiftFinalSnapshotIntegrationTest {
     }
 
     @Test
+    void sdkSnapshotIsFoundOnlyInItsRegion() {
+        String source = "sdk-region-source";
+        String backup = "sdk-region-backup";
+        try (RedshiftClient client = client(ACCOUNT);
+             RedshiftClient ireland = AwsTestClients.create(RedshiftClient.builder(), ACCOUNT, Region.EU_WEST_1)) {
+            create(client, source);
+            try {
+                client.createClusterSnapshot(request -> request.clusterIdentifier(source).snapshotIdentifier(backup));
+                assertAwsError("ClusterSnapshotNotFound", 404, "Snapshot " + backup + " not found.",
+                        () -> ireland.describeClusterSnapshots(request -> request.snapshotIdentifier(backup)));
+                assertAwsError("ClusterSnapshotNotFound", 404, "ClusterSnapshot not found: " + backup,
+                        () -> ireland.modifyClusterSnapshot(request -> request.snapshotIdentifier(backup)
+                                .manualSnapshotRetentionPeriod(1)));
+                assertAwsError("ClusterSnapshotNotFound", 404, "ClusterSnapshot not found: " + backup,
+                        () -> ireland.deleteClusterSnapshot(request -> request.snapshotIdentifier(backup)));
+                assertTrue(ireland.describeClusterSnapshots(request -> request.clusterIdentifier(source))
+                        .snapshots().isEmpty());
+                assertEquals(-1, client.describeClusterSnapshots(request -> request.snapshotIdentifier(backup))
+                        .snapshots().getFirst().manualSnapshotRetentionPeriod());
+                client.deleteClusterSnapshot(request -> request.snapshotIdentifier(backup));
+            } finally {
+                deleteIfPresent(client, source);
+            }
+        }
+    }
+
+    @Test
     void slowSnapshotDoesNotBlockTheSameNamesInAnotherAccount() throws Exception {
         String source = "sdk-account-source";
         String backup = "sdk-account-backup";
         CountDownLatch dumping = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
-        doAnswer(invocation -> {
-            dumping.countDown();
-            assertTrue(release.await(5, TimeUnit.SECONDS));
-            Files.writeString(invocation.getArgument(3, Path.class), DUMP);
-            return null;
-        }).when(containerManager).takeSnapshot(eq(ACCOUNT), eq(source), anyString(), any(Path.class));
+        containerManager = StubbedMocks.install(RedshiftContainerManager.class, mock -> {
+            stubRuntime(mock);
+            doAnswer(invocation -> {
+                dumping.countDown();
+                assertTrue(release.await(5, TimeUnit.SECONDS));
+                Files.writeString(invocation.getArgument(3, Path.class), DUMP);
+                return null;
+            }).when(mock).takeSnapshot(eq(ACCOUNT), eq(source), anyString(), any(Path.class));
+        });
         try (RedshiftClient first = client(ACCOUNT); RedshiftClient other = client("222222222222");
              ExecutorService callers = Executors.newFixedThreadPool(2)) {
             create(first, source);

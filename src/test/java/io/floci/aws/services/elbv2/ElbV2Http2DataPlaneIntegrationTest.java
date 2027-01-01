@@ -79,6 +79,7 @@ class ElbV2Http2DataPlaneIntegrationTest {
     private static final String HOST = "api.example.test";
     private static final String CALL = "/greeter.Greeter/SayHello";
     private static final long CANCEL = 0x8;
+    private static final long PROTOCOL_ERROR = 0x1;
     private static final long INTERNAL_ERROR = 0x2;
 
     private final String name = "h2-" + UUID.randomUUID().toString().substring(0, 8);
@@ -244,8 +245,10 @@ class ElbV2Http2DataPlaneIntegrationTest {
         assertEquals("data: one", await(body).toString());
     }
 
-    @Test
-    void anOpenHttp2CallIsCutWhenTheTargetsDeregistrationDelayEnds() throws Exception {
+    /** The end of the delay is the load balancer's doing, so a group that forwards its targets' resets has none here. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void anOpenHttp2CallIsCutWhenTheTargetsDeregistrationDelayEnds(boolean forwardsResets) throws Exception {
         int targetPort = target(false, request -> {
             if ("/open".equals(request.path())) {
                 request.response().putHeader("Content-Type", "application/grpc").writeHead();
@@ -255,6 +258,8 @@ class ElbV2Http2DataPlaneIntegrationTest {
         });
         String group = targetGroup("GRPC", "HTTP", targetPort);
         AlbFixtures.setDeregistrationDelay(group, 2);
+        AlbFixtures.modifyTargetGroupAttribute(group, ElbV2DataPlane.RST_STREAM_FORWARDING_ATTRIBUTE,
+                String.valueOf(forwardsResets));
         forwardTo(group);
 
         HttpClientRequest call = await(client.request(grpc("/open")));
@@ -318,6 +323,37 @@ class ElbV2Http2DataPlaneIntegrationTest {
 
         RequestOptions request = request(HttpMethod.valueOf(method), "/").putHeader("Content-Type", contentType);
         assertEquals(status, exchange(client(version), request, Buffer.buffer()).status());
+    }
+
+    @Test
+    void aHostHeaderMayNameTheDefaultPortThatTheAuthorityLeavesOut() throws Exception {
+        BlockingQueue<String> hosts = new LinkedBlockingQueue<>();
+        forwardTo(targetGroup("HTTP1", "HTTP", target(false, request -> {
+            if ("/named".equals(request.path())) {
+                hosts.add(request.getHeader("Host"));
+            }
+            request.response().end();
+        })));
+
+        assertEquals(200, statusFor(HostAndPort.create(HOST, 443), HOST));
+        assertEquals(HOST + ":" + port, hosts.poll(5, TimeUnit.SECONDS));
+        assertEquals(200, statusFor(HostAndPort.create(HOST, 443), HOST + ":443"));
+        assertEquals(HOST + ":443", hosts.poll(5, TimeUnit.SECONDS));
+        for (String another : List.of("other.example.test", HOST + ":80", HOST + ":8443")) {
+            ExecutionException refused = assertThrows(ExecutionException.class,
+                    () -> statusFor(HostAndPort.create(HOST, 443), another));
+            assertEquals(PROTOCOL_ERROR, assertInstanceOf(StreamResetException.class, refused.getCause()).getCode());
+        }
+        assertEquals(200, statusFor(HostAndPort.create(HOST, 8443), HOST + ":8443"));
+        assertEquals(HOST + ":8443", hosts.poll(5, TimeUnit.SECONDS));
+        assertTrue(hosts.isEmpty());
+    }
+
+    /** The status of an HTTP/2 request that names {@code authority} and, besides it, {@code host}. */
+    private int statusFor(HostAndPort authority, String host) throws Exception {
+        return await(client.request(get("/named"))
+                .compose(request -> request.authority(authority).putHeader("Host", host).send())
+                .compose(response -> response.end().map(ignored -> response.statusCode())));
     }
 
     @Test

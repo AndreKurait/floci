@@ -4,11 +4,15 @@
 **Management Endpoint:** `POST http://localhost:4566/` with `Action=` param
 **Data Endpoint:** Floci's auth proxy on the `Endpoint` and `Port` returned by `DescribeClusters` (PostgreSQL wire protocol)
 
+Set `floci.services.redshift.proxy-bind-address` (`FLOCI_SERVICES_REDSHIFT_PROXY_BIND_ADDRESS`) to bind the database TCP listener to a specific local address, for example `127.0.0.1`. Unset, the listener is no wider than Floci's own API: every address when `QUARKUS_HTTP_HOST` is a wildcard, as in the Docker images, and otherwise `127.0.0.1`, the API's host and the `docker0` bridge address, where the containers Floci starts reach it. An address outside loopback needs `FLOCI_SECURITY_ALLOW_UNSAFE_NETWORK_EXPOSURE`. This controls the listener only; `endpoint-host` still controls the hostname advertised to clients. An address that cannot be resolved or bound fails cluster proxy startup.
+
 Floci emulates Amazon Redshift by managing a real [PostgreSQL](https://www.postgresql.org/) Docker container per cluster behind a Redshift-shaped control plane. Each cluster sits behind a lightweight auth proxy on the Floci host, so the endpoint is reachable from outside Docker and the master password is validated at the proxy, a `ModifyCluster` password change takes effect for new connections immediately. Redshift speaks the PostgreSQL wire protocol, so the cluster endpoint returned by `DescribeClusters` works with any standard PostgreSQL driver (`psql`, JDBC, `psycopg`, …).
 
 > **Always read the host and port from `DescribeClusters`** rather than assuming a fixed port. PostgreSQL listens on `5432` *inside* the container; the port you connect to is dynamically assigned on the host and returned as `Clusters[0].Endpoint.Port`. Redshift's conventional port is `5439`, but the emulator does not bind it: use whatever `DescribeClusters` reports.
 
-The PostgreSQL image uses an anonymous volume, which Floci removes with the container and does not reattach to a replacement: if the physical container survives a Floci restart it is adopted and its data is kept, but if the container itself is gone (host reboot, `docker rm`, a pruned dev box) the cluster comes back empty. Use `CreateClusterSnapshot` / `RestoreFromClusterSnapshot` to preserve data explicitly. Failed recovery preserves an adopted container and its volume. Once reboot teardown begins, a failed reboot retains its pre-reboot dump for manual recovery. A failed proxy stop preserves the original database container.
+The PostgreSQL image uses an anonymous volume, which Floci removes with the container and does not reattach to a replacement: if the physical container survives a Floci restart it is adopted and its data is kept, but if the container itself is gone (host reboot, `docker rm`, a pruned dev box) the cluster comes back empty. A run in memory only stops the container of a cluster that it loaded from a [seed file](../configuration/shared-core.md#memory-seed-files), and a Floci on that state directory takes it over again. Use `CreateClusterSnapshot` / `RestoreFromClusterSnapshot` to preserve data explicitly. A container from before Floci labelled containers with their owner, as 2.2.0 to 2.8.0 created them, goes on with the cluster that is on record. A new cluster of its name is refused with the reason, as the container may be another Floci's: remove it with `docker rm -f -v`, or choose another name. Failed recovery preserves the container and its volume, also when Docker does not say whether the container is there. `RebootCluster` restarts the container, so all databases, users and grants stay. A cluster that does not come back is `unavailable` and keeps its container: send `RebootCluster` again. A new `NodeType` changes the connection limit of the clusters that are created or restored with it, not that of a running one.
+
+`POST /_floci/state/reset` removes the clusters of every account with their containers, and all dumps. While it runs, a change to a cluster or snapshot is refused with `ServiceUnavailable` (503). A reset waits up to 15 seconds for changes under way and answers 503 when they take longer. When a container cannot be removed it fails, keeps that cluster and the rest of the state, and can be sent again. A container that Floci has not started or taken over since its own start is left behind, with a warning in the log, when no Docker daemon answers.
 
 Snapshot-dump and catalog-seed uploads retry transient Docker I/O failures for up to six attempts with a fresh upload each time. The SQL commands themselves are not retried. An exhausted snapshot upload fails the restore; an exhausted catalog-seed upload retains the warning-only startup behavior.
 
@@ -64,7 +68,8 @@ return `UnsupportedOptionFault`.
 
 `DescribeResize` returns the latest resize status (`Status`, `ResizeType`,
 `TargetNodeType`, `TargetNumberOfNodes`, `TargetClusterType`, and progress fields), or
-`ResizeNotFound` when the cluster has not been resized. `CancelResize` cancels an
+`ResizeNotFound` when the cluster has not been resized. A `ModifyCluster` that changes the
+node type or the number of nodes counts as a `ClassicResize`. `CancelResize` cancels an
 in-progress resize when allowed; after a synchronous resize completes, it returns
 `InvalidClusterState`. An unknown cluster identifier returns `ClusterNotFound` for all
 three actions.
@@ -105,7 +110,9 @@ notification-body schema in the API reference; this message format is Floci's
 representation of the event details, not a claim of byte-for-byte AWS parity.
 With IAM enforcement on, the topic's policy must allow the `redshift.amazonaws.com`
 principal to `sns:Publish` (conditions on `aws:SourceArn`, the subscription's ARN, and
-`aws:SourceAccount` apply); otherwise nothing is published and the subscription becomes
+`aws:SourceAccount` apply), as the policy a new topic of the subscription's account has does,
+since the [Amazon SNS Developer Guide](https://docs.aws.amazon.com/sns/latest/dg/sns-access-policy-use-cases.html)
+lists Redshift as setting the `aws:SourceOwner` it checks; otherwise nothing is published and the subscription becomes
 `no-permission`. A deleted topic changes subscription status to `topic-not-exist`;
 other authorization failures also change it to `no-permission`. Notification delivery failures are logged
 and do not roll back the Redshift operation.
@@ -150,7 +157,7 @@ The attributes follow the [CloudFormation resource schema](https://docs.aws.amaz
 | `DeleteClusterSnapshot` | Remove a snapshot and its stored dump |
 | `ModifyClusterSnapshot` | Update the retention period of a manual cluster snapshot |
 | `CopyClusterSnapshot` | Copy an automated cluster snapshot to a manual snapshot with a new identifier and retention period |
-| `RestoreFromClusterSnapshot` | Create a new cluster and load a snapshot's dump into it via `psql`; accepts `SnapshotIdentifier` or a same-region `SnapshotArn`. `OwnerAccount`, or a `SnapshotArn` of another account, restores a snapshot that account has authorized the caller to restore, and is refused with `AccessToSnapshotDenied` otherwise; the dump is read from the owner's directory and the cluster is created in the caller's account |
+| `RestoreFromClusterSnapshot` | Create a new cluster and load a snapshot's dump into it via `psql`; accepts `SnapshotIdentifier` or a same-region `SnapshotArn`. `OwnerAccount`, or a `SnapshotArn` of another account, restores a snapshot that account has authorized the caller to restore, and is refused with `AccessToSnapshotDenied` otherwise; the dump is read from the owner's directory and the cluster is created in the caller's account, in the `ClusterSubnetGroupName` and with the `VpcSecurityGroupIds` of the request |
 | `RestoreTableFromClusterSnapshot` | Create one table of a cluster snapshot in the cluster it was taken from, under `NewTableName` and in `TargetSchemaName` (default: the source schema, which defaults to `public`). See [Table restore](#table-restore) |
 | `DescribeTableRestoreStatus` | List the table restore requests of a cluster in the order they were made, or one by `TableRestoreRequestId`; `MaxRecords` (20 to 100) and `Marker` page the list |
 | `CreateClusterParameterGroup` | Register a parameter group (metadata only) |
@@ -173,7 +180,7 @@ The attributes follow the [CloudFormation resource schema](https://docs.aws.amaz
 | `DescribeClusterSubnetGroups` | List subnet groups, optionally filtered by name |
 | `ModifyClusterSubnetGroup` | Update a subnet group's description or subnet list |
 | `DeleteClusterSubnetGroup` | Remove a subnet group |
-| `CreateSnapshotCopyGrant` | Register a snapshot copy grant, defaulting `KmsKeyId` to the AWS-managed Redshift key. `SnapshotCopyGrantName` must be 1-63 characters, start with a lowercase letter, and contain only lowercase letters, digits and non-consecutive hyphens |
+| `CreateSnapshotCopyGrant` | Register a snapshot copy grant, defaulting `KmsKeyId` to the AWS-managed Redshift key; another key has to [exist in the Region](#kms-keys). `SnapshotCopyGrantName` must be 1-63 characters, start with a lowercase letter, and contain only lowercase letters, digits and non-consecutive hyphens |
 | `DescribeSnapshotCopyGrants` | List snapshot copy grants, optionally filtered by name, paged with `MaxRecords` and `Marker` |
 | `DeleteSnapshotCopyGrant` | Remove a snapshot copy grant |
 | `DescribeEvents` | Return retained events filtered by source and time, with marker pagination |
@@ -205,7 +212,7 @@ The attributes follow the [CloudFormation resource schema](https://docs.aws.amaz
 | `DescribeSnapshotSchedules` | List schedules filtered by `ScheduleIdentifier`, `ClusterIdentifier`, `TagKeys` and `TagValues`, paged with `MaxRecords` and `Marker`, with their associated clusters |
 | `DeleteSnapshotSchedule` | Remove a schedule; refused with `InvalidClusterSnapshotScheduleState` while a cluster uses it |
 | `ModifyClusterSnapshotSchedule` | Associate a cluster with a schedule, or disassociate it with `DisassociateSchedule` |
-| `ModifyCluster` | Update node type, parameter group, security groups, Multi-AZ flag, or the master password |
+| `ModifyCluster` | Update node type, parameter group, security groups, Multi-AZ flag, `PubliclyAccessible`, or the master password |
 | `DescribeClusterVersions` | Return the single emulated engine version and its parameter group family |
 | `DescribeOrderableClusterOptions` | Return the static node types and cluster types, optionally filtered by `NodeType` or `ClusterVersion` |
 | `ModifyClusterIamRoles` | Add or remove associated IAM roles and set `DefaultIamRoleArn`; COPY and UNLOAD see the change on new connections |
@@ -217,7 +224,7 @@ The attributes follow the [CloudFormation resource schema](https://docs.aws.amaz
 | `CancelResize` | Cancel an in-progress resize when allowed, or return `ResizeNotFound` or `InvalidClusterState` if no resize is running |
 | `PauseCluster` | Stop a provisioned cluster and its auth proxy while retaining the container and data |
 | `ResumeCluster` | Restart a paused cluster and restore its auth proxy on the same endpoint |
-| `RebootCluster` | Restart a cluster's container |
+| `RebootCluster` | Restart a cluster's container, with the same data, users and endpoint |
 | `GetClusterCredentials` | Issue a short-lived DbUser / DbPassword pair the auth proxy and Data API accept for a non-master user |
 | `GetClusterCredentialsWithIAM` | Issue short-lived credentials with the DbUser derived from the caller's IAM identity |
 <!-- floci:actions:end -->
@@ -227,6 +234,31 @@ CloudWatch audit events use the AWS log groups `/aws/redshift/cluster/<clusterId
 With IAM enforcement on, `EnableLogging` with a bucket needs the bucket's policy to allow Amazon Redshift the actions the [management guide](https://docs.aws.amazon.com/redshift/latest/mgmt/db-auditing.html#db-auditing-enable-logging) gives, `s3:GetBucketAcl` on the bucket and `s3:PutObject` on its objects, and is refused with `InsufficientS3BucketPolicyFault` otherwise. The principal is `redshift.amazonaws.com`, or `redshift.<region>.amazonaws.com` for a cluster in an opt-in Region, wherever the bucket is.
 
 Audit delivery covers PostgreSQL wire connections and Data API connections, including batch statements and retained sessions. Records identify the requested database user and database, even when temporary credentials use a master connection internally. User changes are published after commit and discarded on rollback, including rollback to a savepoint on the wire path. SQL password literals are redacted, including literals separated from `PASSWORD` by SQL comments.
+
+### What a snapshot brings back
+
+A snapshot has the contents of the `dev` database and the users of the cluster with their passwords, groups and
+settings. `RestoreFromClusterSnapshot` creates both in the new cluster, so the users sign in with the passwords they had
+when the snapshot was taken. A group that a session has through `DbGroups` is not in it, for the user has it only until
+the session ends. Other databases are not in it either, nor the rights and settings of the database `dev` itself
+(`GRANT ... ON DATABASE` and `ALTER DATABASE`). Because it holds the password hashes of the users, only the operating
+system user that Floci runs as can read its file.
+
+A snapshot from an earlier version of Floci has no users. It only names those that own something or have a right in the
+database. Each of them is created without a password, with a warning in Floci's log. `CREATE USER` is refused for such a
+name because the user exists: use `ALTER USER ... PASSWORD`.
+
+The restore stops at the first failing statement, and the request then fails with its message. No function of a user
+runs as the master user: a table gets its rows, indexes and foreign keys, and a materialized view its rows, with the
+rights of its owner. For the master user, this excludes the functions of other users. An index is left out, and a
+materialized view stays empty, if it needs a function that its owner cannot run, with a warning in Floci's log. The
+restore fails if a generated column of a master user's table needs another user's function, because the rows cannot be
+created without it. The new cluster takes no connections until the restore has ended.
+
+A cluster whose creation or restore Floci could not finish, because Floci itself was stopped, is `failed` after the next
+start. It may have only a part of its data, so `RebootCluster` and `CreateClusterSnapshot` are refused with
+`InvalidClusterState`, which AWS returns for every cluster that is not `available`. Delete it and restore the snapshot
+again.
 
 ### Final snapshots on cluster deletion
 
@@ -241,7 +273,9 @@ or removing the cluster. Dump failures and reported snapshot storage errors leav
 available. The final snapshot remains visible through `DescribeClusterSnapshots` after the
 source cluster is deleted, and `RestoreFromClusterSnapshot` can restore its data to a new
 cluster. Deletion is synchronous: Floci returns `deleting` after teardown rather than exposing
-AWS's intermediate `final-snapshot` state.
+AWS's intermediate `final-snapshot` state. A cluster whose container could not be removed stays
+`deleting`, also after a restart: delete it again with `SkipFinalClusterSnapshot=true`, as its final
+snapshot is already taken.
 
 Database dumps run under account-scoped cluster and snapshot locks, so a slow dump does not
 hold the service-wide mutation monitor. Operations on the same cluster and snapshot identifier
@@ -310,6 +344,11 @@ state. The reset response returns a descriptive `ParameterGroupStatus` message.
 Sources are persisted with parameter values. For older stored groups without a source, Floci
 reports `engine-default` when the value matches its catalog and `user` otherwise. The old format
 cannot distinguish an explicit assignment of a default value from an unchanged default.
+
+### Public accessibility
+
+`CreateCluster`, `ModifyCluster` and `RestoreFromClusterSnapshot` accept `PubliclyAccessible`, which
+is false for a new or restored cluster unless the request says otherwise. `DescribeClusters` returns it.
 
 ### Default IAM role for COPY and UNLOAD
 
@@ -380,7 +419,10 @@ and cannot use `MANIFEST`, access keys, `MAXERROR` or `IGNOREALLERRORS`. Names c
 must fit in 127 UTF-8 bytes. A database holds at most 200 jobs, including when jobs are created concurrently.
 Simple Query, Extended Query and the Redshift Data API are supported. Transaction restrictions are checked when a job
 command executes, including when a prepared statement is reused. Regular users can manage their own jobs
-and see their own rows in `sys_copy_job`; superusers can see all rows.
+and see their own rows in `sys_copy_job`; superusers can see and run all of them. A job loads in a session that
+signs in as its owner, with the owner's permissions and settings, whether an S3 event integration or a
+superuser's `COPY JOB RUN` starts it. A run that a superuser starts of another user's job therefore commits by
+itself: inside a transaction block, which `BatchExecuteStatement` is as well, it is refused with SQLSTATE `25001`.
 
 COPY options are stored for execution time, including formats the ordinary COPY simulator does not yet
 implement. The COPY JOB restrictions above are checked at creation time.
@@ -419,6 +461,10 @@ See AWS's [COPY JOB](https://docs.aws.amazon.com/redshift/latest/dg/r_COPY-JOB.h
   what Terraform reads back.
 - **Tag limits are not validated.** The 50-tag count and the AWS key/value length limits are not
   enforced on grants, as elsewhere in Floci's Redshift tagging.
+- **The tag calls find a resource by its own ARN alone.** A `ResourceName` of another account,
+  Region or partition, or that leaves one out, answers `ResourceNotFoundFault`, and a snapshot's
+  must name the cluster the snapshot was taken of. `DescribeTags` lists the snapshots of the
+  request's Region.
 - **A missing grant reports different faults on different actions**, because AWS models them
   that way. `DescribeSnapshotCopyGrants` and `DeleteSnapshotCopyGrant` return
   `SnapshotCopyGrantNotFoundFault`, which the Redshift model pins at HTTP 400.
@@ -601,7 +647,7 @@ with `EXECUTE`, so they fail there.
 `EnableSnapshotCopy` makes a background sweep (`FLOCI_SERVICES_REDSHIFT_SNAPSHOT_COPY_SWEEP_INTERVAL_SECONDS`, 60 by default) copy the cluster's snapshots to the destination Region.
 
 - **Only newer snapshots are copied.** A snapshot taken before copy was enabled stays where it is, as does a snapshot of a cluster whose copy was later disabled.
-- **A copy is a separate snapshot in the destination Region.** It keeps the source's identifier, cluster identifier and type, gets an ARN in the destination Region, reports `SourceRegion`, and carries the copy grant's `KmsKeyId` when the cluster has one. `DescribeClusterSnapshots`, `DeleteClusterSnapshot`, `RestoreFromClusterSnapshot` and the tagging actions use the copy when the request's Region has one, and the snapshot itself otherwise.
+- **A copy is a separate snapshot in the destination Region.** It keeps the source's identifier, cluster identifier and type, gets an ARN in the destination Region, reports `SourceRegion`, and carries the copy grant's `KmsKeyId` when the cluster has one. A snapshot is found in its own Region alone: the snapshot actions, `RestoreFromClusterSnapshot` and the tagging actions use the copy or the snapshot that the request's Region has, and answer `ClusterSnapshotNotFound` for one that is only in another Region.
 - **The dump is copied to its own file.** Copies live under `<persistent-path>/redshift-dumps/<account>/copies/<region>/`, in `memory` mode in a [directory of the run](../configuration/storage.md#files-of-a-run-in-memory-mode).
 - **Copies are independent of the source.** Deleting the source snapshot leaves the copy, and deleting a copy does not bring it back: the source remembers the Regions it was carried to. A copy interrupted by a restart is finished by the next sweep without a second dump.
 - **Hybrid storage can lose a copy after a crash.** The copy is written before the source is marked, but hybrid storage flushes in the background and does not report a failed write. If the copy's write fails and the source's succeeds, a crash before the next flush leaves the source marked as copied without a copy, and later sweeps skip it. Persistent and WAL storage report the failed write before the source is marked, so a crash there leaves the snapshot to be copied again.
@@ -612,7 +658,7 @@ with `EXECUTE`, so they fail there.
 
 A scheduled action pauses or resumes a provisioned cluster on a schedule. A background sweep runs the latest invocation that came due since it last looked, once, so a long downtime does not replay missed invocations and nothing before an action was created, rescheduled or enabled again runs. With IAM enforcement on, the action's role has to trust `scheduler.redshift.amazonaws.com` and allow `redshift:PauseCluster` or `redshift:ResumeCluster` on the cluster. A failing invocation, such as pausing a cluster that is already paused, is logged and the sweep goes on. Actions are removed with their cluster. Only `PauseCluster` and `ResumeCluster` targets are supported. A cron schedule whose invocations are less than one hour apart is refused with `InvalidSchedule`, as in AWS. Memory storage forgets actions on restart.
 
-In a CloudFormation stack, `AWS::Redshift::ScheduledAction` creates a real scheduled action. `Ref` returns its name; `Fn::GetAtt` supports `State` and `NextInvocations`, a list, both read when the stack provisions the resource. Changing `ScheduledActionName` replaces the action. Every other property updates it in place through `ModifyScheduledAction`, so a property removed from the template keeps its last value, which is what the resource handler AWS publishes does. A failed stack update puts the action back as it was, and stack deletion removes it. A `ResizeCluster` target fails the resource with `ScheduledActionTypeUnsupported`. The attributes follow the [CloudFormation resource schema](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-redshift-scheduledaction.html).
+In a CloudFormation stack, [`AWS::Redshift::ScheduledAction`](#snapshots-their-grants-and-schedules-and-scheduled-actions) creates a real scheduled action. `Ref` returns its name; `Fn::GetAtt` supports `State` and `NextInvocations`, a list, both read when the stack provisions the resource. Changing `ScheduledActionName` replaces the action. Every other property updates it in place through `ModifyScheduledAction`, so a property removed from the template keeps its last value, which is what the resource handler AWS publishes does. A failed stack update puts the action back as it was, and stack deletion removes it. A `ResizeCluster` target fails the resource with `ScheduledActionTypeUnsupported`. The attributes follow the [CloudFormation resource schema](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-redshift-scheduledaction.html).
 
 ## Usage limits
 
@@ -632,6 +678,7 @@ A Redshift-managed VPC endpoint gives clients in another VPC or another AWS acco
 - **Names.** An endpoint name is unique in a Region of an account: 1 to 30 letters, digits or hyphens, starting with a letter, with no consecutive or trailing hyphens. Any other name is `InvalidParameterValue`, and a name already taken is `EndpointAlreadyExists`.
 - **Cluster and subnet group.** `CreateEndpointAccess` needs a `ClusterIdentifier` and a `SubnetGroupName` of the Region: an unknown cluster is `ClusterNotFound` and an unknown subnet group is `ClusterSubnetGroupNotFoundFault`.
 - **VPC endpoint.** `VpcEndpoint` carries a generated `VpcEndpointId`, the `VpcId` of the subnet group, and one network interface with a generated id in the group's first subnet, with that subnet's Availability Zone. A subnet group over subnets EC2 does not know has no `VpcId` and no zone. `PrivateIpAddress` is not reported.
+- **Who can connect.** Workloads in the endpoint's VPC can connect to the cluster at that address, beside those in the cluster's own VPC, until the endpoint is deleted. An endpoint of another account lets its VPC in only while the cluster owner's grant covers that VPC. An endpoint without a `VpcId` lets no further VPC in.
 - **Security groups.** `VpcSecurityGroups` lists the groups given, each `active`. None is assumed when the request leaves them out, and the ids are not checked against EC2. `ModifyEndpointAccess` replaces the whole list, and a request without groups leaves it as it was.
 - **Status.** An endpoint is `active` as soon as it is created or modified, and `DeleteEndpointAccess` returns it as `deleting` and removes it at once.
 - **Lookups.** `DescribeEndpointAccess` lists endpoints created by the caller as well as cross-account endpoints targeting the caller's clusters. An `EndpointName` that names nothing visible returns `EndpointNotFound`, and an unknown local `ClusterIdentifier` returns `ClusterNotFound`. `VpcId` matches the VPC of the endpoint's subnet group.
@@ -766,8 +813,11 @@ SELECT id, value->'note'->>'S' AS note FROM public."orders";
   of the source marked is dropped and made afresh by the next one, so an item deleted from the source in
   between does not survive and a source made again with other keys, or the same key name under another
   type, does not meet its predecessor's columns. A table nobody marked, one the user already has under that
-  name, is refused and left alone, and so is one that another integration still running marked (two
-  sources sharing a table name, such as the same name in two Regions, cannot share one target table).
+  name, is refused and left alone, whatever comment a database user gives a table of their own. So is one
+  that another integration still running marked (two sources sharing a table name, such as the same name in
+  two Regions, cannot share one target table), and a table with a trigger or a rule.
+- A foreign key of another table that refers to the integration's does nothing when the integration changes
+  or deletes a row, as Redshift enforces none.
 - The current-state table never holds back the landing log. A projection that cannot be written (a
   refused table, a table dropped under the integration, an unreachable target) is logged as a warning
   once, and the integration keeps landing and checkpointing its records. Each poll tries to make the table
@@ -905,6 +955,11 @@ Floci provisions these resource types:
 - `AWS::Redshift::ClusterParameterGroup`
 - `AWS::Redshift::ClusterSubnetGroup`
 - `AWS::Redshift::ClusterSecurityGroup`
+- `AWS::Redshift::EventSubscription`
+- `AWS::Redshift::ScheduledAction`
+- `AWS::Redshift::Snapshot`
+- `AWS::Redshift::SnapshotCopyGrant`
+- `AWS::Redshift::SnapshotSchedule`
 
 ### Cluster Provisioning and References
 
@@ -913,7 +968,7 @@ For `AWS::Redshift::Cluster`:
 - `Ref` returns the cluster identifier.
 - `Fn::GetAtt` exposes `Endpoint.Address`, `Endpoint.Port`, and `ClusterNamespaceArn` (synthesised, stable).
 
-Replacement occurs if `ClusterIdentifier`, `DBName`, `MasterUsername`, or `ClusterSubnetGroupName` changes. Other properties (such as `NodeType`, `MasterUserPassword`, `ClusterParameterGroupName`, and `VpcSecurityGroupIds`) update in place.
+Replacement occurs if `ClusterIdentifier`, `DBName`, `MasterUsername`, or `ClusterSubnetGroupName` changes. Other properties (such as `NodeType`, `MasterUserPassword`, `ClusterParameterGroupName`, `VpcSecurityGroupIds`, and `PubliclyAccessible`) update in place.
 
 `SnapshotIdentifier` restores the snapshot's SQL dump into the new cluster rather than creating
 an empty database. The snapshot must exist in the current account. The restored cluster inherits
@@ -940,7 +995,74 @@ Warehouse:
     SnapshotIdentifier: warehouse-backup
 ```
 
-For `AWS::Redshift::ClusterParameterGroup`, `Parameters` is applied via `ModifyClusterParameterGroup` on both create and update. `Description` and `ParameterGroupFamily` are replacement properties, matching AWS: changing either creates a new parameter group instead of reusing the prior one.
+For `AWS::Redshift::ClusterParameterGroup`, `Parameters` is applied via `ModifyClusterParameterGroup` on both create and update. An update that changes it also resets every parameter the group has a value for that the template does not declare, as AWS does. `Description` and `ParameterGroupFamily` are replacement properties, matching AWS: changing either creates a new parameter group instead of reusing the prior one.
+
+### Snapshots, their grants and schedules, and scheduled actions
+
+`AWS::Redshift::Snapshot` takes a manual snapshot of the cluster, as `CreateClusterSnapshot` does. `Ref` returns its
+ARN, the primary identifier of
+[its schema](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-redshift-snapshot.html).
+`ManualSnapshotRetentionPeriod` and `Tags` update in place; a dropped retention period stays. The snapshot is deleted
+with the stack. `Ref` of an `AWS::Redshift::SnapshotCopyGrant` or an `AWS::Redshift::SnapshotSchedule` returns the ARN
+too; of a grant only the tags update in place, of a schedule the definitions and tags.
+
+An `AWS::Redshift::ScheduledAction` is described with [scheduled actions](#scheduled-actions). With [IAM enforcement](iam.md) on, whoever deploys the
+stack needs `redshift:CreateScheduledAction` or `redshift:ModifyScheduledAction`, and `iam:PassRole` on `IamRole`.
+
+### KMS keys {#kms-keys}
+
+`CreateCluster`, `RestoreFromClusterSnapshot`, `ModifyCluster` and `CreateSnapshotCopyGrant` take a key as `KmsKeyId`
+and `CreateIntegration` as `KMSKeyId`, by its ID, its ARN or an alias. Floci stores the key and encrypts nothing with
+it.
+
+- **The caller's permissions.** With [IAM enforcement](iam.md) on, a caller who gives a cluster a customer managed key
+  also needs `kms:GenerateDataKey`, `kms:CreateGrant`, `kms:DescribeKey`, `kms:Encrypt` and `kms:Decrypt` on it, and one
+  who gives an integration such a key `kms:CreateGrant` and `kms:DescribeKey`. These are what AWS's own handlers of
+  [`AWS::Redshift::Cluster`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-redshift-cluster.html)
+  and
+  [`AWS::Redshift::Integration`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-redshift-integration.html)
+  need. A restore needs those of a create. What a stack makes needs them of whoever the stack acts as, and so does an
+  update that gives a cluster another key. A request that names no key, or Redshift's own AWS managed key,
+  `alias/aws/redshift`, asks for nothing. AWS's handler of a snapshot copy grant needs nothing on the key, so its
+  caller doesn't either.
+- **The key itself.** `CreateCluster` and `CreateSnapshotCopyGrant` refuse a key that isn't in the Region, with
+  AWS's texts, "Unable to create encrypted cluster. The key '...' is inaccessible." and "Unable to create snapshot copy
+  grant. The KMS key '...' does not exist or is inaccessible." Every request refuses an asymmetric key, as
+  ["Amazon Redshift supports only symmetric encryption KMS keys"](https://docs.aws.amazon.com/kms/latest/developerguide/services-redshift.html).
+  With IAM enforcement on, a key that is disabled or pending deletion, and for the other requests one that isn't in the
+  Region, is refused too. With enforcement off it is taken: AWS documents no answer for one.
+- **Conditions.** The requests carry `kms:ViaService` as `redshift.<region>.amazonaws.com`, and the grant carries
+  `kms:GrantIsForAWSResource` as `true`. A cluster's `kms:GenerateDataKey`, `kms:Encrypt` and `kms:Decrypt` carry the
+  [encryption context](https://docs.aws.amazon.com/kms/latest/developerguide/services-redshift.html) with the cluster's
+  ARN under `aws:redshift:arn`. What it holds under `aws:redshift:createtime`, what the grant holds and what an
+  integration's requests carry beyond this, AWS doesn't say, so a policy that limits them by it refuses the request.
+
+A caller without a permission is refused with the message of AWS KMS, as `DependentServiceAccessDenied` (403), or by
+`ModifyCluster`, which has no such error, as `UnauthorizedOperation` (400). A key that cannot be used is refused with
+`InvalidParameterValue` (400). Where no text of AWS's is quoted above, code and text are Floci's choice. Floci creates
+no grant.
+
+### Managed passwords under IAM enforcement
+
+With [IAM enforcement](iam.md) on, the caller of a `CreateCluster` with `ManageMasterPassword` needs
+[the permissions AWS documents](https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-secrets-manager-integration.html#redshift-secrets-manager-integration-permissions)
+next to those for Redshift itself:
+
+- `secretsmanager:CreateSecret`, `TagResource`, `RotateSecret`, `DescribeSecret`, `UpdateSecret` and `DeleteSecret` on
+  the secret, and `secretsmanager:GetRandomPassword` on `*`.
+- To name a KMS key in `MasterPasswordSecretKmsKeyId`: also `kms:Decrypt`, `kms:GenerateDataKey`, `kms:CreateGrant` and
+  `kms:RetireGrant` on it.
+
+A missing one is refused with `DependentServiceAccessDenied` (403), and no cluster is created. A `ModifyCluster` that
+sets the password of a cluster whose password is managed needs `secretsmanager:UpdateSecret` on the secret and
+`kms:GenerateDataKey` on its key, and is refused with `UnauthorizedOperation` (400) without them. A cluster of a stack is
+checked the same way, for [the stack's execution role or whoever runs the operation](cloudformation.md#managed-passwords-under-iam-enforcement).
+
+The secret's name starts with `redshift!`, as
+[AWS's own policy for these secrets](https://docs.aws.amazon.com/redshift/latest/mgmt/using-service-linked-roles.html)
+has it, so a policy for `redshift!*` matches it, for Redshift Serverless too. AWS doesn't document the rest of the name;
+in Floci it is the cluster identifier or the namespace ID. A secret from an earlier version of Floci keeps the name it
+had, `redshift/` and the cluster identifier or `redshift-serverless/` and the namespace ID, and stays in use.
 
 ### Table restore
 
@@ -948,7 +1070,8 @@ For `AWS::Redshift::ClusterParameterGroup`, `Parameters` is applied via `ModifyC
 
 - The restore runs inside the request. The response shows `PENDING`, and `DescribeTableRestoreStatus` already reports `SUCCEEDED` or `FAILED`, with the reason in `Message`. `InProgressTableRestoreQuotaExceededFault` is never returned.
 - A snapshot covers one database, `dev`. A `SourceDatabaseName` or table the snapshot does not hold is refused with `InvalidTableRestoreArgument`. A target table that already exists, or a target schema or database that does not, ends the request in `FAILED` and leaves nothing behind.
-- Only the definition and the rows are restored. Constraints, defaults that read a sequence and ownership are not. A partitioned table is refused with `InvalidTableRestoreArgument`, because its rows live in its partitions.
+- The definition, the rows and row-level security are restored, without its policies. Constraints that are not part of the column definitions, such as keys, and defaults that read a sequence are not. A partitioned table is refused with `InvalidTableRestoreArgument`, because its rows live in its partitions, and so is one that inherits from another table or has a computed column (`GENERATED ALWAYS AS (...)`), which Redshift does not have.
+- [As on AWS](https://docs.aws.amazon.com/redshift/latest/mgmt/working-with-snapshot-restore-table-from-snapshot.html), the owner of the source table owns the restored one if that user exists and may create tables in the target schema. Otherwise the master user owns it. The rows go in without running the table's `CHECK` constraints again.
 - Names are matched ignoring case unless `EnableCaseSensitiveIdentifier` is `true`, and folded to lower case in the target otherwise.
 - The status of a deleted cluster's requests is dropped when they are next listed, so a cluster recreated under its name can inherit a request made against its predecessor if nothing listed them in between.
 
@@ -956,7 +1079,9 @@ For `AWS::Redshift::ClusterParameterGroup`, `Parameters` is applied via `ModifyC
 
 - `Port` is ignored: Floci assigns the dynamic host proxy port returned in `Endpoint.Port`.
 - `DBName` other than `dev` is ignored: the emulated PostgreSQL container database is always `dev`.
-- `NumberOfNodes` is stored as metadata on create, restore, modify, and resize, but every emulated cluster is still backed by a single PostgreSQL container.
+- `NumberOfNodes` is stored when a cluster is created, restored, modified or resized, and `DescribeClusters` reports it (1 when none was given). A snapshot keeps the number, and a cluster restored from it has as many nodes unless the restore names another. `ClusterType` is checked against it on create, restore and modify, as Redshift does, and kept nowhere: a `ModifyCluster` naming `single-node` gives the cluster one node, and one naming `multi-node` needs `NumberOfNodes` where the cluster has one node. Every emulated cluster is still backed by a single PostgreSQL container.
+- `ClusterVersion` is stored when a cluster is created or modified, and `DescribeClusters` reports it (`1.0` when none was given). It is not checked against the one version `DescribeClusterVersions` lists, and a modify upgrades nothing: it changes only the version reported.
+- `ResourceAction` is carried out on an update of a cluster that stays, once its value differs from the previous template's, and never on a create. `pause-cluster` runs `PauseCluster` after the rest of the update. `resume-cluster` runs `ResumeCluster` before it, and only when the previous template said `pause-cluster`, as the update handler of AWS does. `failover-primary-compute` is skipped unless the template sets `MultiAZ`, and changes nothing otherwise, as Floci keeps no second compute. A value left in the template and unchanged does nothing again, so a cluster resumed outside the stack is not paused by a later update. Each step first requires the action it names on the cluster (`redshift:PauseCluster`, `redshift:ResumeCluster` or `redshift:FailoverPrimaryCompute`), before the update changes anything. The rollback of a cluster's update is not implemented, so a cluster the update paused or resumed stays so. `RevisionTarget` and `RotateEncryptionKey` are still ignored.
 - `ManageMasterPassword` creates a Redshift-owned Secrets Manager secret. The secret contains the
   managed username, password, endpoint, port, and database name. `MasterPasswordSecretKmsKeyId`
   selects the KMS key used for the secret metadata and is validated through KMS. Switching managed
@@ -990,7 +1115,9 @@ For `AWS::Redshift::ClusterParameterGroup`, `Parameters` is applied via `ModifyC
 | `FLOCI_SERVICES_REDSHIFT_SNAPSHOT_COPY_SWEEP_INTERVAL_SECONDS` | `60` | Delay between snapshot copy sweeps |
 | `FLOCI_SERVICES_REDSHIFT_SCHEDULED_ACTIONS_ENABLED` | `true` | Run the background sweep that pauses and resumes clusters through scheduled actions |
 | `FLOCI_SERVICES_REDSHIFT_SCHEDULED_ACTION_SWEEP_INTERVAL_SECONDS` | `60` | Delay between scheduled action sweeps |
-| `FLOCI_SERVICES_REDSHIFT_IMAGE_VERSION` | `postgres:15-alpine` | PostgreSQL Docker image backing each cluster |
+| `FLOCI_SERVICES_REDSHIFT_IMAGE_VERSION` | `postgres:15-alpine@sha256:9b8a3e9df409af98166c2faa940273f65a7a09fe4d5639c12027106aaaf3f8c1` | PostgreSQL Docker image backing each cluster |
+| `FLOCI_SERVICES_REDSHIFT_CONTAINER_MEMORY_MB` | _(unset)_ | Positive memory limit in MiB for each newly created PostgreSQL backend; unset preserves the Docker daemon default |
+| `FLOCI_SERVICES_REDSHIFT_CONTAINER_CPU_UNITS` | _(unset)_ | Positive hard CPU quota in 1/1024 CPU units for each newly created PostgreSQL backend; 1024 is one CPU; unset preserves the Docker daemon default |
 | `FLOCI_SERVICES_REDSHIFT_DEFAULT_PORT` | `5439` | Reported Redshift port hint (the real host port is dynamic and comes from `DescribeClusters`) |
 | `FLOCI_SERVICES_REDSHIFT_DEFAULT_CREDENTIAL_DURATION_SECONDS` | `900` | Lifetime of `GetClusterCredentials` and `GetClusterCredentialsWithIAM` credentials when the request omits `DurationSeconds` (AWS allows 900 to 3600) |
 | `FLOCI_SERVICES_REDSHIFT_SPECTRUM_MAX_ROWS` | `1000000` | Most rows Floci loads from one external table; a query that needs more fails |
@@ -1001,6 +1128,8 @@ For `AWS::Redshift::ClusterParameterGroup`, `Parameters` is applied via `ModifyC
 | `FLOCI_SERVICES_REDSHIFT_PROXY_HANDSHAKE_TIMEOUT_MILLIS` | `10000` | Max time a client has to complete the startup/auth handshake before the proxy drops it |
 | `FLOCI_SERVICES_REDSHIFT_PROXY_BACKEND_CONNECT_TIMEOUT_MILLIS` | `5000` | Max time the proxy waits for the backend TCP connect |
 | `FLOCI_SERVICES_REDSHIFT_PROXY_MAX_CONNECTIONS` | `2000` | Max concurrent connections per proxy before new ones are refused |
+
+The optional backend resource limits apply when a container is created, including recreation. Adopting or resuming an existing data-bearing container preserves its limits and data. Zero and negative limits fail before an existing cluster container can be stopped.
 
 Redshift needs the Docker socket so it can launch PostgreSQL containers. Each cluster's container is published on a dynamically assigned host port, returned by `DescribeClusters`.
 
@@ -1100,6 +1229,7 @@ Floci's Redshift auth proxy inspects frontend queries on the PostgreSQL wire pro
 
 ### Catalog and query compatibility
 
+- Every user reads the system views Floci adds, such as `pg_table_def` and `svv_table_info`. Of PostgreSQL's own catalog a user who is no superuser reads what PostgreSQL lets everybody read, which leaves out `pg_authid` and `pg_shadow`.
 - [Date and time functions](#date-and-time-functions) such as `DATEADD`, [conditional expressions](#conditional-expressions) such as `NVL`, and [aggregate and window functions](#aggregate-and-window-functions) such as `LISTAGG` are rewritten as their own sections describe.
 - PartiQL navigation into a `SUPER` value, such as `doc.a[0].b`, and casts of the result are rewritten as [SUPER and VARBYTE](#super-and-varbyte) describes.
 - `QUALIFY` is rewritten into a derived table that PostgreSQL filters with `WHERE`, without adding columns to the result. It can use window functions and select-list aliases, and works in subqueries, common table expressions, `CREATE TABLE AS`, `INSERT ... SELECT`, views, and procedure and function bodies. Its limitations are:
@@ -1144,11 +1274,14 @@ session-scoped and is cleaned up when the connection terminates, avoiding race c
 with the streaming backend-to-client pump. Each query materializes its own table, so a
 long-lived or pooled connection holds one copy per query until it closes.
 
-For these schemas `IAM_ROLE` is parsed and retained in the external schema metadata, but Floci does not
-assume the role or evaluate its IAM policy for reads. S3 authorization follows the current S3
-emulator authorization mode. Formats other than CSV, partitions, `ALTER` and `DROP` are not supported
-for them. A schema over a Glue database checks its role and adds Parquet, JSON through a JSON SerDe,
-partitions, `ALTER TABLE ... ADD PARTITION` and `DROP`.
+`IAM_ROLE` is retained in the external schema metadata, and each query reads S3 as that role, which has to
+be associated with the cluster, exist in the cluster's account and trust `redshift.amazonaws.com`, or the query
+fails with SQLSTATE `42501`. With `FLOCI_SERVICES_S3_ENFORCE_AUTH=true` or
+`FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true`, the role's policies and the bucket policy are evaluated for each
+listing and object. Under IAM enforcement, creating the schema also needs the role's `glue:GetDatabase` on the
+database, whether or not it exists. Formats other than CSV, partitions, `ALTER` and `DROP` are not
+supported for these schemas. A schema over a Glue database adds Parquet, JSON through a JSON SerDe, partitions,
+`ALTER TABLE ... ADD PARTITION` and `DROP`.
 
 ### Relational queries over Glue-backed external CSV tables
 
@@ -1193,14 +1326,28 @@ its `IAM_ROLE` chain, and a query fails if that chain cannot be assumed. When a 
 reads another account's catalog and its database does not exist, the statement fails with `42P01` unless it
 creates the database.
 
+With `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true` the last role also needs these Glue actions, decided by its
+identity policies, its permissions boundary, service control policies and the catalog's resource policy on the catalog,
+the database and, where the operation names one, the table, with the names as Glue stores them, in lower case. A refusal
+is SQLSTATE `42501` before Glue is asked, so it does not tell whether what the statement names exists.
+
+| Statement | Glue actions |
+|---|---|
+| `CREATE EXTERNAL SCHEMA` | `glue:GetDatabase`, and `glue:CreateDatabase` when it creates the database |
+| `CREATE EXTERNAL TABLE` | `glue:CreateTable` |
+| `ALTER TABLE ... ADD PARTITION` | `glue:GetTable`, `glue:BatchCreatePartition` |
+| `DROP TABLE` | `glue:DeleteTable` |
+| `DROP SCHEMA` without `CASCADE` | `glue:GetTables` |
+| A query | `glue:GetTable`, and `glue:GetPartitions` for a table with partition keys that is not Iceberg |
+
+The actions of a query are checked before cached data is used, so a revoke stops the next query. The `svv_external_*`
+views are filled when a statement refreshes the schema, and list no tables or partitions when the role may not call
+`glue:GetTables` or `glue:GetPartitions`. What they listed before a permission was removed stays until the next refresh.
+`IAM_ROLE 'SESSION'`, `CATALOG_ROLE 'SESSION'` and `CATALOG_ID` are not supported.
+
 When the last role of `IAM_ROLE` and the bucket belong to different accounts, both the role's own policies and the
 bucket's policy or ACL have to allow `s3:ListBucket` and `s3:GetObject`, once access is enforced. Finding a bucket
 of another account also needs `FLOCI_SERVICES_S3_GLOBAL_BUCKET_NAMESPACE=true`.
-
-The role is checked before cached data is used. The `svv_external_*` views are filled when a statement refreshes the
-schema, and list no tables or partitions when Redshift cannot assume the role. Floci does not check whether the role's
-policies allow the Glue actions a statement needs. `IAM_ROLE 'SESSION'`, `CATALOG_ROLE 'SESSION'` and `CATALOG_ID` are
-not supported.
 
 This path needs Docker for PostgreSQL and the existing floci-duck runtime used to read external
 data. Use the `floci.duck` configuration described under [Athena](athena.md) to supply a reachable
@@ -1270,8 +1417,10 @@ is authorized ahead of the role's policies directly for the minted transfer sess
 verifying Floci's internal tag on the bucket. Reads of the scratch bucket and every other bucket stay under
 normal policy evaluation. The scratch bucket is always in the cluster's account: when the last role of an `IAM_ROLE`
 chain belongs to another account, the role's session reads the data and an internal session of the cluster's
-account writes the scratch object. In both modes the role is also checked for each listing and object before the
-transfer, its identity policy together with the bucket policy. Those checks see the keys S3 offers a request on the bucket, such as `aws:ResourceAccount`, the bucket
+account writes the scratch object. Under either enforcement the role is also checked for each listing and object before
+the transfer, its identity policy together with the bucket policy, and the transfer then signs as the role, so
+what S3 checks only as it reads an object, such as `kms:Decrypt` on an SSE-KMS object's key, is the role's too.
+Those checks see the keys S3 offers a request on the bucket, such as `aws:ResourceAccount`, the bucket
 owner's account, the bucket's tags and, for a read of an object, its tags as `s3:ExistingObjectTag/<key>`, so a policy
 matching on them decides as it would at S3.
 
@@ -1281,7 +1430,7 @@ table also needs a Lake Formation `SELECT` grant for the role that reads its ext
 Catalog: the `CATALOG_ROLE`, or the `IAM_ROLE` when the schema names none. The grant can
 be on the table, on every table of its database (`TableWildcard`), or on the whole table through a column
 wildcard without exclusions; `ALL` also counts. A grant to `IAM_ALLOWED_PRINCIPALS` leaves the table to IAM
-alone, so only the S3 checks above apply to it, as in AWS's IAM-only and hybrid modes. Floci's Glue never
+alone, so only the Glue and S3 checks above apply to it, as in AWS's IAM-only and hybrid modes. Floci's Glue never
 stores that grant, so a catalog that keeps AWS's initial settings leaves every table to IAM: that is the case
 when no data lake settings are stored, or when `CreateTableDefaultPermissions` names `IAM_ALLOWED_PRINCIPALS`.
 Call `PutDataLakeSettings` with `CreateTableDefaultPermissions` empty to hand tables to Lake Formation.
@@ -1295,7 +1444,7 @@ external table is not followed, so a query on such a view is not checked until t
 
 Writes to external relations are rejected. AWS prohibits external UPDATE/DELETE but supports
 some external INSERT operations; external INSERT is an intentional Floci limitation here. Use
-schema-qualified external table names. Full Glue IAM enforcement, Lake Formation column and tag permissions
+schema-qualified external table names. Lake Formation column and tag permissions
 and `IAM_ROLE SESSION` are outside this implementation. Role chaining is supported for Spectrum external
 schemas, though AWS does not allow chaining with a Lake Formation enabled catalog. Metadata is exposed through
 `svv_external_schemas`, `svv_external_tables`, `svv_external_columns` and `svv_external_partitions`.
@@ -1390,6 +1539,10 @@ CLUSTER_ARN 'arn:aws:kafka:us-east-1:123456789012:cluster/my-cluster/00000000-00
 
 - `AUTHENTICATION` accepts `iam` or `none`. `IAM_ROLE` is required with `iam` and may be left out with `none`. `AUTHENTICATION mtls`, `AUTHENTICATION_ARN`, `SECRET_ARN`, `URI`, `IAM_ROLE DEFAULT` and `FROM KAFKA` schemas are refused with SQLSTATE `0A000`.
 - The role and cluster ARN are not checked when the schema is created.
+- A cluster that takes only SASL/SCRAM clients cannot be read, as Redshift does not support SASL/SCRAM: creating or
+  refreshing a view fails with SQLSTATE `58030`. With `AUTHENTICATION iam` it can, where the cluster has IAM
+  authentication on too. A cluster that takes only IAM clients is likewise read only with `AUTHENTICATION iam`; see
+  [MSK](msk.md#client-authentication).
 - A statement that names a relation of the schema (`SELECT * FROM msk.my_topic`, `INSERT INTO msk.t`, `UPDATE msk.t`, `CREATE TABLE msk.t (...)`) is refused with SQLSTATE `0A000`. A topic is read through a streaming materialized view; see
   [Streaming materialized views over Amazon MSK](#streaming-materialized-views-over-amazon-msk).
 - `CREATE EXTERNAL SCHEMA` inside an explicit transaction fails with SQLSTATE `0A000`, and `DROP SCHEMA` with `25001`, because the schema registration is not part of the PostgreSQL transaction.
@@ -1532,9 +1685,11 @@ service, never through Firehose or S3.
   position where it was, as on Redshift.
 - **IAM:** each refresh checks the schema's role against `kinesis:DescribeStreamSummary`,
   `GetShardIterator`, `GetRecords`, `ListShards` and `DescribeStream` on the stream and `kinesis:ListStreams`,
-  with trust for `redshift.amazonaws.com`, when IAM enforcement is on. `CREATE MATERIALIZED VIEW` fails with
-  `42P01` when the stream does not exist. A stream encrypted with a customer managed KMS key also
-  needs `kms:Decrypt` on the key, asked through Kinesis with the stream's ARN as the encryption context.
+  with trust for `redshift.amazonaws.com`, when IAM enforcement is on. A stream encrypted with a customer managed
+  KMS key also needs `kms:Decrypt` on that key, as the
+  [getting started page](https://docs.aws.amazon.com/redshift/latest/dg/materialized-view-streaming-ingestion-getting-started.html)
+  gives it, asked through Kinesis with the stream's ARN as the encryption context. `CREATE MATERIALIZED VIEW` fails
+  with `42P01` when the stream does not exist.
 - **Not supported:** `AUTO REFRESH YES` is refused with `0A000`; refresh the view yourself. Shard splits and
   merges, `ALTER MATERIALIZED VIEW`, and PartiQL navigation into `SUPER` values are not implemented.
   A `JOIN` in the view is refused with `0A000`, as on Redshift; a comma join (`FROM a, b`) is not detected.
@@ -1658,8 +1813,8 @@ registration; a `DROP FUNCTION` of any function Floci does not track is left to 
   vendored by `tools/aws/fetch_redshift_role_trust.py`). Refusals fail with SQLSTATE `42501`.
 - `IAM_ROLE` also takes a chain of roles, `'<RoleA>,<RoleB>'` with no spaces. A bare function name resolves in the last
   role's account in the cluster's Region. Under IAM enforcement the chain is checked as `COPY` checks one: the first
-  role is associated with the cluster and trusts Redshift, each role may assume the next, and the last one needs
-  `lambda:InvokeFunction` on the function.
+  role is associated with the cluster and trusts Redshift, each role may assume the next (`sts:AssumeRole`, requested in
+  the cluster's Region), and the last one needs `lambda:InvokeFunction` on the function.
 - An unqualified name is created in the session's current schema (`search_path`), failing with `3F000` if no schema is
   selected, and unqualified `DROP FUNCTION` resolves through `search_path`. The role and the Lambda function are not
   checked at creation.
@@ -1778,6 +1933,10 @@ order) through its own S3 service and streams the rows into the backing PostgreS
   `FLOCI_SERVICES_S3_ENFORCE_AUTH` off, S3 policy checks are skipped. With it on, the role's
   identity policy must allow the required S3 actions, and any bucket policy must not deny the
   request. `IAM_ROLE default` uses the cluster's default role with the same permission checks.
+- An object encrypted with SSE-KMS is read with the `kms:Decrypt` of the principal S3 is read as, the role or the
+  owner of the access key, a manifest too. With `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true` a `COPY` whose
+  principal lacks it on the object's key fails with SQLSTATE `42501`. See [Using server-side encryption with AWS KMS
+  keys](https://docs.aws.amazon.com/AmazonS3/latest/userguide/UsingKMSEncryption.html).
 - `REGION '<region>'` is accepted and ignored: Floci has one S3.
 - `CREDENTIALS 'aws_iam_role=<arn>'`, optionally written `WITH CREDENTIALS` as the Spark Redshift connector
   sends it, behaves like `IAM_ROLE`. `ACCESS_KEY_ID` with `SECRET_ACCESS_KEY`
@@ -1947,7 +2106,9 @@ the result to S3 as one or more objects under `<prefix>`.
   bucket.
 - `ENCRYPTED AUTO` is accepted and writes objects as usual. `ENCRYPTED KMS_KEY_ID '<key>'` stores the
   data and manifest objects with `aws:kms` server-side encryption and that key id; Floci does not
-  encrypt the data beyond what its S3 service does for those headers. Bare `ENCRYPTED` (server-side
+  encrypt the data beyond what its S3 service does for those headers. With
+  `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true` the statement's role, or the owner of its access key, needs
+  `kms:GenerateDataKey` on that key, or on the key the bucket encrypts with by default. Bare `ENCRYPTED` (server-side
   encryption with the default S3 key) and the client-side `MASTER_SYMMETRIC_KEY` form are not
   intercepted.
 - `MANIFEST` writes `<prefix>manifest` listing every object with its

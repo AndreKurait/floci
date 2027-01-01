@@ -27,7 +27,8 @@ import static org.mockito.Mockito.when;
 class SdkActionTaskInvokerTest {
 
     private static final String REGION = "us-east-1";
-    private static final String ROLE = "arn:aws:iam::000000000000:role/r";
+    private static final String ROLE = "arn:aws:iam::111122223333:role/r";
+    private static final String ACCOUNT = "000000000000";
     private static final Duration TIMEOUT = Duration.ofSeconds(7);
 
     private final SdkActionCaller caller = mock(SdkActionCaller.class);
@@ -42,7 +43,7 @@ class SdkActionTaskInvokerTest {
     }
 
     private JsonNode invoke(String api, String input) {
-        return invoker.invoke(integration(api), json(input), REGION, ROLE, TIMEOUT);
+        return invoker.invoke(integration(api), json(input), REGION, ROLE, ACCOUNT, TIMEOUT);
     }
 
     private AslExecutor.FailStateException failure(String api, String input) {
@@ -107,7 +108,7 @@ class SdkActionTaskInvokerTest {
     }
 
     @Test
-    void everyCall_isMadeAsTheRoleInASessionOfItsOwn() {
+    void everyCall_isMadeAsTheRoleInASessionOfItsOwnAndRunsInTheAccountGiven() {
         invoke("kms:listAliases", "{}");
         invoke("kms:listAliases", "{}");
 
@@ -115,6 +116,7 @@ class SdkActionTaskInvokerTest {
         verify(caller, times(2)).call(any(), any(), any(), any(), callers.capture(), any());
         List<SdkActionCaller.Caller> made = callers.getAllValues();
         assertEquals(ROLE, made.getFirst().roleArn());
+        assertEquals(ACCOUNT, made.getFirst().sourceAccount());
         assertTrue(made.getFirst().sessionName().matches("[0-9a-f]{32}"), made.getFirst().sessionName());
         assertNotEquals(made.get(0).sessionName(), made.get(1).sessionName());
     }

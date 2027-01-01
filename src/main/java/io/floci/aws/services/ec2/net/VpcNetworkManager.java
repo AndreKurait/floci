@@ -3,28 +3,46 @@ package io.floci.aws.services.ec2.net;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.command.ConnectToNetworkCmd;
+import com.github.dockerjava.api.command.CreateNetworkCmd;
+import com.github.dockerjava.api.command.CreateNetworkResponse;
 import com.github.dockerjava.api.command.InspectContainerResponse;
+import com.github.dockerjava.api.exception.DockerException;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.Container;
 import com.github.dockerjava.api.model.ContainerNetwork;
 import com.github.dockerjava.api.model.ContainerNetworkSettings;
+import com.github.dockerjava.api.model.DockerObjectAccessor;
 import com.github.dockerjava.api.model.Network;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountPurgeable;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.docker.BridgeGatewayRelay;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.CurrentContainerNetworkResolver;
-import io.floci.aws.core.common.docker.StateDirectoryId;
+import io.floci.aws.core.common.docker.DockerNetworkSubnets;
+import io.floci.aws.core.common.docker.FlociOwnership;
+import io.floci.aws.core.common.docker.VpcNetworkOwner;
+import io.floci.core.docker.ContainerExec;
 import io.floci.core.docker.LabelAliases;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
+import java.io.IOException;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -32,71 +50,37 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BiConsumer;
+import java.util.function.Predicate;
+import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
 /**
- * Gives every VPC a real Docker network, so an EC2 instance's private address is an address
- * something can actually connect to rather than a number invented to look plausible.
+ * Owns per-VPC Docker bridges and subnet IPv4 leases.
  *
- * <h2>One network per VPC, not per subnet</h2>
+ * <p>The default backend reserves the VPC range in Docker's global IPv4 IPAM. It logs and
+ * substitutes a fallback when the declaration is unusable or overlaps another Docker network.
  *
- * <p>A Docker network is an isolation domain: containers on one can reach each other, and
- * cannot reach containers on another. That is exactly a VPC. It is <em>not</em> a subnet:
- * subnets inside a VPC route to each other by default in AWS, so giving each subnet its own
- * Docker network would manufacture a partition that AWS does not have, and would break the
- * very common two-tier "app subnet talks to database subnet" topology in this corpus.
+ * <p>With address-space isolation enabled, each account and VPC gets a bridge with a unique
+ * Docker transport pool. Protected namespaces replace the transport address with their native
+ * subnet address and a local VPC route, so independent VPCs can reuse identical ranges without
+ * registering them in Docker IPAM. The emulator stays on its control network. This backend
+ * requires native private IPs, security-group enforcement and Linux Docker Engine 28+.
+ * A helper's VPC range must not overlap its Docker transport.
  *
- * <p>The per-subnet addressing that AWS gets from separate subnets is preserved anyway: the
- * network is created with the whole VPC CIDR as its IPAM pool, and each subnet allocates
- * static addresses from its own slice of that pool. A subnet CIDR is by definition inside its
- * VPC CIDR, so every such address is valid on the network. The result is one bridge per VPC
- * instead of one per subnet: the correct semantics and, incidentally, a third of the Linux
- * bridges.
- *
- * <h2>Declared CIDRs are used where they can be, substituted loudly where they cannot</h2>
- *
- * <p>The declared CIDR is used verbatim whenever it is usable, which for this corpus is
- * almost always. It is not usable when it is absent, malformed, outside RFC 1918, or already
- * claimed by another Docker network, including one of Floci's own, which is what a second
- * VPC declaring the same CIDR looks like (legal in AWS, impossible on one Docker daemon).
- * Then, and only then, an equivalent block is allocated out of a configured private pool and
- * the substitution is logged at WARN. It is never silent: a reported private IP that does not
- * mean what the caller declared is exactly the class of quiet lie this whole change exists to
- * remove, so it is either true or it is in the log.
- *
- * <h2>What this does not do</h2>
- *
- * <p>Security groups and network ACLs are untouched. Docker networks isolate between
- * networks; within one, every container can reach every other on every port. Nothing here
- * makes an assertion that traffic is <em>blocked</em> meaningful.
- *
- * <p>Between-VPC isolation is likewise only as good as the daemon underneath. It comes from
- * Docker's own {@code DOCKER-ISOLATION-STAGE} rules, which drop forwarded traffic between
- * bridge networks: Floci asks for separate networks and gets whatever the daemon does with
- * them. <strong>OrbStack does not do that.</strong> Measured on OrbStack 29.4.0, 2026-08-22:
- * two containers each attached to exactly one Docker network, on different subnets, created
- * with nothing but {@code docker network create} and {@code docker run --network}, reach each
- * other's ports in both directions. Marking the networks {@code --internal} does not change
- * it. That is a property of the host's Docker implementation and there is nothing this class
- * can do about it, so on such a host the VPC boundary is an addressing boundary only. Do not
- * read a passing "different VPCs cannot reach each other" test as evidence without checking
- * which daemon it ran on.
- *
- * <h2>Hosts where container IPs are not routable</h2>
- *
- * <p>On Docker Desktop for macOS and Windows the containers live behind a VM and none of their
- * addresses answer from the host. The private address stays correct and reachable
- * container-to-container, and the guest really holds it, but a host-side client (Terratest,
- * a shell) cannot dial it. That is the same constraint {@code ContainerNetworkReachability}
- * detects for the public address on the ec2-public-address-reachability branch, and it is why
- * SSH keeps its published host port here.
+ * <p>Subnets share their VPC bridge. Security-group and routing managers supply packet
+ * admission; this class does not implement network ACLs. Packet isolation depends on the
+ * Docker implementation and needs separate qualification on Docker Desktop and OrbStack.
  */
 @ApplicationScoped
-public class VpcNetworkManager {
+public class VpcNetworkManager implements AccountPurgeable {
 
     private static final Logger LOG = Logger.getLogger(VpcNetworkManager.class);
+    private static final ObjectMapper LINKS_JSON = JacksonConfig.jsonMapper();
+    private static final Pattern UNICAST_MAC = Pattern.compile("[0-9a-f][02468ace](?::[0-9a-f]{2}){5}");
 
     /**
      * With {@code io.floci.service=ec2}, marks a Docker network as a Floci VPC network, for
@@ -109,6 +93,16 @@ public class VpcNetworkManager {
     public static final String SERVICE_VALUE = "ec2";
     private static final LabelAliases ALIASES = ContainerStorageHelper.NETWORK_LABEL_ALIASES;
     private static final String NAMESPACE_LABEL = "floci_namespace";
+    /** How the bridges of VPC networks with guest IPv6 begin, so that one rule of the host can name them all. */
+    public static final String BRIDGE_PREFIX = "br-floci";
+    private static final String BRIDGE_NAME_OPTION = "com.docker.network.bridge.name";
+    static final String ADDRESS_SPACE_LABEL = "io.floci.vpc.address-space";
+    static final String CIDR_LABEL = "io.floci.vpc.cidr";
+    private static final String NATIVE_IPV4 = "native-ipv4";
+    /** How often the removal of a network is tried before it is left to the next startup. */
+    private static final int NETWORK_REMOVAL_ATTEMPTS = 5;
+    /** How long a refused network removal waits before it is tried again. */
+    private static final Duration NETWORK_REMOVAL_RETRY_DELAY = Duration.ofSeconds(2);
     static final int FLOCI_GATEWAY_PRIORITY = -1;
 
     /**
@@ -139,11 +133,15 @@ public class VpcNetworkManager {
      */
     static final int MAX_ALLOCATABLE_PREFIX = 28;
 
+    /** The range of an isolated VPC's bridge when Floci chooses it, as large as the smaller of Docker's own default pools. */
+    private static final int TRANSPORT_PREFIX = 20;
+
     private final EmulatorConfig config;
     private final DockerClient dockerClient;
     private final CurrentContainerNetworkResolver currentContainerNetworkResolver;
+    private final RegionResolver regionResolver;
 
-    /** region::vpcId -> binding. Rebuilt from persisted VPCs at startup. */
+    /** Native address spaces include the account in their key. Rebuilt from persisted VPCs at startup. */
     private final Map<String, VpcBinding> bindings = new ConcurrentHashMap<>();
     /** region::subnetId -> region::vpcId, so subnet-keyed calls need no VPC lookup. */
     private final Map<String, String> subnetOwner = new ConcurrentHashMap<>();
@@ -154,18 +152,40 @@ public class VpcNetworkManager {
     private final AtomicBoolean warnedPrefixClamp =
             new AtomicBoolean();
 
-    private final ScheduledExecutorService retries = Executors.newSingleThreadScheduledExecutor(r -> {
-        Thread t = new Thread(r, "ec2-vpc-network-teardown");
-        t.setDaemon(true);
-        return t;
-    });
+    /** The instances that seed files name ({@link #seeded}). */
+    private volatile Set<String> seededInstances = Set.of();
+
+    /** Runs the retries of a network removal that Docker refused, each NETWORK_REMOVAL_RETRY_DELAY after the last. */
+    private final ScheduledExecutorService retries;
 
     @Inject
     public VpcNetworkManager(EmulatorConfig config, DockerClient dockerClient,
-                             CurrentContainerNetworkResolver currentContainerNetworkResolver) {
+                             CurrentContainerNetworkResolver currentContainerNetworkResolver,
+                             RegionResolver regionResolver) {
+        this(config, dockerClient, currentContainerNetworkResolver, regionResolver,
+                Executors.newSingleThreadScheduledExecutor(r -> {
+                    Thread t = new Thread(r, "ec2-vpc-network-teardown");
+                    t.setDaemon(true);
+                    return t;
+                }));
+        // A read of Docker's networks for a bridge-side connection tells their VPCs by this deployment's labels.
+        DockerNetworkSubnets.PROCESS.ownerReader(this::ownerOfListedNetwork);
+    }
+
+    /** As the constructor above, with the retries of a refused network removal run on {@code retries}. */
+    VpcNetworkManager(EmulatorConfig config, DockerClient dockerClient,
+                      CurrentContainerNetworkResolver currentContainerNetworkResolver,
+                      RegionResolver regionResolver, ScheduledExecutorService retries) {
         this.config = config;
         this.dockerClient = dockerClient;
         this.currentContainerNetworkResolver = currentContainerNetworkResolver;
+        this.regionResolver = regionResolver;
+        this.retries = retries;
+    }
+
+    public VpcNetworkManager(EmulatorConfig config, DockerClient dockerClient,
+                             CurrentContainerNetworkResolver currentContainerNetworkResolver) {
+        this(config, dockerClient, currentContainerNetworkResolver, null);
     }
 
     VpcNetworkManager(EmulatorConfig config, DockerClient dockerClient) {
@@ -179,6 +199,117 @@ public class VpcNetworkManager {
 
     public boolean enabled() {
         return config.services().ec2().vpcNetworks().enabled() && !config.services().ec2().mock();
+    }
+
+    public boolean isolatesAddressSpaces() {
+        return config.services().ec2().vpcNetworks().isolateAddressSpaces();
+    }
+
+    private void validateAddressSpaceConfiguration() {
+        if (!config.services().ec2().awsFaithfulPrivateIp()
+                || !config.network().securityGroupEnforcement().enabled()
+                || config.services().ec2().vpcNetworks().internal()
+                || !"bridge".equals(config.services().ec2().vpcNetworks().driver())) {
+            throw new IllegalStateException("Isolated VPC address spaces require native private IPs, "
+                    + "security-group enforcement and a non-internal bridge network");
+        }
+    }
+
+    String networkName(String region, String vpcId) {
+        return networkName(accountId(), region, vpcId);
+    }
+
+    private String key(String region, String id) {
+        return key(accountId(), region, id);
+    }
+
+    private SubnetBinding subnetBinding(String region, String subnetId) {
+        return subnetBinding(accountId(), region, subnetId);
+    }
+
+    // Compatibility overloads resolve the caller account once before entering the scoped implementation.
+    public void declareVpc(String region, String vpcId, String declaredCidr) {
+        declareVpc(accountId(), region, vpcId, declaredCidr);
+    }
+
+    public void declareSubnet(String region, String vpcId, String subnetId, String declaredCidr) {
+        declareSubnet(accountId(), region, vpcId, subnetId, declaredCidr);
+    }
+
+    public Optional<String> allocatePrivateIp(String region, String subnetId) {
+        return allocatePrivateIp(accountId(), region, subnetId);
+    }
+
+    public boolean reservePrivateIp(String region, String subnetId, String address) {
+        return reservePrivateIp(accountId(), region, subnetId, address);
+    }
+
+    public boolean claimPrivateIp(String region, String subnetId, String address) {
+        return claimPrivateIp(accountId(), region, subnetId, address);
+    }
+
+    public List<Cidr4> allocatePrefixes(String region, String subnetId, int count, Set<String> held) {
+        return allocatePrefixes(accountId(), region, subnetId, count, held);
+    }
+
+    public boolean reservePrefix(String region, String subnetId, Cidr4 prefix, Set<String> held) {
+        return reservePrefix(accountId(), region, subnetId, prefix, held);
+    }
+
+    public void releasePrefix(String region, String subnetId, Cidr4 prefix) {
+        releasePrefix(accountId(), region, subnetId, prefix);
+    }
+
+    public Optional<Set<String>> networkEndpointAddresses(String region, String subnetId) {
+        return networkEndpointAddresses(accountId(), region, subnetId);
+    }
+
+    public void releasePrivateIp(String region, String subnetId, String address) {
+        releasePrivateIp(accountId(), region, subnetId, address);
+    }
+
+    public Optional<String> attach(String region, String vpcId, String subnetId, String containerId, String address) {
+        return attach(accountId(), region, vpcId, subnetId, containerId, address);
+    }
+
+    public Optional<String> attach(String region, String vpcId, String subnetId, String containerId, String address, boolean ipv6) {
+        return attach(accountId(), region, vpcId, subnetId, containerId, address, ipv6);
+    }
+
+    public boolean attachContainer(String region, String vpcId, String containerId) {
+        return attachContainer(accountId(), region, vpcId, containerId);
+    }
+
+    public void detach(String region, String vpcId, String containerId) {
+        detach(accountId(), region, vpcId, containerId);
+    }
+
+    public void detachInterface(String region, String vpcId, String containerId) {
+        detachInterface(accountId(), region, vpcId, containerId);
+    }
+
+    public void forgetSubnet(String region, String subnetId) {
+        forgetSubnet(accountId(), region, subnetId);
+    }
+
+    public void deleteVpcNetwork(String region, String vpcId) {
+        deleteVpcNetwork(accountId(), region, vpcId);
+    }
+
+    public Optional<String> effectiveVpcCidr(String region, String vpcId) {
+        return effectiveVpcCidr(accountId(), region, vpcId);
+    }
+
+    public Optional<String> effectiveSubnetCidr(String region, String subnetId) {
+        return effectiveSubnetCidr(accountId(), region, subnetId);
+    }
+
+    public Optional<String> networkNameFor(String region, String vpcId) {
+        return networkNameFor(accountId(), region, vpcId);
+    }
+
+    public boolean isSubstituted(String region, String vpcId) {
+        return isSubstituted(accountId(), region, vpcId);
     }
 
     // ─── Declaration: CreateVpc / CreateSubnet ────────────────────────────────
@@ -196,7 +327,8 @@ public class VpcNetworkManager {
         String key = key(account, region, vpcId);
         String networkName = networkName(account, region, vpcId);
         String accountLess = networkName(config.defaultAccountId(), region, vpcId);
-        if (!isDefaultAccount(account) && previousRunNames(account, region, vpcId).contains(accountLess)) {
+        if (!isolatesAddressSpaces() && !isDefaultAccount(account)
+                && previousRunNames(account, region, vpcId).contains(accountLess)) {
             // The network an older version created for another account's VPC under the account-less name: keep
             // using it, so what a previous run attached to it stays reachable across the upgrade.
             networkName = accountLess;
@@ -226,6 +358,14 @@ public class VpcNetworkManager {
 
     private VpcBinding plannedVpc(String accountId, String region, String vpcId) {
         VpcBinding vpc = bindings.get(key(accountId, region, vpcId));
+        return plannedVpc(vpc);
+    }
+
+    private VpcBinding plannedVpc(String region, String vpcId) {
+        return plannedVpc(accountId(), region, vpcId);
+    }
+
+    private VpcBinding plannedVpc(VpcBinding vpc) {
         if (vpc == null || vpc.planned) {
             return vpc;
         }
@@ -248,13 +388,21 @@ public class VpcNetworkManager {
         String vpcId = vpc.vpcId;
         String declaredCidr = vpc.declaredCidr;
         Optional<Cidr4> declared = Cidr4.parse(declaredCidr);
+        if (isolatesAddressSpaces()) {
+            validateAddressSpaceConfiguration();
+            vpc.effective = declared.orElseThrow(() ->
+                    new IllegalStateException("Native VPC " + vpcId + " requires a valid IPv4 CIDR"));
+            vpc.substituted = false;
+            return;
+        }
         String rejection = rejectionReason(accountId, region, vpcId, declared, declaredCidr, List.of());
         Cidr4 effective;
         if (rejection == null) {
             effective = declared.orElseThrow();
         }
         else {
-            effective = allocateFromFallbackPool(accountId, region, vpcId, declared.map(Cidr4::prefix).orElse(null));
+            effective = allocateFromFallbackPool(accountId, region, vpcId, declared.map(Cidr4::prefix).orElse(null),
+                    List.of());
             if (effective == null) {
                 LOG.warnv("VPC {0} in {1}: declared CIDR {2} is unusable ({3}) and the fallback pool {4} "
                                 + "is exhausted. This VPC gets no Docker network; its instances keep "
@@ -328,6 +476,10 @@ public class VpcNetworkManager {
                 && siblings.stream().noneMatch(s -> s.overlaps(declared.get()))) {
             return bindSubnet(vpc, subnetId, declared.get(), declared.get(), false);
         }
+        if (isolatesAddressSpaces()) {
+            throw new IllegalStateException("Native subnet " + subnetId + " must be inside VPC "
+                    + vpc.vpcId + " without overlapping another subnet");
+        }
 
         int desiredPrefix = declared.map(Cidr4::prefix).orElse(24);
         Cidr4 slice = allocateSubBlock(vpc.effective, desiredPrefix, siblings);
@@ -395,7 +547,8 @@ public class VpcNetworkManager {
         return null;
     }
 
-    private Cidr4 allocateFromFallbackPool(String accountId, String region, String vpcId, Integer declaredPrefix) {
+    private Cidr4 allocateFromFallbackPool(String accountId, String region, String vpcId, Integer declaredPrefix,
+                                           Collection<Cidr4> refused) {
         EmulatorConfig.VpcNetworksConfig cfg = config.services().ec2().vpcNetworks();
         Optional<Cidr4> pool = Cidr4.parse(cfg.fallbackPool());
         if (pool.isEmpty() || !pool.get().isRfc1918()) {
@@ -410,6 +563,7 @@ public class VpcNetworkManager {
             prefix = Math.min(declaredPrefix, MAX_ALLOCATABLE_PREFIX);
         }
         List<Cidr4> taken = new ArrayList<>(dockerNetworkSubnets(accountId, region, vpcId));
+        taken.addAll(refused);
         bindings.values().stream().map(b -> b.effective).filter(c -> c != null).forEach(taken::add);
         return allocateSubBlock(pool.get(), prefix, taken);
     }
@@ -763,53 +917,311 @@ public class VpcNetworkManager {
      * Creates the VPC's Docker network if it does not exist yet, and attaches the container to
      * it at {@code address}.
      *
-     * <p>The container keeps its default bridge attachment as well. That is deliberate: EC2
-     * containers publish SSH on a host port, and on macOS Docker Desktop setting a network mode
-     * alongside port bindings suppresses publishing entirely (see ContainerLifecycleManager).
-     * Attaching as a second network keeps published ports working while making the VPC address
-     * the one Floci reports, and the one instances in the same VPC use to reach each other.
+     * <p>The container keeps its declared primary network attachment for reaching Floci.
+     * The VPC address is the one Floci reports and instances in the same VPC use to reach
+     * each other. This method does not add a default bridge attachment.
      *
-     * @return the network name on success, empty when the instance stays on the bridge only
+     * @return the network name on success, empty when the instance stays on its primary network only
      */
     public Optional<String> attach(String accountId, String region, String vpcId, String subnetId,
                                    String containerId, String address) {
+        return attach(accountId, region, vpcId, subnetId, containerId, address, false);
+    }
+
+    /**
+     * As above. With {@code ipv6}, an isolated address space leaves the interface's IPv6 traffic unblocked, for a
+     * guest that puts its own IPv6 address on it (FLOCI_SERVICES_EC2_GUEST_IPV6).
+     */
+    public Optional<String> attach(String accountId, String region, String vpcId, String subnetId,
+                                   String containerId, String address, boolean ipv6) {
         if (!enabled() || containerId == null || address == null) {
             return Optional.empty();
         }
-        VpcBinding vpc = plannedVpc(accountId, region, vpcId);
-        if (vpc == null || vpc.effective == null) {
+        VpcBinding vpc = attachableVpc(accountId, region, vpcId, subnetId, address);
+        if (vpc == null) {
             return Optional.empty();
         }
-        // Only attach an address this manager actually planned. A synthesised address from
-        // Ec2Service's fallback would be outside the network's IPAM pool, and Docker would
-        // reject it, noisily, and after the container is already up. Or, with the subnet full, it
-        // is one a stopped container of another data directory needs to start again.
+        SubnetBinding subnet = subnetBinding(accountId, region, subnetId);
+        String networkName = materialise(vpc);
+        if (networkName == null) {
+            return Optional.empty();
+        }
+        try {
+            if (isolatesAddressSpaces()) {
+                NativeVpcAddressSpace.attach(dockerClient, config, vpc.accountId, vpc.region,
+                        networkName, vpc.effective, subnet.effective, containerId, address, ipv6);
+            } else if (createdAt(containerId, networkName, address)) {
+                // Created on the network at this address (prepare): there is nothing to connect.
+                LOG.infov("Container {0} is on VPC network {1} at {2}", containerId, networkName, address);
+                return Optional.of(networkName);
+            } else {
+                ContainerNetwork endpoint = ipv6 ? ipv6Endpoint() : new ContainerNetwork();
+                dockerClient.connectToNetworkCmd()
+                        .withContainerId(containerId)
+                        .withNetworkId(networkName)
+                        .withContainerNetwork(endpoint
+                                .withIpamConfig(new ContainerNetwork.Ipam().withIpv4Address(address)))
+                        .exec();
+            }
+            LOG.infov("Attached container {0} to VPC network {1} at {2}", containerId, networkName, address);
+            return Optional.of(networkName);
+        } catch (Exception e) {
+            if (isolatesAddressSpaces()) {
+                throw new IllegalStateException("Cannot attach the protected namespace to native VPC "
+                        + vpc.vpcId + " at " + address + ": " + e.getMessage(), e);
+            }
+            // A lost response can follow a successful attach. Read the endpoint before failing launch.
+            try {
+                if (endpointAt(containerId, networkName, address)) {
+                    LOG.infov("Confirmed container {0} on VPC network {1} at {2} after an attach error",
+                            containerId, networkName, address);
+                    return Optional.of(networkName);
+                }
+            } catch (Exception inspectionFailure) {
+                e.addSuppressed(inspectionFailure);
+            }
+            throw new IllegalStateException("Cannot confirm container " + containerId
+                    + " on VPC network " + networkName + " at " + address, e);
+        }
+    }
+
+    /**
+     * The network a container joins at {@code address} through {@link #attach}, made if it is missing and joined by
+     * Floci's own container, for a container to be created on that network at that address instead of being attached
+     * after it starts on another one. Empty where {@code attach} would attach nothing: VPC networks off, isolated
+     * address spaces (their namespace is configured after it starts), an address this manager did not plan, or a
+     * network that cannot be made.
+     */
+    public Optional<String> prepare(String accountId, String region, String vpcId, String subnetId, String address) {
+        if (!enabled() || isolatesAddressSpaces() || address == null) {
+            return Optional.empty();
+        }
+        VpcBinding vpc = attachableVpc(accountId, region, vpcId, subnetId, address);
+        return vpc == null ? Optional.empty() : Optional.ofNullable(materialise(vpc));
+    }
+
+    /**
+     * The VPC's Docker network, made if it is missing and joined by Floci's own container, so that what a container
+     * is given at creation can name Floci's address on it. Empty where VPC networks are off, address spaces are
+     * isolated (Floci has no address on those networks), the VPC is not planned, or its network cannot be made.
+     */
+    public Optional<String> ensureNetwork(String accountId, String region, String vpcId) {
+        if (!enabled() || isolatesAddressSpaces()) {
+            return Optional.empty();
+        }
+        VpcBinding vpc = plannedVpc(accountId, region, vpcId);
+        return vpc == null || vpc.effective == null ? Optional.empty() : Optional.ofNullable(materialise(vpc));
+    }
+
+    /**
+     * The VPC whose network takes {@code address}, or null. Only an address this manager actually planned: a
+     * synthesised address from Ec2Service's fallback would be outside the network's IPAM pool, and Docker would
+     * reject it, noisily, and after the container is already up. Or, with the subnet full, it is one a stopped
+     * container of another state directory needs to start again.
+     */
+    private VpcBinding attachableVpc(String accountId, String region, String vpcId, String subnetId, String address) {
+        VpcBinding vpc = plannedVpc(accountId, region, vpcId);
+        if (vpc == null || vpc.effective == null) {
+            return null;
+        }
         SubnetBinding subnet = subnetBinding(accountId, region, subnetId);
         Optional<Cidr4> parsed = Cidr4.parse(address + "/32");
         if (subnet == null || subnet.effective == null || parsed.isEmpty()
                 || !subnet.effective.containsAddress(parsed.get().network())
                 || subnet.ofOtherStates.contains(address)) {
+            return null;
+        }
+        return vpc;
+    }
+
+    /**
+     * {@link #endpointAt}, false when the container can't be read: the connect that follows then answers for it, as
+     * it did before a container could be created on its network.
+     */
+    private boolean createdAt(String containerId, String networkName, String address) {
+        try {
+            return endpointAt(containerId, networkName, address);
+        } catch (RuntimeException unreadable) {
+            return false;
+        }
+    }
+
+    /** Whether {@code containerId}'s endpoint on {@code networkName} holds {@code address}. */
+    private boolean endpointAt(String containerId, String networkName, String address) {
+        InspectContainerResponse inspection = dockerClient.inspectContainerCmd(containerId).exec();
+        Map<String, ContainerNetwork> networks = inspection.getNetworkSettings() == null
+                ? null : inspection.getNetworkSettings().getNetworks();
+        ContainerNetwork endpoint = networks == null ? null : networks.get(networkName);
+        return endpoint != null && address.equals(endpoint.getIpAddress());
+    }
+
+    /**
+     * Plugs an additional network interface into a running container's namespace, as attaching an
+     * interface to a running instance (hot attach) adds a device to it: an endpoint on the
+     * interface's VPC network at its primary private address, carrying the interface's MAC
+     * address. Docker (Engine 25) applies an endpoint MAC when it creates a container, not when it
+     * connects a running one, so the namespace owner gives the new device the interface's MAC
+     * itself ({@code ip link set ... address}), which needs NET_ADMIN and {@code ip} in that
+     * container. An endpoint that ends up with any other MAC or address is disconnected again, so
+     * the guest never holds a device its instance metadata does not describe.
+     *
+     * <p>Only the non-isolated backend: a protected namespace holds one native address space.
+     * Docker gives a container one endpoint per network, so the container must not be on this
+     * VPC's network already (an interface in the VPC of an interface it already holds).
+     *
+     * @return the network name once plugged; empty when the address is not on a network this
+     *         manager planned, or the backend cannot plug it
+     */
+    public Optional<String> attachInterface(String region, String vpcId, String subnetId, String containerId,
+                                            String address, String macAddress) {
+        return attachInterface(accountId(), region, vpcId, subnetId, containerId, address, macAddress);
+    }
+
+    /** Runs a command in a container and returns its stdout; a non-zero exit is an exception. */
+
+    /** Runs namespace commands in tests; null runs them through Docker exec. */
+
+
+
+
+    /** Sets the device Docker created (found by Docker's MAC) to the interface's MAC, and reads it back. */
+
+
+
+
+    /** Repairs a known attachment's existing endpoint; never reconnects a missing endpoint. */
+    public void restoreInterface(String region, String vpcId, String containerId, String address, String macAddress) {
+        restoreInterface(accountId(), region, vpcId, containerId, address, macAddress);
+    }
+
+
+
+    /** Unplugs the endpoint {@link #attachInterface} added; nothing when the container holds none. */
+    public void detachInterface(String region, String vpcId, String containerId, String address, String macAddress) {
+        detachInterface(accountId(), region, vpcId, containerId, address, macAddress);
+    }
+
+    /**
+     * With isolated address spaces, plugs a hot-attached interface of another VPC into a protected
+     * namespace as its own native device (see {@link NativeVpcAddressSpace#attachAdditional}).
+     *
+     * @return the device name; empty when the address is not on a network this manager planned
+     */
+    public Optional<String> attachInterfaceAcrossAddressSpaces(String region, String vpcId, String subnetId,
+                                                               String helper, String instanceAccount,
+                                                               String address, String macAddress) {
+        return attachInterfaceAcrossAddressSpaces(region, vpcId, subnetId, helper, instanceAccount, address, macAddress, null);
+    }
+
+    /** Uses the interface owner for its native VPC, independently of the namespace owner. */
+    public Optional<String> attachInterfaceAcrossAddressSpaces(String region, String vpcId, String subnetId,
+                                                               String helper, String instanceAccount,
+                                                               String address, String macAddress, String interfaceAccount) {
+        if (!enabled() || !isolatesAddressSpaces() || helper == null || address == null || macAddress == null) {
+            return Optional.empty();
+        }
+        VpcBinding vpc = plannedVpc(bindings.get(key(interfaceAccount == null ? accountId() : interfaceAccount, region, vpcId)));
+        SubnetBinding subnet = vpc == null ? null : vpc.subnets.get(subnetId);
+        Optional<Cidr4> parsed = Cidr4.parse(address + "/32");
+        if (vpc == null || vpc.effective == null || subnet == null || subnet.effective == null
+                || parsed.isEmpty() || !subnet.effective.containsAddress(parsed.get().network())) {
             return Optional.empty();
         }
         String networkName = materialise(vpc);
         if (networkName == null) {
             return Optional.empty();
         }
-        try {
-            dockerClient.connectToNetworkCmd()
-                    .withContainerId(containerId)
-                    .withNetworkId(networkName)
-                    .withContainerNetwork(new ContainerNetwork()
-                            .withIpamConfig(new ContainerNetwork.Ipam().withIpv4Address(address)))
-                    .exec();
-            LOG.infov("Attached container {0} to VPC network {1} at {2}", containerId, networkName, address);
-            return Optional.of(networkName);
-        } catch (Exception e) {
-            LOG.warnv("Could not attach container {0} to VPC network {1} at {2}: {3}. The instance keeps "
-                            + "its bridge address and its reported private IP will not be reachable.",
-                    containerId, networkName, address, e.getMessage());
+        String device = NativeVpcAddressSpace.attachAdditional(dockerClient, config, instanceAccount, region,
+                networkName, vpc.effective, subnet.effective, helper, address, macAddress);
+        LOG.infov("Plugged an attached interface into protected namespace {0}: native VPC {1}, {2}, {3} as {4}",
+                helper, networkName, address, macAddress, device);
+        return Optional.of(device);
+    }
+
+    /** Re-configures a device {@link #attachInterfaceAcrossAddressSpaces} left after a restart, if any. */
+    public Optional<String> restoreInterfaceAcrossAddressSpaces(String region, String vpcId, String subnetId,
+                                                                String helper, String address, String macAddress) {
+        return restoreInterfaceAcrossAddressSpaces(region, vpcId, subnetId, helper, address, macAddress, null);
+    }
+
+    /** Uses the interface owner for its native VPC, independently of the namespace owner. */
+    public Optional<String> restoreInterfaceAcrossAddressSpaces(String region, String vpcId, String subnetId,
+                                                                String helper, String address, String macAddress,
+                                                                String interfaceAccount) {
+        if (!enabled() || !isolatesAddressSpaces() || helper == null || address == null || macAddress == null) {
             return Optional.empty();
         }
+        VpcBinding vpc = plannedVpc(bindings.get(key(interfaceAccount == null ? accountId() : interfaceAccount, region, vpcId)));
+        SubnetBinding subnet = vpc == null ? null : vpc.subnets.get(subnetId);
+        if (vpc == null || vpc.effective == null || subnet == null || subnet.effective == null) {
+            return Optional.empty();
+        }
+        return NativeVpcAddressSpace.restoreAdditional(dockerClient, helper, vpc.networkName, vpc.effective,
+                subnet.effective, address, macAddress);
+    }
+
+    /** Unplugs what {@link #attachInterfaceAcrossAddressSpaces} added; nothing when it holds none. */
+    public void detachInterfaceAcrossAddressSpaces(String region, String vpcId, String helper, String address,
+                                                   String macAddress) {
+        detachInterfaceAcrossAddressSpaces(region, vpcId, helper, address, macAddress, null);
+    }
+
+    /** Uses the interface owner for its native VPC, independently of the namespace owner. */
+    public void detachInterfaceAcrossAddressSpaces(String region, String vpcId, String helper, String address,
+                                                   String macAddress, String interfaceAccount) {
+        if (!enabled() || !isolatesAddressSpaces() || helper == null || macAddress == null) {
+            return;
+        }
+        VpcBinding vpc = bindings.get(key(interfaceAccount == null ? accountId() : interfaceAccount, region, vpcId));
+        if (vpc == null) {
+            return;
+        }
+        NativeVpcAddressSpace.detachAdditional(dockerClient, helper, vpc.networkName, macAddress, address);
+    }
+
+
+
+    /**
+     * Enables IPv6 only on this endpoint at attachment. Docker disables it on IPv4-only bridges despite the
+     * namespace's all/default settings, and the helper's read-only /proc/sys prevents changing it from inside.
+     */
+    public static ContainerNetwork ipv6Endpoint() {
+        ContainerNetwork endpoint = new ContainerNetwork();
+        DockerObjectAccessor.overrideRawValue(endpoint, "DriverOpts", Map.of(
+                "com.docker.network.endpoint.sysctls", "net.ipv6.conf.IFNAME.disable_ipv6=0"));
+        return endpoint;
+    }
+
+    /** Revalidates the account, VPC attachment and actual interface before routing or restoration. */
+    public String requireNativePrivateAddress(String region, String vpcId, String subnetId,
+                                               String helper, String address) {
+        return requireNativePrivateAddress(accountId(), region, vpcId, subnetId, helper, address, null);
+    }
+
+    /** As above, and the interface may also hold {@code ipv6Address}, a dual-stack guest's own address. */
+    public String requireNativePrivateAddress(String accountId, String region, String vpcId, String subnetId,
+                                               String helper, String address, String ipv6Address) {
+        if (!enabled() || !isolatesAddressSpaces()) {
+            throw new IllegalStateException("Native VPC address spaces are not enabled");
+        }
+        VpcBinding vpc = plannedVpc(accountId, region, vpcId);
+        SubnetBinding subnet = subnetBinding(accountId, region, subnetId);
+        Optional<Cidr4> host = Cidr4.parse(address + "/32");
+        if (vpc == null || vpc.effective == null || subnet == null || subnet.effective == null
+                || !vpc.key.equals(subnetOwner.get(key(accountId, region, subnetId)))
+                || host.isEmpty() || !subnet.effective.contains(host.get())) {
+            throw new IllegalStateException("The recorded private address is outside its declared native subnet");
+        }
+        validateNativeNetwork(vpc, dockerClient.inspectNetworkCmd().withNetworkId(vpc.networkName).exec());
+        NativeVpcAddressSpace.verify(dockerClient, config, vpc.accountId, region,
+                vpc.networkName, helper, address, subnet.effective.prefix(), ipv6Address);
+        return address;
+    }
+
+    /** Revalidates the account, VPC attachment and actual interface before routing or restoration. */
+    public String requireNativePrivateAddress(String accountId, String region, String vpcId, String subnetId,
+                                               String helper, String address) {
+        return requireNativePrivateAddress(accountId, region, vpcId, subnetId, helper, address, null);
     }
 
     /**
@@ -819,6 +1231,10 @@ public class VpcNetworkManager {
      * @return true if the container is attached to the VPC network, false otherwise
      */
     public boolean attachContainer(String accountId, String region, String vpcId, String containerId) {
+        if (enabled() && containerId != null && vpcId != null && isolatesAddressSpaces()) {
+            throw new IllegalStateException("Isolated VPC address spaces require a protected namespace "
+                    + "and a declared native private address");
+        }
         VpcBinding vpc = networkToAttach(accountId, region, vpcId, containerId);
         if (vpc == null) {
             return false;
@@ -993,9 +1409,11 @@ public class VpcNetworkManager {
             return Departure.NOT_LEFT;
         }
         try {
-            Map<String, String> labels = dockerClient.inspectNetworkCmd().withNetworkId(networkName).exec()
-                    .getLabels();
-            if (labels == null || !COMPONENT_VALUE.equals(labels.get(ContainerStorageHelper.COMPONENT_LABEL))
+            Network network = dockerClient.inspectNetworkCmd().withNetworkId(networkName).exec();
+            Map<String, String> labels = network.getLabels();
+            if (labels == null || !ALIASES.consistent(network.getName(), labels)
+                    || !ALIASES.matches(labels, ContainerStorageHelper.COMPONENT_LABEL, COMPONENT_VALUE)
+                    || !ALIASES.matches(labels, ContainerStorageHelper.SERVICE_LABEL, SERVICE_VALUE)
                     || !ownedByThisDeployment(labels)) {
                 return Departure.NOT_LEFT;
             }
@@ -1017,6 +1435,226 @@ public class VpcNetworkManager {
                 yield Departure.FAILED;
             }
         };
+    }
+
+    /**
+     * Plugs an additional network interface into a running container's namespace, as attaching an
+     * interface to a running instance (hot attach) adds a device to it: an endpoint on the
+     * interface's VPC network at its primary private address, carrying the interface's MAC
+     * address. Docker (Engine 25) applies an endpoint MAC when it creates a container, not when it
+     * connects a running one, so the namespace owner gives the new device the interface's MAC
+     * itself ({@code ip link set ... address}), which needs NET_ADMIN and {@code ip} in that
+     * container. An endpoint that ends up with any other MAC or address is disconnected again, so
+     * the guest never holds a device its instance metadata does not describe.
+     *
+     * <p>This component serves the current shared Docker-network backend.
+     * Docker gives a container one endpoint per network, so the container must not be on this
+     * VPC's network already (an interface in the VPC of an interface it already holds).
+     *
+     * @return the network name once plugged; empty when the address is not on a network this
+     *         manager planned, or the backend cannot plug it
+     */
+    public Optional<String> attachInterface(String accountId, String region, String vpcId, String subnetId, String containerId,
+                                            String address, String macAddress) {
+        if (!enabled() || containerId == null || address == null
+                || macAddress == null) {
+            return Optional.empty();
+        }
+        VpcBinding vpc = plannedVpc(accountId, region, vpcId);
+        SubnetBinding subnet = subnetBinding(accountId, region, subnetId);
+        Optional<Cidr4> parsed = Cidr4.parse(address + "/32");
+        if (vpc == null || vpc.effective == null || subnet == null || subnet.effective == null
+                || parsed.isEmpty() || !subnet.effective.containsAddress(parsed.get().network())) {
+            return Optional.empty();
+        }
+        String networkName = materialise(vpc);
+        if (networkName == null) {
+            return Optional.empty();
+        }
+        Map<String, ContainerNetwork> before = endpoints(containerId);
+        if (before.containsKey(networkName)) {
+            throw new IllegalStateException("Container " + containerId + " already holds an endpoint on VPC network "
+                    + networkName + "; Docker gives a container one endpoint per network");
+        }
+        dockerClient.connectToNetworkCmd()
+                .withContainerId(containerId)
+                .withNetworkId(networkName)
+                .withContainerNetwork(new ContainerNetwork()
+                        .withIpamConfig(new ContainerNetwork.Ipam().withIpv4Address(address))
+                        .withMacAddress(macAddress))
+                .exec();
+        ContainerNetwork endpoint = endpoints(containerId).get(networkName);
+        if (endpoint == null || !address.equals(endpoint.getIpAddress())) {
+            disconnect(networkName, containerId);
+            throw new IllegalStateException("Docker did not give container " + containerId + " the interface's "
+                    + "address " + address + " on " + networkName);
+        }
+        if (!macAddress.equalsIgnoreCase(String.valueOf(endpoint.getMacAddress()))) {
+            try {
+                giveDeviceItsMac(containerId, endpoint.getMacAddress(), macAddress, address);
+            } catch (RuntimeException failure) {
+                disconnect(networkName, containerId);
+                throw new IllegalStateException("Container " + containerId + " could not give the attached device "
+                        + "the interface's MAC " + macAddress + " on " + networkName + ": " + failure.getMessage(),
+                        failure);
+            }
+        }
+        LOG.infov("Plugged an attached interface into container {0}: VPC network {1}, {2}, {3}",
+                containerId, networkName, address, macAddress);
+        return Optional.of(networkName);
+    }
+
+    /** Runs a command in a container and returns its stdout; a non-zero exit is an exception. */
+    @FunctionalInterface
+    interface NamespaceCommand {
+        String run(String containerId, String... command);
+    }
+
+    /** Runs namespace commands in tests; null runs them through Docker exec. */
+    NamespaceCommand namespaceCommand;
+
+    private String runInNamespace(String containerId, String... command) {
+        if (namespaceCommand != null) {
+            return namespaceCommand.run(containerId, command);
+        }
+        ContainerExec.Result result = ContainerExec.run(dockerClient, containerId, command, 15)
+                .throwIfTimedOut(containerId);
+        if (result.exitCode() != 0) {
+            throw new IllegalStateException("Command failed in " + containerId + ": " + result.summary());
+        }
+        return result.stdout();
+    }
+
+    /** Sets the device Docker created (found by Docker's MAC) to the interface's MAC, and reads it back. */
+    private void giveDeviceItsMac(String containerId, String dockerMac, String macAddress, String address) {
+        String mac = macAddress.toLowerCase(Locale.ROOT);
+        if (!UNICAST_MAC.matcher(mac).matches()) {
+            throw new IllegalArgumentException("Expected a unicast MAC address");
+        }
+        if (dockerMac == null || dockerMac.isBlank()) {
+            throw new IllegalStateException("Docker reported no MAC for the new endpoint");
+        }
+        String device = deviceFor(links(containerId), dockerMac);
+        runInNamespace(containerId, "sh", "-c", "ip link set dev " + device + " down && ip link set dev "
+                + device + " address " + mac + " && ip link set dev " + device + " up");
+        if (!device.equals(deviceFor(links(containerId), mac))) {
+            throw new IllegalStateException("The attached device did not take the interface's MAC");
+        }
+        try {
+            runInNamespace(containerId, "arping", "-U", "-c", "1", "-w", "1", "-I", device, address);
+        } catch (RuntimeException failure) {
+            LOG.warnv(failure, "Could not announce the corrected MAC for {0} in container {1}; "
+                    + "peer neighbor caches may retain the previous MAC until they expire", address, containerId);
+        }
+    }
+
+    private JsonNode links(String containerId) {
+        try {
+            JsonNode links = LINKS_JSON.readTree(runInNamespace(containerId, "ip", "-j", "link"));
+            if (!links.isArray()) {
+                throw new IllegalStateException("Expected a network interface array");
+            }
+            return links;
+        } catch (JacksonException failure) {
+            throw new IllegalStateException("Cannot read the namespace's network interfaces", failure);
+        }
+    }
+
+    /** Unplugs the endpoint {@link #attachInterface} added; nothing when the container holds none. */
+    public void detachInterface(String accountId, String region, String vpcId, String containerId) {
+        if (!enabled() || containerId == null) {
+            return;
+        }
+        VpcBinding vpc = bindings.get(key(accountId, region, vpcId));
+        if (vpc == null || !vpc.created) {
+            return;
+        }
+        disconnect(vpc.networkName, containerId);
+    }
+
+    /** Repairs an existing endpoint after Docker restart; never reconnects a detached device. */
+    public void restoreInterface(String accountId, String region, String vpcId, String containerId,
+                                 String address, String macAddress) {
+        if (!enabled() || containerId == null || address == null || macAddress == null) {
+            return;
+        }
+        VpcBinding vpc = plannedVpc(accountId, region, vpcId);
+        if (vpc == null || !existingSharedNetworkBelongsTo(vpc)) {
+            return;
+        }
+        ContainerNetwork endpoint = endpoints(containerId).get(vpc.networkName);
+        if (endpoint == null || !address.equals(endpoint.getIpAddress())) {
+            return;
+        }
+        JsonNode current = links(containerId);
+        for (JsonNode link : current) {
+            if (macAddress.equalsIgnoreCase(JsonNodes.asText(link.path("address")))) {
+                return;
+            }
+        }
+        giveDeviceItsMac(containerId, endpoint.getMacAddress(), macAddress, address);
+    }
+
+    /** A record-only attachment must never remove another device already on this VPC network. */
+    public void detachInterface(String accountId, String region, String vpcId, String containerId,
+                                String address, String macAddress) {
+        if (!enabled() || containerId == null || address == null || macAddress == null) {
+            return;
+        }
+        VpcBinding vpc = plannedVpc(accountId, region, vpcId);
+        if (vpc == null || (!vpc.created && !existingSharedNetworkBelongsTo(vpc))) {
+            return;
+        }
+        ContainerNetwork endpoint = endpoints(containerId).get(vpc.networkName);
+        if (endpoint == null || !address.equals(endpoint.getIpAddress())) {
+            return;
+        }
+        // Docker 25 retains its original MAC in inspect after the namespace MAC is repaired.
+        // Read the device itself before allowing a detach to remove the shared network endpoint.
+        deviceFor(links(containerId), macAddress);
+        disconnect(vpc.networkName, containerId);
+    }
+
+    private boolean existingSharedNetworkBelongsTo(VpcBinding vpc) {
+        Network network;
+        try {
+            network = dockerClient.inspectNetworkCmd().withNetworkId(vpc.networkName).exec();
+        } catch (NotFoundException missing) {
+            return false;
+        }
+        Map<String, String> labels = network.getLabels() == null ? Map.of() : network.getLabels();
+        return ALIASES.consistent(network.getName(), labels)
+                && ownedByThisDeployment(labels)
+                && ALIASES.matches(labels, ContainerStorageHelper.SERVICE_LABEL, SERVICE_VALUE)
+                && ALIASES.matches(labels, ContainerStorageHelper.COMPONENT_LABEL, COMPONENT_VALUE)
+                && ALIASES.matches(labels, ContainerStorageHelper.RESOURCE_ID_LABEL, vpc.vpcId)
+                && ALIASES.matches(labels, ContainerStorageHelper.ACCOUNT_LABEL, vpc.accountId)
+                && ALIASES.matches(labels, ContainerStorageHelper.REGION_LABEL, vpc.region)
+                && ipamSubnets(network).contains(vpc.effective);
+    }
+
+    private Map<String, ContainerNetwork> endpoints(String containerId) {
+        InspectContainerResponse inspection = dockerClient.inspectContainerCmd(containerId).exec();
+        Map<String, ContainerNetwork> networks = inspection.getNetworkSettings() == null
+                ? null : inspection.getNetworkSettings().getNetworks();
+        return networks == null ? Map.of() : networks;
+    }
+
+    private static String deviceFor(JsonNode links, String mac) {
+        List<String> matches = new ArrayList<>();
+        for (JsonNode link : links) {
+            if (mac.equalsIgnoreCase(JsonNodes.asText(link.path("address")))) {
+                matches.add(JsonNodes.asText(link.path("ifname")));
+            }
+        }
+        if (matches.size() != 1) {
+            throw new IllegalStateException("Cannot identify exactly one attached VPC interface");
+        }
+        String device = matches.getFirst();
+        if (!device.matches("[a-zA-Z0-9_.:-]{1,15}")) {
+            throw new IllegalArgumentException("Invalid network device name");
+        }
+        return device;
     }
 
     /** What came of {@link #leaveVpcNetwork}. */
@@ -1080,11 +1718,38 @@ public class VpcNetworkManager {
                 LOG.debugv("Could not inspect VPC network {0}: {1}", vpc.networkName, e.getMessage());
             }
             if (existing != null) {
+                if (Boolean.TRUE.equals(existing.getInternal())
+                        != config.services().ec2().vpcNetworks().internal()) {
+                    throw new IllegalStateException("Existing VPC network " + vpc.networkName
+                            + " has a different internal setting; preserve it and select a fresh deployment");
+                }
+                if (isolatesAddressSpaces()) {
+                    validateNativeNetwork(vpc, existing);
+                    vpc.createdNetworkId = existing.getId();
+                    vpc.created = true;
+                    registerOwner(vpc, BridgeGatewayRelay.subnetsOfCreated(existing));
+                    return vpc.networkName;
+                }
+                if (ofAnotherFloci(existing)) {
+                    LOG.warnv("Docker network {0} for VPC {1} is another Floci''s, so it is left alone. Instances in "
+                                    + "this VPC stay on the shared bridge and are neither isolated nor addressed from "
+                                    + "the declared CIDR. Set floci.docker.resource-namespace so this Floci uses names "
+                                    + "of its own.", vpc.networkName, vpc.vpcId);
+                    return null;
+                }
                 List<Cidr4> actual = ipamSubnets(existing);
                 if (actual.contains(vpc.effective)) {
                     vpc.created = true;
+                    registerOwner(vpc, BridgeGatewayRelay.subnetsOfCreated(existing));
                     attachCurrentContainer(vpc, existing);
                     return vpc.networkName;
+                }
+                if (holdsInstanceOfAnotherState(existing.getId())) {
+                    LOG.warnv("Docker network {0} for VPC {1} has the range {2}, not {3}, and a container that another "
+                                    + "state directory keeps, so it is left alone. Instances in this VPC stay on the "
+                                    + "shared bridge. Give this Floci another port or floci.docker.resource-namespace.",
+                            vpc.networkName, vpc.vpcId, actual, vpc.effective);
+                    return null;
                 }
                 // A leftover under this VPC's own name, routing a range this VPC does not plan
                 // from. Adopting it would hand out addresses from vpc.effective on a bridge that
@@ -1095,8 +1760,8 @@ public class VpcNetworkManager {
                 // vpc.effective by the time materialise runs (attach validates the address
                 // against the subnet plan before calling it), and after a restart some of them
                 // are leases held by live containers, so the plan cannot be moved out from under
-                // them. And the name carries this emulator's port and region, so the network is
-                // by construction Floci's own: recreating it cannot destroy a user's network.
+                // them. And the name carries this emulator's port and region, and the labels name no
+                // other Floci, so recreating the network cannot destroy a user's.
                 LOG.warnv("Docker network {0} for VPC {1} already exists with subnet {2}, but this VPC "
                                 + "allocates addresses from {3}. Removing the stale network and "
                                 + "recreating it on the planned range; anything still attached to it is "
@@ -1109,13 +1774,13 @@ public class VpcNetworkManager {
                 }
             }
             try {
-                dockerClient.createNetworkCmd()
-                        .withName(vpc.networkName)
-                        .withDriver(config.services().ec2().vpcNetworks().driver())
-                        .withIpam(new Network.Ipam().withConfig(
-                                new Network.Ipam.Config().withSubnet(vpc.effective.toString())))
-                        .withLabels(networkLabels(vpc))
-                        .exec();
+                if (isolatesAddressSpaces()) {
+                    validateNativeNetwork(vpc, createNativeNetwork(vpc));
+                } else {
+                    createNetwork(vpc, vpc.effective);
+                }
+                // Its containers' first connections to Floci's bridge-side listeners need no read of Docker's networks.
+                registerOwner(vpc, DockerNetworkSubnets.PROCESS.registerCreated(dockerClient, vpc.networkName));
                 vpc.created = true;
                 attachCurrentContainer(vpc, null);
                 LOG.infov("Created Docker network {0} for VPC {1} ({2}){3}",
@@ -1123,6 +1788,10 @@ public class VpcNetworkManager {
                         vpc.substituted ? " [substituted; declared " + vpc.declared + "]" : "");
                 return vpc.networkName;
             } catch (Exception e) {
+                if (isolatesAddressSpaces()) {
+                    throw new IllegalStateException("Cannot materialise native VPC " + vpc.vpcId
+                            + "; no substituted network will be used: " + e.getMessage(), e);
+                }
                 LOG.warnv("Could not create Docker network {0} for VPC {1} ({2}): {3}. Instances in this VPC "
                                 + "stay on the shared bridge and are neither isolated nor addressed from the "
                                 + "declared CIDR.",
@@ -1132,8 +1801,95 @@ public class VpcNetworkManager {
         }
     }
 
+    /**
+     * Creates the bridge of a VPC with an address space of its own. Docker chooses the range of the bridge, from its
+     * default address pools. Those it has without any configuration hold 172.31.0.0/16, the range of every default VPC,
+     * and end after thirty networks. A bridge that would get the VPC's own range, or none at all, takes a block of the
+     * fallback pool instead, which lies outside them.
+     */
+    private Network createNativeNetwork(VpcBinding vpc) {
+        String refusal;
+        try {
+            Network chosen = createAndInspect(vpc, null);
+            if (ipamSubnets(chosen).stream().noneMatch(vpc.effective::overlaps)) {
+                return chosen;
+            }
+            dockerClient.removeNetworkCmd(chosen.getId()).exec();
+            refusal = "Docker chose " + ipamSubnets(chosen) + ", which overlaps the VPC's own range";
+        } catch (DockerException noPoolLeft) {
+            refusal = noPoolLeft.getMessage();
+        }
+        List<Cidr4> refused = new ArrayList<>();
+        while (true) {
+            Cidr4 block = allocateFromFallbackPool(vpc.accountId, vpc.region, vpc.vpcId, TRANSPORT_PREFIX, refused);
+            if (block == null) {
+                throw new IllegalStateException(refusal + "; the fallback pool has no free range either");
+            }
+            try {
+                Network created = createAndInspect(vpc, block);
+                LOG.infov("The Docker network of VPC {0} ({1}) takes {2} from the fallback pool: {3}",
+                        vpc.vpcId, vpc.effective, block, refusal);
+                return created;
+            } catch (DockerException failure) {
+                // Another network may have got the block since Docker listed its networks; any other failure would repeat.
+                if (!String.valueOf(failure.getMessage()).contains("overlaps")) {
+                    throw failure;
+                }
+                refused.add(block);
+            }
+        }
+    }
+
+    private Network createAndInspect(VpcBinding vpc, Cidr4 range) {
+        vpc.createdNetworkId = null;
+        CreateNetworkResponse response = createNetwork(vpc, range);
+        vpc.createdNetworkId = response == null ? null : response.getId();
+        return dockerClient.inspectNetworkCmd().withNetworkId(vpc.networkName).exec();
+    }
+
+    /** One create call; a null {@code range} leaves the range to Docker. */
+    private CreateNetworkResponse createNetwork(VpcBinding vpc, Cidr4 range) {
+        CreateNetworkCmd create = dockerClient.createNetworkCmd()
+                .withName(vpc.networkName)
+                .withDriver(config.services().ec2().vpcNetworks().driver())
+                .withInternal(config.services().ec2().vpcNetworks().internal())
+                .withLabels(networkLabels(vpc));
+        Map<String, String> options = new LinkedHashMap<>();
+        if (isolatesAddressSpaces()) {
+            create.withEnableIpv6(false);
+            options.put("com.docker.network.enable_ipv4", "true");
+            options.put("com.docker.network.bridge.enable_icc", "true");
+            options.put("com.docker.network.bridge.enable_ip_masquerade", "false");
+        }
+        if (config.services().ec2().guestIpv6() && "bridge".equals(config.services().ec2().vpcNetworks().driver())) {
+            options.put(BRIDGE_NAME_OPTION, newBridgeName());
+        }
+        if (!options.isEmpty()) {
+            create.withOptions(options);
+        }
+        if (range != null) {
+            create.withIpam(new Network.Ipam().withConfig(new Network.Ipam.Config().withSubnet(range.toString())));
+        }
+        return create.exec();
+    }
+
+    /**
+     * A bridge name of 15 characters, the kernel's limit. It is drawn for each creation, as Docker takes over a bridge
+     * of that name that no network has, and a name made from the VPC's would meet one that was left of the same VPC.
+     */
+    private static String newBridgeName() {
+        long digits = Long.parseLong("1000000", 36);
+        return BRIDGE_PREFIX + Long.toString(ThreadLocalRandom.current().nextLong(digits, 36 * digits), 36);
+    }
+
+    /** The name of the bridge on the Docker host that carries {@code network}. */
+    public static String bridgeOf(Network network) {
+        String named = network.getOptions() == null ? null : network.getOptions().get(BRIDGE_NAME_OPTION);
+        return named != null ? named : "br-" + network.getId().substring(0, 12);
+    }
+
     private void attachCurrentContainer(VpcBinding vpc, Network network) {
-        if (currentContainerNetworkResolver == null) {
+        if (isolatesAddressSpaces() || currentContainerNetworkResolver == null) {
             return;
         }
         Optional<String> currentContainerId = currentContainerNetworkResolver.resolveContainerId();
@@ -1169,16 +1925,12 @@ public class VpcNetworkManager {
     private boolean removeStaleNetwork(Network existing, VpcBinding vpc) {
         String id = existing.getId() == null ? vpc.networkName : existing.getId();
         try {
-            if (holdsInstanceOfAnotherState(id)) {
-                LOG.warnv("Docker network {0} of VPC {1} has another range, and stays for the instances of another data"
-                                + " directory there. Instances in this VPC stay on the shared bridge.",
-                        vpc.networkName, vpc.vpcId);
-                return false;
-            }
             disconnectAll(existing);
             dockerClient.removeNetworkCmd(id).exec();
+            DockerNetworkSubnets.PROCESS.unregisterOwned(vpc.networkName);
             return true;
         } catch (NotFoundException alreadyGone) {
+            DockerNetworkSubnets.PROCESS.unregisterOwned(vpc.networkName);
             return true;
         } catch (Exception e) {
             LOG.warnv("Could not remove the stale Docker network {0} for VPC {1}: {2}. Instances in this "
@@ -1211,8 +1963,7 @@ public class VpcNetworkManager {
      */
     private boolean ownedByThisDeployment(Map<String, String> labels) {
         if (labels.containsKey(ContainerStorageHelper.OWNER_LABEL)) {
-            return ALIASES.matches(labels, ContainerStorageHelper.OWNER_LABEL,
-                    ContainerStorageHelper.ownerIdentity(config));
+            return FlociOwnership.owns(config, ALIASES, labels);
         }
         String legacyOwner = ALIASES.legacyValue(labels, ContainerStorageHelper.OWNER_LABEL);
         return String.valueOf(config.port()).equals(legacyOwner)
@@ -1225,11 +1976,103 @@ public class VpcNetworkManager {
         labels.putAll(ContainerStorageHelper.resourceIdentityLabels(SERVICE_VALUE, vpc.vpcId, vpc.accountId,
                 vpc.region));
         labels.put(ContainerStorageHelper.COMPONENT_LABEL, COMPONENT_VALUE);
-        labels.put(ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config));
+        labels.putAll(FlociOwnership.labels(config, labels));
+        if (isolatesAddressSpaces()) {
+            labels.put(ADDRESS_SPACE_LABEL, NATIVE_IPV4);
+            labels.put(CIDR_LABEL, vpc.effective.toString());
+        }
         return ALIASES.withLegacyAliases(labels);
     }
 
+    private void validateNativeNetwork(VpcBinding vpc, Network network) {
+        List<Cidr4> transport = ipamSubnets(network);
+        Map<String, String> options = network.getOptions() == null ? Map.of() : network.getOptions();
+        if (!"bridge".equals(network.getDriver())
+                || !nativeOwnershipMatches(vpc, network)
+                || Boolean.TRUE.equals(network.getEnableIPv6()) || Boolean.TRUE.equals(network.getInternal())
+                || transport.size() != 1
+                || transport.stream().anyMatch(vpc.effective::overlaps)
+                || !"true".equals(options.get("com.docker.network.bridge.enable_icc"))
+                || !"false".equals(options.get("com.docker.network.bridge.enable_ip_masquerade"))) {
+            throw new IllegalStateException("Native VPC network " + vpc.networkName
+                    + " must have matching ownership and a nonoverlapping IPv4 transport pool "
+                    + "with bridge forwarding enabled and masquerading disabled");
+        }
+    }
+
+    /** Whether the labels of {@code network} name another Floci; those from before owner labels name none. */
+    private boolean ofAnotherFloci(Network network) {
+        Map<String, String> labels = network.getLabels() == null ? Map.of() : network.getLabels();
+        return ALIASES.labelValue(labels, ContainerStorageHelper.OWNER_LABEL) != null && !ownedByThisDeployment(labels);
+    }
+
+    private boolean nativeOwnershipMatches(VpcBinding vpc, Network network) {
+        Map<String, String> labels = network.getLabels() == null ? Map.of() : network.getLabels();
+        Map<String, String> wanted = new LinkedHashMap<>(networkLabels(vpc));
+        // The owner of a network from before an API port change is this Floci under its old port.
+        wanted.keySet().removeAll(ALIASES.withLegacyAliases(FlociOwnership.labels(config, wanted)).keySet());
+        return ALIASES.consistent(network.getName(), labels) && ownedByThisDeployment(labels)
+                && wanted.entrySet().stream()
+                        .allMatch(entry -> entry.getValue().equals(labels.get(entry.getKey())));
+    }
+
     // ─── Teardown ────────────────────────────────────────────────────────────
+
+    /** Names the instances that seed files name, whose guests stay for a later start on these with their networks. */
+    public void seeded(Set<String> instanceIds) {
+        seededInstances = Set.copyOf(instanceIds);
+    }
+
+    /**
+     * Removes this deployment's networks before reset discards their records.
+     * The caller must first stop guest admission and finish guest teardown.
+     */
+    public void resetNetworks() {
+        if (enabled()) {
+            for (Network network : networksToReset()) {
+                Map<String, String> labels = network.getLabels() == null ? Map.of() : network.getLabels();
+                if (!ALIASES.consistent(network.getName(), labels) || !ownedByThisDeployment(labels)
+                        || holdsInstanceOfAnotherState(network.getId())) {
+                    continue;
+                }
+                ipv6RouterLeaves(network.getId(), network.getName());
+                disconnectAll(network);
+                try {
+                    dockerClient.removeNetworkCmd(network.getId()).exec();
+                } catch (NotFoundException alreadyGone) {
+                    // Another teardown already removed this owned network.
+                }
+                DockerNetworkSubnets.PROCESS.unregisterOwned(network.getName());
+            }
+        }
+        bindings.clear();
+        subnetOwner.clear();
+        networksFromPreviousRun.clear();
+    }
+
+    /** None when Docker can't be reached, unless this run knows of a network, which would lose its record. */
+    private List<Network> networksToReset() {
+        try {
+            return listVpcNetworks();
+        } catch (RuntimeException failure) {
+            if (!dockerUnreachable(failure) || !networksFromPreviousRun.isEmpty()
+                    || bindings.values().stream().anyMatch(vpc -> vpc.created)) {
+                throw failure;
+            }
+            LOG.warnv("Docker cannot be reached, so the reset removes no VPC network: {0}", failure.getMessage());
+            return List.of();
+        }
+    }
+
+    /** Whether a Docker call failed on its way, rather than with an answer of the daemon. */
+    private static boolean dockerUnreachable(Throwable failure) {
+        for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
+            if (cause instanceof IOException) {
+                return true;
+            }
+        }
+        return false;
+    }
 
     public void forgetSubnet(String accountId, String region, String subnetId) {
         String vpcKey = subnetOwner.remove(key(accountId, region, subnetId));
@@ -1245,73 +2088,162 @@ public class VpcNetworkManager {
         }
     }
 
+    /** After everything that attaches to a VPC network: Docker refuses to remove one that is still used. */
+    @Override
+    public int purgeOrder() {
+        return 4;
+    }
+
+    /** Keeps the VPC of a network that could not be removed, so that the next purge of the account finds it. */
+    @Override
+    public void purgeAccount(String accountId) {
+        List<VpcBinding> owned = bindings.values().stream()
+                .filter(vpc -> accountId.equals(vpc.accountId)).toList();
+        AccountPurgeable.purgeEach(owned, vpc -> {
+            String flociContainerId = flociContainerOn(vpc);
+            networksOf(vpc).forEach((network, name) -> removeNetwork(network, name, flociContainerId));
+            forgetVpc(vpc);
+        });
+    }
+
     /** Drops the VPC's plan and removes its Docker network, retrying while endpoints drain. */
     public void deleteVpcNetwork(String accountId, String region, String vpcId) {
         VpcBinding vpc = bindings.remove(key(accountId, region, vpcId));
         if (vpc == null) {
             return;
         }
-        synchronized (vpc.declarationLock) {
-            vpc.subnetDeclarations.keySet().forEach(subnetId -> subnetOwner.remove(key(accountId, region, subnetId)));
+        Map<String, String> networks = networksOf(vpc);
+        forgetVpc(vpc);
+        if (networks.isEmpty()) {
+            return;
         }
+        String flociContainerId = flociContainerOn(vpc);
+        for (Map.Entry<String, String> network : networks.entrySet()) {
+            removeNetworkWithRetry(network.getKey(), network.getValue(), flociContainerId, 1);
+        }
+    }
+
+    private void forgetVpc(VpcBinding vpc) {
+        bindings.remove(vpc.key, vpc);
+        synchronized (vpc.declarationLock) {
+            vpc.subnetDeclarations.keySet()
+                    .forEach(subnetId -> subnetOwner.remove(key(vpc.accountId, vpc.region, subnetId)));
+        }
+        networksFromPreviousRun.remove(vpc.key);
+    }
+
+    /** The Docker networks of a VPC: what Docker removes each by, its id or its name, and its name. */
+    private Map<String, String> networksOf(VpcBinding vpc) {
         // A network this process never materialised can still exist: one a previous run created
         // for a VPC none of whose instances has started since. Startup reconciliation noted it,
         // under its own name, which an older version spelled differently from vpc.networkName.
         // An upgrade can leave both spellings behind, so every one noted is removed.
-        Set<String> previousRunNetworks = networksFromPreviousRun.remove(key(accountId, region, vpcId));
-        Set<String> networkNames = new LinkedHashSet<>();
+        Map<String, String> previousRunNetworks = networksFromPreviousRun.get(vpc.key);
+        Map<String, String> networks = new LinkedHashMap<>();
         synchronized (vpc) {
             // An in-flight Docker create must finish before its network is collected for removal.
             // The retired binding cannot create another network.
-            if (vpc.created) {
-                networkNames.add(vpc.networkName);
+            if (isolatesAddressSpaces() && vpc.createdNetworkId != null) {
+                networks.put(vpc.createdNetworkId, vpc.networkName);
+            } else if (isolatesAddressSpaces() && vpc.effective != null) {
+                // A create may have succeeded before its response was lost. Match its complete
+                // ownership before retiring it, including when its IPv4 mode was rejected.
+                try {
+                    Network existing = dockerClient.inspectNetworkCmd().withNetworkId(vpc.networkName).exec();
+                    if (nativeOwnershipMatches(vpc, existing)) {
+                        networks.put(existing.getId(), vpc.networkName);
+                    }
+                } catch (NotFoundException absent) {
+                    // No network was materialised for this VPC.
+                }
+            } else if (vpc.created) {
+
+                networks.put(vpc.networkName, vpc.networkName);
             }
         }
         if (previousRunNetworks != null) {
-            networkNames.addAll(previousRunNetworks);
+            networks.putAll(previousRunNetworks);
         }
-        if (networkNames.isEmpty()) {
-            return;
+        return networks;
+    }
+
+    /** The container Floci runs in, when it may be on the VPC's network. */
+    private String flociContainerOn(VpcBinding vpc) {
+        if (!isolatesAddressSpaces() && vpc.flociContainerId == null && currentContainerNetworkResolver != null) {
+            return currentContainerNetworkResolver.resolveContainerId().orElse(null);
         }
-        String flociContainerId = vpc.flociContainerId;
-        if (flociContainerId == null && currentContainerNetworkResolver != null) {
-            flociContainerId = currentContainerNetworkResolver.resolveContainerId().orElse(null);
-        }
-        for (String networkName : networkNames) {
-            removeNetworkWithRetry(networkName, flociContainerId, 1);
+        return vpc.flociContainerId;
+    }
+
+    /**
+     * The address the IPv6 VPC router takes on a VPC network: the subnet's base + 3, one of the four addresses AWS
+     * reserves at the start of every subnet, so it never collides with an address this manager leases.
+     */
+    public Optional<String> ipv6RouterAddress(String region, String subnetId) {
+        SubnetBinding subnet = subnetBinding(region, subnetId);
+        return subnet == null || subnet.effective == null ? Optional.empty() : subnet.effective.addressAt(3);
+    }
+
+    /** What takes the guest IPv6 router off a VPC network, by its Docker id and its name, before it is removed; or null. */
+    public void setIpv6RouterLeaves(BiConsumer<String, String> leaves) {
+        ipv6RouterLeaves = leaves;
+    }
+
+    private volatile BiConsumer<String, String> ipv6RouterLeaves;
+
+    private void ipv6RouterLeaves(String network, String name) {
+        BiConsumer<String, String> router = ipv6RouterLeaves;
+        if (router != null) {
+            router.accept(network, name);
         }
     }
 
-    private void removeNetworkWithRetry(String networkName, String flociContainerId, int attempt) {
-        if (flociContainerId != null && disconnect(networkName, flociContainerId) == Disconnect.DISCONNECTED
+    /**
+     * Removes the network {@code name}, which Docker knows by {@code network} too: its id, or the same name. Throws
+     * when Docker refuses, as it does while a running container is on it. The network of the default VPC has the same
+     * name for every state directory, and stays while another one keeps an instance on it.
+     */
+    private void removeNetwork(String network, String name, String flociContainerId) {
+        if (flociContainerId != null && disconnect(network, flociContainerId) == Disconnect.DISCONNECTED
                 && currentContainerNetworkResolver != null) {
             currentContainerNetworkResolver.membershipChanged();
         }
+        ipv6RouterLeaves(network, name);
         try {
-            if (holdsInstanceOfAnotherState(networkName)) {
-                LOG.infov("Kept Docker network {0} for the instances of another data directory there", networkName);
+            if (holdsInstanceOfAnotherState(network)) {
+                DockerNetworkSubnets.PROCESS.unregisterOwned(name);
                 return;
             }
-            dockerClient.removeNetworkCmd(networkName).exec();
-            LOG.infov("Removed Docker network {0}", networkName);
+            dockerClient.removeNetworkCmd(network).exec();
+            LOG.infov("Removed Docker network {0}", name);
         } catch (NotFoundException alreadyGone) {
-            // nothing to do
+            LOG.debugv("Docker network {0} was gone already", name);
+        }
+        DockerNetworkSubnets.PROCESS.unregisterOwned(name);
+    }
+
+    private void removeNetworkWithRetry(String network, String name, String flociContainerId, int attempt) {
+        try {
+            removeNetwork(network, name, flociContainerId);
         } catch (Exception e) {
             // Containers terminated moments earlier still hold endpoints for a beat.
-            if (attempt < 5 && !retries.isShutdown()) {
-                retries.schedule(() -> removeNetworkWithRetry(networkName, flociContainerId, attempt + 1),
-                        2, TimeUnit.SECONDS);
+            if (attempt < NETWORK_REMOVAL_ATTEMPTS && !retries.isShutdown()) {
+                retries.schedule(() -> removeNetworkWithRetry(network, name, flociContainerId, attempt + 1),
+                        NETWORK_REMOVAL_RETRY_DELAY.toNanos(), TimeUnit.NANOSECONDS);
                 return;
             }
             LOG.warnv("Could not remove Docker network {0} after {1} attempts: {2}. It will be reconciled "
-                    + "at the next startup.", networkName, String.valueOf(attempt), e.getMessage());
+                    + "at the next startup.", name, String.valueOf(attempt), e.getMessage());
         }
     }
 
     // ─── Startup reconciliation ──────────────────────────────────────────────
 
-    /** Network names by VPC, for VPCs still declared at startup whose networks a previous run created. */
-    private final Map<String, Set<String>> networksFromPreviousRun = new ConcurrentHashMap<>();
+    /**
+     * The networks by VPC, for VPCs still declared at startup whose networks a previous run created: each network's
+     * name, by what Docker removes it by, its id in address spaces of their own and its name otherwise.
+     */
+    private final Map<String, Map<String, String>> networksFromPreviousRun = new ConcurrentHashMap<>();
 
     /** The accounts that still declare a VPC of an id in a Region, as startup reconciliation asks. */
     @FunctionalInterface
@@ -1336,8 +2268,8 @@ public class VpcNetworkManager {
     }
 
     /** The names of the networks a previous run left for an account's VPC, noted by startup reconciliation. */
-    private Set<String> previousRunNames(String accountId, String region, String vpcId) {
-        return networksFromPreviousRun.getOrDefault(key(accountId, region, vpcId), Set.of());
+    private Collection<String> previousRunNames(String accountId, String region, String vpcId) {
+        return networksFromPreviousRun.getOrDefault(key(accountId, region, vpcId), Map.of()).values();
     }
 
     /**
@@ -1360,21 +2292,23 @@ public class VpcNetworkManager {
      *                      an older version labelled with no account belongs to one of them, the default account first
      */
     public void reconcileOrphans(DeclaredVpcs stillDeclared) {
+        reconcileOrphans(stillDeclared, null);
+    }
+
+    public record VpcOwner(String accountId, String region, String vpcId) {}
+
+    public void reconcileOwnedOrphans(Predicate<VpcOwner> stillDeclared) {
+        reconcileOrphans(null, stillDeclared);
+    }
+
+    private void reconcileOrphans(DeclaredVpcs declarations, Predicate<VpcOwner> ownership) {
         if (!enabled()) {
             return;
         }
         boolean reap = config.services().ec2().vpcNetworks().reconcileOnStartup();
         int removed = 0;
         try {
-            List<Network> networks = ALIASES.listByLabels(
-                    Map.of(ContainerStorageHelper.SERVICE_LABEL, SERVICE_VALUE,
-                            ContainerStorageHelper.COMPONENT_LABEL, COMPONENT_VALUE),
-                    filter -> dockerClient.listNetworksCmd()
-                            .withFilter("label", filter.entrySet().stream()
-                                    .map(entry -> entry.getKey() + "=" + entry.getValue())
-                                    .toList())
-                            .exec(),
-                    Network::getId);
+            List<Network> networks = listVpcNetworks();
             for (Network network : networks) {
                 Map<String, String> labels = network.getLabels() == null ? Map.of() : network.getLabels();
                 if (!ALIASES.consistent(network.getName(), labels) || !ownedByThisDeployment(labels)) {
@@ -1382,11 +2316,29 @@ public class VpcNetworkManager {
                 }
                 String vpcId = ALIASES.labelValue(labels, ContainerStorageHelper.RESOURCE_ID_LABEL);
                 String region = ALIASES.labelValue(labels, ContainerStorageHelper.REGION_LABEL);
-                String accountId = vpcId == null || region == null ? null
-                        : declaringAccount(labels, stillDeclared.accountsDeclaring(region, vpcId));
+                boolean nativeNetwork = NATIVE_IPV4.equals(labels.get(ADDRESS_SPACE_LABEL));
+                if (isolatesAddressSpaces() != nativeNetwork
+                        || nativeNetwork && labels.get(ContainerStorageHelper.ACCOUNT_LABEL) == null) {
+                    continue;
+                }
+                String accountId = null;
+                if (vpcId != null && region != null) {
+                    if (declarations != null) {
+                        accountId = declaringAccount(labels, declarations.accountsDeclaring(region, vpcId));
+                    } else {
+                        String owner = accountOf(labels);
+                        if (ownership.test(new VpcOwner(owner, region, vpcId))) {
+                            accountId = owner;
+                        }
+                    }
+                }
                 if (accountId != null) {
-                    networksFromPreviousRun.computeIfAbsent(key(accountId, region, vpcId), k -> ConcurrentHashMap.newKeySet())
-                            .add(network.getName());
+                    networksFromPreviousRun.computeIfAbsent(key(accountId, region, vpcId),
+                                    k -> new ConcurrentHashMap<>())
+                            .put(nativeNetwork ? network.getId() : network.getName(), network.getName());
+                    // Its containers from the previous run may still connect before the VPC is attached again.
+                    DockerNetworkSubnets.PROCESS.registerOwned(network.getName(),
+                            new VpcNetworkOwner(accountId, region, vpcId), BridgeGatewayRelay.subnetsOfCreated(network));
                     continue;
                 }
                 if (!reap) {
@@ -1399,6 +2351,7 @@ public class VpcNetworkManager {
                     }
                     disconnectAll(network);
                     dockerClient.removeNetworkCmd(network.getId()).exec();
+                    DockerNetworkSubnets.PROCESS.unregisterOwned(network.getName());
                     removed++;
                     LOG.infov("Reconciled orphaned VPC network {0} (vpc {1}) left by a previous run",
                             network.getName(), String.valueOf(vpcId));
@@ -1414,29 +2367,50 @@ public class VpcNetworkManager {
         }
     }
 
-    /**
-     * Whether a container is on the network, running or not, that {@link StateDirectoryId#keptByAnotherState another
-     * data directory keeps}, such as a stopped instance: Docker does not start a container again whose network is gone.
-     * Without one the network goes, as the other Floci makes it again when it needs it, and its range is free.
-     */
-    private boolean holdsInstanceOfAnotherState(String network) {
-        return dockerClient.listContainersCmd().withShowAll(true).withNetworkFilter(List.of(network)).exec().stream()
-                .anyMatch(container -> StateDirectoryId.keptByAnotherState(config, container.getLabels()));
+    private List<Network> listVpcNetworks() {
+        return ALIASES.listByLabels(
+                Map.of(ContainerStorageHelper.SERVICE_LABEL, SERVICE_VALUE,
+                        ContainerStorageHelper.COMPONENT_LABEL, COMPONENT_VALUE),
+                filter -> dockerClient.listNetworksCmd()
+                        .withFilter("label", filter.entrySet().stream()
+                                .map(entry -> entry.getKey() + "=" + entry.getValue())
+                                .toList())
+                        .exec(),
+                Network::getId);
     }
 
     /**
-     * The addresses on the network {@code networkName} of the containers there that were created on another data
-     * directory, none when there is no such network or Docker can't say. The default VPC's network has one name for every
-     * data directory, so this Floci's instances join it beside them. Docker refuses an address that a running container
-     * has, such as a stopped instance's network helper, and starts no container whose address another one has by then.
-     * That one the network's own inspection leaves out while it is stopped, so the containers are asked.
+     * Whether a container is on the network, running or not, that {@link FlociOwnership#keptByAnotherState another
+     * state directory keeps}, such as a stopped instance, or one of a {@link #seeded} instance: Docker does not start a
+     * container again whose network is gone. Without one the network goes, as the other Floci makes it again when it
+     * needs it, and its range is free.
+     */
+    private boolean holdsInstanceOfAnotherState(String network) {
+        return dockerClient.listContainersCmd().withShowAll(true).withNetworkFilter(List.of(network)).exec()
+                .stream().anyMatch(container -> isSeeded(container.getLabels())
+                        || FlociOwnership.keptByAnotherState(config, container.getLabels()));
+    }
+
+    private boolean isSeeded(Map<String, String> labels) {
+        String instanceId = labels == null ? null : labels.get(ContainerStorageHelper.RESOURCE_ID_LABEL);
+        return instanceId != null && seededInstances.contains(instanceId);
+    }
+
+    /**
+     * The addresses on the network {@code networkName} of the containers there that were created on another state
+     * directory or are a {@link #seeded} instance's, none when there is no such network or Docker can't say. The default
+     * VPC's network has one name for every state directory, so this Floci's instances join it beside them. Docker refuses
+     * an address that a running container has, such as a stopped instance's network helper, and starts no container whose
+     * address another one has by then. That one the network's own inspection leaves out while it is stopped, so the
+     * containers are asked.
      */
     private Set<String> addressesOfOtherStates(String networkName) {
         Set<String> addresses = new HashSet<>();
         try {
             for (Container container : dockerClient.listContainersCmd().withShowAll(true)
                     .withNetworkFilter(List.of(networkName)).exec()) {
-                if (!StateDirectoryId.ofAnotherState(config, container.getLabels())) {
+                if (!isSeeded(container.getLabels())
+                        && !FlociOwnership.ofAnotherState(config, container.getLabels())) {
                     continue;
                 }
                 ContainerNetworkSettings settings = container.getNetworkSettings();
@@ -1449,7 +2423,7 @@ public class VpcNetworkManager {
                 }
             }
         } catch (RuntimeException e) {
-            LOG.warnv("Could not list the containers of other data directories on Docker network {0}: {1}. An"
+            LOG.warnv("Could not list the containers of other state directories on Docker network {0}: {1}. An"
                     + " instance of this Floci can take the address of a stopped one of theirs, which then does not start.",
                     networkName, e.getMessage());
         }
@@ -1515,13 +2489,74 @@ public class VpcNetworkManager {
      * outlive an upgrade; any other account's carries the account, as two accounts' default VPCs share one id.
      */
     String networkName(String accountId, String region, String vpcId) {
+        if (isolatesAddressSpaces()) {
+            return nativeNetworkName(config, accountId, region, vpcId);
+        }
         String account = isDefaultAccount(accountId) ? "" : accountId + "-";
         return ContainerStorageHelper.dockerName(config,
-                "vpc-" + config.port() + "-" + account + region + "-" + vpcId);
+                "vpc-" + FlociOwnership.namePort(config) + "-" + account + region + "-" + vpcId);
+    }
+
+    public static String nativeNetworkName(EmulatorConfig config, String account, String region, String vpcId) {
+        return ContainerStorageHelper.dockerName(config,
+                nativeNetworkPrefix(config) + requireCompleteAccountId(account) + "-" + region + "-" + vpcId);
+    }
+
+    /** Whether {@code name} is one {@link #nativeNetworkName} gives the network of some VPC. */
+    static boolean isNativeNetwork(EmulatorConfig config, String name) {
+        String prefix = ContainerStorageHelper.dockerName(config, nativeNetworkPrefix(config));
+        return name.startsWith(prefix) && name.substring(prefix.length()).matches("\\d{12}-.+");
+    }
+
+    private static String nativeNetworkPrefix(EmulatorConfig config) {
+        return "vpc-" + FlociOwnership.namePort(config) + "-";
     }
 
     private boolean isDefaultAccount(String accountId) {
         return accountId == null || accountId.equals(config.defaultAccountId());
+    }
+
+    /**
+     * Records that {@code vpc}'s network routes {@code subnets} for it, and its planned range as well, the one its
+     * containers' addresses come from: a VPC's subnets are its own as soon as its network is, before any container on
+     * it connects to a listener of a resource in a VPC. In an address space of its own the planned range is inside the
+     * containers alone and other VPCs may plan it too, so there only what Docker routes is recorded.
+     */
+    private void registerOwner(VpcBinding vpc, List<String> subnets) {
+        List<String> owned = new ArrayList<>(subnets);
+        if (vpc.effective != null && !isolatesAddressSpaces()) {
+            owned.add(vpc.effective.toString());
+        }
+        DockerNetworkSubnets.PROCESS.registerOwned(vpc.networkName, new VpcNetworkOwner(vpc.accountId, vpc.region,
+                vpc.vpcId), owned);
+    }
+
+    /**
+     * The VPC a network Docker lists carries, as {@link DockerNetworkSubnets#registerOwners} asks: by its labels, which
+     * name the VPC Floci made it for. Empty only for a network that is no VPC's. One labelled as a VPC's whose labels
+     * leave its VPC out or disagree on it, or name another Floci on this Docker daemon as its owner, carries a VPC that
+     * cannot be told: no resource of this Floci is in it.
+     */
+    Optional<VpcNetworkOwner> ownerOfListedNetwork(Network network) {
+        Map<String, String> labels = network.getLabels() == null ? Map.of() : network.getLabels();
+        if (!COMPONENT_VALUE.equals(labels.get(ContainerStorageHelper.COMPONENT_LABEL))
+                && !COMPONENT_VALUE.equals(ALIASES.legacyValue(labels, ContainerStorageHelper.COMPONENT_LABEL))) {
+            return Optional.empty();
+        }
+        String vpcId = agreedLabel(labels, ContainerStorageHelper.RESOURCE_ID_LABEL);
+        String region = agreedLabel(labels, ContainerStorageHelper.REGION_LABEL);
+        if (vpcId == null || region == null || !ownedByThisDeployment(labels)
+                || !ALIASES.matches(labels, ContainerStorageHelper.COMPONENT_LABEL, COMPONENT_VALUE)
+                || !ALIASES.matches(labels, ContainerStorageHelper.SERVICE_LABEL, SERVICE_VALUE)) {
+            return Optional.of(VpcNetworkOwner.UNKNOWN);
+        }
+        return Optional.of(new VpcNetworkOwner(accountOf(labels), region, vpcId));
+    }
+
+    /** The value of the label {@code key}; null when it is blank or missing, or its older name has another value. */
+    private static String agreedLabel(Map<String, String> labels, String key) {
+        String value = ALIASES.labelValue(labels, key);
+        return value == null || value.isBlank() || !ALIASES.matches(labels, key, value) ? null : value;
     }
 
     /** The account a VPC network was created for; the default account for one an older version labelled with none. */
@@ -1537,7 +2572,7 @@ public class VpcNetworkManager {
         }
         VpcBinding vpc = bindings.get(vpcKey);
         if (vpc != null) {
-            vpc = plannedVpc(vpc.accountId, vpc.region, vpc.vpcId);
+            vpc = plannedVpc(vpc);
         }
         return vpc == null ? null : vpc.subnets.get(subnetId);
     }
@@ -1589,6 +2624,21 @@ public class VpcNetworkManager {
         return (accountId == null ? config.defaultAccountId() : accountId) + "::" + region + "::" + id;
     }
 
+    private String accountId() {
+        return requireCompleteAccountId(regionResolver == null ? config.defaultAccountId() : regionResolver.getAccountId());
+    }
+
+    private static String requireCompleteAccountId(String account) {
+        if (account == null || !account.matches("\\d{12}")) {
+            throw new IllegalStateException("Native VPC address spaces require a complete account ID");
+        }
+        return account;
+    }
+
+    private static String identityKey(String account, String region, String id) {
+        return (account == null ? "" : account + "::") + region + "::" + id;
+    }
+
     /**
      * docker-java's {@link ContainerNetwork} has no {@code GwPriority} (Engine API 1.48). Engines
      * older than that ignore the field, which leaves them where they were before it was sent.
@@ -1608,6 +2658,7 @@ public class VpcNetworkManager {
 
     private static final class VpcBinding {
         final String accountId;
+        final String key;
         final String region;
         final String vpcId;
         final String declaredCidr;
@@ -1624,16 +2675,18 @@ public class VpcNetworkManager {
          */
         final Set<String> held = ConcurrentHashMap.newKeySet();
         /**
-         * The {@link #addressesOfOtherStates}, which nothing new gets. A data directory whose ID is a new one finds its
-         * own containers' among them, so {@link #reservePrivateIp} gives a recorded holder its address all the same.
+         * The {@link #addressesOfOtherStates}, which nothing new gets. A state directory that was moved finds its own
+         * containers' among them, so {@link #reservePrivateIp} gives a recorded holder its address all the same.
          */
         final Set<String> ofOtherStates = ConcurrentHashMap.newKeySet();
         volatile boolean planned;
         volatile boolean created;
+        volatile String createdNetworkId;
         volatile String flociContainerId;
 
         VpcBinding(String accountId, String region, String vpcId, String declaredCidr, String networkName) {
             this.accountId = accountId;
+            this.key = identityKey(accountId, region, vpcId);
             this.region = region;
             this.vpcId = vpcId;
             this.declaredCidr = declaredCidr;

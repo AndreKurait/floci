@@ -11,11 +11,12 @@ Use these names for new configuration. Defaults below include bundled `applicati
 | `floci.storage.mode` | `FLOCI_STORAGE_MODE` | `memory` | Storage backend: memory, persistent, hybrid or wal. |
 | `floci.storage.persistent-path` | `FLOCI_STORAGE_PERSISTENT_PATH` | `./data` | Directory for persisted state. |
 | `floci.storage.memory.load-on-start` | `FLOCI_STORAGE_MEMORY_LOAD_ON_START` | `false` | Load existing JSON seed files when memory stores open; memory writes remain in memory. |
-| `floci.storage.prune-volumes-on-delete` | `FLOCI_STORAGE_PRUNE_VOLUMES_ON_DELETE` | `false` | Remove Floci-managed named Docker volumes on resource deletion in persistent modes. Memory mode removes managed volumes regardless of this flag. In both cases the ECR registry's volume stays [when another Floci can have images in it](storage.md#volume-lifecycle). Operator-owned OpenSearch storage created with `FLOCI_SERVICES_OPENSEARCH_DATA_VOLUME` is always retained. |
+| `floci.storage.prune-volumes-on-delete` | `FLOCI_STORAGE_PRUNE_VOLUMES_ON_DELETE` | `false` | Remove Floci-managed named Docker volumes on resource deletion in persistent modes. Memory mode removes managed volumes regardless of this flag, except those of [seeded resources](#memory-seed-files). In both cases the ECR registry's volume stays [when another Floci can have images in it](storage.md#volume-lifecycle). Operator-owned OpenSearch storage created with `FLOCI_SERVICES_OPENSEARCH_DATA_VOLUME` is always retained. |
 | `floci.storage.wal.compaction-interval-ms` | `FLOCI_STORAGE_WAL_COMPACTION_INTERVAL_MS` | `30000` | WAL compaction interval in milliseconds. |
 | `floci.storage.hybrid.flush-interval` | `FLOCI_STORAGE_HYBRID_FLUSH_INTERVAL` | `PT5S` | Core fallback interval. AWS stores use per-service intervals instead; see below. |
 | `floci.docker.host-override` | `FLOCI_DOCKER_HOST_OVERRIDE` | `(unset)` | Address sidecar containers use to reach the emulator. |
 | `floci.docker.network` | `FLOCI_DOCKER_NETWORK` | `(unset)` | Docker network used by sidecar containers. |
+| `floci.docker.backends-on-docker-network` | `FLOCI_DOCKER_BACKENDS_ON_DOCKER_NETWORK` | `false` | Put the backing containers of services with no `docker-network` of their own on `floci.docker.network`, with no per-service backend network. With this set, the backing containers of ECR, DSQL, ElastiCache, MemoryDB, MSK, Neptune, AppSync, AMP and CodeArtifact sit on that shared network, where any container on it can connect to them directly. Those backends accept a connection without Floci's checks, so a direct connection bypasses IAM, ElastiCache and MemoryDB authentication, ACL users and restricted commands, Neptune's IAM database authentication and AMP's tenant isolation, and reaches an MSK cluster from outside its VPC. Use it only on a network where every container is trusted. |
 | `floci.docker.api-timeout` | `FLOCI_DOCKER_API_TIMEOUT` | `300s` | Docker API timeout, as a duration. |
 | `floci.tls.enabled` | `FLOCI_TLS_ENABLED` | `false` | Enable TLS. |
 | `floci.tls.https-port` | `FLOCI_TLS_HTTPS_PORT` | `443` | Additional HTTPS port; 0 disables it. |
@@ -25,6 +26,10 @@ Use these names for new configuration. Defaults below include bundled `applicati
 
 With `storage.mode=memory`, enable `storage.memory.load-on-start` to read an existing `<name>.json` file once when a store opens. Missing files start empty; unreadable or invalid seeds fail store initialization. Memory changes are not written back, and reset preserves the seed for a fresh process or factory to load again. WAL snapshots and journals are not seed inputs.
 
+A database, broker or search domain that comes from a seed file runs on the named Docker volume its record names, so what is written to it while Floci runs in memory is in that volume afterwards. Deleting such a resource, closing its account or a reset ends it for that run and keeps the volume: a Floci started on the state directory again has the record and its data. The storage of an EMR cluster stays the same way, with its kept history and the image its bootstrap actions left, as do the kept histories of EMR Serverless runs and the volumes of an MWAA environment. With `load-on-start`, this holds for every volume of Floci's that is there before the run makes its first, also for one that an earlier version of Floci created or that no record names, and for every volume if Docker does not answer when Floci starts. What the run makes itself is removed with its resource. The containers that a Floci on the state directory left behind when it was killed stay as well when the run closes their account.
+
+A Redshift cluster and a Redshift Serverless workgroup from a seed file have their data in their container, which is stopped then and kept, whichever version of Floci created it. It keeps its name too, so `CreateCluster`, `RestoreFromClusterSnapshot` and `CreateWorkgroup` with the name of such a cluster or workgroup fail with the reason for the rest of the run, unless you remove the container.
+
 Partitioned store directories are not memory seed inputs. Rekognition's indexed faces (`rekognition-faces/`), Security Hub findings (`securityhub-findings/`) and DynamoDB items with `item-layout=per-table` (`dynamodb-items/`) start empty when only those directories exist, even if their collections, tables or other metadata load from separate JSON seeds. In memory mode, these stores use the single-file backend and look for `rekognition-faces.json`, `securityhub-findings.json` or `dynamodb-items.json` instead.
 
 ## WAL recovery archives
@@ -33,7 +38,7 @@ Core 0.4.0 can retain `<name>.wal.recovery-<id>` diagnostic archives while recov
 
 ## Jackson string length
 
-Set `FLOCI_JACKSON_MAX_STRING_LENGTH` before startup to change the JSON string-length limit for the Quarkus-managed request mapper. Its effective default is `100000000`. The shared core default is `100000000`; Azure's bundled configuration retains `536870912`.
+Set `FLOCI_JACKSON_MAX_STRING_LENGTH` before startup to change the JSON string-length limit for the Quarkus-managed request mapper, in the native image as on the JVM. Its effective default is `100000000`. The shared core default is `100000000`; Azure's bundled configuration retains `536870912`.
 
 For example, to allow longer JSON strings in requests:
 
@@ -49,7 +54,7 @@ floci:
     max-string-length: 600000000
 ```
 
-AWS's ordinary `JacksonConfig.jsonMapper()` and related regular mapper builders keep the fixed `20000000` string limit. The large-payload builder, whose mappers read a request before its operation does, has none: the HTTP request-body limit bounds it. Ordinary standalone mapper builders retain their own defaults, so it is not an emulator-wide override for every JSON reader. HTTP request-body size limits are configured separately. Increasing it can increase memory use; choose a limit appropriate for the payloads and memory available. Restart the emulator after changing it because request mappers capture constraints when they are constructed.
+AWS's ordinary `JacksonConfig.jsonMapper()` and related regular mapper builders keep the fixed `20000000` string limit. The large-payload mapper, which reads a request before its operation does, has none: the HTTP request-body limit bounds it. Ordinary standalone mapper builders retain their own defaults, so it is not an emulator-wide override for every JSON reader. HTTP request-body size limits are configured separately. Increasing it can increase memory use; choose a limit appropriate for the payloads and memory available. Restart the emulator after changing it, because the limit is read once.
 
 ## Storage flush intervals
 

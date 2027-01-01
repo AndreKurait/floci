@@ -1,5 +1,6 @@
 package io.floci.aws.services.sagemaker;
 
+import io.floci.aws.core.common.ArnResourcePrefix;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsJsonTimestamp;
@@ -12,7 +13,9 @@ import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.AccountAwareStorageBackend.AccountEntry;
 import io.floci.aws.core.storage.StorageFactory;
-import io.floci.aws.services.sagemaker.SageMakerTrainingRunner.InterruptedContainer;
+import io.floci.aws.services.kms.KmsResourceType;
+import io.floci.aws.services.sagemaker.SageMakerKeyAccess.KeyUse;
+import io.floci.aws.services.sagemaker.SageMakerKeyAccess.VolumeKey;
 import io.floci.aws.services.sagemaker.model.SageMakerEntities.EndpointConfigResource;
 import io.floci.aws.services.sagemaker.model.SageMakerEntities.EndpointResource;
 import io.floci.aws.services.sagemaker.model.SageMakerEntities.ModelResource;
@@ -50,6 +53,10 @@ public class SageMakerService {
     static final int DEFAULT_LIMIT = 100;
     static final int MAX_RESULTS_CEILING = 100;
     private static final ObjectMapper STATIC_MAPPER = JacksonConfig.jsonMapper();
+    private static final List<String> MODEL_SETTINGS = List.of("InferenceExecutionConfig", "EnableNetworkIsolation");
+    private static final List<String> CONFIG_SETTINGS = List.of("DataCaptureConfig", "KmsKeyId",
+            "AsyncInferenceConfig", "ExplainerConfig", "ShadowProductionVariants", "ExecutionRoleArn", "VpcConfig",
+            "EnableNetworkIsolation", "MetricsConfig");
 
     private final StorageBackend<String, ModelResource> modelStore;
     private final StorageBackend<String, EndpointConfigResource> endpointConfigStore;
@@ -116,8 +123,10 @@ public class SageMakerService {
         }
         ModelResource model = new ModelResource();
         model.modelName = name;
-        model.modelArn = arn(region, "model/" + name);
+        model.modelArn = arn(region, SageMakerResourceType.MODEL.resource(name));
         model.executionRoleArn = text(request, "ExecutionRoleArn");
+        model.vpcConfig = vpcConfig(request);
+        model.settings = settings(request, MODEL_SETTINGS);
         model.creationTime = nowMillis();
         model.region = region;
         model.accountId = regionResolver.getAccountId();
@@ -128,6 +137,20 @@ public class SageMakerService {
         ObjectNode out = mapper.createObjectNode();
         out.put("ModelArn", model.modelArn);
         return out;
+    }
+
+    private Map<String, Object> settings(JsonNode request, List<String> names) {
+        ObjectNode settings = mapper.createObjectNode();
+        for (String name : names) {
+            if (request.hasNonNull(name)) {
+                settings.set(name, request.get(name));
+            }
+        }
+        return map(settings);
+    }
+
+    private Map<String, Object> vpcConfig(JsonNode request) {
+        return request.path("VpcConfig").isObject() ? map(request.path("VpcConfig")) : null;
     }
 
     public ObjectNode describeModel(JsonNode request, String region) {
@@ -143,6 +166,10 @@ public class SageMakerService {
         if (m.executionRoleArn != null) {
             out.put("ExecutionRoleArn", m.executionRoleArn);
         }
+        if (m.vpcConfig != null) {
+            out.set("VpcConfig", mapper.valueToTree(m.vpcConfig));
+        }
+        out.setAll(mapper.<ObjectNode>valueToTree(m.settings));
         out.put("CreationTime", EpochSeconds.fromMillis(m.creationTime));
         return out;
     }
@@ -213,8 +240,9 @@ public class SageMakerService {
         EndpointConfigResource cfg = new EndpointConfigResource();
         cfg.endpointConfigName = name;
         cfg.asyncInferenceConfig = asynchronous ? map(async) : null;
-        cfg.endpointConfigArn = arn(region, "endpoint-config/" + name);
+        cfg.endpointConfigArn = arn(region, SageMakerResourceType.ENDPOINT_CONFIG.resource(name));
         cfg.productionVariants = variants;
+        cfg.settings = settings(request, CONFIG_SETTINGS);
         cfg.creationTime = nowMillis();
         cfg.region = region;
         cfg.accountId = regionResolver.getAccountId();
@@ -233,6 +261,7 @@ public class SageMakerService {
         out.put("EndpointConfigName", cfg.endpointConfigName);
         out.put("EndpointConfigArn", cfg.endpointConfigArn);
         out.set("ProductionVariants", mapper.valueToTree(cfg.productionVariants));
+        out.setAll(mapper.<ObjectNode>valueToTree(cfg.settings));
         if (cfg.asyncInferenceConfig != null) {
             out.set("AsyncInferenceConfig", mapper.valueToTree(cfg.asyncInferenceConfig));
         }
@@ -264,7 +293,8 @@ public class SageMakerService {
         }, "EndpointConfigs");
     }
 
-    public synchronized ObjectNode createEndpoint(JsonNode request, String region) {
+    /** Makes an endpoint whose volumes {@code keyUse} admits the configuration's key for. */
+    public synchronized ObjectNode createEndpoint(JsonNode request, String region, KeyUse keyUse) {
         String name = required(request, "EndpointName");
         if (endpoint(region, name).isPresent()) {
             throw new AwsException("ValidationException", "Cannot create already existing endpoint \"" + name + "\".", 400);
@@ -275,6 +305,7 @@ public class SageMakerService {
         EndpointResource ep = new EndpointResource();
         ep.endpointName = name;
         ep.endpointArn = endpointArn(regionResolver.getAccountId(), region, name);
+        keyUse.requireNamed(ep.endpointArn, volumeKey(config));
         ep.endpointConfigName = cfgName;
         ep.asyncInferenceConfig = config.asyncInferenceConfig;
         ep.endpointStatus = "Creating";
@@ -291,12 +322,19 @@ public class SageMakerService {
         return out;
     }
 
-    public synchronized ObjectNode updateEndpoint(JsonNode request, String region) {
+    /** The key a configuration gives the volumes of its endpoints, null for none. */
+    private static String volumeKey(EndpointConfigResource config) {
+        return config.settings.get("KmsKeyId") instanceof String key ? key : null;
+    }
+
+    /** Gives an endpoint a configuration, whose key {@code keyUse} admits for its volumes. */
+    public synchronized ObjectNode updateEndpoint(JsonNode request, String region, KeyUse keyUse) {
         String name = required(request, "EndpointName");
         EndpointResource ep = endpoint(region, name).orElseThrow(() -> validation("Could not find endpoint \"" + name + "\"."));
         String cfgName = required(request, "EndpointConfigName");
         EndpointConfigResource config = endpointConfig(region, cfgName)
                 .orElseThrow(() -> validation("Could not find endpoint configuration \"" + cfgName + "\"."));
+        keyUse.requireNamed(ep.endpointArn, volumeKey(config));
         if (ep.containerId != null) {
             endpointManager.stopEndpoint(ep);
         }
@@ -364,7 +402,8 @@ public class SageMakerService {
         }, "Endpoints");
     }
 
-    public synchronized ObjectNode createTrainingJob(JsonNode request, String region) {
+    /** Starts a training job, or fails it where {@code volumeKey} gives a reason for its {@code VolumeKmsKeyId}. */
+    public synchronized ObjectNode createTrainingJob(JsonNode request, String region, VolumeKey volumeKey) {
         String name = required(request, "TrainingJobName");
         if (trainingJob(region, name).isPresent()) {
             throw new AwsException("ResourceInUse", "Training job already exists: " + name, 400);
@@ -383,27 +422,63 @@ public class SageMakerService {
             }
         }
         SageMakerRequestShapes.checkTrainingEnvironment(request.get("Environment"));
+        String key = text(request.path("ResourceConfig"), "VolumeKmsKeyId");
+        boolean keyed = key != null && !key.isBlank();
+        if (keyed) {
+            validateVolumeKey(key, region);
+        }
         TrainingJobResource job = new TrainingJobResource();
         job.trainingJobName = name;
-        job.trainingJobArn = arn(region, "training-job/" + name);
+        job.trainingJobArn = arn(region, SageMakerResourceType.TRAINING_JOB.resource(name));
         job.trainingJobStatus = "InProgress";
         job.secondaryStatus = "Starting";
         job.creationTime = nowMillis();
         job.region = region;
         job.accountId = regionResolver.getAccountId();
+        job.roleArn = text(request, "RoleArn");
         job.algorithmSpecification = map(request.path("AlgorithmSpecification"));
         job.inputDataConfig = listMap(request.path("InputDataConfig"));
         job.outputDataConfig = map(request.path("OutputDataConfig"));
         job.environment = stringMap(request.path("Environment"));
         job.resourceConfig = map(request.path("ResourceConfig"));
         job.stoppingCondition = map(request.path("StoppingCondition"));
+        job.vpcConfig = vpcConfig(request);
         job.hyperParameters = stringMap(request.path("HyperParameters"));
         job.tags = tagsFromList(request.path("Tags"));
+        Optional<String> failure = keyed ? volumeKey.failure(job.trainingJobArn, key) : Optional.empty();
+        if (failure.isPresent()) {
+            job.trainingJobStatus = "Failed";
+            job.secondaryStatus = "Failed";
+            job.failureReason = failure.get();
+            job.trainingEndTime = job.creationTime;
+        }
         trainingJobStore.put(regionKey(region, name), job);
-        trainingRunner.runAsync(job, this);
+        if (failure.isEmpty()) {
+            trainingRunner.runAsync(job, this);
+        }
         ObjectNode out = mapper.createObjectNode();
         out.put("TrainingJobArn", job.trainingJobArn);
         return out;
+    }
+
+    /**
+     * Refuses the key of a training job's volume for what the developer guide says SageMaker checks when it is called,
+     * the key's format and Region, in the words of its
+     * <a href="https://docs.aws.amazon.com/sagemaker/latest/dg/encryption-at-rest-training-troubleshoot.html">list of
+     * errors</a>.
+     */
+    private static void validateVolumeKey(String key, String region) {
+        String resource = key;
+        if (AwsArnUtils.isArnFor(key, "kms")) {
+            AwsArnUtils.Arn arn = AwsArnUtils.parse(key);
+            if (!region.equals(arn.region())) {
+                throw validation("Cross-region keys are not supported");
+            }
+            resource = arn.resource();
+        }
+        if (resource.startsWith(KmsResourceType.ALIAS.prefix())) {
+            throw validation("VolumeKmsKeyId can not be Key Alias");
+        }
     }
 
     public ObjectNode describeTrainingJob(JsonNode request, String region) {
@@ -421,6 +496,12 @@ public class SageMakerService {
                 "StoppingCondition", job.stoppingCondition,
                 "CreationTime", EpochSeconds.fromMillis(job.creationTime)
         ));
+        if (job.roleArn != null) {
+            out.put("RoleArn", job.roleArn);
+        }
+        if (job.vpcConfig != null) {
+            out.set("VpcConfig", mapper.valueToTree(job.vpcConfig));
+        }
         if (job.trainingStartTime > 0) {
             out.put("TrainingStartTime", EpochSeconds.fromMillis(job.trainingStartTime));
         }
@@ -476,10 +557,11 @@ public class SageMakerService {
         // A job already in a terminal state is left as-is rather than relabeled "Stopped" out
         // from under its real outcome. The runner ends the job once its container has stopped.
         if ("InProgress".equals(job.trainingJobStatus)) {
-            trainingRunner.stop(job);
+            // Stored first, so that a stop Floci's own stop cuts short is finished at the next start.
             job.trainingJobStatus = "Stopping";
             job.secondaryStatus = "Stopping";
             trainingJobStore.put(regionKey(region, name), job);
+            trainingRunner.stop(job);
         }
         return mapper.createObjectNode();
     }
@@ -498,15 +580,16 @@ public class SageMakerService {
             return Map.of();
         }
         String key = regionKey(named.get().region(), named.get().name());
-        Optional<Map<String, String>> tags = switch (named.get().kind()) {
-            case "model" -> AccountAwareStorageBackend.readInAccount(modelStore, account, key).map(model -> model.tags);
-            case "endpoint-config" -> AccountAwareStorageBackend.readInAccount(endpointConfigStore, account, key)
+        Optional<Map<String, String>> tags = switch (ArnResourcePrefix.forStem(
+                SageMakerResourceType.values(), named.get().kind())) {
+            case MODEL -> AccountAwareStorageBackend.readInAccount(modelStore, account, key).map(model -> model.tags);
+            case ENDPOINT_CONFIG -> AccountAwareStorageBackend.readInAccount(endpointConfigStore, account, key)
                     .map(config -> config.tags);
-            case "endpoint" -> AccountAwareStorageBackend.readInAccount(endpointStore, account, key)
+            case ENDPOINT -> AccountAwareStorageBackend.readInAccount(endpointStore, account, key)
                     .map(endpoint -> endpoint.tags);
-            case "training-job" -> AccountAwareStorageBackend.readInAccount(trainingJobStore, account, key)
+            case TRAINING_JOB -> AccountAwareStorageBackend.readInAccount(trainingJobStore, account, key)
                     .map(job -> job.tags);
-            default -> Optional.empty();
+            case null, default -> Optional.empty();
         };
         return tags.<Map<String, String>>map(LinkedHashMap::new).orElse(Map.of());
     }
@@ -585,93 +668,45 @@ public class SageMakerService {
     }
 
     /**
-     * Training workers do not survive a restart. Finish interrupted jobs before returning so waiters can exit.
-     * Brings the persisted endpoints back after Floci restarts. Shutdown stops their containers
+     * Brings the persisted endpoints and training jobs back after Floci restarts. Shutdown stops their containers
      * ({@link SageMakerEndpointManager#stopManagedContainers}), so an endpoint stored {@code InService}, or still
      * {@code Creating}, has nothing behind it. Each goes back to {@code Creating} and is started again from its
      * endpoint config and model, as {@code CreateEndpoint} starts one, which replaces a container a crash left
      * running: it reports {@code InService} once the container answers {@code /ping}, or {@code Failed} with the
      * reason. A {@code Failed} endpoint is left as it is, and one a crash left {@code Deleting} is deleted with its
-     * container. Every endpoint is tried, and the ones that could not be restored are thrown together at the end.
+     * container.
+     * <p>
+     * A training job that had not ended is taken up where it was ({@link SageMakerTrainingRunner#resumeAsync}). Every
+     * endpoint and job is tried, and the ones that could not be restored are thrown together at the end.
      */
     public synchronized void restorePersistedRuntime() {
-        try {
-            finishInterruptedTrainingJobs();
-        } catch (RuntimeException e) {
-            LOG.error("Failed to restore persisted SageMaker training jobs at startup", e);
+        List<RuntimeException> failures = new ArrayList<>();
+        for (AccountEntry<EndpointResource> entry : persisted(endpointStore, ep -> ep.accountId, failures)) {
+            restore("endpoint " + entry.value().endpointName, entry.accountId(), failures,
+                    () -> restoreEndpoint(entry.accountId(), entry.key(), entry.value()));
         }
-        if (endpointStore instanceof AccountAwareStorageBackend<EndpointResource> aware) {
-            // Records from before stores were account-scoped belong to the default account; move them there, so the
-            // restore writes and deletes the records the store reads.
-            aware.migrateLegacyEntries(regionResolver.getDefaultAccountId(), key -> true,
-                    ep -> regionKey(ep.region, ep.endpointName), ep -> true);
-        }
-        RuntimeException failure = null;
-        for (AccountEntry<EndpointResource> entry : persistedEndpoints()) {
-            EndpointResource ep = entry.value();
-            try {
-                restoreEndpoint(entry.accountId(), entry.key(), ep);
-            } catch (RuntimeException e) {
-                RuntimeException restoreFailure = new IllegalStateException("Could not restore SageMaker endpoint "
-                        + ep.endpointName + " of account " + entry.accountId(), e);
-                if (failure == null) {
-                    failure = restoreFailure;
-                } else {
-                    failure.addSuppressed(restoreFailure);
-                }
+        for (AccountEntry<TrainingJobResource> entry : persisted(trainingJobStore, job -> job.accountId,
+                failures)) {
+            TrainingJobResource job = entry.value();
+            if ("InProgress".equals(job.trainingJobStatus) || "Stopping".equals(job.trainingJobStatus)) {
+                job.accountId = entry.accountId();
+                restore("training job " + job.trainingJobName, entry.accountId(), failures,
+                        () -> trainingRunner.resumeAsync(job, this));
             }
         }
-        if (failure != null) {
+        if (!failures.isEmpty()) {
+            RuntimeException failure = failures.removeFirst();
+            failures.forEach(failure::addSuppressed);
             throw failure;
         }
     }
 
-    private void finishInterruptedTrainingJobs() {
-        if (trainingJobStore instanceof AccountAwareStorageBackend<TrainingJobResource> aware) {
-            aware.moveLegacyEntriesToTheDefaultAccount();
-        }
-        List<InterruptedContainer> pending = new ArrayList<>();
-        for (AccountEntry<TrainingJobResource> entry : AccountAwareStorageBackend.entriesInEveryAccount(
-                trainingJobStore, regionResolver.getDefaultAccountId(), key -> true)) {
-            TrainingJobResource job = entry.value();
-            boolean stopping = "Stopping".equals(job.trainingJobStatus);
-            if (stopping || "InProgress".equals(job.trainingJobStatus)) {
-                job.trainingJobStatus = stopping ? "Stopped" : "Failed";
-                job.secondaryStatus = job.trainingJobStatus;
-                if (!stopping) {
-                    job.failureReason = "Floci restarted before the training job finished.";
-                }
-                job.trainingEndTime = nowMillis();
-                job.restartCleanupPending = job.containerId != null;
-                try {
-                    putInAccount(trainingJobStore, entry.accountId(), entry.key(), job);
-                } catch (RuntimeException e) {
-                    LOG.errorv(e, "Could not save interrupted training job {0} in account {1}",
-                            entry.key(), entry.accountId());
-                    continue;
-                }
-            }
-            if (job.restartCleanupPending && job.containerId != null) {
-                pending.add(new InterruptedContainer(entry.accountId(), entry.key(), job.containerId));
-            }
-        }
-        if (!pending.isEmpty()) {
-            trainingRunner.cleanupAfterRestart(pending, this);
-        }
-    }
-
-    synchronized void confirmTrainingCleanup(InterruptedContainer container) {
-        // A reset may have removed the job or replaced it while Docker was stopping its container.
+    private static void restore(String resource, String accountId, List<RuntimeException> failures, Runnable restore) {
         try {
-            TrainingJobResource job = getInAccount(trainingJobStore, container.accountId(), container.key()).orElse(null);
-            if (job != null && job.restartCleanupPending && container.id().equals(job.containerId)) {
-                job.containerId = null;
-                job.restartCleanupPending = false;
-                putInAccount(trainingJobStore, container.accountId(), container.key(), job);
-            }
+            restore.run();
         } catch (RuntimeException e) {
-            LOG.errorv(e, "Could not record container removal for training job {0} in account {1}",
-                    container.key(), container.accountId());
+            failures.add(new IllegalStateException("Could not restore SageMaker " + resource + " of account "
+                    + accountId, e));
         }
     }
 
@@ -691,18 +726,28 @@ public class SageMakerService {
         ep.invokeHost = null;
         ep.invokePort = 0;
         ep.hostedVariant = null;
+        ep.hostedRoleArn = null;
         ep.generation++;
         putInAccount(endpointStore, accountId, key, ep);
         endpointManager.startEndpointAsync(startRun(ep), this);
     }
 
-    private List<AccountEntry<EndpointResource>> persistedEndpoints() {
-        if (endpointStore instanceof AccountAwareStorageBackend<EndpointResource> aware) {
-            return aware.scanAllAccountEntries(key -> true);
+    /**
+     * What {@code store} holds of every account; {@code accountOf} gives it where the store keeps none. A store that
+     * cannot be read adds to {@code failures} and gives nothing, so that what the other one holds is restored.
+     */
+    private static <T> List<AccountEntry<T>> persisted(StorageBackend<String, T> store, Function<T, String> accountOf,
+                                                       List<RuntimeException> failures) {
+        try {
+            if (store instanceof AccountAwareStorageBackend<T> aware) {
+                return aware.scanAllAccountEntries(key -> true);
+            }
+            return store.keys().stream().flatMap(key -> store.get(key).stream()
+                    .map(value -> new AccountEntry<>(accountOf.apply(value), key, value))).toList();
+        } catch (RuntimeException e) {
+            failures.add(new IllegalStateException("Could not read the stored SageMaker records to restore", e));
+            return List.of();
         }
-        return endpointStore.scan(key -> true).stream()
-                .map(ep -> new AccountEntry<>(ep.accountId, regionKey(ep.region, ep.endpointName), ep))
-                .toList();
     }
 
     /**
@@ -724,6 +769,7 @@ public class SageMakerService {
         run.invokeHost = ep.invokeHost;
         run.invokePort = ep.invokePort;
         run.hostedVariant = ep.hostedVariant;
+        run.hostedRoleArn = ep.hostedRoleArn;
         run.generation = ep.generation;
         run.tags = new LinkedHashMap<>(ep.tags);
         return run;
@@ -748,6 +794,7 @@ public class SageMakerService {
         current.invokeHost = run.invokeHost;
         current.invokePort = run.invokePort;
         current.hostedVariant = run.hostedVariant;
+        current.hostedRoleArn = run.hostedRoleArn;
         current.lastModifiedTime = nowMillis();
         putInAccount(endpointStore, run.accountId, key, current);
         return true;
@@ -776,16 +823,16 @@ public class SageMakerService {
         Named resource = taggable(arn);
         String region = resource.region();
         String name = resource.name();
-        return switch (resource.kind()) {
-            case "model" -> model(region, name)
+        return switch (ArnResourcePrefix.forStem(SageMakerResourceType.values(), resource.kind())) {
+            case MODEL -> model(region, name)
                     .orElseThrow(() -> validation("Could not find model \"" + name + "\".")).tags;
-            case "endpoint-config" -> endpointConfig(region, name)
+            case ENDPOINT_CONFIG -> endpointConfig(region, name)
                     .orElseThrow(() -> validation("Could not find endpoint configuration \"" + name + "\".")).tags;
-            case "endpoint" -> endpoint(region, name)
+            case ENDPOINT -> endpoint(region, name)
                     .orElseThrow(() -> validation("Could not find endpoint \"" + name + "\".")).tags;
-            case "training-job" -> trainingJob(region, name)
+            case TRAINING_JOB -> trainingJob(region, name)
                     .orElseThrow(() -> validation("Could not find training job \"" + name + "\".")).tags;
-            default -> throw validation("ResourceArn is invalid");
+            case null, default -> throw validation("ResourceArn is invalid");
         };
     }
 
@@ -794,12 +841,12 @@ public class SageMakerService {
         String region = resource.region();
         String name = resource.name();
         String key = regionKey(region, name);
-        switch (resource.kind()) {
-            case "model" -> model(region, name).ifPresent(v -> modelStore.put(key, v));
-            case "endpoint-config" -> endpointConfig(region, name).ifPresent(v -> endpointConfigStore.put(key, v));
-            case "endpoint" -> endpoint(region, name).ifPresent(v -> endpointStore.put(key, v));
-            case "training-job" -> trainingJob(region, name).ifPresent(v -> trainingJobStore.put(key, v));
-            default -> {
+        switch (ArnResourcePrefix.forStem(SageMakerResourceType.values(), resource.kind())) {
+            case MODEL -> model(region, name).ifPresent(v -> modelStore.put(key, v));
+            case ENDPOINT_CONFIG -> endpointConfig(region, name).ifPresent(v -> endpointConfigStore.put(key, v));
+            case ENDPOINT -> endpoint(region, name).ifPresent(v -> endpointStore.put(key, v));
+            case TRAINING_JOB -> trainingJob(region, name).ifPresent(v -> trainingJobStore.put(key, v));
+            case null, default -> {
                 // resourceTags refused any other kind before the tags changed.
             }
         }
@@ -850,7 +897,7 @@ public class SageMakerService {
 
     /** The ARN CreateEndpoint gives the endpoint {@code name} of an account, for a caller outside any request too. */
     public static String endpointArn(String accountId, String region, String name) {
-        return arn(accountId, region, "endpoint/" + name);
+        return arn(accountId, region, SageMakerResourceType.ENDPOINT.prefix() + name);
     }
 
     private long nowMillis() {

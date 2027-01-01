@@ -48,25 +48,57 @@ public final class LocalAwsSigningSession implements AutoCloseable {
     }
 
     /**
-     * Posts {@code payload} to {@code uri} on Floci's own listener, signed for {@code service} by a session
-     * {@code sessionName} of the role. The caller's request scope must be the role's account.
+     * Posts {@code payload} to {@code uri} of an API on Floci's own listener, signed for {@code service} by a session
+     * {@code sessionName} of the role. The caller's request scope must be the role's account. The request counts as
+     * sent over TLS, as a service's is on AWS, and only the first one with the session does: the API hands its headers
+     * on ({@link IamService#registerServiceRequestSession}).
      */
     public static HttpResponse<byte[]> postAsRole(HttpClient http, IamService iam, String roleArn, String sessionName,
                                                   URI uri, byte[] payload, String region, String service,
                                                   Map<String, List<String>> headers) throws Exception {
-        return sendAsRole(http, iam, roleArn, sessionName, "POST", uri, payload, region, service, headers, TIMEOUT);
+        LocalAwsSigningSession session = assumedRole(iam, AwsArnUtils.parse(roleArn).accountId(), roleArn, sessionName,
+                assumedRoleId(iam, roleArn, sessionName));
+        iam.registerServiceRequestSession(session.accessKey);
+        return send(http, session, "POST", uri, payload, region, service, headers, TIMEOUT);
     }
 
-    /** As {@link #postAsRole}, with any method and the time the answer may take. */
-    public static HttpResponse<byte[]> sendAsRole(HttpClient http, IamService iam, String roleArn, String sessionName,
-                                                  String method, URI uri, byte[] payload, String region,
-                                                  String service, Map<String, List<String>> headers,
-                                                  Duration timeout) throws Exception {
+    /**
+     * As {@link #postAsRole}, with any method and the time the answer may take, for a call a service makes itself to
+     * the API of another, which AWS sends over TLS: it is checked as sent so, and runs in {@code sourceAccount}, the
+     * account of the resource it is made for ({@link IamService#registerServiceCallSession}). Only for a request
+     * Floci answers itself, which {@code ServiceCallRouteFilter} sees to for a path that begins with the name of a
+     * bucket: whatever is passed its headers, as an API's integration is, holds the token that tells the call.
+     */
+    public static HttpResponse<byte[]> sendServiceCallAsRole(HttpClient http, IamService iam, String roleArn,
+                                                             String sessionName, String sourceAccount, String method,
+                                                             URI uri, byte[] payload, String region, String service,
+                                                             Map<String, List<String>> headers, Duration timeout)
+            throws Exception {
+        return send(http, assumedRole(iam, AwsArnUtils.parse(roleArn).accountId(), roleArn, sessionName,
+                assumedRoleId(iam, roleArn, sessionName)).forServiceCall(sourceAccount),
+                method, uri, payload, region, service, headers, timeout);
+    }
+
+    /**
+     * This session, to sign a call with that a service makes itself, as {@link #sendServiceCallAsRole} does: with the
+     * same limit to a request Floci answers itself.
+     */
+    public LocalAwsSigningSession forServiceCall(String sourceAccount) {
+        iam.registerServiceCallSession(accessKey, sourceAccount);
+        return this;
+    }
+
+    private static String assumedRoleId(IamService iam, String roleArn, String sessionName) {
         AwsArnUtils.Arn role = AwsArnUtils.parse(roleArn);
         String roleName = AwsArnShapes.roleName(role).orElse(role.resourceId());
-        String roleId = iam.findRole(role.accountId(), roleName).map(IamRole::getRoleId).orElse(roleName);
-        try (LocalAwsSigningSession session = assumedRole(iam, role.accountId(), roleArn, sessionName,
-                roleId + ":" + sessionName)) {
+        return iam.findRole(role.accountId(), roleName).map(IamRole::getRoleId).orElse(roleName) + ":" + sessionName;
+    }
+
+    /** Sends a request signed by {@code opened}, which ends with the call. */
+    private static HttpResponse<byte[]> send(HttpClient http, LocalAwsSigningSession opened, String method, URI uri,
+                                             byte[] payload, String region, String service,
+                                             Map<String, List<String>> headers, Duration timeout) throws Exception {
+        try (LocalAwsSigningSession session = opened) {
             HttpRequest.Builder request = HttpRequest.newBuilder(uri).timeout(timeout)
                     .method(method, payload.length == 0 ? HttpRequest.BodyPublishers.noBody()
                             : HttpRequest.BodyPublishers.ofByteArray(payload));

@@ -34,6 +34,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
 
+import static io.floci.aws.testing.AllowingAuthorizers.allowServiceCalls;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
@@ -453,7 +454,8 @@ class RedshiftAutomatedSnapshotServiceTest {
         RedshiftContainerMocks.writeSnapshotDumps(manager, "backup contents");
         RedshiftService service = new RedshiftService(factory, manager, config,
                 new RegionResolver("us-east-1", ACCOUNT), mock(RedshiftProxyManager.class),
-                mock(DockerHostResolver.class), new RedshiftCredentialBroker());
+                mock(DockerHostResolver.class), new RedshiftCredentialBroker(),
+                allowServiceCalls());
         return new Fixture(service, manager, states,
                 factory.create("redshift", "redshift-clusters.json", new TypeReference<Map<String, Cluster>>() { }),
                 factory.create("redshift", "redshift-snapshots.json", new TypeReference<Map<String, Snapshot>>() { }),

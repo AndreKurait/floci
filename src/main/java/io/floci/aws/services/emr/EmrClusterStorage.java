@@ -3,7 +3,6 @@ package io.floci.aws.services.emr;
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.command.InspectVolumeResponse;
-import com.github.dockerjava.api.command.ListVolumesResponse;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.Container;
 import com.github.dockerjava.api.model.ContainerNetwork;
@@ -12,12 +11,13 @@ import com.github.dockerjava.api.model.Network;
 import com.github.dockerjava.api.model.Statistics;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.FlociVersion;
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.JsonNodes;
-import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.S3Uri;
 import io.floci.aws.core.common.Sleeper;
+import io.floci.aws.core.common.docker.AccountContainers;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerFiles;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
@@ -27,16 +27,18 @@ import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.CurrentContainerNetworkResolver;
 import io.floci.aws.core.common.docker.DockerStatsSamples;
 import io.floci.aws.core.common.docker.DockerStatsUsage;
+import io.floci.aws.core.common.docker.FlociOwnership;
 import io.floci.aws.core.common.docker.ImagePullPolicy;
-import io.floci.aws.core.common.docker.StateDirectoryId;
 import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.emrserverless.EmrServerlessSparkRunner;
 import io.floci.aws.services.emrserverless.EmrServerlessSparkRunner.HttpsAddress;
+import io.floci.aws.services.emrserverless.LogFolder;
 import io.floci.aws.services.emrserverless.SparkJobRunner;
 import io.floci.aws.services.iam.model.SessionCreds;
 import io.floci.aws.services.lambda.launcher.LambdaExecutionRoleCredentials;
 import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.services.s3.ServiceRoleS3Access;
 import io.floci.core.docker.ContainerExec;
 import io.floci.core.docker.ContainerTeardown;
 import io.floci.core.docker.FlociLabels;
@@ -104,7 +106,7 @@ import java.util.zip.GZIPOutputStream;
  * network, and so does every node where Docker does not say the subnet of the cluster's network.
  */
 @ApplicationScoped
-public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
+public class EmrClusterStorage implements ClusterStorage, ContainerTeardown, AccountPurgeable {
 
     private static final Logger LOG = Logger.getLogger(EmrClusterStorage.class);
     private static final String SERVICE = "emr";
@@ -360,7 +362,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
     private static final String FLOCI_ALIAS = "floci";
     // How long a cluster's HDFS and metastore may take to start, the NameNode formatted the first time, before a step
     // gives up.
-    private static final Duration HDFS_START_TIMEOUT = Duration.ofSeconds(120);
+    static final Duration HDFS_START_TIMEOUT = Duration.ofSeconds(120);
     private static final Duration HDFS_POLL_INTERVAL = Duration.ofMillis(500);
     // How long a query engine's coordinator has to answer once its container starts: Trino's took 18 s on a laptop, its
     // image's catalogs loaded.
@@ -905,9 +907,10 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
     private final ContainerBuilder containerBuilder;
     private final LaunchedContainerAwsEnv awsEnv;
     private final LambdaExecutionRoleCredentials roleCredentials;
+    private final EmrRoleTrust roleTrust;
     private final CurrentContainerNetworkResolver currentContainer;
     private final EmulatorConfig config;
-    private final S3Service s3Service;
+    private final ServiceRoleS3Access s3Access;
     private final Duration hdfsStartTimeout;
     private final LongSupplier nanoTime;
     // The wait between two looks at a starting HDFS or engine.
@@ -922,49 +925,51 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
     private final Map<String, String> nodeAddresses = new ConcurrentHashMap<>();
     // How many teardowns, by a reset or a shutdown, have run: a step waiting for its cluster's HDFS through one stops.
     private final AtomicLong teardowns = new AtomicLong();
+    // The accounts purged since the last teardown: no kept history of theirs is served any more.
+    private final Set<String> purgedAccounts = ConcurrentHashMap.newKeySet();
 
     @Inject
     public EmrClusterStorage(ContainerLifecycleManager lifecycleManager, ContainerBuilder containerBuilder,
                              LaunchedContainerAwsEnv awsEnv, LambdaExecutionRoleCredentials roleCredentials,
-                             CurrentContainerNetworkResolver currentContainer, EmulatorConfig config,
-                             S3Service s3Service, EmrMetadataRelays relays) {
-        this(lifecycleManager, containerBuilder, awsEnv, roleCredentials, currentContainer, config, s3Service,
-                HDFS_START_TIMEOUT, System::nanoTime,
+                             EmrRoleTrust roleTrust, CurrentContainerNetworkResolver currentContainer,
+                             EmulatorConfig config, ServiceRoleS3Access s3Access, EmrMetadataRelays relays) {
+        this(lifecycleManager, containerBuilder, awsEnv, roleCredentials, roleTrust, currentContainer, config,
+                s3Access, HDFS_START_TIMEOUT, System::nanoTime,
                 Executors.newCachedThreadPool(Thread.ofPlatform().daemon().name("emr-decommission-", 0).factory()),
                 DECOMMISSION_POLL, relays);
     }
 
     EmrClusterStorage(ContainerLifecycleManager lifecycleManager, ContainerBuilder containerBuilder,
                       LaunchedContainerAwsEnv awsEnv, LambdaExecutionRoleCredentials roleCredentials,
-                      CurrentContainerNetworkResolver currentContainer, EmulatorConfig config, S3Service s3Service,
-                      Duration hdfsStartTimeout, LongSupplier nanoTime) {
-        this(lifecycleManager, containerBuilder, awsEnv, roleCredentials, currentContainer, config, s3Service,
-                hdfsStartTimeout, nanoTime, Runnable::run, Duration.ZERO);
+                      EmrRoleTrust roleTrust, CurrentContainerNetworkResolver currentContainer, EmulatorConfig config,
+                      ServiceRoleS3Access s3Access, Duration hdfsStartTimeout, LongSupplier nanoTime) {
+        this(lifecycleManager, containerBuilder, awsEnv, roleCredentials, roleTrust, currentContainer, config,
+                s3Access, hdfsStartTimeout, nanoTime, Runnable::run, Duration.ZERO);
     }
 
     EmrClusterStorage(ContainerLifecycleManager lifecycleManager, ContainerBuilder containerBuilder,
                       LaunchedContainerAwsEnv awsEnv, LambdaExecutionRoleCredentials roleCredentials,
-                      CurrentContainerNetworkResolver currentContainer, EmulatorConfig config, S3Service s3Service,
-                      Duration hdfsStartTimeout, LongSupplier nanoTime, Executor decommissions,
-                      Duration decommissionPoll) {
-        this(lifecycleManager, containerBuilder, awsEnv, roleCredentials, currentContainer, config, s3Service,
-                hdfsStartTimeout, nanoTime, decommissions, decommissionPoll, null);
+                      EmrRoleTrust roleTrust, CurrentContainerNetworkResolver currentContainer, EmulatorConfig config,
+                      ServiceRoleS3Access s3Access, Duration hdfsStartTimeout, LongSupplier nanoTime,
+                      Executor decommissions, Duration decommissionPoll) {
+        this(lifecycleManager, containerBuilder, awsEnv, roleCredentials, roleTrust, currentContainer, config,
+                s3Access, hdfsStartTimeout, nanoTime, decommissions, decommissionPoll, null);
     }
 
     EmrClusterStorage(ContainerLifecycleManager lifecycleManager, ContainerBuilder containerBuilder,
                       LaunchedContainerAwsEnv awsEnv, LambdaExecutionRoleCredentials roleCredentials,
-                      CurrentContainerNetworkResolver currentContainer, EmulatorConfig config, S3Service s3Service,
-                      Duration hdfsStartTimeout, LongSupplier nanoTime, Executor decommissions,
-                      Duration decommissionPoll, EmrMetadataRelays relays) {
-        this(lifecycleManager, containerBuilder, awsEnv, roleCredentials, currentContainer, config, s3Service,
-                hdfsStartTimeout, nanoTime, decommissions, decommissionPoll, relays, Thread::sleep);
+                      EmrRoleTrust roleTrust, CurrentContainerNetworkResolver currentContainer, EmulatorConfig config,
+                      ServiceRoleS3Access s3Access, Duration hdfsStartTimeout, LongSupplier nanoTime,
+                      Executor decommissions, Duration decommissionPoll, EmrMetadataRelays relays) {
+        this(lifecycleManager, containerBuilder, awsEnv, roleCredentials, roleTrust, currentContainer, config,
+                s3Access, hdfsStartTimeout, nanoTime, decommissions, decommissionPoll, relays, Thread::sleep);
     }
 
     EmrClusterStorage(ContainerLifecycleManager lifecycleManager, ContainerBuilder containerBuilder,
                       LaunchedContainerAwsEnv awsEnv, LambdaExecutionRoleCredentials roleCredentials,
-                      CurrentContainerNetworkResolver currentContainer, EmulatorConfig config, S3Service s3Service,
-                      Duration hdfsStartTimeout, LongSupplier nanoTime, Executor decommissions,
-                      Duration decommissionPoll, EmrMetadataRelays relays, Sleeper sleeper) {
+                      EmrRoleTrust roleTrust, CurrentContainerNetworkResolver currentContainer, EmulatorConfig config,
+                      ServiceRoleS3Access s3Access, Duration hdfsStartTimeout, LongSupplier nanoTime,
+                      Executor decommissions, Duration decommissionPoll, EmrMetadataRelays relays, Sleeper sleeper) {
         this.relays = relays;
         this.decommissions = decommissions;
         this.decommissionPoll = decommissionPoll;
@@ -972,12 +977,17 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
         this.containerBuilder = containerBuilder;
         this.awsEnv = awsEnv;
         this.roleCredentials = roleCredentials;
+        this.roleTrust = Objects.requireNonNull(roleTrust, "roleTrust");
         this.currentContainer = currentContainer;
         this.config = config;
-        this.s3Service = s3Service;
+        this.s3Access = s3Access;
         this.hdfsStartTimeout = hdfsStartTimeout;
         this.nanoTime = nanoTime;
         this.sleeper = sleeper;
+    }
+
+    Sleeper sleeper() {
+        return sleeper;
     }
 
     @Override
@@ -991,14 +1001,15 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
     public void create(String clusterId, String accountId, String region) {
         Map<String, String> labels = labels(clusterId, accountId, region, COMPONENT);
         SparkJobRunner.Storage storage = volumes(clusterId);
-        lifecycleManager.ensureVolume(storage.home(), labels);
-        lifecycleManager.ensureVolume(storage.mnt(), labels);
-        lifecycleManager.ensureVolume(storage.metricsCollector(), labels);
+        lifecycleManager.ensureOwnedVolume(storage.home(), labels);
+        lifecycleManager.ensureOwnedVolume(storage.mnt(), labels);
+        lifecycleManager.ensureOwnedVolume(storage.metricsCollector(), labels);
     }
 
     @Override
-    public void archiveContainerLogs(String clusterId, String accountId, String region, String logFolder) {
-        archiveNodeLogs(clusterId, hdfsName(clusterId), accountId, region, logFolder);
+    public void archiveContainerLogs(String clusterId, String instanceRole, String accountId, String region,
+                                     LogFolder logFolder) {
+        archiveNodeLogs(clusterId, hdfsName(clusterId), instanceRole, accountId, region, logFolder);
         Collection<String> nodes;
         try {
             nodes = nodeContainers(clusterId).keySet();
@@ -1008,22 +1019,22 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
             return;
         }
         for (String node : nodes) {
-            archiveNodeLogs(clusterId, node, accountId, region, logFolder);
+            archiveNodeLogs(clusterId, node, instanceRole, accountId, region, logFolder);
         }
     }
 
-    private void archiveNodeLogs(String clusterId, String name, String accountId, String region, String logFolder) {
+    private void archiveNodeLogs(String clusterId, String name, String instanceRole, String accountId, String region,
+                                 LogFolder logFolder) {
         Map<String, Long> archived = archivedLogs.computeIfAbsent(name, node -> new ConcurrentHashMap<>());
         // One step's end at a time for a node, so of two reading a log that is still growing the later is written last.
         synchronized (archived) {
             try {
-                S3Uri folder = S3Uri.parseAnyScheme(logFolder);
                 if (lifecycleManager.probeContainer(name) == ContainerLiveness.NOT_RUNNING) {
-                    archiveStoppedNodeLogs(name, archived, accountId, region, folder);
+                    archiveStoppedNodeLogs(name, archived, instanceRole, accountId, region, logFolder);
                     return;
                 }
                 for (String log : changedLogs(name, archived)) {
-                    archiveLog(name, log, archived, accountId, region, folder);
+                    archiveLog(name, log, archived, instanceRole, accountId, region, logFolder);
                 }
             } catch (IOException | RuntimeException e) {
                 LOG.warnv(e, "Could not write the container logs of EMR cluster {0} to {1}: {2}", clusterId, logFolder,
@@ -1057,8 +1068,8 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
     // A stopped node answers no command, a decommissioned one among them, whose NodeManager exits once it is, which
     // ends its container, but Docker still copies its files: the whole folder, as this is the last look at a node that
     // goes.
-    private void archiveStoppedNodeLogs(String name, Map<String, Long> archived, String accountId, String region,
-                                        S3Uri folder) throws IOException {
+    private void archiveStoppedNodeLogs(String name, Map<String, Long> archived, String instanceRole, String accountId,
+                                        String region, LogFolder folder) throws IOException {
         try (InputStream archive = lifecycleManager.getDockerClient().copyArchiveFromContainerCmd(name, YARN_LOGS)
                 .exec(); TarArchiveInputStream entries = new TarArchiveInputStream(archive)) {
             TarArchiveEntry entry;
@@ -1070,21 +1081,21 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                 }
                 String log = path[1] + "/" + path[2] + "/" + path[3];
                 if (!Objects.equals(archived.get(log), entry.getSize())) {
-                    putContainerLog(entries, accountId, region, folder.bucket(), folder.key() + log + ".gz");
+                    putContainerLog(entries, instanceRole, accountId, region, folder, log + ".gz");
                     archived.put(log, entry.getSize());
                 }
             }
         }
     }
 
-    private void archiveLog(String name, String log, Map<String, Long> archived, String accountId, String region,
-                            S3Uri folder) throws IOException {
+    private void archiveLog(String name, String log, Map<String, Long> archived, String instanceRole, String accountId,
+                            String region, LogFolder folder) throws IOException {
         try (InputStream archive = lifecycleManager.getDockerClient()
                 .copyArchiveFromContainerCmd(name, YARN_LOGS + "/" + log).exec();
                 TarArchiveInputStream entries = new TarArchiveInputStream(archive)) {
             TarArchiveEntry entry = entries.getNextEntry();
             if (entry != null && entry.isFile()) {
-                putContainerLog(entries, accountId, region, folder.bucket(), folder.key() + log + ".gz");
+                putContainerLog(entries, instanceRole, accountId, region, folder, log + ".gz");
                 // The size Docker gave, which the next look compares, as the log may have grown since it was listed.
                 archived.put(log, entry.getSize());
             }
@@ -1092,15 +1103,18 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
     }
 
     // Spooled to a file while it is gzipped, as a container's log can be larger than memory should hold.
-    private void putContainerLog(InputStream log, String accountId, String region, String bucket, String key)
-            throws IOException {
+    private void putContainerLog(InputStream log, String instanceRole, String accountId, String region,
+                                 LogFolder folder, String file) throws IOException {
+        S3Uri location = folder.location();
         Path spool = Files.createTempFile("floci-emr-container-log", ".gz");
         try {
             try (OutputStream gzip = new GZIPOutputStream(Files.newOutputStream(spool))) {
                 log.transferTo(gzip);
             }
             try (InputStream gzipped = Files.newInputStream(spool)) {
-                EmrServerlessSparkRunner.putLog(s3Service, accountId, region, bucket, key, gzipped);
+                s3Access.write(EmrRoleTrust.instanceRole(instanceRole, accountId, region), region,
+                        location.bucket(), location.key() + file, gzipped, EmrServerlessSparkRunner.GZIP,
+                        folder.kmsKeyId());
             }
         } finally {
             Files.deleteIfExists(spool);
@@ -1147,6 +1161,19 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
         String address = relays.give(clusterId, instance);
         nodeAddresses.put(containerName, address);
         return address;
+    }
+
+    // What a node's container, or one beside it, tells the AWS environment about its launch: whether its metadata is
+    // served, which it is where a relay gave the node an address.
+    private static LaunchedContainerAwsEnv.Launch emrLaunch(boolean metadataServed) {
+        return LaunchedContainerAwsEnv.Launch.of("EMR").withMetadataServed(metadataServed);
+    }
+
+    // What a container that gets no AWS environment has instead: under IAM enforcement it is kept from asking for
+    // instance metadata, unless its cluster's relay serves it.
+    private List<String> withoutAwsEnv(boolean metadataServed) {
+        return LaunchedContainerAwsEnv.instanceMetadataEnv(LaunchedContainerAwsEnv.iamEnforced(config),
+                metadataServed);
     }
 
     private void releaseNodeAddress(String containerName) {
@@ -1272,10 +1299,10 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                 }
             }
             // The certificates its primary node holds, with its YARN or, where it runs none, its metastore.
-            ClusterStorage.Tls tls = primaryTls(hiveMetastore, yarn);
+            NodeCertificates certificates = primaryCertificates(hiveMetastore, yarn);
             if (shared) {
                 return withCertificates(volumes(clusterId).withHdfs(host, LOOPBACK, null), clusterId, accountId,
-                        region, tls);
+                        region, certificates);
             }
             if (nodeRequest != null) {
                 awaitNodes(nodeRequest, nodes, deadline, teardown, stopped);
@@ -1285,11 +1312,11 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
             if (queryEngine != null) {
                 // The certificate chain its catalogs trust in its metastore, where that serves TLS with the primary
                 // node's certificates.
-                String metastoreCa = queryEngine.metastoreTls() && tls != null
-                        ? primaryStores(clusterId, accountId, region, tls).certificateChain() : null;
+                String metastoreCa = queryEngine.metastoreTls() && certificates != null
+                        ? primaryStores(clusterId, accountId, region, certificates).certificateChain() : null;
                 // The primary node's key stores its nodes serve HTTPS with, and trust each other by, where they do.
-                EmrTlsCertificates.Stores stores = queryEngine.serverTls() && tls != null
-                        ? primaryStores(clusterId, accountId, region, tls) : null;
+                EmrTlsCertificates.Stores stores = queryEngine.serverTls() && certificates != null
+                        ? primaryStores(clusterId, accountId, region, certificates) : null;
                 startQueryEngine(clusterId, accountId, region, containerId, host, engineImageId, hiveMetastore.role(),
                         queryEngine, metastoreCa, stores, queryEngine.workers(yarn), teardown, stopped);
             } else {
@@ -1327,7 +1354,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                 storage = storage.withHiveMetastore("thrift://" + host + ":" + HIVE_METASTORE_PORT);
             }
             if (yarn == null) {
-                return withCertificates(storage, clusterId, accountId, region, tls);
+                return withCertificates(storage, clusterId, accountId, region, certificates);
             }
             // Its executors reach Floci's S3 from the node as the steps do, the node being on their network too, else
             // at Floci's address on the cluster's network.
@@ -1344,7 +1371,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
             if (yarn.tezShuffle()) {
                 storage = storage.withTezShuffle(TEZ_SHUFFLE_SERVICE);
             }
-            storage = withCertificates(storage, clusterId, accountId, region, tls);
+            storage = withCertificates(storage, clusterId, accountId, region, certificates);
             return yarn.nodes().stream().anyMatch(Node::core) ? storage.withReplication(yarn.replication()) : storage;
         }
     }
@@ -1471,7 +1498,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                 leaving.put(name, node);
                 changed = true;
             } else {
-                lifecycleManager.removeVolume(name);
+                removeOwnedVolume(name);
             }
         }
         if (changed) {
@@ -1535,7 +1562,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
         Map<String, String> volumeLabels = labels(clusterId, request.accountId(), request.region(), COMPONENT);
         volumeLabels.put(NODE_HOST_LABEL, host);
         volumeLabels.put(NODE_CORE_LABEL, String.valueOf(core));
-        lifecycleManager.ensureVolume(name, volumeLabels);
+        lifecycleManager.ensureOwnedVolume(name, volumeLabels);
         Map<String, String> labels = labels(clusterId, request.accountId(), request.region(), NODE_COMPONENT);
         labels.put(NODE_HOST_LABEL, host);
         labels.put(NODE_CORE_LABEL, String.valueOf(core));
@@ -1586,9 +1613,13 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                     // Its region server reaches Floci's S3 with a session of its own of the instance profile's role.
                     String endpoint = flociEndpointOn(hdfsName(clusterId));
                     spec.withEnv(awsEnv.sdkBaselineEnv(request.region(), Optional.empty(), endpoint,
-                            newSession(name, hbase.role(), request.accountId(), endpoint), request.accountId()));
+                            newSession(name, hbase.role(), request.accountId(), request.region(), endpoint),
+                            request.accountId(), emrLaunch(address != null)));
                 }
             }
+        }
+        if (hbase == null || !hbase.s3()) {
+            spec.withEnv(withoutAwsEnv(address != null));
         }
         if (yarn.hadoopFolder() != null) {
             spec.withEnv(HADOOP_FOLDER_VARIABLE, yarn.hadoopFolder());
@@ -1596,7 +1627,8 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
         siteVariables(spec, yarn);
         webVariables(spec, request.yarn());
         try {
-            createAndStart(spec.build(), request.accountId(), request.region(), yarn.tls(), null);
+            createAndStart(spec.build(), clusterId, request.accountId(), request.region(),
+                    NodeCertificates.of(yarn.tls(), yarn.logRole()), false);
         } catch (RuntimeException e) {
             releaseSession(name);
             throw e;
@@ -1680,11 +1712,9 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
     // The containers of a cluster's core and task nodes, running or not, by name.
     private Map<String, Container> nodeContainers(String clusterId) {
         Map<String, Container> nodes = new LinkedHashMap<>();
-        List<Container> containers = lifecycleManager.getDockerClient().listContainersCmd().withShowAll(true)
-                .withLabelFilter(Map.of(ContainerStorageHelper.COMPONENT_LABEL, NODE_COMPONENT,
-                        ContainerStorageHelper.RESOURCE_ID_LABEL, clusterId,
-                        ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config)))
-                .exec();
+        List<Container> containers = FlociOwnership.listContainers(config, lifecycleManager.getDockerClient(),
+                Map.of(ContainerStorageHelper.COMPONENT_LABEL, NODE_COMPONENT,
+                        ContainerStorageHelper.RESOURCE_ID_LABEL, clusterId));
         for (Container container : containers) {
             nodes.put(container.getNames()[0].substring(1), container);
         }
@@ -1693,20 +1723,14 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
 
     // The volumes of a cluster's core and task nodes, with their labels, by name, whether a container has them or not.
     private Map<String, Map<String, String>> nodeVolumes(String clusterId) {
-        ListVolumesResponse response = lifecycleManager.getDockerClient().listVolumesCmd()
-                .withFilter("label", List.of(ContainerStorageHelper.COMPONENT_LABEL + "=" + COMPONENT,
-                        ContainerStorageHelper.RESOURCE_ID_LABEL + "=" + clusterId,
-                        ContainerStorageHelper.OWNER_LABEL + "=" + ContainerStorageHelper.ownerIdentity(config),
-                        NODE_HOST_LABEL))
-                .exec();
         Map<String, Map<String, String>> volumes = new LinkedHashMap<>();
-        if (response != null && response.getVolumes() != null) {
-            for (InspectVolumeResponse volume : response.getVolumes()) {
-                Map<String, String> labels = volume.getLabels() != null ? volume.getLabels() : Map.of();
-                if (clusterId.equals(labels.get(ContainerStorageHelper.RESOURCE_ID_LABEL))
-                        && labels.containsKey(NODE_HOST_LABEL)) {
-                    volumes.put(volume.getName(), labels);
-                }
+        for (InspectVolumeResponse volume : FlociOwnership.listVolumes(config, lifecycleManager.getDockerClient(),
+                Map.of(ContainerStorageHelper.COMPONENT_LABEL, COMPONENT,
+                        ContainerStorageHelper.RESOURCE_ID_LABEL, clusterId))) {
+            Map<String, String> labels = volume.getLabels() != null ? volume.getLabels() : Map.of();
+            if (clusterId.equals(labels.get(ContainerStorageHelper.RESOURCE_ID_LABEL))
+                    && labels.containsKey(NODE_HOST_LABEL)) {
+                volumes.put(volume.getName(), labels);
             }
         }
         return volumes;
@@ -1862,8 +1886,8 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
     // tried again on the next round.
     private boolean removeDecommissioned(NodeRequest request, String name) {
         if (request.yarn().logFolder() != null && runningNodes.contains(name)) {
-            archiveNodeLogs(request.clusterId(), name, request.accountId(), request.region(),
-                    request.yarn().logFolder());
+            archiveNodeLogs(request.clusterId(), name, request.yarn().logRole(), request.accountId(),
+                    request.region(), request.yarn().logFolder());
         }
         if (!removeNode(name, true)) {
             LOG.warnv("Docker kept node {0} of EMR cluster {1} or its data, which the next round removes",
@@ -1872,6 +1896,29 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
         }
         LOG.infov("Node {0} of EMR cluster {1} was decommissioned", name, request.clusterId());
         return true;
+    }
+
+    /**
+     * Removes a volume of this Floci's, whether it is gone: true when removed or already absent, and when it is held by a
+     * volume of another owner, which is kept, logged once, and not worth trying again; false only when Docker failed and a
+     * later round should try again.
+     */
+    private boolean removeOwnedVolume(String name) {
+        return lifecycleManager.removeOwnedVolumeOutcome(name) != ContainerLifecycleManager.VolumeRemoval.FAILED;
+    }
+
+    // Removes a volume that goes as its cluster ends, as removeOwnedVolume does. A Floci in memory keeps one of a cluster
+    // whose record it loaded at its start: a Floci started on that state directory again has the cluster.
+    private boolean removeVolumeOfEnded(String name) {
+        try {
+            if (ContainerStorageHelper.seededByState(config, lifecycleManager, name)) {
+                return true;
+            }
+        } catch (RuntimeException e) {
+            LOG.warnv("Volume {0} was not removed: {1}", name, e.getMessage());
+            return false;
+        }
+        return removeOwnedVolume(name);
     }
 
     // Removes a node's container and, when asked, its volume; a removal Docker refuses leaves it known, so the next
@@ -1895,7 +1942,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
         regionServers.remove(name);
         runningNodes.remove(name);
         archivedLogs.remove(name);
-        return !withVolume || lifecycleManager.removeVolume(name);
+        return !withVolume || removeOwnedVolume(name);
     }
 
     private record NodeRequest(String clusterId, String accountId, String region, String host, String imageId,
@@ -2202,29 +2249,39 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
 
     // The certificates of a cluster's in-transit encryption its primary node holds: those its YARN, yarn, carries,
     // else, where it runs no YARN, those of its metastore, hiveMetastore (HiveMetastore#tls); null for none.
-    private static ClusterStorage.Tls primaryTls(HiveMetastore hiveMetastore, Yarn yarn) {
+    private static NodeCertificates primaryCertificates(HiveMetastore hiveMetastore, Yarn yarn) {
         if (yarn != null) {
-            return yarn.tls();
+            return NodeCertificates.of(yarn.tls(), yarn.logRole());
         }
-        return hiveMetastore != null ? hiveMetastore.tls() : null;
+        return hiveMetastore != null ? NodeCertificates.of(hiveMetastore.tls(), hiveMetastore.role()) : null;
     }
 
-    // Creates and starts the container of a node of a cluster that holds the certificates tls, with the key stores
-    // they give it (EmrTlsCertificates) copied in first where it holds any (certificateStores); those of the primary
-    // node of cluster primaryOf, where it is one, kept for the cluster's runs (primaryStores).
-    private ContainerLifecycleManager.ContainerInfo createAndStart(ContainerSpec spec, String accountId, String region,
-                                                                   ClusterStorage.Tls tls, String primaryOf) {
-        if (tls == null) {
-            if (primaryOf != null) {
-                primaryStores.remove(primaryOf);
+    // The certificates a node of a cluster holds, tls, and the role of the cluster's instance profile, role, with
+    // whose session the node reads them from S3.
+    private record NodeCertificates(ClusterStorage.Tls tls, String role) {
+
+        private static NodeCertificates of(ClusterStorage.Tls tls, String role) {
+            return tls == null ? null : new NodeCertificates(tls, role);
+        }
+    }
+
+    // Creates and starts the container of a node of a cluster that holds certificates, with the key stores they give
+    // it (EmrTlsCertificates) copied in first where it holds any (certificateStores); those of its primary node kept
+    // for the cluster's runs (primaryStores).
+    private ContainerLifecycleManager.ContainerInfo createAndStart(ContainerSpec spec, String clusterId,
+                                                                   String accountId, String region,
+                                                                   NodeCertificates certificates, boolean primary) {
+        if (certificates == null) {
+            if (primary) {
+                primaryStores.remove(clusterId);
             }
             return lifecycleManager.createAndStart(spec);
         }
-        EmrTlsCertificates.Stores stores = certificateStores(accountId, region, tls);
-        if (primaryOf != null) {
-            primaryStores.put(primaryOf, stores);
+        EmrTlsCertificates.Stores stores = certificateStores(clusterId, accountId, region, certificates);
+        if (primary) {
+            primaryStores.put(clusterId, stores);
         }
-        return startWithCertificates(spec, tls, out -> EmrTlsCertificates.write(stores, out));
+        return startWithCertificates(spec, certificates.tls(), out -> EmrTlsCertificates.write(stores, out));
     }
 
     // Creates and starts the container spec makes, with the files of the certificates tls that files writes copied in
@@ -2235,41 +2292,47 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                 lifecycleManager.getDockerClient(), container, "/", "the certificates " + tls.location(), files));
     }
 
-    // storage, a run on cluster clusterId holding the certificate files of its primary node where that holds the
-    // certificates tls (primaryStores).
+    // storage, a run on cluster clusterId holding the certificate files of its primary node where that holds
+    // certificates (primaryStores).
     private SparkJobRunner.Storage withCertificates(SparkJobRunner.Storage storage, String clusterId, String accountId,
-                                                    String region, ClusterStorage.Tls tls) {
-        if (tls == null) {
+                                                    String region, NodeCertificates certificates) {
+        if (certificates == null) {
             return storage;
         }
-        EmrTlsCertificates.Stores stores = primaryStores(clusterId, accountId, region, tls);
+        EmrTlsCertificates.Stores stores = primaryStores(clusterId, accountId, region, certificates);
         return storage.withCertificates(out -> EmrTlsCertificates.writeOnRun(stores, out));
     }
 
-    // The key stores of cluster clusterId's primary node, which holds the certificates tls: those the node was started
-    // with, or, where Floci found it running from before or it holds none, running HDFS alone in a namespace the steps
-    // share, ones made from the certificates afresh, kept for the cluster's later runs.
+    // The key stores of cluster clusterId's primary node, which holds certificates: those the node was started with,
+    // or, where Floci found it running from before or it holds none, running HDFS alone in a namespace the steps share,
+    // ones made from the certificates afresh, kept for the cluster's later runs.
     private EmrTlsCertificates.Stores primaryStores(String clusterId, String accountId, String region,
-                                                    ClusterStorage.Tls tls) {
+                                                    NodeCertificates certificates) {
         EmrTlsCertificates.Stores kept = primaryStores.get(clusterId);
-        EmrTlsCertificates.Stores stores = kept != null ? kept : certificateStores(accountId, region, tls);
+        EmrTlsCertificates.Stores stores = kept != null ? kept
+                : certificateStores(clusterId, accountId, region, certificates);
         primaryStores.put(clusterId, stores);
         return stores;
     }
 
-    // The key stores the certificates tls names give a node, read from Floci's S3 as the cluster's account in its
-    // Region, as each node reads them as it starts. Certificates that cannot be read fail the start, and ones too large
-    // to be certificates are not read.
-    private EmrTlsCertificates.Stores certificateStores(String accountId, String region, ClusterStorage.Tls tls) {
+    // The key stores certificates give a node of cluster clusterId, read from Floci's S3 with the session of the
+    // cluster's instance profile's role, as each node reads them as it starts. Certificates that cannot be read, or
+    // that the role may not read, fail the start, and ones too large to be certificates are not read.
+    private EmrTlsCertificates.Stores certificateStores(String clusterId, String accountId, String region,
+                                                        NodeCertificates certificates) {
+        ClusterStorage.Tls tls = certificates.tls();
         String location = tls.location();
         S3Uri object = EmrTlsCertificates.object(location);
+        SessionCreds session = instanceSession(clusterId, certificates.role(), accountId, region).orElse(null);
         byte[] zip;
         try {
-            zip = RequestScopes.callAs(accountId, region, () -> {
-                EmrTlsCertificates.checkSize(location, s3Service.headObject(object.bucket(), object.key()).getSize());
-                return s3Service.getObject(object.bucket(), object.key()).getData();
-            });
-        } catch (AwsException e) {
+            EmrTlsCertificates.checkSize(location,
+                    s3Access.head(session, accountId, region, object.bucket(), object.key()).getSize());
+            try (S3Service.ObjectRead read = s3Access.open(session, accountId, region, object.bucket(),
+                    object.key())) {
+                zip = read.body().readNBytes(EmrTlsCertificates.MAX_BYTES + 1);
+            }
+        } catch (AwsException | IOException e) {
             throw new IllegalArgumentException("Could not read the certificates " + location + ": " + e.getMessage(),
                     e);
         }
@@ -2327,10 +2390,10 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
         }
         lifecycleManager.removeIfExistsStrict(name);
         releaseSession(name);
-        lifecycleManager.ensureVolume(name, labels(clusterId, accountId, region, COMPONENT));
+        lifecycleManager.ensureOwnedVolume(name, labels(clusterId, accountId, region, COMPONENT));
         // Its steps touch its isbusy file in their own containers.
         String metricsCollector = volumes(clusterId).metricsCollector();
-        lifecycleManager.ensureVolume(metricsCollector, labels(clusterId, accountId, region, COMPONENT));
+        lifecycleManager.ensureOwnedVolume(metricsCollector, labels(clusterId, accountId, region, COMPONENT));
         if (!shared) {
             lifecycleManager.ensureNetwork(name, labels(clusterId, accountId, region, HDFS_COMPONENT));
         }
@@ -2349,6 +2412,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                 .withLogRotation()
                 .withLabels(labels(clusterId, accountId, region, HDFS_COMPONENT))
                 .withLabel(NODE_SPEC_LABEL, primarySpec(shared, hiveMetastore, yarn));
+        boolean metadataServed = false;
         if (!shared) {
             // Its core and task nodes reach it by its name on the network, which a new address does not change.
             spec.withDnsName(host);
@@ -2358,6 +2422,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
             String address = nodeAddress(clusterId, name, PRIMARY_NODE);
             if (address != null) {
                 spec.withLinkLocalIp(address);
+                metadataServed = true;
             }
         }
         if (hiveMetastore != null && hiveMetastore.queryEngine() != null && !shared) {
@@ -2397,7 +2462,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
             if (yarn.sparkHistory() || yarn.timelineServer()) {
                 // Its history, in a volume of its own, which outlives the cluster's other storage (see keepHistory).
                 String history = historyName(clusterId);
-                lifecycleManager.ensureVolume(history, labels(clusterId, accountId, region, HISTORY_COMPONENT));
+                lifecycleManager.ensureOwnedVolume(history, labels(clusterId, accountId, region, HISTORY_COMPONENT));
                 spec.withNamedVolume(history, HISTORY_PATH).withEnv(HISTORY_VARIABLE, "1");
             }
         }
@@ -2477,17 +2542,21 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
             if (reachesS3) {
                 String endpoint = flociEndpointOn(name);
                 Optional<SessionCreds> credentials = newSession(name,
-                        hiveMetastore != null ? hiveMetastore.role() : yarn.hbase().role(), accountId, endpoint);
-                spec.withEnv(awsEnv.sdkBaselineEnv(region, Optional.empty(), endpoint, credentials, accountId));
+                        hiveMetastore != null ? hiveMetastore.role() : yarn.hbase().role(), accountId, region,
+                        endpoint);
+                spec.withEnv(awsEnv.sdkBaselineEnv(region, Optional.empty(), endpoint, credentials, accountId,
+                        emrLaunch(metadataServed)));
                 if (hiveMetastore != null) {
                     spec.withEnv(HIVE_METASTORE_VARIABLE, String.join(" ",
                                     EmrServerlessSparkRunner.hiveMetastoreSettings(region, accountId, endpoint)))
                             .withEnv(HIVE_METASTORE_SITE_VARIABLE, String.join("\n",
                                     EmrServerlessSparkRunner.hiveSettings(hiveMetastore.settings())));
                 }
+            } else {
+                spec.withEnv(withoutAwsEnv(metadataServed));
             }
-            containerId = createAndStart(spec.build(), accountId, region, primaryTls(hiveMetastore, yarn),
-                    clusterId).containerId();
+            containerId = createAndStart(spec.build(), clusterId, accountId, region,
+                    primaryCertificates(hiveMetastore, yarn), true).containerId();
         } catch (RuntimeException e) {
             // A start that fails leaves no session, nor Floci's container on a network with no service to reach it.
             releaseSession(name);
@@ -2523,12 +2592,13 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                     metastoreCa, stores);
             engineClusters.put(clusterId, run);
             String endpoint = flociEndpointOn(hdfsName(clusterId));
-            Optional<SessionCreds> credentials = newSession(name, role, accountId, endpoint);
+            Optional<SessionCreds> credentials = newSession(name, role, accountId, region, endpoint);
             // Known before it starts, so a teardown while it starts removes it.
             runningEngines.add(name);
             try {
                 ContainerBuilder.Builder spec = engineSpec(clusterId, run, queryEngine, name, network,
-                                queryEngine.memoryMb(), endpoint, credentials.orElse(null))
+                                queryEngine.memoryMb(), endpoint, credentials.orElse(null),
+                                nodeAddresses.containsKey(hdfsName(clusterId)))
                         .withEnv(EmrQueryEngine.CONFIG_VARIABLE, EmrQueryEngine.properties(engine.config(
                                 engineConfig(run, queryEngine.config()), !workers.isEmpty(), run.secret())))
                         .withEnv(EmrQueryEngine.NODE_VARIABLE, EmrQueryEngine.properties(stores != null
@@ -2644,23 +2714,27 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
         QueryEngine queryEngine = workerEngine(run, node);
         EmrQueryEngine engine = queryEngine.engine();
         String endpoint = flociEndpointOn(hdfsName(clusterId));
-        Optional<SessionCreds> credentials = newSession(name, run.role(), run.accountId(), endpoint);
+        Optional<SessionCreds> credentials = newSession(name, run.role(), run.accountId(), run.region(), endpoint);
         // Known before it starts, so a teardown while it starts removes it.
         runningEngines.add(name);
         workerStarts.put(name, new WorkerStart(run.secret(), workerImage(run, node), queryEngine));
         try {
+            // Its own node's instance metadata, where it runs on a node of its own, as it is all its node runs.
+            boolean ownNode = run.queryEngine().ownNodes() != null;
+            String address = ownNode ? nodeAddress(clusterId, name, node.id()) : null;
+            boolean metadataServed = address != null
+                    || !ownNode && nodeAddresses.containsKey(nodeName(clusterId, node));
             ContainerBuilder.Builder spec = engineSpec(clusterId, run, queryEngine, name, network,
-                            queryEngine.workerMemoryMb(), endpoint, credentials.orElse(null))
+                            queryEngine.workerMemoryMb(), endpoint, credentials.orElse(null), metadataServed)
                     .withEnv(EmrQueryEngine.CONFIG_VARIABLE, EmrQueryEngine.properties(engine.workerConfig(
                             engineConfig(run, queryEngine.config()), run.host(),
                             EmrQueryEngine.port(run.queryEngine().config()), run.secret())))
                     .withEnv(EmrQueryEngine.NODE_VARIABLE, EmrQueryEngine.properties(engine.workerNode(
                             queryEngine.node(), node.host())));
-            if (run.queryEngine().ownNodes() != null) {
+            if (ownNode) {
                 // Its node's host name, which the coordinator reaches it by on the cluster's network, and its node's
                 // instance metadata, as it is all its node runs.
                 spec.withDnsName(node.host());
-                String address = nodeAddress(clusterId, name, node.id());
                 if (address != null) {
                     spec.withLinkLocalIp(address);
                 }
@@ -2685,9 +2759,10 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
     // properties, exchange manager and password authenticator; and the certificate chain its catalogs trust in the
     // cluster's metastore, run's, where that serves TLS. Its configuration, node properties and catalogs are its own,
     // the caller's to add.
+    // metadataServed says the node it runs on has an address its cluster's relay answers its metadata at.
     private ContainerBuilder.Builder engineSpec(String clusterId, EngineCluster run, QueryEngine queryEngine,
                                                 String name, String network, int memoryMb, String endpoint,
-                                                SessionCreds credentials) {
+                                                SessionCreds credentials, boolean metadataServed) {
         EmrQueryEngine engine = queryEngine.engine();
         ContainerBuilder.Builder spec = containerBuilder.newContainer(run.imageId())
                 .withName(name)
@@ -2695,7 +2770,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                 .withMemoryMb(memoryMb)
                 .withEntrypoint(List.of("/bin/bash", "-c", engine.entrypoint()))
                 .withEnv(awsEnv.sdkBaselineEnv(run.region(), Optional.empty(), endpoint,
-                        Optional.ofNullable(credentials), run.accountId()))
+                        Optional.ofNullable(credentials), run.accountId(), emrLaunch(metadataServed)))
                 // After Floci's AWS settings, which an export may change as its trino-env.sh would, and before the
                 // files Floci writes, which it may not: Docker keeps the last of a variable given twice.
                 .withEnv(queryEngine.environment().entrySet().stream()
@@ -2822,7 +2897,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
             }
         } finally {
             try {
-                docker.removeContainerCmd(source).withForce(true).exec();
+                ContainerLifecycleManager.removeWithVolumes(docker, source);
             } catch (RuntimeException e) {
                 LOG.warnv("Could not remove container {0}, made to copy the {1} files of EMR cluster {2}: {3}",
                         source, engine.application(), clusterId, e.getMessage());
@@ -2924,8 +2999,9 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
     // it, which keeps what it writes while the cluster lasts, Hue's database and session signing key for one, with a
     // session of the cluster's instance profile's role, as the metastore service has, else its account's credentials,
     // held until it goes, and, where it serves HTTPS with them, the PEM certificate files of the primary node, which
-    // holds the cluster's, yarn's (Sidecar#certificates). Nothing waits for it, as no step uses it: its host reaches it
-    // once it runs (sidecarInterface).
+    // holds the cluster's, yarn's (Sidecar#certificates); with IAM enforcement on, a role EC2 may not assume starts
+    // none, and a cluster without a role gives it no credentials. Nothing waits for it, as no step uses it: its host
+    // reaches it once it runs (sidecarInterface).
     private void startSidecar(String clusterId, String accountId, String region, String primary, String host,
                               String imageId, Sidecar sidecar, Yarn yarn, String endpoint, long teardown,
                               BooleanSupplier stopped) {
@@ -2941,11 +3017,11 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
         }
         removeSidecar(name);
         String data = sidecarDataName(clusterId, kind);
-        lifecycleManager.ensureVolume(data, labels(clusterId, accountId, region, COMPONENT));
+        lifecycleManager.ensureOwnedVolume(data, labels(clusterId, accountId, region, COMPONENT));
         // Known before it starts, so a teardown while it starts removes it.
         runningSidecars.put(name, kind);
         startedSidecars.put(name, sidecar);
-        SessionCreds credentials = newSession(name, sidecar.role(), accountId, endpoint)
+        SessionCreds credentials = newSession(name, sidecar.role(), accountId, region, endpoint)
                 .orElseGet(() -> awsEnv.fallbackCredentials(accountId));
         try {
             ContainerBuilder.Builder spec = containerBuilder.newContainer(imageId)
@@ -2955,17 +3031,19 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                     // Root, to give the volume to the application's user, which its entrypoint runs it as.
                     .withUser("root")
                     .withNamedVolume(data, kind.data())
-                    .withEntrypoint(sidecar.entrypoint());
+                    .withEntrypoint(sidecar.entrypoint())
+                    .withEnv(withoutAwsEnv(nodeAddresses.containsKey(hdfsName(clusterId))));
             sidecar.env(new ClusterStorage.SidecarStart(host, region, endpoint, credentials, yarn))
                     .forEach(spec::withEnv);
             ContainerSpec built = spec
                     .withLogRotation()
                     .withLabels(labels(clusterId, accountId, region, kind.component()))
                     .build();
-            ClusterStorage.Tls tls = yarn.tls();
-            if (sidecar.certificates() && tls != null) {
-                EmrTlsCertificates.Stores stores = primaryStores(clusterId, accountId, region, tls);
-                startWithCertificates(built, tls, out -> EmrTlsCertificates.writePem(stores, out));
+            NodeCertificates certificates = primaryCertificates(null, yarn);
+            if (sidecar.certificates() && certificates != null) {
+                EmrTlsCertificates.Stores stores = primaryStores(clusterId, accountId, region, certificates);
+                startWithCertificates(built, certificates.tls(),
+                        out -> EmrTlsCertificates.writePem(stores, out));
             } else {
                 lifecycleManager.createAndStart(built);
             }
@@ -3217,8 +3295,10 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
 
     // A session of role for the container named so, which reaches Floci's S3 at endpoint with it, held until the
     // container goes (releaseSession); empty where IAM holds no such role, the container keeping its account's
-    // credentials then.
-    private Optional<SessionCreds> newSession(String name, String role, String accountId, String endpoint) {
+    // credentials then. Under IAM enforcement a role EC2 may not assume for the cluster is refused (EmrRoleTrust).
+    private Optional<SessionCreds> newSession(String name, String role, String accountId, String region,
+                                              String endpoint) {
+        roleTrust.requireInstanceRole(role, accountId, region);
         Optional<SessionCreds> credentials = roleCredentials.forRole(role, accountId, name);
         sessions.put(name, new MetastoreSession(accountId, credentials.map(SessionCreds::accessKeyId).orElse(null),
                 endpoint));
@@ -3237,13 +3317,16 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
     }
 
     @Override
-    public Optional<SessionCreds> instanceSession(String clusterId, String role, String accountId) {
+    public Optional<SessionCreds> instanceSession(String clusterId, String role, String accountId, String region) {
         if (role == null) {
             return Optional.empty();
         }
         // Made once, a step racing another for it taking the same, named for the cluster's primary node.
-        return Optional.ofNullable(instanceSessions.computeIfAbsent(clusterId, known -> new InstanceSession(accountId,
-                roleCredentials.forRole(role, accountId, hdfsName(known)).orElse(null))).credentials());
+        return Optional.ofNullable(instanceSessions.computeIfAbsent(clusterId, known -> {
+            roleTrust.requireInstanceRole(role, accountId, region);
+            return new InstanceSession(accountId,
+                    roleCredentials.forRole(role, accountId, hdfsName(known)).orElse(null));
+        }).credentials());
     }
 
     // The session the cluster's YARN applications reached S3 with goes with its storage, or with Floci's containers.
@@ -3260,10 +3343,10 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
 
     // The cluster of another HDFS container of this deployment running in the namespace network gives, or null.
     private String otherRunningHdfs(String clusterId, String network) {
-        for (Container container : lifecycleManager.getDockerClient().listContainersCmd()
-                .withLabelFilter(Map.of(ContainerStorageHelper.COMPONENT_LABEL, HDFS_COMPONENT,
-                        ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config)))
-                .exec()) {
+        for (Container container : FlociOwnership.list(config,
+                FlociOwnership.filter(config, Map.of(ContainerStorageHelper.COMPONENT_LABEL, HDFS_COMPONENT)),
+                filter -> lifecycleManager.getDockerClient().listContainersCmd().withLabelFilter(filter).exec(),
+                Container::getId, Container::getLabels)) {
             String other = container.getLabels() != null
                     ? container.getLabels().get(ContainerStorageHelper.RESOURCE_ID_LABEL) : null;
             // Only one in this very namespace holds its ports, not one on its own network or in another namespace.
@@ -3745,7 +3828,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                               Consumer<String> released, String primaryHost, Yarn yarn, long teardown) {
         String imageId = image.get();
         try {
-            if (teardowns.get() != teardown || !historyKept(clusterId)) {
+            if (teardowns.get() != teardown || purgedAccounts.contains(accountId) || !historyKept(clusterId)) {
                 return;
             }
             String name = historyUiName(clusterId);
@@ -3760,6 +3843,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                     .withEntrypoint(List.of("/bin/bash", "-c", HISTORY_SCRIPT))
                     .withEnv("FLOCI_HDFS_HOST", primaryHost)
                     .withEnv("HADOOP_LOG_DIR", "/tmp/floci-history-logs")
+                    .withEnv(withoutAwsEnv(false))
                     .withNamedVolume(historyName(clusterId), HISTORY_PATH)
                     .withDockerNetwork(Optional.of(network))
                     .withLogRotation()
@@ -3778,8 +3862,8 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                 spec.withEnv(HADOOP_FOLDER_VARIABLE, yarn.hadoopFolder());
             }
             lifecycleManager.createAndStart(spec.build());
-            if (teardowns.get() != teardown) {
-                // A teardown ran while it started, and may have missed it.
+            if (teardowns.get() != teardown || purgedAccounts.contains(accountId)) {
+                // A teardown ran while it started, and may have missed it, or a purge, which left it to end here.
                 lifecycleManager.removeIfExistsStrict(name);
                 historyContainers.remove(name);
                 return;
@@ -3805,14 +3889,10 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
     public void removeHistoriesBut(Set<String> kept) {
         removeHistoryContainers(kept);
         try {
-            ListVolumesResponse response = lifecycleManager.getDockerClient().listVolumesCmd()
-                    .withFilter("label", historyLabels()).exec();
-            List<InspectVolumeResponse> volumes = response != null && response.getVolumes() != null
-                    ? response.getVolumes() : List.of();
-            for (InspectVolumeResponse volume : volumes) {
-                Map<String, String> labels = volume.getLabels() != null ? volume.getLabels() : Map.of();
-                if (goes(labels, kept)) {
-                    lifecycleManager.removeVolume(volume.getName());
+            for (InspectVolumeResponse volume : FlociOwnership.listVolumes(config, lifecycleManager.getDockerClient(),
+                    Map.of(ContainerStorageHelper.COMPONENT_LABEL, HISTORY_COMPONENT))) {
+                if (goes(volume, kept)) {
+                    removeOwnedVolume(volume.getName());
                     // Its network, named as it is, with Floci's container off it first.
                     detachFloci(volume.getName());
                     lifecycleManager.removeNetwork(volume.getName());
@@ -3827,8 +3907,8 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
     // an earlier process may have left, are known from now, so a reset or a shutdown removes them.
     private void removeHistoryContainers(Set<String> kept) {
         try {
-            for (Container container : lifecycleManager.getDockerClient().listContainersCmd().withShowAll(true)
-                    .withLabelFilter(historyLabels()).exec()) {
+            for (Container container : FlociOwnership.listContainers(config, lifecycleManager.getDockerClient(),
+                    Map.of(ContainerStorageHelper.COMPONENT_LABEL, HISTORY_COMPONENT))) {
                 Map<String, String> labels = container.getLabels() != null ? container.getLabels() : Map.of();
                 String clusterId = labels.get(ContainerStorageHelper.RESOURCE_ID_LABEL);
                 if (!kept.contains(clusterId)) {
@@ -3840,11 +3920,6 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
         } catch (RuntimeException e) {
             LOG.warnv(e, "Could not remove the containers of EMR clusters'' kept histories: {0}", e.getMessage());
         }
-    }
-
-    private List<String> historyLabels() {
-        return List.of(ContainerStorageHelper.COMPONENT_LABEL + "=" + HISTORY_COMPONENT,
-                ContainerStorageHelper.OWNER_LABEL + "=" + ContainerStorageHelper.ownerIdentity(config));
     }
 
     // Whether the container became ready by the deadline, false when it stopped first, or the step did, or a teardown
@@ -3930,7 +4005,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
         Map<String, String> labels = new LinkedHashMap<>(ContainerStorageHelper.resourceIdentityLabels(SERVICE,
                 clusterId, accountId, region));
         labels.put(ContainerStorageHelper.COMPONENT_LABEL, component);
-        labels.put(ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config));
+        labels.putAll(FlociOwnership.labels(config));
         return labels;
     }
 
@@ -3955,11 +4030,11 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
         }
         try {
             for (String node : nodeContainers(clusterId).keySet()) {
-                nodesGone &= removeNode(node, true);
+                nodesGone &= removeNode(node, false) && removeVolumeOfEnded(node);
             }
             // A node's data whose container a shutdown removed, which no list of containers finds.
             for (String volume : nodeVolumes(clusterId).keySet()) {
-                nodesGone &= lifecycleManager.removeVolume(volume);
+                nodesGone &= removeVolumeOfEnded(volume);
             }
         } catch (RuntimeException e) {
             // The rest is removed all the same, and the cluster's storage is asked for again.
@@ -3981,15 +4056,51 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
         SparkJobRunner.Storage storage = volumes(clusterId);
         // Each is tried, so one Docker refused does not keep the others.
         boolean networkGone = lifecycleManager.removeNetwork(hdfsName(clusterId));
-        boolean homeGone = lifecycleManager.removeVolume(storage.home());
-        boolean mntGone = lifecycleManager.removeVolume(storage.mnt());
-        boolean metricsGone = lifecycleManager.removeVolume(storage.metricsCollector());
+        boolean homeGone = removeVolumeOfEnded(storage.home());
+        boolean mntGone = removeVolumeOfEnded(storage.mnt());
+        boolean metricsGone = removeVolumeOfEnded(storage.metricsCollector());
         boolean sidecarDataGone = true;
         for (EmrSidecar kind : EmrSidecar.all()) {
-            sidecarDataGone &= lifecycleManager.removeVolume(sidecarDataName(clusterId, kind));
+            sidecarDataGone &= removeVolumeOfEnded(sidecarDataName(clusterId, kind));
         }
-        return lifecycleManager.removeVolume(hdfsName(clusterId)) && mntGone && homeGone && metricsGone && networkGone
+        return removeVolumeOfEnded(hdfsName(clusterId)) && mntGone && homeGone && metricsGone && networkGone
                 && containerGone && engineGone && sidecarsGone && sidecarDataGone && nodesGone && relayGone;
+    }
+
+    /**
+     * Removes the storage of the account's clusters, found by what Docker still has of each, with their kept histories.
+     * Throws when Docker kept some of it, such as a volume the container of a step that is still stopping holds.
+     */
+    @Override
+    public void purgeAccount(String accountId) {
+        if (!"docker".equalsIgnoreCase(config.services().emr().runnerMode())) {
+            return;
+        }
+        purgedAccounts.add(accountId);
+        Set<String> components = new HashSet<>(Set.of(COMPONENT, HDFS_COMPONENT, NODE_COMPONENT, HISTORY_COMPONENT,
+                EmrMetadataRelays.COMPONENT));
+        EmrQueryEngine.all().forEach(engine -> components.add(engine.component()));
+        EmrSidecar.all().forEach(sidecar -> components.add(sidecar.component()));
+        Set<String> clusters = new AccountContainers(lifecycleManager, config, SERVICE, accountId)
+                .resourceIds(components::contains);
+        AccountPurgeable.purgeEach(clusters, clusterId -> {
+            // Its container would make the volume again, empty, were it removed while that starts.
+            boolean historyGone = !historyStarts.contains(clusterId) && removeHistory(clusterId);
+            if (!remove(clusterId) || !historyGone) {
+                throw new IllegalStateException("Some of the storage of EMR cluster " + clusterId + " is still there");
+            }
+        });
+    }
+
+    // Removes a cluster's kept history: the container serving it, its volume, and their network, named as the volume
+    // is, with Floci's container off it first. Whether all of it has gone.
+    private boolean removeHistory(String clusterId) {
+        lifecycleManager.removeIfExistsStrict(historyUiName(clusterId));
+        historyContainers.remove(historyUiName(clusterId));
+        String name = historyName(clusterId);
+        boolean volumeGone = removeVolumeOfEnded(name);
+        boolean detached = detachFloci(name);
+        return lifecycleManager.removeNetwork(name) && volumeGone && detached;
     }
 
     /**
@@ -4001,6 +4112,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
     @Override
     public void stopManagedContainers() {
         teardowns.incrementAndGet();
+        purgedAccounts.clear();
         // The YARN applications that held them go with the nodes.
         for (String clusterId : List.copyOf(instanceSessions.keySet())) {
             releaseInstanceSession(clusterId);
@@ -4066,10 +4178,8 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
     // what names them, as "Trino". Docker refusing the list is logged too.
     private void removeLeft(String component, Predicate<String> removal, String what) {
         try {
-            for (Container container : lifecycleManager.getDockerClient().listContainersCmd().withShowAll(true)
-                    .withLabelFilter(Map.of(ContainerStorageHelper.COMPONENT_LABEL, component,
-                            ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config)))
-                    .exec()) {
+            for (Container container : FlociOwnership.listContainers(config, lifecycleManager.getDockerClient(),
+                    Map.of(ContainerStorageHelper.COMPONENT_LABEL, component))) {
                 removal.test(container.getNames()[0].substring(1));
             }
         } catch (RuntimeException e) {
@@ -4097,10 +4207,8 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
             removeLeft(kind.component(), name -> removeSidecarKnown(name, kind), kind.application());
         }
         try {
-            for (Container container : lifecycleManager.getDockerClient().listContainersCmd().withShowAll(true)
-                    .withLabelFilter(Map.of(ContainerStorageHelper.COMPONENT_LABEL, NODE_COMPONENT,
-                            ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config)))
-                    .exec()) {
+            for (Container container : FlociOwnership.listContainers(config, lifecycleManager.getDockerClient(),
+                    Map.of(ContainerStorageHelper.COMPONENT_LABEL, NODE_COMPONENT))) {
                 Map<String, String> labels = container.getLabels() != null ? container.getLabels() : Map.of();
                 String name = container.getNames()[0].substring(1);
                 boolean ended = goes(labels, kept);
@@ -4115,10 +4223,8 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
             LOG.warnv(e, "Could not remove the nodes of EMR clusters that have ended: {0}", e.getMessage());
         }
         try {
-            for (Container container : lifecycleManager.getDockerClient().listContainersCmd().withShowAll(true)
-                    .withLabelFilter(Map.of(ContainerStorageHelper.COMPONENT_LABEL, HDFS_COMPONENT,
-                            ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config)))
-                    .exec()) {
+            for (Container container : FlociOwnership.listContainers(config, lifecycleManager.getDockerClient(),
+                    Map.of(ContainerStorageHelper.COMPONENT_LABEL, HDFS_COMPONENT))) {
                 Map<String, String> labels = container.getLabels() != null ? container.getLabels() : Map.of();
                 String clusterId = labels.get(ContainerStorageHelper.RESOURCE_ID_LABEL);
                 if (goes(labels, kept)) {
@@ -4140,10 +4246,8 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
         // The instance metadata relays an earlier process left, whose networks they would keep: the next bootstrap or
         // step of a cluster still up starts another.
         try {
-            for (Container container : lifecycleManager.getDockerClient().listContainersCmd().withShowAll(true)
-                    .withLabelFilter(Map.of(ContainerStorageHelper.COMPONENT_LABEL, EmrMetadataRelays.COMPONENT,
-                            ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config)))
-                    .exec()) {
+            for (Container container : FlociOwnership.listContainers(config, lifecycleManager.getDockerClient(),
+                    Map.of(ContainerStorageHelper.COMPONENT_LABEL, EmrMetadataRelays.COMPONENT))) {
                 Map<String, String> labels = container.getLabels() != null ? container.getLabels() : Map.of();
                 if (EmrMetadataRelays.COMPONENT.equals(labels.get(ContainerStorageHelper.COMPONENT_LABEL))) {
                     lifecycleManager.stopAndRemove(container.getId(), null, 0);
@@ -4153,10 +4257,8 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
             LOG.warnv(e, "Could not remove the instance metadata relays an earlier Floci left: {0}", e.getMessage());
         }
         try {
-            for (Network network : lifecycleManager.getDockerClient().listNetworksCmd()
-                    .withFilter("label", List.of(ContainerStorageHelper.COMPONENT_LABEL + "=" + HDFS_COMPONENT,
-                            ContainerStorageHelper.OWNER_LABEL + "=" + ContainerStorageHelper.ownerIdentity(config)))
-                    .exec()) {
+            for (Network network : FlociOwnership.listNetworks(config, lifecycleManager.getDockerClient(),
+                    Map.of(ContainerStorageHelper.COMPONENT_LABEL, HDFS_COMPONENT))) {
                 Map<String, String> labels = network.getLabels() != null ? network.getLabels() : Map.of();
                 if (goes(labels, kept)) {
                     detachFloci(network.getName());
@@ -4167,16 +4269,10 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
             LOG.warnv(e, "Could not remove the HDFS networks of EMR clusters that have ended: {0}", e.getMessage());
         }
         try {
-            ListVolumesResponse response = lifecycleManager.getDockerClient().listVolumesCmd()
-                    .withFilter("label", List.of(ContainerStorageHelper.COMPONENT_LABEL + "=" + COMPONENT,
-                            ContainerStorageHelper.OWNER_LABEL + "=" + ContainerStorageHelper.ownerIdentity(config)))
-                    .exec();
-            List<InspectVolumeResponse> volumes = response != null && response.getVolumes() != null
-                    ? response.getVolumes() : List.of();
-            for (InspectVolumeResponse volume : volumes) {
-                Map<String, String> labels = volume.getLabels() != null ? volume.getLabels() : Map.of();
-                if (goes(labels, kept)) {
-                    lifecycleManager.removeVolume(volume.getName());
+            for (InspectVolumeResponse volume : FlociOwnership.listVolumes(config, lifecycleManager.getDockerClient(),
+                    Map.of(ContainerStorageHelper.COMPONENT_LABEL, COMPONENT))) {
+                if (goes(volume, kept)) {
+                    removeOwnedVolume(volume.getName());
                 }
             }
         } catch (RuntimeException e) {
@@ -4186,7 +4282,13 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
 
     // Whether what carries labels goes in a sweep that leaves the clusters in kept.
     private boolean goes(Map<String, String> labels, Set<String> kept) {
-        return !isIn(kept, labels) && !StateDirectoryId.keptByAnotherState(config, labels);
+        return !isIn(kept, labels) && !FlociOwnership.keptByAnotherState(config, labels);
+    }
+
+    // As above, but for a volume that stood before a run in memory that reads seed files.
+    private boolean goes(InspectVolumeResponse volume, Set<String> kept) {
+        Map<String, String> labels = volume.getLabels() != null ? volume.getLabels() : Map.of();
+        return goes(labels, kept) && !FlociOwnership.seededVolume(config, volume.getName(), labels);
     }
 
     // An immutable set refuses a null lookup, which would end the sweep at an object without the label.

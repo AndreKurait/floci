@@ -3,6 +3,7 @@ package com.floci.test;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -110,10 +111,21 @@ class ElbV2TargetPortTest {
 
     @ParameterizedTest
     @ValueSource(ints = {1, 65535})
-    @DisplayName("Lambda target round trips omit a supplied group port")
-    void lambdaTargetDoesNotInheritGroupPort(int port) {
-        String arn = client.createTargetGroup(r -> r.name(TestFixtures.uniqueName("lambda-group-port"))
-                .targetType("lambda").port(port)).targetGroups().get(0).targetGroupArn();
+    @DisplayName("A Lambda target group takes no port")
+    void lambdaGroupPort(int port) {
+        ElasticLoadBalancingV2Exception error = assertThrows(ElasticLoadBalancingV2Exception.class,
+                () -> client.createTargetGroup(r -> r.name(TestFixtures.uniqueName("lambda-group-port"))
+                        .targetType("lambda").port(port)));
+        assertThat(error.awsErrorDetails().errorCode()).isEqualTo("ValidationError");
+        assertThat(error.awsErrorDetails().errorMessage())
+                .isEqualTo("Port cannot be specified for target groups with target type 'lambda'");
+    }
+
+    @Test
+    @DisplayName("Lambda targets are registered, described and deregistered without a port")
+    void lambdaTargetHasNoPort() {
+        String arn = client.createTargetGroup(r -> r.name(TestFixtures.uniqueName("lambda-group"))
+                .targetType("lambda")).targetGroups().get(0).targetGroupArn();
         try {
             client.registerTargets(r -> r.targetGroupArn(arn).targets(TargetDescription.builder()
                     .id("arn:aws:lambda:us-east-1:000000000000:function:absent").build()));

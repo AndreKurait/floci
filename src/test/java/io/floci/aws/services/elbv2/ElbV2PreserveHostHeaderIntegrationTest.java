@@ -1,5 +1,6 @@
 package io.floci.aws.services.elbv2;
 
+import io.floci.aws.testing.ClientAnswers;
 import io.floci.aws.testing.RdsMockProfile;
 import io.floci.aws.testutil.FreePorts;
 import io.quarkus.test.junit.QuarkusTest;
@@ -77,15 +78,18 @@ class ElbV2PreserveHostHeaderIntegrationTest {
             targetGroupArn = createTargetGroup("preserve-host-header-tg", "ip", backend.actualPort());
             registerTarget(targetGroupArn, "127.0.0.1", backend.actualPort());
             listenerArn = createListener(loadBalancerArn, targetGroupArn, LISTENER_PORT);
-            await().atMost(Duration.ofSeconds(3)).untilAsserted(() -> {
-                Response response = given().baseUri("http://127.0.0.1").port(LISTENER_PORT).get("/headers");
-                assertEquals(200, response.statusCode());
-                assertEquals("ok", response.asString());
-                assertEquals(List.of("a=1; Path=/", "b=2; Path=/", "c=3; Path=/"),
-                        response.headers().getValues("Set-Cookie"));
-                assertEquals(List.of("one", "two"), response.headers().getValues("X-Multi"));
-                assertEquals(List.of(), response.headers().getValues("Keep-Alive"));
-            });
+            await().atMost(Duration.ofSeconds(3))
+                    .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
+                    .ignoreExceptionsInstanceOf(IOException.class)
+                    .untilAsserted(() -> {
+                        Response response = given().baseUri("http://127.0.0.1").port(LISTENER_PORT).get("/headers");
+                        assertEquals(200, response.statusCode());
+                        assertEquals("ok", response.asString());
+                        assertEquals(List.of("a=1; Path=/", "b=2; Path=/", "c=3; Path=/"),
+                                response.headers().getValues("Set-Cookie"));
+                        assertEquals(List.of("one", "two"), response.headers().getValues("X-Multi"));
+                        assertEquals(List.of(), response.headers().getValues("Keep-Alive"));
+                    });
         } finally {
             deleteListener(listenerArn);
             deleteTargetGroup(targetGroupArn);
@@ -278,11 +282,11 @@ class ElbV2PreserveHostHeaderIntegrationTest {
                     .toCompletableFuture()
                     .get(2, TimeUnit.SECONDS);
             request.putHeader("Cookie", cookie);
-            HttpClientResponse response = request.send()
+            HttpClientResponse response = ClientAnswers.answer(request,
+                            answered -> answered.body().map(ignored -> answered))
                     .toCompletionStage()
                     .toCompletableFuture()
                     .get(2, TimeUnit.SECONDS);
-            response.body().toCompletionStage().toCompletableFuture().get(2, TimeUnit.SECONDS);
 
             assertEquals(200, response.statusCode());
             assertEquals(String.valueOf(cookie.length()), response.getHeader("X-Received-Cookie-Length"));
@@ -307,15 +311,18 @@ class ElbV2PreserveHostHeaderIntegrationTest {
     }
 
     private static void assertForwardedHost(String expectedHost) {
-        await().atMost(Duration.ofSeconds(3)).untilAsserted(() -> given()
-                .baseUri("http://127.0.0.1")
-                .port(LISTENER_PORT)
-                .header("Host", CLIENT_HOST)
-            .when()
-                .get("/")
-            .then()
-                .statusCode(200)
-                .body(equalTo(expectedHost)));
+        await().atMost(Duration.ofSeconds(3))
+                .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
+                .ignoreExceptionsInstanceOf(IOException.class)
+                .untilAsserted(() -> given()
+                        .baseUri("http://127.0.0.1")
+                        .port(LISTENER_PORT)
+                        .header("Host", CLIENT_HOST)
+                    .when()
+                        .get("/")
+                    .then()
+                        .statusCode(200)
+                        .body(equalTo(expectedHost)));
     }
 
 }

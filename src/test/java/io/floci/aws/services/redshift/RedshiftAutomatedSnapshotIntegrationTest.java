@@ -7,6 +7,7 @@ import io.floci.aws.services.redshift.container.RedshiftContainerManager;
 import io.floci.aws.services.redshift.model.Cluster;
 import io.floci.aws.services.redshift.proxy.RedshiftProxyManager;
 import io.floci.aws.testing.RedshiftContainerMocks;
+import io.floci.aws.testing.StubbedMocks;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
@@ -47,9 +48,11 @@ class RedshiftAutomatedSnapshotIntegrationTest {
 
     @BeforeEach
     void setup() {
-        when(manager.start(anyString(), anyString(), anyString(), anyString(), any(), any()))
-                .thenReturn(new RedshiftContainerHandle("mock", "warehouse", "localhost", 5432));
-        RedshiftContainerMocks.writeSnapshotDumps(manager, "backup contents");
+        manager = StubbedMocks.install(RedshiftContainerManager.class, mock -> {
+            when(mock.start(anyString(), anyString(), anyString(), anyString(), any(), any()))
+                    .thenReturn(new RedshiftContainerHandle("mock", "warehouse", "localhost", 5432));
+            RedshiftContainerMocks.writeSnapshotDumps(mock, "backup contents");
+        });
     }
 
     @Test
