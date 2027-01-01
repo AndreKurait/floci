@@ -718,6 +718,11 @@ viewer field encryption and profile-reference deletion constraints are outside t
   responses. The request reaches Floci with the origin's domain as its `Host`, and dot segments cannot
   leave the origin path. A forwarded viewer `Host` is a 502, since it would route the request back to the
   distribution. The same hosts on any other port are still refused unless allowlisted.
+- An origin that Floci serves itself (this Floci by its own address, an execute-api, website or Web Function endpoint,
+  the load balancer of a VPC origin, or S3 for a presigned request) is asked only for the page whose path chose the
+  cache behavior, which is the viewer's path decoded and normalized. A path whose dot segments can be read in more than
+  one way is a 400, and a viewer with a custom policy gets a 403 unless the policy also covers the path without its dot
+  segments. An origin outside Floci is sent the path as the viewer sent it, as on AWS.
 - A [VPC origin](#vpc-origins) is asked on its `HTTPPort` or `HTTPSPort`, as its `OriginProtocolPolicy` and the viewer's
   protocol tell. The origin's domain name is only the `Host` and the name its certificate needs: it is not resolved,
   so the private address check does not apply.

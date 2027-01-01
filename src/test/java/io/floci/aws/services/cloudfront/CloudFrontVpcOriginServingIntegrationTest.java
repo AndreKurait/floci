@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudfront;
 import io.floci.aws.services.acm.CertificateGenerator;
 import io.floci.aws.services.acm.model.KeyAlgorithm;
 import io.floci.aws.services.elbv2.ElbV2VpcOriginRelay;
+import io.floci.aws.testing.RawHttpResponse;
 import io.floci.aws.testing.RdsMockProfile;
 import io.floci.aws.testing.TestAccount;
 import io.floci.aws.testutil.FreePorts;
@@ -13,6 +14,7 @@ import io.restassured.specification.RequestSpecification;
 import io.vertx.core.MultiMap;
 import io.vertx.core.Vertx;
 import io.vertx.core.http.HttpServer;
+import io.vertx.core.http.UpgradeRejectedException;
 import io.vertx.core.http.WebSocket;
 import io.vertx.core.http.WebSocketClient;
 import io.vertx.core.http.WebSocketConnectOptions;
@@ -36,9 +38,11 @@ import software.amazon.awssdk.services.elasticloadbalancingv2.model.LoadBalancer
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.ProtocolEnum;
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.TargetTypeEnum;
 
+import java.io.IOException;
 import java.net.URI;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -48,7 +52,9 @@ import static io.floci.aws.testing.AlbFixtures.withHealthCheck;
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** Serves distributions from internal load balancers, on the profile that runs the real ELBv2 data plane. */
@@ -211,6 +217,39 @@ class CloudFrontVpcOriginServingIntegrationTest {
         } finally {
             client.close().toCompletionStage().toCompletableFuture().get(2, TimeUnit.SECONDS);
         }
+    }
+
+    /** The data plane resolves dot segments to pick a rule, and the target gets the path as the viewer sent it. */
+    @Test
+    void aListenerIsAskedOnlyForThePageItsCacheBehaviorWasChosenBy() throws Exception {
+        LoadBalancer balancer = vpc.loadBalancer("vpco-reading");
+        int port = listen(balancer, ProtocolEnum.HTTP, ProtocolEnum.HTTP, null);
+        String domain = distribution(vpcOrigin(balancer, port, 443, "http-only"), balancer.dnsName(), ALL_VIEWER);
+
+        for (String path : List.of("/a/../live", "/a%2Fb", "/live;id=1", "//live", "/a/%252e%252e/live")) {
+            assertEquals("GET " + path + " ", raw(domain, path).body());
+        }
+        seen.set(null);
+        for (String path : List.of("/a%2Fx/../live", "/a/%2E%2e/live", "/a//../live", "/a%2F..%2Flive")) {
+            assertEquals(400, raw(domain, path).status(), path);
+        }
+        WebSocketClient client = vertx.createWebSocketClient();
+        try {
+            ExecutionException refused = assertThrows(ExecutionException.class, () -> client.connect(
+                            new WebSocketConnectOptions().setHost("127.0.0.1").setPort(endpoint.getPort())
+                                    .setURI("/a%2Fx/../live").putHeader("Host", domain))
+                    .toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS));
+            assertEquals(400, assertInstanceOf(UpgradeRejectedException.class, refused.getCause()).getStatus());
+        } finally {
+            client.close().toCompletionStage().toCompletableFuture().get(2, TimeUnit.SECONDS);
+        }
+        assertNull(seen.get());
+    }
+
+    /** The client sends the path as it stands. */
+    private RawHttpResponse raw(String domain, String path) throws IOException {
+        return RawHttpResponse.exchange(endpoint.getPort(), "GET " + path + " HTTP/1.1\r\nHost: " + domain
+                + "\r\nConnection: close\r\n\r\n");
     }
 
     private RequestSpecification ask(String domain) {

@@ -1,11 +1,54 @@
 package io.floci.aws.core.common;
 
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
 import java.util.Locale;
+import java.util.Optional;
+import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 /** Normalization of the path of a request's URI, still percent-encoded. */
 public final class UriPaths {
 
+    private static final Pattern REPEATED_SLASHES = Pattern.compile("/{2,}");
+
     private UriPaths() {
+    }
+
+    /**
+     * The one path that {@code path} names however a server reads it: decoded, without dot segments and with repeated
+     * slashes joined. Servers decode a path, join its slashes and remove its dot segments in different orders, so one
+     * with {@code /../} beside an encoded or a repeated slash, or with encoded dots, can name one page for one of them
+     * and another for the next. It is empty for such a path, and for one that does not decode; a path without any dot
+     * segment has one reading.
+     */
+    public static Optional<String> singleReading(String path) {
+        try {
+            String decoded = decoded(path);
+            String reading = withoutDotSegments(slashesJoined(decoded));
+            return Stream.of(withoutDotSegments(decoded), decoded(withoutDotSegments(path)),
+                            decoded(withoutDotSegments(slashesJoined(path))))
+                    .map(UriPaths::slashesJoined)
+                    .allMatch(reading::equals) ? Optional.of(reading) : Optional.empty();
+        } catch (IllegalArgumentException e) {
+            return Optional.empty();
+        }
+    }
+
+    /**
+     * {@code path} as Floci's own listener has to be sent it. JAX-RS takes a {@code ;} in a segment and what follows it
+     * for matrix parameters and drops them, whereas to AWS they are part of the path.
+     */
+    public static String semicolonsEncoded(String path) {
+        return path.replace(";", "%3B");
+    }
+
+    private static String slashesJoined(String path) {
+        return REPEATED_SLASHES.matcher(path).replaceAll("/");
+    }
+
+    private static String decoded(String path) {
+        return path.indexOf('%') < 0 ? path : URLDecoder.decode(path.replace("+", "%2B"), StandardCharsets.UTF_8);
     }
 
     /**

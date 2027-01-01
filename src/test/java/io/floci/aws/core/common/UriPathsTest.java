@@ -1,6 +1,11 @@
 package io.floci.aws.core.common;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
+
+import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -34,5 +39,30 @@ class UriPathsTest {
         assertEquals("/a%zz", UriPaths.normalized("/a%zz"));
         assertEquals("", UriPaths.normalized(""));
         assertNull(UriPaths.normalized(null));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"/, /", "//, /", "/a/b, /a/b", "/a//b/, /a/b/", "/a/b%2F, /a/b/", "/a%2Fb, /a/b",
+            "/a%2f%2Fb//c, /a/b/c", "/a;x/b, /a;x/b", "/a%3Bx, /a;x", "/a+b%20c, /a+b c",
+            "/%61/.b/..c/d., /a/.b/..c/d.",
+            "/a/../b, /b", "/a/./b, /a/b", "/a/b/.., /a/", "/../a, /a", "/a//./b, /a/b", "/a%2Fb/./c, /a/b/c",
+            "/a/../b%2Fc, /b/c", "/a%5C..%5Cb, /a\\..\\b", "/a/%252e%252e/b, /a/%2e%2e/b", "/a%252Fb/../c, /c",
+            "/%C3%BC/../a, /a"})
+    void aPathThatEveryServerReadsAlikeHasOneReading(String path, String reading) {
+        assertEquals(Optional.of(reading), UriPaths.singleReading(path));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"/a%2Fb/../c", "/a%2fb/../c", "/a%2F../b", "/a%2F..%2Fb", "/a/..%2Fb", "/a//../b",
+            "/a/%2e%2e/b", "/a/%2E%2E/b", "/a/.%2e/b", "/a/%2e./b", "/a/%2e/b", "/a/b/%2e%2e", "/a/%2e%2e/../b",
+            "/a/b%2F/../..", "/a%zz", "/a%2"})
+    void aPathThatServersReadDifferentlyHasNone(String path) {
+        assertEquals(Optional.empty(), UriPaths.singleReading(path));
+    }
+
+    @Test
+    void aSemicolonIsSentToFlociEncoded() {
+        assertEquals("/a%3Bx/b%3B", UriPaths.semicolonsEncoded("/a;x/b;"));
+        assertEquals("/a/b", UriPaths.semicolonsEncoded("/a/b"));
     }
 }

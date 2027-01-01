@@ -41,18 +41,31 @@ public final class CloudFrontSignatureVerifier {
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final Set<String> SIGNED_URL_PARAMETERS =
             Set.of("Expires", "Policy", "Signature", "Key-Pair-Id", "Hash-Algorithm");
+    static final String RESOURCE_MISMATCH = "The policy resource does not match the requested resource";
 
     private CloudFrontSignatureVerifier() {
     }
 
-    /** The outcome of verifying a request against a behavior's trusted key groups. */
-    public record Result(boolean allowed, String reason) {
+    /**
+     * The outcome of verifying a request against a behavior's trusted key groups. {@code resourcePattern} is the
+     * resource of the custom policy that allowed it, null when the policy names the URL as sent or no resource.
+     */
+    public record Result(boolean allowed, String reason, String resourcePattern) {
         static Result allow() {
-            return new Result(true, "ok");
+            return allow(null);
+        }
+
+        static Result allow(String resourcePattern) {
+            return new Result(true, "ok", resourcePattern);
         }
 
         static Result deny(String reason) {
-            return new Result(false, reason);
+            return new Result(false, reason, null);
+        }
+
+        /** Whether the policy that lets the viewer have the URL as sent also lets it have {@code resourceUrl}. */
+        boolean covers(String resourceUrl) {
+            return allowed && (resourcePattern == null || wildcardMatches(resourcePattern, resourceUrl));
         }
     }
 
@@ -171,7 +184,7 @@ public final class CloudFrontSignatureVerifier {
                     || !(customPolicy
                         ? wildcardMatches(JsonNodes.asText(resourceNode), resourceUrl)
                         : exactResourceMatches(JsonNodes.asText(resourceNode), resourceUrl)))) {
-            return Result.deny("The policy resource does not match the requested resource");
+            return Result.deny(RESOURCE_MISMATCH);
         }
         JsonNode condition = statement.path("Condition");
         JsonNode lessThan = condition.path("DateLessThan").path("AWS:EpochTime");
@@ -201,7 +214,8 @@ public final class CloudFrontSignatureVerifier {
                 return Result.deny("Source IP is not permitted by the policy");
             }
         }
-        return Result.allow();
+        return Result.allow(customPolicy && resourceNode != null
+                && !resourceUrl.equals(JsonNodes.asText(resourceNode)) ? JsonNodes.asText(resourceNode) : null);
     }
 
     private static boolean isEpochTime(JsonNode value) {
