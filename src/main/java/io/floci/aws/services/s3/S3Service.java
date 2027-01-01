@@ -1765,17 +1765,7 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
 
     public S3Object postObject(String bucketName, String key, byte[] data,
                                String contentType, Map<String, String> metadata, PutObjectOptions options) {
-        return postObject(null, bucketName, key, data, contentType, metadata, options);
-    }
-
-    /**
-     * A browser POST upload written by {@code writerAccount}, the account of the form's credential, as a PutObject is
-     * written by its caller's: the object's owner where the bucket's ownership controls leave it to the writer, and
-     * the account its KMS key is read in. The request's account where null.
-     */
-    public S3Object postObject(String writerAccount, String bucketName, String key, byte[] data,
-                               String contentType, Map<String, String> metadata, PutObjectOptions options) {
-        return createObject(writerAccount, bucketName, key, data, contentType, metadata,
+        return createObject(null, bucketName, key, data, contentType, metadata,
                 (options != null ? options : new PutObjectOptions())
                         .withStoringOperation("PutObject"), "ObjectCreated:Post");
     }

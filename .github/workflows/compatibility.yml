@@ -200,7 +200,7 @@ jobs:
     - name: Build native executable (quick build)
       env:
         MAVEN_RETRY_BUDGET_SECONDS: '300'
-      run: python3 .github/ci/maven_compile.py clean package -Pcompat-clock -Dnative -Dmaven.test.skip=true -B -Dquarkus.native.native-image-xmx=13g -Dquarkus.native.additional-build-args-append="-Ob,-H:-AOTSingleCallsiteInline,-J-XX:+UseCompactObjectHeaders,-J-XX:MaxNewSize=2g,-H:+UnlockExperimentalVMOptions,-H:DeadlockWatchdogInterval=20,-H:-UnlockExperimentalVMOptions"
+      run: python3 .github/ci/maven_compile.py clean package -Pcompat-clock -Dnative -Dmaven.test.skip=true -B -Dquarkus.native.native-image-xmx=12g -Dquarkus.native.additional-build-args-append="-Ob,-H:-AOTSingleCallsiteInline,-J-XX:+UseCompactObjectHeaders,-J-XX:MaxNewSize=512m,-H:+UnlockExperimentalVMOptions,-H:DeadlockWatchdogInterval=20,-H:-UnlockExperimentalVMOptions"
     - name: Record native build size
       if: ${{ !cancelled() }}
       run: python3 .github/ci/native-build-report.py "${{ matrix.arch }}, quick build"

@@ -43,6 +43,7 @@ public class S3RequestMetricsFilter implements ContainerRequestFilter, Container
     private static final String PENDING = S3RequestMetricsFilter.class.getName() + ".pending";
     private static final String TAGGING_HEADER = "x-amz-tagging";
 
+    /** {@code targets} is null for a browser upload: its form names the account its bucket is in. */
     private record Pending(long nanos, List<S3RequestMetricsActivity.Target> targets, long uploadedBytes,
                            AtomicBoolean registered) {
     }
@@ -72,14 +73,9 @@ public class S3RequestMetricsFilter implements ContainerRequestFilter, Container
             return;
         }
         try {
-            String bucket = request.getUriInfo().getPathParameters().getFirst("bucket");
-            S3Service.RequestMetricsBucket metered = bucket == null ? null
-                    : s3Service.requestMetricsBucket(bucket).orElse(null);
-            if (metered == null) {
-                return;
-            }
-            List<S3RequestMetricsActivity.Target> targets = selectedTargets(request, bucket, metered);
-            if (!targets.isEmpty()) {
+            List<S3RequestMetricsActivity.Target> targets =
+                    S3AccessPointOperationFilter.browserUpload(request) ? null : selectedTargets(request);
+            if (targets == null || !targets.isEmpty()) {
                 request.setProperty(PENDING, new Pending(System.nanoTime(), targets, uploadedBytes(request),
                         new AtomicBoolean()));
             }
@@ -100,6 +96,12 @@ public class S3RequestMetricsFilter implements ContainerRequestFilter, Container
                 return;
             }
             double firstByteMillis = elapsedMillis(pending);
+            // A browser upload's form is read by now, and the request runs in the account the form names.
+            List<S3RequestMetricsActivity.Target> targets =
+                    pending.targets() == null ? selectedTargets(request) : pending.targets();
+            if (targets.isEmpty()) {
+                return;
+            }
             String metric = requestMetric(request.getMethod(),
                     IamActionRegistry.routeOperation("s3", request).orElse(null));
             boolean head = "HEAD".equals(request.getMethod());
@@ -111,7 +113,7 @@ public class S3RequestMetricsFilter implements ContainerRequestFilter, Container
                     S3RequestMetricsActivity.Request observed = new S3RequestMetricsActivity.Request(metric,
                             head ? 0 : routing.response().bytesWritten(), pending.uploadedBytes(),
                             routing.response().getStatusCode(), firstByteMillis, elapsedMillis(pending));
-                    for (S3RequestMetricsActivity.Target target : pending.targets()) {
+                    for (S3RequestMetricsActivity.Target target : targets) {
                         activity.record(target, observed);
                     }
                 } catch (RuntimeException unavailable) {
@@ -121,6 +123,12 @@ public class S3RequestMetricsFilter implements ContainerRequestFilter, Container
         } catch (RuntimeException unavailable) {
             LOG.debug("Could not observe an S3 response for its request metrics");
         }
+    }
+
+    private List<S3RequestMetricsActivity.Target> selectedTargets(ContainerRequestContext request) {
+        String bucket = request.getUriInfo().getPathParameters().getFirst("bucket");
+        return bucket == null ? List.of() : s3Service.requestMetricsBucket(bucket)
+                .map(metered -> selectedTargets(request, bucket, metered)).orElse(List.of());
     }
 
     private List<S3RequestMetricsActivity.Target> selectedTargets(ContainerRequestContext request, String bucket,

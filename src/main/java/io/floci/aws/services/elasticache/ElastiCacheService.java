@@ -5232,6 +5232,9 @@ public class ElastiCacheService implements ResourceProvider, Resettable, Account
                                 && regionResolver.inRequestRegion(group.getArn()))
                 || cacheClusters.scan(key -> true).stream()
                         .anyMatch(cluster -> name.equals(cluster.getCacheParameterGroupName())
+                                && regionResolver.inRequestRegion(cluster.getArn()))
+                || memcachedClusters.scan(key -> true).stream()
+                        .anyMatch(cluster -> name.equals(cluster.getCacheParameterGroupName())
                                 && regionResolver.inRequestRegion(cluster.getArn()));
     }
 

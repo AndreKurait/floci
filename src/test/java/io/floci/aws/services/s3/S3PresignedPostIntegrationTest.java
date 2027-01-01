@@ -32,6 +32,7 @@ import java.util.Locale;
 import java.util.Map;
 
 import static io.floci.aws.testing.AccessKeyUploads.SIGNING_FIELD_CONDITIONS;
+import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.*;
@@ -42,6 +43,8 @@ class S3PresignedPostIntegrationTest {
 
     private static final String BUCKET = "presigned-post-bucket";
     private static final String VERSIONED_BUCKET = "presigned-post-versioned-bucket";
+    /** An account other than the default one, which an unsigned request runs in. */
+    private static final String FORM_ACCOUNT = "222233334444";
     private static final DateTimeFormatter AMZ_DATE_FORMAT =
             DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss'Z'").withZone(ZoneOffset.UTC);
 
@@ -1776,5 +1779,120 @@ class S3PresignedPostIntegrationTest {
         .then()
             .statusCode(200)
             .header("x-amz-version-id", is(versionId));
+    }
+
+    /**
+     * A form is served in the account of its credential, as a request signed in its header is, whether its bucket is in
+     * the path or in the host: it finds that account's bucket, whose CORS rules answer the page it was sent from, also
+     * when the default account has one of the same name.
+     */
+    @ParameterizedTest
+    @Order(112)
+    @CsvSource({"false,false", "false,true", "true,false", "true,true"})
+    void aFormIsServedInTheAccountOfItsCredential(boolean inTheHost, boolean sameNameInTheDefaultAccount) {
+        String bucket = "presigned-post-own-account-" + inTheHost + "-" + sameNameInTheDefaultAccount;
+        String origin = "https://uploads.example.test";
+        given().header("Authorization", auth(FORM_ACCOUNT, "s3")).put("/" + bucket).then().statusCode(200);
+        given().header("Authorization", auth(FORM_ACCOUNT, "s3")).contentType("application/xml")
+            .body("<CORSConfiguration><CORSRule><AllowedOrigin>" + origin + "</AllowedOrigin>"
+                    + "<AllowedMethod>POST</AllowedMethod></CORSRule></CORSConfiguration>")
+        .when()
+            .put("/" + bucket + "?cors")
+        .then()
+            .statusCode(200);
+        if (sameNameInTheDefaultAccount) {
+            given().put("/" + bucket).then().statusCode(200);
+        }
+
+        RequestSpecification form = formOf(FORM_ACCOUNT).header("Origin", origin);
+        if (inTheHost) {
+            form.header("Host", bucket + ".localhost");
+        }
+        form.post(inTheHost ? "/" : "/" + bucket)
+        .then()
+            .statusCode(204)
+            .header("Access-Control-Allow-Origin", equalTo(origin));
+
+        // A form refused for the key it leaves out is answered for that bucket too.
+        given().header("Origin", origin).multiPart("x-amz-credential", credentialOf(FORM_ACCOUNT)).post("/" + bucket)
+        .then()
+            .statusCode(400)
+            .header("Access-Control-Allow-Origin", equalTo(origin));
+
+        given().header("Authorization", auth(FORM_ACCOUNT, "s3")).get("/" + bucket + "/posted.txt")
+        .then()
+            .statusCode(200)
+            .body(equalTo("posted"));
+        given().head("/" + bucket + "/posted.txt").then().statusCode(404);
+    }
+
+    /** A form finds no bucket of another account than its credential's, and stores nothing there. */
+    @Test
+    @Order(113)
+    void aFormFindsNoBucketOfAnotherAccount() {
+        String bucket = "presigned-post-another-account";
+        given().put("/" + bucket).then().statusCode(200);
+
+        formOf(FORM_ACCOUNT).post("/" + bucket)
+        .then()
+            .statusCode(404)
+            .body(hasXPath("/Error/Code", equalTo("NoSuchBucket")));
+        given().head("/" + bucket + "/posted.txt").then().statusCode(404);
+    }
+
+    /** A credential sent under two spellings is one, the last, which names the account as it names the signer. */
+    @Test
+    @Order(114)
+    void aCredentialSentUnderTwoSpellingsNamesOneAccount() {
+        String bucket = "presigned-post-two-credentials";
+        String otherAccount = "333344445555";
+        given().header("Authorization", auth(FORM_ACCOUNT, "s3")).put("/" + bucket).then().statusCode(200);
+
+        formOf(otherAccount, FORM_ACCOUNT).post("/" + bucket)
+        .then()
+            .statusCode(204);
+        formOf(FORM_ACCOUNT, otherAccount).post("/" + bucket)
+        .then()
+            .statusCode(404)
+            .body(hasXPath("/Error/Code", equalTo("NoSuchBucket")));
+    }
+
+    /** The owner a form's request expects is compared with the owner of the bucket the form is written to. */
+    @Test
+    @Order(115)
+    void aFormIsHeldToTheBucketOwnerItsRequestExpects() {
+        String bucket = "presigned-post-expected-owner";
+        given().header("Authorization", auth(FORM_ACCOUNT, "s3")).put("/" + bucket).then().statusCode(200);
+
+        formOf(FORM_ACCOUNT).header("x-amz-expected-bucket-owner", "000000000000").post("/" + bucket)
+        .then()
+            .statusCode(403)
+            .body(hasXPath("/Error/Code", equalTo("AccessDenied")));
+        given().header("Authorization", auth(FORM_ACCOUNT, "s3")).head("/" + bucket + "/posted.txt")
+        .then()
+            .statusCode(404);
+        formOf(FORM_ACCOUNT).header("x-amz-expected-bucket-owner", FORM_ACCOUNT).post("/" + bucket)
+        .then()
+            .statusCode(204);
+    }
+
+    private static RequestSpecification formOf(String account) {
+        return formOf(account, account);
+    }
+
+    /**
+     * A form writing {@code posted.txt} with the credentials of two accounts' roots, {@code first}'s and then
+     * {@code last}'s under another spelling.
+     */
+    private static RequestSpecification formOf(String first, String last) {
+        return given()
+            .multiPart("key", "posted.txt")
+            .multiPart("X-Amz-Credential", credentialOf(first))
+            .multiPart("x-amz-credential", credentialOf(last))
+            .multiPart("file", "posted.txt", "posted".getBytes(StandardCharsets.UTF_8), "text/plain");
+    }
+
+    private static String credentialOf(String account) {
+        return account + "/20260330/us-east-1/s3/aws4_request";
     }
 }

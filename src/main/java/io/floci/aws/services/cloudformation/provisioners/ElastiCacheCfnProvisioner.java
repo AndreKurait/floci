@@ -440,6 +440,10 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
         if (version != null && !version.equals(cluster.getEngineVersion())) {
             changed.add("EngineVersion");
         }
+        String parameterGroup = ctx.resolveOptional(props, "CacheParameterGroupName");
+        if (parameterGroup != null && !parameterGroup.equals(cluster.getCacheParameterGroupName())) {
+            changed.add("CacheParameterGroupName");
+        }
         Boolean autoMinorVersionUpgrade = ctx.resolveOptionalBoolean(props, "AutoMinorVersionUpgrade");
         if (autoMinorVersionUpgrade != null && autoMinorVersionUpgrade != cluster.isAutoMinorVersionUpgrade()) {
             changed.add("AutoMinorVersionUpgrade");

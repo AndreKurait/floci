@@ -135,7 +135,7 @@ public class RequestContext {
 
     /**
      * What {@code work} gives run as a request of {@code accountId}, whose stores it reads, the request's own account
-     * restored after it, whatever it throws: a browser POST names its caller only in its form.
+     * restored after it, whatever it throws: an SES unsubscribe link names its account in its query.
      */
     public <T> T asAccount(String accountId, Supplier<T> work) {
         String own = this.accountId;

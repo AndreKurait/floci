@@ -5,6 +5,7 @@ import io.floci.aws.core.common.ProtocolErrorResponses;
 import io.floci.aws.core.common.RequestConnection;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.RequestOperationResolver;
+import io.floci.aws.core.common.ResteasyRequests;
 import io.floci.aws.services.iam.IamActionRegistry;
 import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.s3.model.S3AccessPoint;
@@ -102,10 +103,14 @@ public class S3AccessPointOperationFilter implements ContainerRequestFilter {
         }
     }
 
-    /** Whether the request is a POST to a bucket, naming no key, that S3 serves as a browser upload. */
-    private static boolean browserUpload(ContainerRequestContext ctx) {
+    /**
+     * Whether the request is a POST to a bucket, naming no key, that S3 serves as a browser upload: one with
+     * {@code ?delete} is a DeleteObjects, whatever its content type.
+     */
+    static boolean browserUpload(ContainerRequestContext ctx) {
         return HttpMethod.POST.equals(ctx.getMethod()) && !ctx.getUriInfo().getPathParameters().containsKey("key")
-                && S3Controller.browserUpload(ctx.getHeaderString(HttpHeaders.CONTENT_TYPE));
+                && S3Controller.browserUpload(ctx.getHeaderString(HttpHeaders.CONTENT_TYPE))
+                && !ResteasyRequests.queryParameters(ctx).containsKey("delete");
     }
 
     private static Response accessDenied() {
