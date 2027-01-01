@@ -328,7 +328,7 @@ public class ElbV2FrontendManager {
             return false;
         }
         selections.forEach((node, selection) -> {
-            if (selection.complete()) {
+            if (selection.complete() && !node.leaving) {
                 sources.register(node, node.attachment.transportAddress(), admitted(node, selection.listeners()));
             }
         });
