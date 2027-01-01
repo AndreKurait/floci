@@ -1,7 +1,9 @@
 package io.floci.aws.services.apigatewayv2.websocket;
 
 import com.sun.net.httpserver.HttpServer;
+import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.CallerCallAuthorizer;
+import io.floci.aws.core.common.ForwardedHeaderRelay;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
@@ -29,6 +31,7 @@ import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -40,7 +43,9 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 
 @ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class WebSocketIntegrationInvokerHttpTargetTest {
@@ -107,12 +112,29 @@ class WebSocketIntegrationInvokerHttpTargetTest {
         assertTrue(result.functionError().contains("link-local or metadata address"), result.functionError());
     }
 
-    @Test
-    void httpProxyStillReachesLoopbackBackend() {
-        IntegrationResult result = invoke("HTTP_PROXY", "http://127.0.0.1:" + backend.getAddress().getPort() + "/");
+    @ParameterizedTest
+    @ValueSource(strings = {"127.0.0.1", "0.0.0.0"})
+    void httpProxyStillReachesLoopbackBackend(String host) {
+        IntegrationResult result = invoke("HTTP_PROXY", "http://" + host + ":" + backend.getAddress().getPort() + "/");
 
         assertEquals(200, result.statusCode());
         assertEquals("ok", result.body());
+    }
+
+    /** Over TLS the relay is asked before the connection is made, which for a wildcard goes to the loopback address. */
+    @Test
+    void theRelayIsAskedForTheAddressAWildcardIsConnectedTo() throws Exception {
+        ForwardedHeaderRelay relay = mock(ForwardedHeaderRelay.class);
+        invoker = new WebSocketIntegrationInvoker(
+                mock(LambdaService.class), mock(AwsServiceRouter.class), JacksonConfig.jsonMapper(),
+                mock(VtlTemplateEngine.class), mock(EmulatorConfig.class, RETURNS_DEEP_STUBS),
+                mock(ServiceCallAuthorizer.class), mock(RegionResolver.class), mock(ServiceRoleCallAuthorizer.class),
+                mock(CallerCallAuthorizer.class), allowing(ApiGatewayIntegrationAuthorizer.class), relay);
+        String target = "https://0.0.0.0:" + backend.getAddress().getPort() + "/";
+
+        invoke("HTTP_PROXY", target);
+
+        verify(relay).reaches(InetAddress.getByName("127.0.0.1"), URI.create(target));
     }
 
     @ParameterizedTest

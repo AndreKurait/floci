@@ -616,7 +616,8 @@ viewer field encryption and profile-reference deletion constraints are outside t
   [TLS](../configuration/tls.md) on, and `aws:SecureTransport` is `false`. The viewer's address
   is in `X-Forwarded-For`, which reaches an API's backend and a function as from any other caller. A presigned request
   to an S3 origin is sent no forwarding header. Any other custom origin whose connection leads to Floci's own port,
-  such as one named by another host name of Floci, sees the same, with `aws:SecureTransport` as `true` over HTTPS.
+  such as one named by another host name of Floci, sees the address Floci connects from, and `aws:SecureTransport` as
+  `true` over HTTPS.
 - The eight AWS managed origin request policies are available by their AWS IDs through
   `GetOriginRequestPolicy` and `ListOriginRequestPolicies` (`Type` is `managed` or `custom`), and
   cannot be updated or deleted. The seven AWS managed cache policies with published settings

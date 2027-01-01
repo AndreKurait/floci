@@ -157,7 +157,7 @@ class CloudFrontFlociOriginProxyHeadersTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"localhost", OTHER_NAME})
+    @ValueSource(strings = {"localhost", OTHER_NAME, "0.0.0.0"})
     void aWebSocketApiSeesFlocisAddress(String origin) throws Exception {
         ApiGatewayV2Client apis = AwsTestClients.create(ApiGatewayV2Client.builder(), "test", Region.US_EAST_1);
         cleanup.register(apis::close);

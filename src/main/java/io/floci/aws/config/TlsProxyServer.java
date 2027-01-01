@@ -328,16 +328,24 @@ public class TlsProxyServer {
         }
     }
 
-    /** Whether a connection Floci makes to {@code address} stays on this host and is one {@link #listensOn} accepts. */
+    /**
+     * Whether a connection Floci makes to {@code address} stays on this host and is one the proxy's listeners accept.
+     * The address is the one connected to, so no wildcard ({@link NetworkExposureGuard#connectedTo}).
+     * Wider than {@link #listensOn}: a listener on {@code 0.0.0.0} accepts connections to this host's IPv6 addresses
+     * too, as Java binds it to both.
+     */
     public boolean listensOnOwn(InetAddress address) {
-        try {
-            // Java makes a connection to the wildcard address to the local host.
-            InetAddress target = address.isAnyLocalAddress() ? InetAddress.getLocalHost() : address;
-            return (target.isLoopbackAddress() || NetworkInterface.getByInetAddress(target) != null)
-                    && listensOn(target.getHostAddress());
-        } catch (SocketException | UnknownHostException e) {
-            return false;
-        }
+        String literal = address.getHostAddress();
+        return (address.isLoopbackAddress() || NetworkExposureGuard.isAddressOfThisHost(literal))
+                && (NetworkExposureGuard.isWildcard(host) || listensOn(literal));
+    }
+
+    /**
+     * As above, for a connection to the API's own listener: with TLS on, {@link TlsConfigSource} binds it to loopback
+     * and this proxy has the public address.
+     */
+    public boolean apiListensOnOwn(InetAddress address) {
+        return config.tls().enabled() ? LOOPBACK.equals(address.getHostAddress()) : listensOnOwn(address);
     }
 
     /**

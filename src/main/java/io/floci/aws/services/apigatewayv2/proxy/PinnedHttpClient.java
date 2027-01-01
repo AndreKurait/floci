@@ -107,6 +107,13 @@ public final class PinnedHttpClient {
         }
     }
 
+    /** Rejects a method that is not a token, the form RFC 9110 gives a method and a field name alike. */
+    static void requireValidMethod(String method) throws InvalidRequestHeaderException {
+        if (!HttpHeaderFields.isValidName(method)) {
+            throw new InvalidRequestHeaderException("invalid request method");
+        }
+    }
+
     /**
      * Connects to {@code address} and exchanges one request/response pair.
      *
@@ -121,7 +128,8 @@ public final class PinnedHttpClient {
      * @param tls        what an {@code https} target's certificate is held against, unused for {@code http}
      * @param relay      carries the forwarding headers when the connection leads to Floci itself, or null
      * @throws InvalidRequestHeaderException before connecting, when the Host header or any header
-     *                                       that would be written fails {@link #requireValidHeader}
+     *                                       that would be written fails {@link #requireValidHeader},
+     *                                       or the method is not a token
      */
     public static Response send(InetAddress address, URI target, String method, String hostHeader,
                                 Map<String, List<String>> headers, byte[] body, Duration timeout,
@@ -135,6 +143,7 @@ public final class PinnedHttpClient {
             requireValidHeader("Host", hostHeader);
         }
         requireValidHeaders(headers);
+        requireValidMethod(upperMethod);
 
         try (Socket connection = new Socket()) {
             connection.connect(new InetSocketAddress(address, port), CONNECT_TIMEOUT_MILLIS);

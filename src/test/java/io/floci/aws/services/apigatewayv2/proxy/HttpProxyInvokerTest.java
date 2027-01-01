@@ -2,12 +2,16 @@ package io.floci.aws.services.apigatewayv2.proxy;
 
 import com.sun.net.httpserver.Headers;
 import com.sun.net.httpserver.HttpServer;
+import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.ForwardedHeaderRelay;
 import io.floci.aws.services.apigatewayv2.model.Integration;
 import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -16,9 +20,11 @@ import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -29,6 +35,9 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 
 /**
  * Verifies {@link HttpProxyInvoker} forwards method, path, headers, and body
@@ -295,15 +304,31 @@ class HttpProxyInvokerTest {
                 "the target must be rejected before any connection is attempted");
     }
 
-    @Test
-    void stillReachesLoopbackBackend() {
-        Integration integration = httpProxyIntegration("http://127.0.0.1:" + backendPort + "/ok", null);
+    @ParameterizedTest
+    @ValueSource(strings = {"127.0.0.1", "0.0.0.0"})
+    void stillReachesLoopbackBackend(String host) {
+        Integration integration = httpProxyIntegration("http://" + host + ":" + backendPort + "/ok", null);
         RequestContext ctx = ctxFor("GET", "/wallet/x", "x", Map.of(), Map.of(), null, Map.of());
 
         ProxyResult result = new HttpProxyInvoker().invoke(integration, ctx);
 
         assertEquals(200, result.statusCode());
         assertNotNull(received.get(), "loopback backends must stay reachable");
+    }
+
+    /** The relay is asked before the connection is made, which for a wildcard goes to the loopback address. */
+    @ParameterizedTest
+    @ValueSource(strings = {"http", "https"})
+    void theRelayIsAskedForTheAddressAWildcardIsConnectedTo(String scheme) throws Exception {
+        ForwardedHeaderRelay relay = mock(ForwardedHeaderRelay.class);
+        String target = scheme + "://0.0.0.0:" + backendPort + "/ok";
+
+        RequestContext ctx = ctxFor("GET", "/wallet/x", "x", Map.of(), Map.of(), null, Map.of());
+
+        new HttpProxyInvoker(mock(EmulatorConfig.class, RETURNS_DEEP_STUBS), relay).invoke(
+                httpProxyIntegration(target, null), ctx);
+
+        verify(relay).reaches(InetAddress.getByName("127.0.0.1"), URI.create(target));
     }
 
     @Test
@@ -520,6 +545,26 @@ class HttpProxyInvokerTest {
         assertEquals("{\"message\":\"Bad Gateway: invalid request header value for x-payload\"}",
                 new String(result.body(), StandardCharsets.UTF_8));
         assertNull(received.get());
+    }
+
+    /** An integration's method is sent as it is set, and is one word. A name and an address take different clients. */
+    @ParameterizedTest
+    @ValueSource(strings = {"localhost", "127.0.0.1"})
+    void sendsOnlyAMethodThatIsAToken(String host) {
+        Integration integration = httpProxyIntegration("http://" + host + ":" + backendPort + "/ok", null);
+        RequestContext ctx = ctxFor("GET", "/wallet/x", "x", Map.of(), Map.of(), null, Map.of());
+        for (String method : List.of("GET\r\nX-Own: 1", "GET\n", "GET /", " ")) {
+            integration.setIntegrationMethod(method);
+
+            ProxyResult result = new HttpProxyInvoker().invoke(integration, ctx);
+
+            assertEquals(502, result.statusCode(), method);
+            assertNull(received.get(), method);
+        }
+
+        integration.setIntegrationMethod("PROPFIND");
+        assertEquals(200, new HttpProxyInvoker().invoke(integration, ctx).statusCode());
+        assertEquals("PROPFIND", received.get().method());
     }
 
     @Test

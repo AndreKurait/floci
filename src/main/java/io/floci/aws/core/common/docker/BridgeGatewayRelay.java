@@ -34,6 +34,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Lets containers reach a Floci that runs directly on a Linux host and listens only on loopback.
@@ -83,8 +84,8 @@ public class BridgeGatewayRelay {
     private final ContainerLifecycleManager lifecycleManager;
     private final TrustedNetworkDrivers trustedDrivers;
 
-    /** A server relaying on {@code gateway}. */
-    private record GatewayServer(String gateway, NetServer server) {}
+    /** A server relaying on {@code port} of {@code gateway}, {@code open} once it is bound. */
+    private record GatewayServer(String gateway, int port, NetServer server, AtomicBoolean open) {}
 
     private final List<GatewayServer> servers = new CopyOnWriteArrayList<>();
     /** Made by the first listener; guarded by this object's monitor. */
@@ -255,7 +256,7 @@ public class BridgeGatewayRelay {
         }
         NetServer netServer = vertx.createNetServer();
         netServer.connectHandler(front -> admit(front, netClient, target, port));
-        GatewayServer listening = new GatewayServer(gateway, netServer);
+        GatewayServer listening = new GatewayServer(gateway, port, netServer, new AtomicBoolean());
         servers.add(listening);
         return netServer.listen(port, gateway).onComplete(ar -> {
             if (ar.failed()) {
@@ -263,6 +264,7 @@ public class BridgeGatewayRelay {
             } else if (stopped || !servers.contains(listening)) {
                 netServer.close();
             } else {
+                listening.open().set(true);
                 LOG.infov("Containers reach Floci through {0}:{1}, relayed to {2}:{1}", gateway,
                         String.valueOf(port), target);
             }
@@ -420,6 +422,12 @@ public class BridgeGatewayRelay {
             LOG.debugv("Bridge gateway relay: not an IP literal: {0}", ip);
             return null;
         }
+    }
+
+    /** Whether the relay listens on {@code port} of {@code address}: a connection made there ends at Floci. */
+    public boolean listensOn(InetAddress address, int port) {
+        return servers.stream().anyMatch(listening -> listening.port() == port && listening.open().get()
+                && isAt(address, listening.gateway()));
     }
 
     /** Whether the relay carries connections to {@code port} of Floci's. */

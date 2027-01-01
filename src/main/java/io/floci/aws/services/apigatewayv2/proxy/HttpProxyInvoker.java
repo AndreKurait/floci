@@ -2,6 +2,7 @@ package io.floci.aws.services.apigatewayv2.proxy;
 
 import io.floci.aws.config.ContainerCaBundle;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.config.NetworkExposureGuard;
 import io.floci.aws.core.common.BoundedMaps;
 import io.floci.aws.core.common.ForwardedHeaderRelay;
 import io.floci.aws.core.common.Pem;
@@ -419,7 +420,7 @@ public class HttpProxyInvoker {
         if (pinned) {
             try {
                 URI target = URI.create(finalUrl);
-                return invokePinned(resolveNonMetadataTarget(target.getHost())[0], target, method, builder,
+                return invokePinned(resolveNonMetadataTarget(target.getHost()), target, method, builder,
                         options.timeout(), null);
             } catch (PinnedHttpClient.InvalidRequestHeaderException e) {
                 LOG.warnv("HTTP_PROXY: {0}", e.getMessage());
@@ -442,17 +443,17 @@ public class HttpProxyInvoker {
             return errorResult("Bad Gateway: invalid target URL: " + e.getMessage());
         }
 
-        switch (method.toUpperCase()) {
-            case "GET" -> hrb.GET();
-            case "HEAD" -> hrb.method("HEAD", HttpRequest.BodyPublishers.noBody());
-            case "OPTIONS" -> hrb.method("OPTIONS", HttpRequest.BodyPublishers.noBody());
-            default -> hrb.method(method.toUpperCase(),
-                    builder.body() != null
-                            ? HttpRequest.BodyPublishers.ofByteArray(builder.body())
-                            : HttpRequest.BodyPublishers.noBody());
-        }
-
         try {
+            PinnedHttpClient.requireValidMethod(method);
+            switch (method.toUpperCase()) {
+                case "GET" -> hrb.GET();
+                case "HEAD" -> hrb.method("HEAD", HttpRequest.BodyPublishers.noBody());
+                case "OPTIONS" -> hrb.method("OPTIONS", HttpRequest.BodyPublishers.noBody());
+                default -> hrb.method(method.toUpperCase(),
+                        builder.body() != null
+                                ? HttpRequest.BodyPublishers.ofByteArray(builder.body())
+                                : HttpRequest.BodyPublishers.noBody());
+            }
             for (Map.Entry<String, List<String>> e : builder.headers().entrySet()) {
                 if (RESTRICTED.contains(e.getKey().toLowerCase())) continue;
                 for (String v : e.getValue()) {
@@ -470,7 +471,7 @@ public class HttpProxyInvoker {
 
         try {
             URI target = hrb.build().uri();
-            InetAddress address = resolveNonMetadataTarget(target.getHost())[0];
+            InetAddress address = resolveNonMetadataTarget(target.getHost());
             if (forwardedHeaders != null && forwardedHeaders.reaches(address, target)) {
                 return invokePinned(address, target, method, builder, options.timeout(),
                         clientFor(options).sslContext());
@@ -495,11 +496,13 @@ public class HttpProxyInvoker {
         }
     }
 
-    private InetAddress[] resolveNonMetadataTarget(String host) throws IOException {
+    /** The address the connection to {@code host} is made to. */
+    private InetAddress resolveNonMetadataTarget(String host) throws IOException {
         if (host == null || host.isBlank()) {
             throw new IOException("integration URI has no host");
         }
-        return SsrfProtection.rejectMetadataAddresses(resolver.resolve(host), host);
+        return NetworkExposureGuard.connectedTo(
+                SsrfProtection.rejectMetadataAddresses(resolver.resolve(host), host)[0]);
     }
 
     private static boolean isNamedHost(String url) {
