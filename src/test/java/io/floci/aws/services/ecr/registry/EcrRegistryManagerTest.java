@@ -1876,6 +1876,30 @@ class EcrRegistryManagerTest {
         verify(lifecycleManager).removeOwnedVolume(REGISTRY_VOLUME);
     }
 
+    // Catches: a stop with ECR in memory that removes the images which ECR's records in the same directory name.
+    @Test
+    void aRegistryVolumeOfRecordsInTheDirectoryStaysWhileEcrIsInMemory(@TempDir Path directory) {
+        DockerClient marks = StateDirectories.docker(new HashMap<>());
+        StateDirectories.start(directory, null, 4566, marks);
+        when(storage.persistentPath()).thenReturn(directory.toString());
+        Map<String, String> onRecord = FlociOwnership.labels(config);
+        assertTrue(onRecord.containsKey(ContainerStorageHelper.STATE_LABEL));
+        StateDirectories.startMixed(directory, 4566, "memory", Map.of("ec2", "persistent"), marks);
+        memoryRunThatMakesItsVolume();
+        when(lifecycleManager.tryVolumeLabels(REGISTRY_VOLUME)).thenReturn(Optional.of(onRecord));
+        manager.ensureStarted();
+
+        manager.pruneStorage();
+        verify(lifecycleManager, never()).removeOwnedVolume(anyString());
+
+        Map<String, String> ours = FlociOwnership.labels(config);
+        memoryRunThatMakesItsVolume();
+        when(lifecycleManager.tryVolumeLabels(REGISTRY_VOLUME)).thenReturn(Optional.of(ours));
+        manager.ensureStarted();
+        manager.pruneStorage();
+        verify(lifecycleManager).removeOwnedVolume(REGISTRY_VOLUME);
+    }
+
     private void memoryRunThatMakesItsVolume() {
         when(storage.mode()).thenReturn("memory");
         when(lifecycleManager.createAndStart(any(), any(Consumer.class))).thenReturn(

@@ -8076,6 +8076,29 @@ class Ec2ContainerManagerTest {
         verify(harness.lifecycleManager, never()).removeIfExistsStrict("c-kept");
     }
 
+    // Catches: a start with EC2 in memory that removes the instances EC2's records in the same directory name.
+    @Test
+    void reconcileOrphanedContainersLeavesTheInstancesOfRecordsInTheDirectoryWhileEc2IsInMemory(
+            @TempDir Path directory) {
+        DockerClient volumes = StateDirectories.docker(new HashMap<>());
+        Map<String, String> ec2 = Map.of(Ec2ContainerManager.LABEL_SERVICE, Ec2ContainerManager.SERVICE_VALUE);
+        Map<String, String> onRecord = FlociOwnership.labels(StateDirectories.start(directory, null, 4680, volumes), ec2);
+        Map<String, String> ours = FlociOwnership.labels(StateDirectories.startMixed(directory, 4680, "memory",
+                Map.of("emrserverless", "persistent"), volumes), ec2);
+        LaunchHarness harness = reconcileHarness(true, 4680);
+        EmulatorConfig.StorageConfig storage = mock(EmulatorConfig.StorageConfig.class);
+        when(storage.persistentPath()).thenReturn(directory.toString());
+        when(harness.config.storage()).thenReturn(storage);
+        stubContainerListing(harness.dockerClient, withOwners("c-on-record", onRecord, "i-on-record"),
+                withOwners("c-orphan", ours, "i-orphan"));
+
+        int removed = harness.manager.reconcileOrphanedContainers((region, instanceId) -> false);
+
+        assertEquals(1, removed);
+        verify(harness.lifecycleManager).removeIfExistsStrict("c-orphan");
+        verify(harness.lifecycleManager, never()).removeIfExistsStrict("c-on-record");
+    }
+
     @Test
     void reconcileOrphanedContainersFindsOwnersUnderTheLegacyKeyOrBoth() {
         LaunchHarness harness = reconcileHarness(true, 4680);

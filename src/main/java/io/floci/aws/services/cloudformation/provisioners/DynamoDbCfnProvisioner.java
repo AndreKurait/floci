@@ -374,6 +374,9 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
         // A global table's policy lives on each replica: the one in the stack's Region is this table's.
         DynamoDbCfnReplicas.Regions regions = globalTable
                 ? DynamoDbCfnReplicas.declared(props, region, engine) : null;
+        if (globalTable) {
+            DynamoDbCfnReplicas.requireValid(props, regions, ctx);
+        }
         JsonNode ownReplica = globalTable ? localReplica(props, region, engine) : null;
         DynamoDbCfnReplicaMembership.Declared member = globalTable
                 ? DynamoDbCfnReplicaMembership.declared(props, ctx) : null;
@@ -1406,7 +1409,7 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /** Refuses a list or an object, which would otherwise resolve to blank and read as an omitted member. */
-    private static void requireScalar(JsonNode spec, String member, String type, ProvisionContext ctx) {
+    static void requireScalar(JsonNode spec, String member, String type, ProvisionContext ctx) {
         JsonNode value = ctx.engine().resolveNodeOmittingNoValue(spec.get(member));
         if (value != null && value.isContainer()) {
             throw CfnPropertyTypes.templateMismatch(member, type, value.isArray() ? "JSONArray" : "JSONObject");

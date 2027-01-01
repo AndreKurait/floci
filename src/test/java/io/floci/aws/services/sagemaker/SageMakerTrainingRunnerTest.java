@@ -10,6 +10,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLogSink;
@@ -25,6 +26,7 @@ import io.floci.aws.testing.InMemoryStorageFactory;
 import io.floci.aws.testing.UnenforcedS3Access;
 import io.floci.aws.testutil.SharedDaemon;
 import io.floci.core.docker.ContainerDetector;
+import io.floci.core.docker.DockerHostResolver;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream;
 import org.junit.jupiter.api.Test;
@@ -101,24 +103,49 @@ class SageMakerTrainingRunnerTest {
         runner.clear();
         runner.afterReset();
 
-        SageMakerService service = mock(SageMakerService.class);
-        CountDownLatch reported = new CountDownLatch(1);
         TrainingJobResource job = new TrainingJobResource();
         job.trainingJobName = "after-reset";
         job.region = "us-east-1";
         job.algorithmSpecification = Map.of("TrainingImage", "busybox:stable");
-        // A latch rather than verify(timeout): updateTrainingJob is synchronized, and a timed
-        // verify holds the mock's monitor while it polls, blocking the very call it waits for.
-        doAnswer(invocation -> {
-            reported.countDown();
-            return true;
-        }).when(service).updateTrainingJob(job);
-        runner.runAsync(job, service);
 
         // The mocked Docker helpers fail the run at once, and every run that executes reports its
         // outcome, so the report proves the new pool accepted and ran the work.
-        assertTrue(reported.await(5, TimeUnit.SECONDS));
-        runner.stopManagedContainers();
+        runAndAwait(runner, job);
+    }
+
+    @Test
+    void environmentOfTheRequestReachesTheContainerAndKeepsFlocisOwnVariables() throws InterruptedException {
+        EmulatorConfig config = StateDirectories.config();
+        when(config.port()).thenReturn(4566);
+        when(config.docker().network()).thenReturn(Optional.empty());
+        when(config.services().sagemaker().dockerNetwork()).thenReturn(Optional.empty());
+        when(config.docker().resourceNamespace()).thenReturn(Optional.empty());
+        when(config.docker().logMaxSize()).thenReturn("10m");
+        when(config.docker().logMaxFile()).thenReturn("3");
+        ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
+        when(lifecycle.create(any(ContainerSpec.class))).thenThrow(new IllegalStateException("not started"));
+        SageMakerTrainingRunner runner = new SageMakerTrainingRunner(
+                new ContainerBuilder(config, mock(DockerHostResolver.class), mock(EmbeddedDnsServer.class)), lifecycle,
+                mock(ContainerLogStreamer.class), config, mock(ContainerDetector.class), mock(ServiceRoleS3Access.class),
+                JacksonConfig.jsonMapper(), mock(SageMakerGpuResolver.class));
+        String arn = "arn:aws:sagemaker:us-east-1:000000000000:training-job/env-job";
+        TrainingJobResource job = new TrainingJobResource();
+        job.trainingJobName = "env-job";
+        job.trainingJobArn = arn;
+        job.region = "us-east-1";
+        job.accountId = "000000000000";
+        job.algorithmSpecification = Map.of("TrainingImage", "busybox:stable");
+        job.environment = Map.of("MODE", "dev", "TRAINING_JOB_NAME", "other", "AWS_ENDPOINT_URL", "http://other");
+
+        runAndAwait(runner, job);
+
+        ArgumentCaptor<ContainerSpec> spec = ArgumentCaptor.forClass(ContainerSpec.class);
+        verify(lifecycle).create(spec.capture());
+        String endpoint = "http://host.docker.internal:4566";
+        assertEquals(List.of("AWS_ACCESS_KEY_ID=test", "AWS_DEFAULT_REGION=us-east-1", "AWS_ENDPOINT_URL=" + endpoint,
+                "AWS_REGION=us-east-1", "AWS_SECRET_ACCESS_KEY=test", "AWS_SESSION_TOKEN=test",
+                "FLOCI_ENDPOINT=" + endpoint, "MODE=dev", "SAGEMAKER_REGION=us-east-1", "TRAINING_JOB_ARN=" + arn,
+                "TRAINING_JOB_NAME=env-job"), spec.getValue().env().stream().sorted().toList());
     }
 
     @Test
@@ -198,6 +225,7 @@ class SageMakerTrainingRunnerTest {
         job.region = "us-east-1";
         job.accountId = "000000000000";
         job.algorithmSpecification = Map.of("TrainingImage", "busybox:stable");
+        job.environment = Map.of("AWS_ACCESS_KEY_ID", "OWN", "AWS_EC2_METADATA_DISABLED", "false");
         doAnswer(invocation -> {
             reported.countDown();
             return true;
@@ -211,6 +239,8 @@ class SageMakerTrainingRunnerTest {
         assertEquals(!iamEnforced, env.getValue().contains("AWS_ACCESS_KEY_ID=test"), env.getValue().toString());
         assertEquals(!iamEnforced, env.getValue().contains("AWS_SESSION_TOKEN=test"), env.getValue().toString());
         assertEquals(iamEnforced, env.getValue().contains("AWS_EC2_METADATA_DISABLED=true"), env.getValue().toString());
+        // The keys a request gives its container are its owner's choice.
+        assertEquals(iamEnforced, env.getValue().contains("AWS_ACCESS_KEY_ID=OWN"), env.getValue().toString());
         runner.stopManagedContainers();
     }
 

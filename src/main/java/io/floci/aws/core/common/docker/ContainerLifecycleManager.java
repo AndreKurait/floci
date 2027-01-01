@@ -1720,7 +1720,7 @@ public class ContainerLifecycleManager implements ContainerTeardown {
      */
     public void ensureOwnedVolume(String volumeName, Map<String, String> labels) {
         Map<String, String> wanted = new LinkedHashMap<>(labels == null ? Map.of() : labels);
-        wanted.putAll(FlociOwnership.labels(config));
+        wanted.putAll(FlociOwnership.labels(config, wanted));
         InspectVolumeResponse volume;
         try {
             volume = dockerClient.inspectVolumeCmd(volumeName).exec();
@@ -1769,7 +1769,7 @@ public class ContainerLifecycleManager implements ContainerTeardown {
             labels.putAll(specLabels);
         }
         if (labels.containsKey(ContainerStorageHelper.OWNER_LABEL)) {
-            FlociOwnership.labels(config).forEach(labels::putIfAbsent);
+            FlociOwnership.labels(config, labels).forEach(labels::putIfAbsent);
         }
         return ContainerStorageHelper.CONTAINER_LABEL_ALIASES.withLegacyAliases(labels);
     }

@@ -2923,7 +2923,7 @@ public class VpcRoutingManager implements ContainerTeardown, Resettable, Account
     private String createPublicNetwork(String name, String subnet) {
         Map<String, String> labels = new LinkedHashMap<>(ContainerStorageHelper.defaultLabels(config));
         labels.put(ContainerStorageHelper.COMPONENT_LABEL, COMPONENT);
-        labels.putAll(FlociOwnership.labels(config));
+        labels.putAll(FlociOwnership.labels(config, Map.of(ContainerStorageHelper.SERVICE_LABEL, "ec2")));
         CreateNetworkCmd create = docker.createNetworkCmd().withName(name).withInternal(false)
                 .withOptions(Map.of("com.docker.network.bridge.enable_ip_masquerade", "false"))
                 .withLabels(ContainerStorageHelper.CONTAINER_LABEL_ALIASES.withLegacyAliases(labels));

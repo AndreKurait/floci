@@ -300,7 +300,7 @@ public class Ec2GuestVmVolumes {
         Map<String, String> volumeLabels = new LinkedHashMap<>(ContainerStorageHelper.defaultLabels(config));
         volumeLabels.putAll(ContainerStorageHelper.resourceIdentityLabels("ec2", volume.getVolumeId(),
                 instance.getOwnerId() != null ? instance.getOwnerId() : "default", volume.getRegion()));
-        volumeLabels.putAll(FlociOwnership.labels(config));
+        volumeLabels.putAll(FlociOwnership.labels(config, volumeLabels));
         volumeLabels.put(EBS_VOLUME_LABEL, volume.getVolumeId());
         lifecycleManager.ensureVolume(ebsVolumeName(volume.getVolumeId()), volumeLabels);
         if (!isOwn(dockerClient.inspectVolumeCmd(ebsVolumeName(volume.getVolumeId())).exec(), volume.getVolumeId())) {

@@ -43,6 +43,7 @@ import io.floci.aws.core.common.docker.ContainerLiveness;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.CurrentContainerNetworkResolver;
+import io.floci.aws.core.common.docker.FlociOwnership;
 import io.floci.aws.core.common.docker.ImagePullPolicy;
 import io.floci.aws.core.common.docker.LaunchImage;
 import io.floci.aws.core.common.docker.StateDirectories;
@@ -6897,6 +6898,33 @@ class EmrClusterStorageTest {
 
         verify(lifecycle, times(2)).removeOwnedVolumeOutcome("made");
         verify(lifecycle, never()).removeOwnedVolumeOutcome("before");
+    }
+
+    // Catches: a start with EMR in memory that removes the data of the clusters EMR's records in the same directory name.
+    @Test
+    void aSweepInMemoryLeavesTheVolumesOfRecordsInTheDirectory(@TempDir Path directory) {
+        DockerClient marks = StateDirectories.docker(new HashMap<>());
+        Map<String, String> ofCluster = ownedLabels("j-1", "123456789012", "emr-storage");
+        StateDirectories.startMixed(directory, config, "persistent", Map.of(), marks);
+        InspectVolumeResponse onRecord = volumeOf("on-record", ofCluster);
+        StateDirectories.startMixed(directory, config, "memory", Map.of("ec2", "persistent"), marks);
+        InspectVolumeResponse left = volumeOf("left", ofCluster);
+        dockerHas(List.of(), List.of());
+        nodeVolumes(onRecord, left);
+
+        storage.removeAllBut(Set.of());
+        storage.removeHistoriesBut(Set.of());
+
+        verify(lifecycle, times(2)).removeOwnedVolumeOutcome("left");
+        verify(lifecycle, never()).removeOwnedVolumeOutcome("on-record");
+    }
+
+    private InspectVolumeResponse volumeOf(String name, Map<String, String> resource) {
+        Map<String, String> labels = new HashMap<>(resource);
+        labels.putAll(FlociOwnership.labels(config, resource));
+        InspectVolumeResponse volume = nodeVolume(name, HOST, true);
+        when(volume.getLabels()).thenReturn(labels);
+        return volume;
     }
 
     // Catches: a volume that may be a state directory's is removed because Docker did not say.

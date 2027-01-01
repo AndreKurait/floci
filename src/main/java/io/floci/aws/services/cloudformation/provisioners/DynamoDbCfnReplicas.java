@@ -2,12 +2,14 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.dynamodb.DynamoDbConsistencyChange;
 import io.floci.aws.services.dynamodb.DynamoDbFacade;
 import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Scope;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.JsonNodeType;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
@@ -18,6 +20,9 @@ import java.util.List;
  * {@code MultiRegionConsistency} and the witness.
  */
 final class DynamoDbCfnReplicas {
+
+    private static final String CONSISTENCY = "MultiRegionConsistency";
+    private static final String WITNESSES = "GlobalTableWitnesses";
 
     /** Null members are not declared. */
     record Regions(List<String> replicas, String mode, String witness) {}
@@ -43,17 +48,54 @@ final class DynamoDbCfnReplicas {
                 replicas.add(region);
             }
         }
-        List<String> witnesses = regions(props, "GlobalTableWitnesses", engine);
-        if (witnesses.size() > 1) {
-            throw new AwsException("ValidationError", "GlobalTableWitnesses can name one witness", 400);
-        }
-        String mode = props == null || !props.has("MultiRegionConsistency") ? ""
-                : engine.resolve(props.get("MultiRegionConsistency"));
-        if (!mode.isBlank() && !DynamoDbConsistencyChange.MODES.contains(mode)) {
-            throw new AwsException("ValidationError",
-                    "MultiRegionConsistency must be one of " + DynamoDbConsistencyChange.MODES, 400);
-        }
+        List<String> witnesses = regions(props, WITNESSES, engine);
+        String mode = props == null || !props.has(CONSISTENCY) ? "" : engine.resolve(props.get(CONSISTENCY));
         return new Regions(replicas, mode.isBlank() ? null : mode, witnesses.isEmpty() ? null : witnesses.getFirst());
+    }
+
+    /**
+     * Refuses a consistency and witnesses that AWS makes no global table of the {@code declared} Regions with. A stack
+     * that has them already keeps them.
+     */
+    static void requireValid(JsonNode props, Regions declared, ProvisionContext ctx) {
+        if (props == null || ctx.takesFormerValues()
+                || ctx.leaves(DynamoDbCfnProvisioner.GLOBAL_TABLE, props, CONSISTENCY, WITNESSES)) {
+            return;
+        }
+        DynamoDbCfnProvisioner.requireScalar(props, CONSISTENCY, "String", ctx);
+        String mode = ctx.resolveOptionalWritten(props, CONSISTENCY);
+        if (mode != null && !DynamoDbConsistencyChange.MODES.contains(mode)) {
+            throw CfnPropertyTypes.modelValidation("#/" + CONSISTENCY + ": " + mode + " is not a valid enum value)");
+        }
+        JsonNode witness = witness(props, ctx);
+        if (witness != null && !DynamoDbConsistencyChange.STRONG.equals(mode)) {
+            throw new AwsException("InvalidRequest",
+                    "Witnesses are not supported for global tables with MultiRegionConsistency set to EVENTUAL", 400);
+        }
+        if (mode != null && declared.replicas().isEmpty()) {
+            throw new AwsException("InvalidRequest", "You cannot specify the MultiRegionConsistency property for a "
+                    + "GlobalTable resource with only one region", 400);
+        }
+        if (witness != null && ctx.resolveOptionalWritten(witness, "Region") == null) {
+            throw SmithyValidationErrors.validationException(
+                    SmithyValidationErrors.notNull("globalTableWitnessUpdates.1.member.create.regionName"));
+        }
+    }
+
+    private static JsonNode witness(JsonNode props, ProvisionContext ctx) {
+        JsonNode witnesses = ctx.engine().resolvePropertyShape(props.get(WITNESSES));
+        if (witnesses == null || witnesses.isNull()) {
+            return null;
+        }
+        CfnPropertyTypes.requireType(WITNESSES, witnesses, JsonNodeType.ARRAY);
+        if (witnesses.size() != 1) {
+            throw CfnPropertyTypes.modelValidation("#/" + WITNESSES + ": expected "
+                    + (witnesses.isEmpty() ? "minimum" : "maximum") + " item count: 1, found: " + witnesses.size() + ")");
+        }
+        JsonNode witness = ctx.engine().resolvePropertyShape(witnesses.get(0));
+        CfnPropertyTypes.requireType("0", witness, JsonNodeType.OBJECT);
+        DynamoDbCfnProvisioner.requireScalar(witness, "Region", "String", ctx);
+        return witness;
     }
 
     private static List<String> regions(JsonNode props, String property, CloudFormationTemplateEngine engine) {

@@ -8,17 +8,25 @@ import io.floci.core.storage.StorageSettings;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
+import java.lang.reflect.Method;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.TreeMap;
+import java.util.TreeSet;
+import java.util.regex.Pattern;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -110,6 +118,58 @@ class StateDirectoryIdTest {
         assertEquals("4566", FlociOwnership.namePort(config));
         verifyNoInteractions(storage);
         assertFalse(Files.exists(directory.resolve(StateDirectoryId.FILE)));
+    }
+
+    // Catches: a directory whose records name an instance or a cluster, but that has no ID to put on it.
+    @ParameterizedTest
+    @CsvSource({"ec2, persistent", "ec2, hybrid", "aps, wal", "emrserverless, persistent", "redshift, persistent"})
+    void aServiceWithItsRecordsInTheDirectoryGivesAFlociInMemoryItsId(String service, String mode) {
+        EmulatorConfig mixed = StateDirectories.startMixed(directory, 4566, "memory", Map.of(service, mode), docker);
+
+        assertEquals(id(mixed), id(StateDirectories.start(directory, null, 4566, docker)));
+    }
+
+    @Test
+    void servicesThatAreInMemoryAsWellGiveAFlociInMemoryNoId() {
+        EmulatorConfig config = StateDirectories.startMixed(directory, 4566, "memory", Map.of("ec2", "memory"), docker);
+
+        assertEquals(Optional.empty(), StateDirectoryId.of(config));
+        assertFalse(Files.exists(directory.resolve(StateDirectoryId.FILE)));
+    }
+
+    /** The names are those of EC2's networks and routers, which are found again only where its records are. */
+    @Test
+    void theNamesKeepTheFirstPortWhileEc2KeepsItsRecordsInTheDirectory() {
+        StateDirectories.start(directory, null, 4566, docker);
+
+        assertEquals("4566", FlociOwnership.namePort(
+                StateDirectories.startMixed(directory, 4577, "memory", Map.of("ec2", "persistent"), docker)));
+        assertEquals("4577", FlociOwnership.namePort(
+                StateDirectories.startMixed(directory, 4577, "memory", Map.of("aps", "persistent"), docker)));
+        assertEquals("4577", FlociOwnership.namePort(
+                StateDirectories.startMixed(directory, 4577, "persistent", Map.of("ec2", "memory"), docker)));
+    }
+
+    // Catches: a service that leaves what another state directory keeps alone and can have a storage mode of its own, but
+    // whose mode nobody asks for: its records in the directory would give it no ID, or its records in memory one.
+    @Test
+    void everyServiceThatLeavesAnotherDirectorysThingsAloneHasItsOwnModeAsked() throws IOException {
+        Pattern asks = Pattern.compile("\\.(keptByAnotherState|ofAnotherState|removeStaleDataContainerStrict)\\(");
+        Path services = Path.of("src/main/java/io/floci/aws/services");
+        Set<String> asking = new TreeSet<>();
+        try (Stream<Path> sources = Files.walk(services)) {
+            for (Path source : sources.filter(file -> file.toString().endsWith(".java")).toList()) {
+                if (asks.matcher(Files.readString(source)).find()) {
+                    asking.add(services.relativize(source).getName(0).toString());
+                }
+            }
+        }
+        assertEquals(Set.of("aps", "ec2", "ecr", "eks", "emr", "emrserverless", "redshift"), asking);
+
+        Set<String> withAModeOfTheirOwn = Arrays.stream(EmulatorConfig.ServiceStorageOverrides.class.getMethods())
+                .map(Method::getName).filter(asking::contains).collect(Collectors.toSet());
+        assertEquals(withAModeOfTheirOwn,
+                StateDirectoryId.ownModes(StateDirectories.config(directory, null, 4566)).keySet());
     }
 
     @Test

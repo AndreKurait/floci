@@ -855,7 +855,7 @@ public class ScraperCollectorManager
         Map<String, String> labels = new HashMap<>(ContainerStorageHelper.resourceIdentityLabels(SERVICE,
                 scraperId, accountId, region));
         labels.put(ContainerStorageHelper.COMPONENT_LABEL, COMPONENT);
-        labels.putAll(FlociOwnership.labels(config));
+        labels.putAll(FlociOwnership.labels(config, labels));
         return labels;
     }
 

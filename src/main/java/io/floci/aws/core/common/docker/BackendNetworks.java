@@ -412,7 +412,7 @@ public class BackendNetworks implements ContainerTeardown {
         Map<String, String> labels = new LinkedHashMap<>(ContainerStorageHelper.defaultLabels(config));
         labels.put(ContainerStorageHelper.COMPONENT_LABEL, COMPONENT);
         labels.put(ContainerStorageHelper.SERVICE_LABEL, service);
-        labels.putAll(FlociOwnership.labels(config));
+        labels.putAll(FlociOwnership.labels(config, labels));
         try {
             docker.createNetworkCmd().withName(name).withDriver("bridge").withInternal(internal).withOptions(options)
                     .withLabels(ContainerStorageHelper.CONTAINER_LABEL_ALIASES.withLegacyAliases(labels)).exec();
