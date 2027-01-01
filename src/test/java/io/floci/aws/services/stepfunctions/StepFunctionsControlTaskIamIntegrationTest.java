@@ -66,6 +66,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 @TestProfile(IamEnforcementProfile.class)
 class StepFunctionsControlTaskIamIntegrationTest {
     private static final String ACCOUNT = "000000000472";
+    private static final String OTHER_ACCOUNT = "000000000478";
     private static final String REGION = "us-east-1";
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String READ_ONLY = allow("*", "sns:ListTopics");
@@ -567,6 +568,65 @@ class StepFunctionsControlTaskIamIntegrationTest {
                 .jsonPath().getString("status"));
     }
 
+    private Response listAliases(String trust, String policy, Map<String, Object> credentials) throws Exception {
+        return call("kms:listAliases", role(trust, policy), credentials);
+    }
+
+    private Response call(String api, String role, Map<String, Object> credentials) throws Exception {
+        Map<String, Object> task = new LinkedHashMap<>(Map.of("Type", "Task", "Resource",
+                "arn:aws:states:::aws-sdk:" + api, "Parameters", Map.of(), "End", true));
+        task.putAll(credentials);
+        return terminal(start(machine("sfn-control-" + UUID.randomUUID(), task, role), "{}"));
+    }
+
+    @Test
+    void anActionOfAnyService_isDecidedByTheServiceOnTheTasksRole() throws Exception {
+        Response allowed = listAliases(STATES_TRUST, allow("*", "kms:ListAliases"), Map.of());
+        assertEquals("SUCCEEDED", allowed.jsonPath().getString("status"), allowed.asString());
+
+        Response denied = listAliases(STATES_TRUST, READ_ONLY, Map.of());
+        assertFailed(denied, "Kms.KmsException");
+        assertTrue(denied.jsonPath().getString("cause").contains("is not authorized to perform: kms:ListAliases"),
+                denied.asString());
+    }
+
+    @Test
+    void anActionOfAnyService_runsAsTheCredentialsRole() throws Exception {
+        String credentials = role(STATES_TRUST.replace("\"Service\":\"states.amazonaws.com\"",
+                "\"AWS\":\"arn:aws:iam::" + ACCOUNT + ":root\""), allow("*", "kms:ListAliases"));
+
+        Response allowed = listAliases(STATES_TRUST, ASSUME, Map.of("Credentials", Map.of("RoleArn", credentials)));
+        assertEquals("SUCCEEDED", allowed.jsonPath().getString("status"), allowed.asString());
+        assertFailed(listAliases(STATES_TRUST, allow("*", "kms:ListAliases"),
+                Map.of("Credentials", Map.of("RoleArn", credentials))), "States.TaskFailed");
+    }
+
+    /** The execution role assumes the role of the task's Credentials, whose account the call then runs in. */
+    @Test
+    void anActionOfAnyService_runsInTheAccountOfTheCredentialsRole() throws Exception {
+        String read = allow("*", "events:DescribeEventBus");
+        String executionRole = role(STATES_TRUST, allow("*", "events:DescribeEventBus", "sts:AssumeRole"));
+        String foreignRole = sfn().role(OTHER_ACCOUNT, "sfn-control-", trusting(executionRole), read);
+        String forStepFunctions = sfn().role(OTHER_ACCOUNT, "sfn-control-", STATES_TRUST, read);
+
+        assertEventBusOf(ACCOUNT, call("eventbridge:describeEventBus", executionRole, Map.of()));
+        assertEventBusOf(OTHER_ACCOUNT, call("eventbridge:describeEventBus", executionRole,
+                Map.of("Credentials", Map.of("RoleArn", foreignRole))));
+        assertFailed(call("eventbridge:describeEventBus", executionRole,
+                Map.of("Credentials", Map.of("RoleArn", forStepFunctions))), "States.TaskFailed");
+    }
+
+    private static void assertEventBusOf(String account, Response completed) {
+        assertEquals("SUCCEEDED", completed.jsonPath().getString("status"), completed.asString());
+        assertEquals("arn:aws:events:" + REGION + ":" + account + ":event-bus/default",
+                MAPPER.readTree(completed.jsonPath().getString("output")).path("Arn").stringValue());
+    }
+
+    @Test
+    void anActionOfAnyService_needsARoleThatTrustsStepFunctions() throws Exception {
+        assertFailed(listAliases(CLOUDFORMATION_TRUST, allow("*", "kms:ListAliases"), Map.of()), "States.TaskFailed");
+    }
+
     /** Not a form EMR serves, whatever the role is allowed. */
     @Test
     void aFormAnIntegrationDoesNotServeKeepsItsAnswer() throws Exception {
@@ -581,9 +641,8 @@ class StepFunctionsControlTaskIamIntegrationTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"aws-sdk:scheduler:getSchedule", "aws-sdk:sfn:describeExecution", "aws-sdk:s3:getObject",
-            "s3:getObject", "dynamodb:query", "aws-sdk:rdsdata:batchExecuteStatement", "aws-sdk:lambda:invoke",
-            "aws-sdk:secretsmanager:getSecretValue"})
+    @ValueSource(strings = {"aws-sdk:scheduler:getSchedule", "aws-sdk:s3:getObject", "s3:getObject",
+            "dynamodb:query", "aws-sdk:rdsdata:batchExecuteStatement", "aws-sdk:lambda:invoke"})
     void anApiNoIntegrationServesKeepsItsAnswerForARoleWithNoPermissions(String integration) throws Exception {
         Map<String, Object> task = new LinkedHashMap<>(Map.of("Type", "Task",
                 "Resource", "arn:aws:states:::" + integration, "Parameters", Map.of("Name", "n"), "End", true));
