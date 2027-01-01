@@ -69,6 +69,7 @@ import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -181,15 +182,17 @@ class ElbV2FlociTargetIntegrationTest {
         listen("HTTP1", LOOPBACK, RestAssured.port);
         signIn(page);
 
-        Map<String, Integer> expected = Map.of(page, 401, api + "/orders/p%61ge", 401, page + ";v=1", 404,
-                "/" + page, 400, api + "//orders/page", 400, api + "/orders%2Fpage", 400,
-                api + "/a%2F..%2Forders/page", 400);
+        Map<String, Integer> expected = Map.of(page, 401, api + "/orders/p%61ge", 401, page + ";v=1", 404);
         Map<String, Integer> answers = new HashMap<>();
         for (String path : expected.keySet()) {
             answers.put(path, asSent(path));
         }
 
         assertEquals(expected, answers);
+        for (String path : List.of("/" + page, api + "//orders/page", api + "/orders%2Fpage",
+                api + "/a%2F..%2Forders/page")) {
+            assertRefused(path);
+        }
         assertTrue(received.isEmpty(), received::toString);
     }
 
@@ -214,7 +217,7 @@ class ElbV2FlociTargetIntegrationTest {
 
         assertEquals(401, asSent(PAGE));
         assertEquals(401, asSent("/a/.." + PAGE));
-        assertEquals(400, asSent("/a//b/../.." + PAGE));
+        assertRefused("/a//b/../.." + PAGE);
     }
 
     @Test
@@ -224,7 +227,7 @@ class ElbV2FlociTargetIntegrationTest {
         signIn("/*", 2);
 
         assertEquals(401, asSent(PAGE));
-        assertEquals(400, asSent("/open//a/../.." + PAGE));
+        assertRefused("/open//a/../.." + PAGE);
     }
 
     @Test
@@ -251,8 +254,19 @@ class ElbV2FlociTargetIntegrationTest {
         }
         for (String path : List.of("/shop/a%2F.." + PAGE, "/shop/find?page=a%2F.." + PAGE,
                 "/shop/find?page=a//b/../.." + PAGE, "/shop/a/../../shop" + PAGE, "/a/../shop" + PAGE)) {
-            assertEquals(400, asSent(path), path);
+            assertRefused(path);
         }
+    }
+
+    /** The expression sees the path as the client sent it, the rule's condition the normalized one. */
+    @Test
+    void aPathIsRefusedWhenItsDotSegmentsChangeWhatTheRewriteMakesOfIt() throws Exception {
+        listen("HTTP1", LOOPBACK, RestAssured.port);
+        forward("/_localstack/*", "^/_localstack/(.*)$", "/rewritten/$1");
+
+        assertNotEquals(200, asSent(PAGE));
+        assertRefused("/a/.." + PAGE);
+        assertRefused("/_localstack/a/../.." + PAGE);
     }
 
     /** The answer does not depend on the listener's other rules. */
@@ -265,7 +279,7 @@ class ElbV2FlociTargetIntegrationTest {
         }
         for (String path : List.of("/a%2F.." + PAGE, "/a//b/../.." + PAGE, "/a/%2E%2E" + PAGE,
                 "/a/b%2Fc/../%2E/.." + PAGE)) {
-            assertEquals(400, asSent(path), path);
+            assertRefused(path);
         }
     }
 
@@ -396,6 +410,12 @@ class ElbV2FlociTargetIntegrationTest {
     /** The status of the listener's answer to a request for {@code target} as it stands. */
     private int asSent(String target) throws IOException {
         return RawHttpResponse.get(listenerPort, target).status();
+    }
+
+    /** The listener itself refuses {@code target}: what Floci answers has another body. */
+    private void assertRefused(String target) throws IOException {
+        RawHttpResponse response = RawHttpResponse.get(listenerPort, target);
+        assertEquals("400 Bad request", response.status() + " " + response.body(), target);
     }
 
     /** The status with which the listener refuses a WebSocket handshake for {@code target} as it stands. */
