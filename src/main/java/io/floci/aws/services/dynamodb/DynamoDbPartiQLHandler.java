@@ -168,6 +168,11 @@ class DynamoDbPartiQLHandler {
         resp.set("Items", arr);
         if (lastEvaluatedKey != null) {
             resp.put("NextToken", encodeNextToken(lastEvaluatedKey, ctx.tokenBinding()));
+            // A statement read by key keeps its place as the number of the read and the key inside it.
+            JsonNode lastKey = keys.readsByKey() ? lastEvaluatedKey.get("k") : lastEvaluatedKey;
+            if (lastKey != null) {
+                resp.set("LastEvaluatedKey", lastKey);
+            }
         }
         return new Result(resp, readCapacity(accessPath, page, ctx.consistentRead()));
     }
@@ -857,6 +862,39 @@ class DynamoDbPartiQLHandler {
         };
     }
 
+    record NamedItem(String tableArn, String itemKey) {}
+
+    /**
+     * The item {@code stmt} reads or writes, where it names one by its table's whole key. Empty for a statement that
+     * is refused for its table or key when it runs.
+     */
+    Optional<NamedItem> itemNamed(Stmt stmt, String region) {
+        Optional<TableDefinition> found = service.findTableForItemCall(stmt.table(), region);
+        if (found.isEmpty()) {
+            return Optional.empty();
+        }
+        TableDefinition table = found.get();
+        List<Cond> where = switch (stmt) {
+            case Stmt.Select select when select.index() == null && namesOnlyTheKey(table, select.where()) ->
+                    asEqualities(select.where());
+            case Stmt.Insert insert -> insert.item().entrySet().stream()
+                    .map(e -> (Cond) new Cond.Eq(new Path(List.of(new Seg.Name(e.getKey()))), e.getValue()))
+                    .toList();
+            case Stmt.Update update when update.index() == null -> update.where();
+            case Stmt.Delete delete when delete.index() == null -> delete.where();
+            default -> List.of();
+        };
+        if (wrongKey(table, where).isPresent()) {
+            return Optional.empty();
+        }
+        try {
+            return Optional.of(new NamedItem(table.getTableArn(),
+                    service.buildItemKey(table, buildKey(table, where), true)));
+        } catch (AwsException refusedWhenItRuns) {
+            return Optional.empty();
+        }
+    }
+
     private ObjectNode buildKey(TableDefinition table, List<Cond> where) {
         if (!pinsFullKey(table, where)) {
             throw new AwsException("ValidationException",
@@ -868,7 +906,7 @@ class DynamoDbPartiQLHandler {
     }
 
     private static boolean pinsFullKey(TableDefinition table, List<Cond> where) {
-        return firstKeyValues(table, where).size() == keyAttributeNames(table).size();
+        return firstKeyValues(table, where).size() == DynamoDbAccessPathValidator.tableKeyNames(table).size();
     }
 
     static void requireReadsWithinLimit(TableDefinition table, List<Cond> where) {
@@ -891,17 +929,13 @@ class DynamoDbPartiQLHandler {
         return in.values().stream().filter(PVal::isLiteral).toList();
     }
 
-    private static Set<String> keyAttributeNames(TableDefinition table) {
-        return DynamoDbAccessPath.resolve(table, null).keyAttributeNames();
-    }
-
     private static boolean isKeyEquality(Cond cond, Set<String> keyNames) {
         return cond instanceof Cond.Eq eq && eq.val().isLiteral()
                 && eq.bareAttribute().filter(keyNames::contains).isPresent();
     }
 
     private static Map<String, PVal> firstKeyValues(TableDefinition table, List<Cond> where) {
-        Set<String> keyNames = keyAttributeNames(table);
+        Set<String> keyNames = DynamoDbAccessPathValidator.tableKeyNames(table);
         Map<String, PVal> firstValues = new LinkedHashMap<>();
         for (Cond c : where) {
             if (c instanceof Cond.Eq eq && isKeyEquality(eq, keyNames)) {
@@ -921,7 +955,7 @@ class DynamoDbPartiQLHandler {
     }
 
     private static List<Cond> nonKeyConditions(TableDefinition table, List<Cond> where) {
-        Set<String> keyNames = keyAttributeNames(table);
+        Set<String> keyNames = DynamoDbAccessPathValidator.tableKeyNames(table);
         Map<String, PVal> firstValues = firstKeyValues(table, where);
         return where.stream()
                 .filter(c -> !(c instanceof Cond.Eq eq && isKeyEquality(eq, keyNames)

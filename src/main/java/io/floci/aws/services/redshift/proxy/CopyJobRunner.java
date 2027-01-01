@@ -1,13 +1,17 @@
 package io.floci.aws.services.redshift.proxy;
 
 import io.floci.aws.core.common.PostgresWire;
+import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.redshift.proxy.S3CopySimulator.S3TransferException;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.S3Object;
+import org.postgresql.util.PSQLException;
+import org.postgresql.util.ServerErrorMessage;
 
 import java.io.IOException;
 import java.math.BigDecimal;
+import java.sql.SQLException;
 import java.time.Instant;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -35,6 +39,9 @@ final class CopyJobRunner {
 
     static long load(CopyBackendSession backend, String name, S3Service s3, IamService iam,
                      RedshiftRoleCaller caller, RedshiftParquetWriter parquetWriter) throws IOException {
+        boolean firstInTransaction = "t".equals(backend.query(
+                "SELECT pg_catalog.txid_current_if_assigned() IS NULL").getFirst().getFirst());
+        backend.execute("SAVEPOINT floci_job_row");
         List<List<String>> jobs = backend.query("SELECT job_id, job_text, bucket, prefix, "
                 + "extract(epoch FROM created_at), owner FROM floci_internal.copy_job_for_run("
                 + PostgresWire.quoteLiteral(name) + ")");
@@ -42,6 +49,12 @@ final class CopyJobRunner {
             throw new S3TransferException("42704", "Copy job does not exist: " + name, null);
         }
         List<String> job = jobs.getFirst();
+        // Loading runs what is defined on the target table, so it runs in no session but one that signed in as the
+        // owner: from any other a function could go back to the user who signed in.
+        if (!job.get(5).equals(caller.databaseUser())) {
+            backend.execute("ROLLBACK TO SAVEPOINT floci_job_row");
+            return loadAsOwner(backend, name, job.get(5), firstInTransaction);
+        }
         CopyStatementParser.S3Statement parsed;
         try {
             parsed = CopyStatementParser.parseWithOptionErrors(job.get(1), null);
@@ -52,17 +65,41 @@ final class CopyJobRunner {
         if (!(parsed instanceof CopyStatementParser.S3CopyFrom copy)) {
             throw new S3TransferException("0A000", "Unsupported COPY options in job " + name, null);
         }
-        RedshiftRoleAccess.RoleSession session = RedshiftRoleAccess.resolveRoleSession(copy.iamRoleArn(), iam, caller);
+        RedshiftRoleAccess.RoleSession session =
+                RedshiftRoleAccess.resolveBackendRoleSession(copy.iamRoleArn(), iam, caller);
         try {
-            RedshiftRoleAccess.authorizeRoleList(s3, iam, session, copy.iamRoleArn(), copy.bucket(), copy.keyOrPrefix());
-            String currentUser = backend.query("SELECT current_user").getFirst().getFirst();
-            backend.execute("SET LOCAL ROLE " + identifier(job.get(5)));
-            long count = loadFiles(backend, job, copy, s3, iam, caller, parquetWriter);
-            backend.execute("SET LOCAL ROLE " + identifier(currentUser));
-            return count;
+            RequestScopes.runAs(caller.accountId(), () -> RedshiftRoleAccess.authorizeRoleList(s3, iam, session,
+                    copy.iamRoleArn(), copy.bucket(), copy.keyOrPrefix()));
+            return loadFiles(backend, job, copy, s3, iam, caller, parquetWriter);
         } finally {
             RedshiftRoleAccess.releaseRoleSession(session, copy.iamRoleArn(), iam);
         }
+    }
+
+    /** Runs the job in a session of its owner, which must not wait for what this one's transaction holds. */
+    private static long loadAsOwner(CopyBackendSession backend, String name, String owner,
+                                    boolean firstInTransaction) throws IOException {
+        if (backend.jobOwners() == null) {
+            throw new S3TransferException("42501", "Copy job " + name + " is run by its owner, " + owner, null);
+        }
+        if (!backend.ownsTransaction() || !firstInTransaction) {
+            throw new S3TransferException("25001",
+                    "COPY JOB RUN of another user's job cannot run inside a transaction block", null);
+        }
+        try {
+            return backend.jobOwners().run(owner, name);
+        } catch (SQLException exception) {
+            ServerErrorMessage server = exception instanceof PSQLException refused
+                    ? refused.getServerErrorMessage() : null;
+            throw new S3TransferException(Objects.requireNonNullElse(exception.getSQLState(), "XX000"),
+                    server == null ? exception.getMessage() : server.getMessage(), exception);
+        }
+    }
+
+    /** Runs a COPY job in a session that signs in as its owner, and answers the rows it loaded. */
+    @FunctionalInterface
+    interface JobOwners {
+        long run(String owner, String job) throws SQLException;
     }
 
     private static long loadFiles(CopyBackendSession backend, List<String> job, CopyStatementParser.S3CopyFrom copy,
@@ -91,7 +128,9 @@ final class CopyJobRunner {
         S3CopySimulator.JobJsonPaths jsonPaths = new S3CopySimulator.JobJsonPaths();
         String token = null;
         do {
-            S3Service.ListObjectsResult page = s3.listObjectsWithPrefixes(job.get(2), job.get(3), null, 1000, token, null);
+            String pageToken = token;
+            S3Service.ListObjectsResult page = RequestScopes.callAs(caller.accountId(),
+                    () -> s3.listObjectsWithPrefixes(job.get(2), job.get(3), null, 1000, pageToken, null));
             for (S3Object object : page.objects()) {
                 if (object.getLastModified() != null && object.getLastModified().isBefore(created)) {
                     continue;
@@ -167,9 +206,5 @@ final class CopyJobRunner {
 
     private static String literal(String value) {
         return value == null ? "NULL" : PostgresWire.quoteLiteral(value);
-    }
-
-    private static String identifier(String value) {
-        return "\"" + value.replace("\"", "\"\"") + "\"";
     }
 }

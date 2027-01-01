@@ -573,7 +573,7 @@ class DynamoDbPartitionLimitServiceTest {
             Object result = batch.callRealMethod();
             deleting.deleteTable(TABLE, REGION);
             return result;
-        }).when(deleting).batchWriteItem(any(), any());
+        }).when(deleting).batchWriteItem(any(), any(), any());
         handler = new NativeDynamoDbJsonHandler(deleting, null, null, mapper);
         JsonNode answer = call("BatchWriteItem", """
                 {"ReturnItemCollectionMetrics": "SIZE", "RequestItems": {"Orders": [

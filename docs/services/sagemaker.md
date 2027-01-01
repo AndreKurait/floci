@@ -12,6 +12,10 @@ Floci emulates SageMaker control-plane APIs and runs real Docker containers for 
 | Training | `CreateTrainingJob`, `DescribeTrainingJob`, `ListTrainingJobs`, `StopTrainingJob` |
 | Studio domains | `CreateDomain`, `DescribeDomain`, `ListDomains`, `UpdateDomain`, `DeleteDomain` |
 | User profiles | `CreateUserProfile`, `DescribeUserProfile`, `ListUserProfiles`, `UpdateUserProfile`, `DeleteUserProfile` |
+| Notebook instances | `CreateNotebookInstance`, `DescribeNotebookInstance`, `UpdateNotebookInstance`, `StartNotebookInstance`, `StopNotebookInstance`, `DeleteNotebookInstance`, `ListNotebookInstances` |
+| Notebook lifecycle configurations | `CreateNotebookInstanceLifecycleConfig`, `DescribeNotebookInstanceLifecycleConfig`, `UpdateNotebookInstanceLifecycleConfig`, `DeleteNotebookInstanceLifecycleConfig`, `ListNotebookInstanceLifecycleConfigs` |
+| Code repositories | `CreateCodeRepository`, `DescribeCodeRepository`, `UpdateCodeRepository`, `DeleteCodeRepository`, `ListCodeRepositories` |
+| Model package groups | `CreateModelPackageGroup`, `DescribeModelPackageGroup`, `ListModelPackageGroups`, `DeleteModelPackageGroup`, `PutModelPackageGroupPolicy`, `GetModelPackageGroupPolicy`, `DeleteModelPackageGroupPolicy` |
 | Tags | `AddTags`, `ListTags`, `DeleteTags` |
 | Runtime | `InvokeEndpoint` (`POST /endpoints/{EndpointName}/invocations`), `InvokeEndpointWithResponseStream` (`POST /endpoints/{EndpointName}/invocations-response-stream`), `InvokeEndpointAsync` (`POST /endpoints/{EndpointName}/async-invocations`) |
 
@@ -24,10 +28,20 @@ endpoint their `EndpointName` names and the configuration their `EndpointConfigN
 checked on `*`. A create carrying `Tags` also needs `sagemaker:AddTags`. A runtime invocation is
 checked as `sagemaker:InvokeEndpoint` on the endpoint its path names, by the route botocore's
 SageMaker Runtime model gives it, and on the inference component its
-`X-Amzn-SageMaker-Inference-Component` header names, and an asynchronous one as
+`X-Amzn-SageMaker-Inference-Component` header names, a streamed one as
+`sagemaker:InvokeEndpointWithResponseStream` and `sagemaker:InvokeEndpoint`, both, and an asynchronous one as
 `sagemaker:InvokeEndpointAsync` on the endpoint. The model of a multi-model endpoint its
 `X-Amzn-SageMaker-Target-Model` header names is its `sagemaker:TargetModel` condition key, so a
 policy can allow `company_a/*` alone, as the SageMaker guide's example does.
+
+A create or an update is also checked with what it names as SageMaker's condition keys: the instance types, subnets and
+security groups, network isolation, the KMS keys of its volumes and output and the models of its variants
+(`sagemaker:InstanceTypes`, `sagemaker:VpcSubnets`, `sagemaker:NetworkIsolation`, `sagemaker:VolumeKmsKeyArn`,
+`sagemaker:ModelArn` and others), so the developer guide's policies that allow only some of them hold. See
+[IAM](iam.md) for what each key is read from.
+
+A model and a training job keep the `VpcConfig` they are created with, and their describe calls return it. Their
+containers join no network of that VPC.
 
 ## Supported Actions
 
@@ -61,7 +75,31 @@ policy can allow `company_a/*` alone, as the SageMaker guide's example does.
 | `ListUserProfiles` | Lists profiles with domain and name filters, sorting and pagination. |
 | `UpdateUserProfile` | Updates supplied user settings on an existing profile. |
 | `DeleteUserProfile` | Deletes a profile by domain ID and name. |
-| `AddTags` | Adds tags to a model, endpoint config, endpoint, training job, domain or user profile identified by ARN. |
+| `CreateNotebookInstance` | Keeps a notebook instance `InService` with its settings, tags and, given a subnet, a network interface there. |
+| `DescribeNotebookInstance` | Returns a notebook instance by name with its settings, the defaults included. |
+| `UpdateNotebookInstance` | Changes the settings a stopped instance's request gives and takes away those it disassociates; the volume only grows. |
+| `StartNotebookInstance` | Puts a stopped instance `InService`. |
+| `StopNotebookInstance` | Puts an instance in service to `Stopped`. |
+| `DeleteNotebookInstance` | Deletes a stopped instance and its network interface. |
+| `ListNotebookInstances` | Lists notebook instances with name, status, time, lifecycle configuration and repository filters, sorting and pagination. |
+| `CreateNotebookInstanceLifecycleConfig` | Keeps a lifecycle configuration with its `OnCreate` and `OnStart` scripts. |
+| `DescribeNotebookInstanceLifecycleConfig` | Returns a lifecycle configuration by name. |
+| `UpdateNotebookInstanceLifecycleConfig` | Replaces the scripts the request gives. |
+| `DeleteNotebookInstanceLifecycleConfig` | Deletes a lifecycle configuration by name. |
+| `ListNotebookInstanceLifecycleConfigs` | Lists lifecycle configurations with name and time filters, sorting and pagination. |
+| `CreateCodeRepository` | Keeps a Git repository's URL, branch and secret under a name. |
+| `DescribeCodeRepository` | Returns a repository by name. |
+| `UpdateCodeRepository` | Gives a repository another secret. |
+| `DeleteCodeRepository` | Deletes a repository by name. |
+| `ListCodeRepositories` | Lists repositories with name and time filters, sorting and pagination. |
+| `CreateModelPackageGroup` | Keeps a model package group; no model package is registered in one. |
+| `DescribeModelPackageGroup` | Returns a group by name or ARN. |
+| `ListModelPackageGroups` | Lists the caller's groups with name and time filters, sorting and pagination. |
+| `DeleteModelPackageGroup` | Deletes a group by name or ARN, with its policy. |
+| `PutModelPackageGroupPolicy` | Gives a group its resource policy, which IAM enforcement evaluates. |
+| `GetModelPackageGroupPolicy` | Returns a group's resource policy. |
+| `DeleteModelPackageGroupPolicy` | Takes a group's resource policy away. |
+| `AddTags` | Adds tags to a model, endpoint config, endpoint, training job, domain, user profile, notebook instance, lifecycle configuration, code repository or model package group identified by ARN. |
 | `ListTags` | Lists tags on a SageMaker resource identified by ARN. |
 | `DeleteTags` | Removes tags by key from a SageMaker resource identified by ARN. |
 <!-- floci:actions:end -->
@@ -70,13 +108,56 @@ Studio domains and user profiles are control-plane records. This emulation does 
 Studio applications, or an IAM Identity Center user. Domain and profile operations return `InService`
 without waiting for those resources.
 
+## Notebook instances
+
+A [notebook instance](https://docs.aws.amazon.com/sagemaker/latest/APIReference/API_CreateNotebookInstance.html), a
+[lifecycle configuration](https://docs.aws.amazon.com/sagemaker/latest/dg/notebook-lifecycle-config.html) and a
+[Git repository](https://docs.aws.amazon.com/sagemaker/latest/dg/nbi-git-resource.html) are control-plane records: no
+Jupyter server runs, no script or `git clone` either, so `DescribeNotebookInstance` gives no `Url` and
+`CreatePresignedNotebookInstanceUrl` is not supported. A call takes effect at once: an instance is `InService` or
+`Stopped` and never in a status between them. An update or a deletion needs a stopped one, and a volume can be made
+larger but not smaller, as the API reference says.
+
+An instance with a `SubnetId` gets a network interface in that subnet with its `SecurityGroupIds`, which no one can
+delete while the instance has it and which goes with the instance. A lifecycle configuration and a repository an
+instance names by its name must exist; a repository named by its URL is not looked at.
+
+With IAM enforcement on, the caller also needs what the
+[API permissions reference](https://docs.aws.amazon.com/sagemaker/latest/dg/api-permissions-reference.html) lists
+beside the SageMaker action and `iam:PassRole` on the instance's role. To create or start an instance these are, with
+a subnet, `ec2:CreateNetworkInterface` in it and with its groups, `ec2:DescribeSecurityGroups`, `ec2:DescribeSubnets`
+and `ec2:DescribeVpcs`, on a start `ec2:DescribeNetworkInterfaces` too; with a `KmsKeyId`, `kms:DescribeKey` and
+`kms:CreateGrant` on the key; and `secretsmanager:GetSecretValue` on the secret of each repository it names. To delete
+one they are `ec2:DeleteNetworkInterface` on its interface and `kms:DescribeKey` on its key. The volume is not
+encrypted and the secret's value is not read.
+
+## Model package groups
+
+A [model package group](https://docs.aws.amazon.com/sagemaker/latest/dg/model-registry-model-group.html) is a record
+with its tags and resource policy; the calls on model packages are not supported, so a group stays empty. With IAM
+enforcement on, the [policy](https://docs.aws.amazon.com/sagemaker/latest/APIReference/API_PutModelPackageGroupPolicy.html)
+decides a request on the group with the caller's own policies: a `Deny` in it holds for every caller, and another
+account reaches the group by its ARN only where the policy allows it. Groups are not shared through AWS RAM, so
+`ListModelPackageGroups` with `CrossAccountFilterOption` `CrossAccount` gives none.
+
 ## Training contract
 
 `CreateTrainingJob` starts `AlgorithmSpecification.TrainingImage` with command `train` unless `ContainerEntrypoint`/`ContainerArguments` are supplied. Floci writes SageMaker config files under `/opt/ml/input/config`, downloads channel data from S3 into `/opt/ml/input/data/<channel>`, waits for container exit, and uploads `/opt/ml/model` as `model.tar.gz` under `OutputDataConfig.S3OutputPath/<TrainingJobName>/output/`.
 
 When the container exits with a non-zero code, the `FailureReason` in `DescribeTrainingJob` is the first 1024 characters of `/opt/ml/output/failure`, without leading or trailing whitespace. If the container did not write that file, or left it blank, `FailureReason` is the end of its stderr, or the exit code when stderr is empty too.
 
-The variables in `Environment` are set in the training container, up to 100 of them. Floci also sets `TRAINING_JOB_NAME`, `TRAINING_JOB_ARN`, `SAGEMAKER_REGION`, `AWS_REGION`, `AWS_DEFAULT_REGION`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, `AWS_ENDPOINT_URL` and `FLOCI_ENDPOINT`. AWS does not document what happens when `Environment` has a name the service sets too; in Floci the container gets Floci's value, and `DescribeTrainingJob` returns the value from the request.
+The variables in `Environment` are set in the training container, up to 100 of them. Floci also sets `TRAINING_JOB_NAME`, `TRAINING_JOB_ARN`, `SAGEMAKER_REGION`, `AWS_REGION`, `AWS_DEFAULT_REGION`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, `AWS_ENDPOINT_URL` and `FLOCI_ENDPOINT`; with [IAM enforcement](iam.md) on it sets no AWS credentials, and the ones in `Environment` reach the container. AWS does not document what happens when `Environment` has a name the service sets too; in Floci the container gets Floci's value, and `DescribeTrainingJob` returns the value from the request.
+
+`StopTrainingJob` changes the status of a job to `Stopping`, and to `Stopped` once its container is stopped, [as in AWS](https://docs.aws.amazon.com/sagemaker/latest/APIReference/API_StopTrainingJob.html).
+
+With a [storage mode](../configuration/storage.md) that keeps the jobs over a restart, Floci takes up every job that had not ended when it stopped:
+
+- A job whose container still runs is followed to its end. Its log goes on from there, without what the container wrote while Floci was stopped, and `MaxRuntimeInSeconds` counts from the job's first start.
+- A job whose container has ended meanwhile gets the end its exit code says: `Completed` with its model artifacts, or `Failed` with its failure reason.
+- A job whose container is gone, and with it the exit code, is `Failed` with a `FailureReason` that says so. So is one that was still running when Floci shut down, since a shutdown removes the containers, and one that had not begun to train.
+- A job that was `Stopping` becomes `Stopped`.
+
+While Docker does not answer, a job stays as it is and Docker is asked again. A container that belongs to another Floci is left alone, and so is one that a run in memory knows from the [seed files](../configuration/shared-core.md) of a state directory.
 
 ## GPU-backed training
 
@@ -117,6 +198,89 @@ A training job fails with an explanatory `FailureReason`, rather than running on
 
 Only the accelerator is substituted. An instance type also implies vCPU and memory, which Floci does not emulate for any service: EC2 instance types are metadata for `DescribeInstanceTypes` and do not size containers, and RDS records `DBInstanceClass` without acting on it. Resource limits are applied only where an API supplies an explicit number, as Lambda's `MemorySize` does.
 
+## Image pulls under IAM enforcement
+
+With IAM enforcement on, a training job or endpoint whose image is in a private ECR repository pulls it with its
+execution role: the training job's `RoleArn` (stored, and returned by `DescribeTrainingJob`) or the model's
+`ExecutionRoleArn` for an endpoint. The role must trust `sagemaker.amazonaws.com`, and the role's ECR permissions
+(`ecr:GetAuthorizationToken`, `ecr:BatchCheckLayerAvailability`, `ecr:GetDownloadUrlForLayer`, `ecr:BatchGetImage`)
+and the repository policy are evaluated for the pull. A job or endpoint without a usable role fails with
+`AccessDeniedException` naming what is missing, and its image is not taken from the local image cache. Images outside
+ECR are unaffected.
+
+## KMS keys {#kms-keys}
+
+A request can name the key that encrypts a volume: `CreateDomain` as `KmsKeyId`, `CreateTrainingJob` as
+`ResourceConfig.VolumeKmsKeyId`, and `CreateEndpointConfig` as `KmsKeyId` for the endpoints it configures. Floci stores
+the key and encrypts nothing with it. With [IAM enforcement](iam.md) on, whoever makes a domain, an endpoint or a
+training job also needs what the [API permissions
+reference](https://docs.aws.amazon.com/sagemaker/latest/dg/api-permissions-reference.html) lists on the key:
+
+| Request | On the key |
+| --- | --- |
+| `CreateDomain` | `kms:CreateGrant`, `kms:Decrypt`, `kms:DescribeKey` and `kms:GenerateDataKeyWithoutPlaintext` |
+| `CreateEndpoint`, `UpdateEndpoint` with a configuration that has a key | `kms:CreateGrant` |
+| `CreateTrainingJob` | `kms:CreateGrant`, of the job's `RoleArn` or else of the caller |
+
+- The reference lists nothing for `UpdateEndpoint`. The key's policy ["must grant permission to the IAM role that you
+  specify in your `CreateEndpoint`, `UpdateEndpoint`
+  requests"](https://docs.aws.amazon.com/sagemaker/latest/APIReference/API_CreateEndpointConfig.html), so both need the
+  same. `CreateEndpointConfig` needs nothing on the key, as the reference lists nothing for it.
+- A domain's `HomeEfsFileSystemKmsKeyId`, the former name of `KmsKeyId`, needs the same where it is given alone.
+- A domain or an endpoint of a stack needs them of whoever the stack acts as, an endpoint also when an update gives it
+  another configuration.
+- The caller's requests carry `kms:ViaService` as `sagemaker.<region>.amazonaws.com`. AWS doesn't say whom a grant is
+  for or which encryption context they carry, so a policy that limits them by either refuses the request.
+- A caller of a domain or an endpoint without a permission gets `AccessDeniedException` with the message of AWS KMS, and
+  a key that is asymmetric, disabled, pending deletion or not in the Region is refused with `ValidationException`. AWS
+  documents neither answer. With enforcement off any key is taken for these.
+
+A training job's key is [checked as AWS describes
+it](https://docs.aws.amazon.com/sagemaker/latest/dg/encryption-at-rest-training.html), with IAM enforcement on or off:
+
+- `CreateTrainingJob` refuses an alias (`VolumeKmsKeyId can not be Key Alias`) and the ARN of a key in another Region
+  (`Cross-region keys are not supported`) with `ValidationException`.
+- Any other key is taken, and a job that can't use it is `Failed` at once with the `FailureReason` AWS lists: `KMS Key
+  not found`, `Unable to use KMS key ... please check KMS key state` for one that is disabled or pending deletion, and
+  with enforcement on `Access denied to KMS Key`. AWS gives no reason for an asymmetric key; the job fails with the one
+  AWS KMS gives.
+- With enforcement on, the job's `RoleArn` is asked for `kms:CreateGrant` first, a role that doesn't trust
+  `sagemaker.amazonaws.com` left out, and then the caller. The role's request comes [through no other
+  service](https://docs.aws.amazon.com/sagemaker/latest/dg/encryption-at-rest-training-permissions.html), so it has no
+  `kms:ViaService`, `kms:GrantIsForAWSResource` or `aws:CalledVia`, which the caller's has; the grant is for the
+  operations AWS lists there (`kms:GrantOperations`).
+
+What a notebook instance needs is [under notebook instances](#notebook-instances). Floci makes no grant.
+
+## S3 access under IAM enforcement
+
+With IAM enforcement on, SageMaker uses S3 as the same role: an endpoint reads its model's `ModelDataUrl` as the model's
+`ExecutionRoleArn` (`s3:GetObject`), and a training job lists and reads its input channels and writes
+`model.tar.gz` as its `RoleArn` (`s3:ListBucket`, `s3:GetObject`, `s3:PutObject`), as in the
+[execution role permissions](https://docs.aws.amazon.com/sagemaker/latest/dg/sagemaker-roles.html) AWS gives. A job's
+[`OutputDataConfig.KmsKeyId`](https://docs.aws.amazon.com/sagemaker/latest/APIReference/API_OutputDataConfig.html), a
+key or an alias, encrypts `model.tar.gz`, with enforcement on or off, and the role has to be allowed to use it. The
+role's policies, the bucket's policy and the KMS key of an encrypted object decide each call. An endpoint or job whose role is
+missing, does not trust `sagemaker.amazonaws.com` or may not make the call fails with the reason in `FailureReason`.
+
+An [asynchronous inference](#asynchronous-inference) reads its `InputLocation` (`s3:GetObject`), writes its output and
+failure (`s3:PutObject`) and publishes to `SuccessTopic` and `ErrorTopic` (`sns:Publish`, and the use of the topic's KMS
+key) as the `ExecutionRoleArn` of the model the endpoint served when it took the request. An input that may not be read
+or an output that may not be written fails the inference with the reason. A failure that may not be written and a topic
+that may not be told are in Floci's own log alone.
+
+The role's trust policy is evaluated with the
+[`aws:SourceArn`](https://docs.aws.amazon.com/sagemaker/latest/dg/security-confused-deputy-prevention.html) AWS documents:
+the training job's ARN for a job, and `arn:aws:sagemaker:<region>:<account>:*`, not the endpoint's ARN, for an endpoint.
+
+## Logs under IAM enforcement
+
+With IAM enforcement on, a training job's output goes to `/aws/sagemaker/TrainingJobs` as its `RoleArn`, whose
+[execution role permissions](https://docs.aws.amazon.com/sagemaker/latest/dg/sagemaker-roles.html) include
+`logs:CreateLogGroup`, `logs:CreateLogStream` and `logs:PutLogEvents`. Floci asks for `logs:CreateLogGroup` only while
+the log group does not exist. A job whose role may not write its logs still trains, and its output is in Floci's own log
+alone. AWS documents no failure for such a job, and what AWS does was not measured.
+
 ## Endpoint hosting
 
 `CreateEndpoint` starts the model image as a long-lived Docker container with command `serve`, port `8080`, `/ping` health checks, and `/invocations` runtime proxying. `ModelDataUrl` artifacts are downloaded from S3 and placed in `/opt/ml/model`. An invocation passes its `Content-Type`, `Accept` and `X-Amzn-SageMaker-Target-Model` headers on to the container; Floci does not load the models of a multi-model endpoint itself.
@@ -135,9 +299,42 @@ An endpoint whose configuration has an `AsyncInferenceConfig` takes `InvokeEndpo
 
 Endpoint containers are CPU-only for now; the `gpu` settings above apply to training jobs.
 
+The model's and the training job's execution roles are not vended: with IAM enforcement on, endpoint and training
+containers get no AWS credentials from Floci (see [Workloads Floci launches, under IAM enforcement](../configuration/multi-account.md#workloads-floci-launches-under-iam-enforcement)).
+
 Floci stops endpoint containers when it shuts down. With persistent storage, each endpoint that was `InService` or still `Creating` goes back to `Creating` when Floci starts again. Its container is started afresh from its endpoint config and model, `ModelDataUrl` included, and the endpoint reports `InService` once `/ping` answers. If the container can't be started, the endpoint reports `Failed` with the reason, for instance when its model was deleted. A container a crash left running is replaced, a `Failed` endpoint stays as it is, and one a crash left `Deleting` is deleted with its container. Endpoint containers are named after the endpoint's account, Region and name, so endpoints of the same name in two accounts or Regions don't share one.
 
-With persistent storage, Floci marks an `InProgress` training job as `Failed` on restart. `DescribeTrainingJob` reports when the job ended and why. A job that was `Stopping` becomes `Stopped`. Jobs that already finished keep their results.
+## CloudFormation
+
+A stack creates, updates and deletes
+[`AWS::SageMaker::Model`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-sagemaker-model.html),
+[`EndpointConfig`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-sagemaker-endpointconfig.html),
+[`Endpoint`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-sagemaker-endpoint.html),
+[`Domain`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-sagemaker-domain.html),
+[`UserProfile`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-sagemaker-userprofile.html),
+[`NotebookInstance`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-sagemaker-notebookinstance.html),
+[`NotebookInstanceLifecycleConfig`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-sagemaker-notebookinstancelifecycleconfig.html),
+[`CodeRepository`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-sagemaker-coderepository.html) and
+[`ModelPackageGroup`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-sagemaker-modelpackagegroup.html).
+
+- The stack waits until an endpoint is `InService`. One whose container does not start fails the stack with the
+  endpoint's `FailureReason`, and a failed update starts the former configuration again.
+- `ExecutionRoleArn` of a model or endpoint configuration needs `iam:PassRole` for `sagemaker.amazonaws.com`, as in the
+  direct calls.
+- `DescribeModel` and `DescribeEndpointConfig` return the other settings, like `EnableNetworkIsolation`,
+  `DataCaptureConfig` or `KmsKeyId`, but they change nothing for the container: it is not isolated, nothing is captured
+  and no volume is encrypted.
+- `DeploymentConfig` and the `Retain` settings of an endpoint are ignored: its container is replaced at once.
+- `Ref` returns the ID of a domain, and `<profile name>|<domain ID>` for a user profile. An update keeps a setting that
+  the template drops, as `UpdateDomain` and `UpdateUserProfile` do, and a failed one puts the former settings back.
+- The roles in the settings of a domain or user profile need `iam:PassRole` for `sagemaker.amazonaws.com`.
+- A domain has no file system, security groups or IAM Identity Center application of its own, so `Url`,
+  `HomeEfsFileSystemId` and the like have no value. One that still has user profiles is not deleted.
+- `Ref` returns the ARN of the last four types. An update keeps a setting that the template drops, except for
+  `ModelPackageGroupPolicy`, whose policy it deletes, and a failed one puts the former settings back.
+- An update of a notebook instance that runs stops it, changes it and starts it again, and a deletion stops it first.
+  With IAM enforcement on, that takes `sagemaker:StopNotebookInstance` and, for an update or its rollback,
+  `sagemaker:StartNotebookInstance`, along with what the direct calls need.
 
 ## Examples
 

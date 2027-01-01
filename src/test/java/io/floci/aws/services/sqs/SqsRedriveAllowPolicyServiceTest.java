@@ -256,16 +256,32 @@ class SqsRedriveAllowPolicyServiceTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"{}", "not-json", "{\"redrivePermission\":\"byQueue\"}"})
-    void aPolicyAnEarlierVersionSavedAndAwsRefusesKeepsAllowingEveryQueue(String saved) {
-        queues.scan(key -> key.endsWith("/dlq")).getFirst().getAttributes().put("RedriveAllowPolicy", saved);
+    @ValueSource(strings = {"{}", "not-json", "{\"redrivePermission\":\"DenyAll\"}"})
+    void aSavedPolicyThatCannotBeReadLetsNoFurtherQueueInAndTakesTheMessagesOfTheOnesThatNameIt(String saved) {
         String source = createQueue("source", redriveToDlq());
+        save(saved);
         send(source);
 
         receive(source);
         receive(source);
 
         assertEquals(List.of("source"), bodiesIn(dlq));
+        assertSourceRefused(createQueue("later", Map.of()));
+    }
+
+    /** An earlier version took one ARN in place of a list. */
+    @Test
+    void aSavedPolicyWithOneSourceThatIsNoListAllowsThatOne() {
+        String listed = createQueue("listed", Map.of());
+        String source = createQueue("source", redriveToDlq());
+        save(byQueue(List.of(arn("listed"))).replace("[", "").replace("]", ""));
+
+        sqs.setQueueAttributes(listed, redriveToDlq(), REGION);
+        send(source);
+        receive(source);
+
+        assertEquals(List.of("source"), receive(source));
+        assertSourceRefused(createQueue("later", Map.of()));
     }
 
     @Test
@@ -276,6 +292,34 @@ class SqsRedriveAllowPolicyServiceTest {
         sqs.restoreQueueAttributes(source, redriveToDlq(), REGION);
 
         assertEquals(storedRedrivePolicy(arn("dlq"), 1), attributes(source).get("RedrivePolicy"));
+    }
+
+    /** The stable template of a stack can name another dead-letter queue by now, so that one is asked. */
+    @Test
+    void aStackThatGoesBackAsksTheDeadLetterQueueAgain() {
+        String source = createQueue("source", Map.of());
+        allow(DENY_ALL);
+
+        String message = redriveNotAllowed(arn("dlq"), 1);
+        assertRefused("InvalidParameterValue", message,
+                () -> sqs.setFormerQueueAttributes(source, redriveToDlq(), REGION));
+        assertRefused("InvalidParameterValue", message,
+                () -> sqs.recreateQueue("created", redriveToDlq(), null, REGION));
+
+        assertFalse(attributes(source).containsKey("RedrivePolicy"));
+        assertFalse(sqs.hasQueue("created", REGION));
+    }
+
+    @Test
+    void aStackThatGoesBackNamesADeadLetterQueueOfAnotherAccountAgain() {
+        String theirs = "arn:aws:sqs:us-east-1:111122223333:theirs";
+        new SqsService(queues, new InMemoryStorage<>(), new InMemoryStorage<>(), 30, 1048576, "http://localhost:4566",
+                new RegionResolver(REGION, "111122223333")).createQueue("theirs", Map.of(), REGION);
+        String source = createQueue("source", Map.of());
+
+        sqs.setFormerQueueAttributes(source, Map.of("RedrivePolicy", redrivePolicy(theirs)), REGION);
+
+        assertEquals(storedRedrivePolicy(theirs, 1), attributes(source).get("RedrivePolicy"));
     }
 
     @Test
@@ -310,6 +354,11 @@ class SqsRedriveAllowPolicyServiceTest {
 
     private void allow(String policy) {
         sqs.setQueueAttributes(dlq, Map.of("RedriveAllowPolicy", policy), REGION);
+    }
+
+    /** Stores a policy as an earlier version did, which checked none. */
+    private void save(String policy) {
+        queues.scan(key -> key.endsWith("/dlq")).getFirst().getAttributes().put("RedriveAllowPolicy", policy);
     }
 
     private static Map<String, String> redriveToDlq() {

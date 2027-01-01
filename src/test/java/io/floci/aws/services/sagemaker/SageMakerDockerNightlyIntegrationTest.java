@@ -2,32 +2,62 @@ package io.floci.aws.services.sagemaker;
 
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.async.ResultCallback;
+import com.github.dockerjava.api.command.BuildImageResultCallback;
+import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.Container;
 import com.github.dockerjava.api.model.Event;
 import com.github.dockerjava.api.model.EventType;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.docker.ContainerBuilder;
+import io.floci.aws.core.common.docker.ContainerLifecycleManager;
+import io.floci.aws.core.common.docker.ContainerLogStreamer;
+import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.services.s3.ServiceRoleS3Access;
+import io.floci.aws.services.sagemaker.model.SageMakerEntities.TrainingJobResource;
+import io.floci.aws.testing.DockerAvailability;
+import io.floci.aws.testing.DockerRemoval;
+import io.floci.aws.testing.GzipFixtures;
+import io.floci.aws.testing.LogsRequests;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.floci.aws.testing.StepFunctionsExecutions;
 import io.floci.aws.testing.TestImages;
+import io.floci.core.docker.ContainerDetector;
+import io.floci.core.docker.ContainerExec;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.PersistentStorage;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.path.json.JsonPath;
 import io.restassured.response.Response;
 import jakarta.inject.Inject;
+import org.apache.commons.compress.archivers.tar.TarArchiveInputStream;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
@@ -37,6 +67,7 @@ import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.notNullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @QuarkusTest
@@ -46,6 +77,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class SageMakerDockerNightlyIntegrationTest {
     private static final String AUTH =
             "AWS4-HMAC-SHA256 Credential=test/20260205/us-east-1/sagemaker/aws4_request";
+    private static final TypeReference<Map<String, TrainingJobResource>> JOBS = new TypeReference<>() {};
+    private static final String SAVE_MODEL =
+            "echo ok > /opt/ml/output/status && cp /opt/ml/input/data/train/data.txt /opt/ml/model/model.txt";
 
     /** Answers an invocation with the model's prefix.txt followed by the request body upper-cased. */
     private static final String UPPERCASING_SERVER = "trap 'exit 0' TERM; cat > /server.py <<'PY'\nfrom http.server import BaseHTTPRequestHandler,HTTPServer\nfrom pathlib import Path\nmodel=Path('/opt/ml/model/prefix.txt').read_bytes()\nclass H(BaseHTTPRequestHandler):\n def do_GET(self):\n  self.send_response(200 if self.path == '/ping' else 404); self.end_headers()\n def do_POST(self):\n  n=int(self.headers.get('content-length','0')); b=self.rfile.read(n); self.send_response(200); self.send_header('Content-Type','text/plain'); self.end_headers(); self.wfile.write(model+b.upper())\nHTTPServer(('0.0.0.0',8080),H).serve_forever()\nPY\npython /server.py & wait $!";
@@ -54,6 +88,14 @@ class SageMakerDockerNightlyIntegrationTest {
     @Inject S3Service s3Service;
     @Inject SageMakerService sageMakerService;
     @Inject EmulatorConfig config;
+    @Inject ContainerBuilder containerBuilder;
+    @Inject ContainerLifecycleManager lifecycleManager;
+    @Inject ContainerLogStreamer logStreamer;
+    @Inject ContainerDetector containerDetector;
+    @Inject ServiceRoleS3Access s3Access;
+    @Inject SageMakerGpuResolver gpuResolver;
+    @Inject SageMakerEndpointManager endpointManager;
+    @Inject ObjectMapper mapper;
 
     @BeforeAll
     static void configureRestAssured() {
@@ -62,11 +104,34 @@ class SageMakerDockerNightlyIntegrationTest {
 
     @BeforeEach
     void requireDocker() {
-        Assumptions.assumeTrue(isDockerAvailable(), "Docker daemon must be available for SageMaker Docker tests");
+        Assumptions.assumeTrue(DockerAvailability.answers(dockerClient), "Docker daemon must be available for SageMaker Docker tests");
     }
 
     @Test
     void trainingJobRunsRealContainerAndUploadsModelArtifacts() throws Exception {
+        assertTrains(TestImages.BUSYBOX);
+    }
+
+    /** An image that trains as a user of its own writes its model, whether it made the folders or leaves them out. */
+    @ParameterizedTest
+    @ValueSource(strings = {"mkdir -p /opt/ml/model /opt/ml/output && chown -R 1000 /opt/ml",
+            "mkdir -p /opt/ml && chown 1000 /opt/ml"})
+    void anImageThatTrainsAsAnotherUserWritesItsModel(String folders, @TempDir Path context) throws Exception {
+        String image = "sm-user-" + Long.toString(System.nanoTime(), 36) + ":test";
+        Files.writeString(context.resolve("Dockerfile"), "FROM " + TestImages.BUSYBOX + "\nRUN " + folders
+                + "\nUSER 1000\n");
+        try (BuildImageResultCallback build = dockerClient.buildImageCmd(context.toFile()).withTags(Set.of(image))
+                .exec(new BuildImageResultCallback())) {
+            build.awaitImageId(120, TimeUnit.SECONDS);
+        }
+        try {
+            assertTrains(image);
+        } finally {
+            dockerClient.removeImageCmd(image).withForce(true).exec();
+        }
+    }
+
+    private void assertTrains(String image) throws Exception {
         String suffix = Long.toString(System.nanoTime(), 36);
         String bucket = "sm-train-" + suffix;
         s3Service.createBucket(bucket, "us-east-1");
@@ -78,7 +143,7 @@ class SageMakerDockerNightlyIntegrationTest {
                   "AlgorithmSpecification":{
                     "TrainingImage":"%s",
                     "ContainerEntrypoint":["/bin/sh","-c"],
-                    "ContainerArguments":["test \\"$MODE\\" = dev && echo ok > /opt/ml/output/status && cp /opt/ml/input/data/train/data.txt /opt/ml/model/model.txt"]
+                    "ContainerArguments":["test \\"$MODE\\" = dev && %s"]
                   },
                   "InputDataConfig":[{"ChannelName":"train","DataSource":{"S3DataSource":{"S3Uri":"s3://%s/input"}},"ContentType":"text/plain","TrainingInputMode":"File"}],
                   "OutputDataConfig":{"S3OutputPath":"s3://%s/output"},
@@ -86,7 +151,7 @@ class SageMakerDockerNightlyIntegrationTest {
                   "StoppingCondition":{"MaxRuntimeInSeconds":60},
                   "Environment":{"MODE":"dev"}
                 }
-                """.formatted(job, TestImages.BUSYBOX, bucket, bucket)).then().statusCode(200).body("TrainingJobArn", notNullValue());
+                """.formatted(job, image, SAVE_MODEL, bucket, bucket)).then().statusCode(200).body("TrainingJobArn", notNullValue());
 
         waitForTraining(job, "Completed");
         String artifact = post("SageMaker.DescribeTrainingJob", "{\"TrainingJobName\":\"%s\"}".formatted(job))
@@ -95,6 +160,128 @@ class SageMakerDockerNightlyIntegrationTest {
                 .extract().path("ModelArtifacts.S3ModelArtifacts");
         S3Uri uri = S3Uri.parse(artifact);
         assertNotNull(s3Service.getObject(uri.bucket(), uri.key()).getData());
+    }
+
+    /**
+     * #13228: a Floci that ends without stopping its containers leaves a training job InProgress on disk while the
+     * container trains on. The next Floci follows it to its end. The container waits to be let go, and only the
+     * second Floci writes its log, so a line there says that the container was taken up while it ran.
+     */
+    @Test
+    void aTrainingJobWhoseContainerStillRunsGoesOnAfterARestart(@TempDir Path state) throws Exception {
+        String job = "sm-resume-" + Long.toString(System.nanoTime(), 36);
+        String container = trainUntilFlociIsGone(state, job,
+                "until [ -e /tmp/go ]; do echo epoch done; sleep 0.2; done; " + SAVE_MODEL);
+        try {
+            assertTrue(isRunning(container), "the container outlives its Floci");
+            SageMakerService restarted = floci(new PersistentStorage<>(jobsFile(state), JOBS));
+            assertEquals("InProgress", describe(restarted, job).path("TrainingJobStatus").asString());
+
+            restarted.restorePersistedRuntime();
+
+            await().atMost(Duration.ofSeconds(30)).until(() -> LogsRequests.logs("GetLogEvents", Map.of(
+                    "logGroupName", "/aws/sagemaker/TrainingJobs", "logStreamName", job + "/algo-1")).asString()
+                    .contains("epoch done"));
+            assertEquals("InProgress", describe(restarted, job).path("TrainingJobStatus").asString());
+            assertEquals(0, ContainerExec.run(dockerClient, container, new String[] {"touch", "/tmp/go"}, 10)
+                    .exitCode());
+            assertCompletedWithItsModel(restarted, job, container);
+        } finally {
+            DockerRemoval.removeAndAwaitGone(dockerClient, container);
+        }
+    }
+
+    /** #13228: a container that ended while no Floci ran still says how its training job ended. */
+    @Test
+    void aTrainingJobWhoseContainerEndedMeanwhileIsCompletedAfterARestart(@TempDir Path state) throws Exception {
+        String job = "sm-ended-" + Long.toString(System.nanoTime(), 36);
+        String container = trainUntilFlociIsGone(state, job, SAVE_MODEL);
+        try {
+            await().atMost(Duration.ofSeconds(30)).until(() -> !isRunning(container));
+            SageMakerService restarted = floci(new PersistentStorage<>(jobsFile(state), JOBS));
+            assertEquals("InProgress", describe(restarted, job).path("TrainingJobStatus").asString());
+
+            restarted.restorePersistedRuntime();
+
+            assertCompletedWithItsModel(restarted, job, container);
+        } finally {
+            DockerRemoval.removeAndAwaitGone(dockerClient, container);
+        }
+    }
+
+    /**
+     * Starts a training job in a Floci that is gone as soon as it has stored that the training began, as a killed
+     * process is: nothing of it follows, stops or removes the container. Returns the container's ID.
+     */
+    private String trainUntilFlociIsGone(Path state, String job, String script) throws Exception {
+        s3Service.createBucket(job, "us-east-1");
+        s3Service.putObject(job, "input/data.txt", "hello".getBytes(StandardCharsets.UTF_8), "text/plain", Map.of());
+        CompletableFuture<String> gone = new CompletableFuture<>();
+        PersistentStorage<String, TrainingJobResource> jobs = new PersistentStorage<>(jobsFile(state), JOBS) {
+            @Override
+            public synchronized void put(String key, TrainingJobResource stored) {
+                super.put(key, stored);
+                if (stored.failureReason != null) {
+                    gone.completeExceptionally(new AssertionError(stored.failureReason));
+                } else if ("Training".equals(stored.secondaryStatus)) {
+                    gone.complete(stored.containerId);
+                    // An Error, as the run handles every Exception by removing the container.
+                    throw new Error("This Floci is gone");
+                }
+            }
+        };
+        floci(jobs).createTrainingJob(mapper.readTree("""
+                {
+                  "TrainingJobName":"%s",
+                  "AlgorithmSpecification":{
+                    "TrainingImage":"%s",
+                    "ContainerEntrypoint":["/bin/sh","-c"],
+                    "ContainerArguments":["%s"]
+                  },
+                  "InputDataConfig":[{"ChannelName":"train","DataSource":{"S3DataSource":{"S3Uri":"s3://%s/input"}}}],
+                  "OutputDataConfig":{"S3OutputPath":"s3://%s/output"},
+                  "ResourceConfig":{"InstanceType":"ml.m5.large","InstanceCount":1,"VolumeSizeInGB":1},
+                  "StoppingCondition":{"MaxRuntimeInSeconds":120}
+                }
+                """.formatted(job, TestImages.BUSYBOX, script, job, job)), "us-east-1", (arn, key) -> Optional.empty());
+        return gone.get(90, TimeUnit.SECONDS);
+    }
+
+    /** SageMaker as a Floci of its own has it: a runner and a service over the training jobs of one directory. */
+    private SageMakerService floci(PersistentStorage<String, TrainingJobResource> jobs) {
+        AccountAwareStorageBackend<TrainingJobResource> store =
+                new AccountAwareStorageBackend<>(jobs, null, "000000000000");
+        store.load();
+        return new SageMakerService(new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(), store,
+                new RegionResolver("us-east-1", "000000000000"), mapper, endpointManager,
+                new SageMakerTrainingRunner(containerBuilder, lifecycleManager, logStreamer, config,
+                        containerDetector, s3Access, mapper, gpuResolver));
+    }
+
+    private static Path jobsFile(Path state) {
+        return state.resolve("sagemaker-training-jobs.json");
+    }
+
+    private JsonNode describe(SageMakerService floci, String job) {
+        return floci.describeTrainingJob(mapper.createObjectNode().put("TrainingJobName", job), "us-east-1");
+    }
+
+    private boolean isRunning(String container) {
+        return Boolean.TRUE.equals(dockerClient.inspectContainerCmd(container).exec().getState().getRunning());
+    }
+
+    private void assertCompletedWithItsModel(SageMakerService floci, String job, String container) throws IOException {
+        awaitTerminalStatus("Completed", () -> describe(floci, job).path("TrainingJobStatus").asString());
+        JsonNode ended = describe(floci, job);
+        assertEquals("Completed", ended.path("TrainingJobStatus").asString(), ended::toString);
+        S3Uri model = S3Uri.parse(ended.path("ModelArtifacts").path("S3ModelArtifacts").asString());
+        byte[] archive = s3Service.getObject(model.bucket(), model.key()).getData();
+        try (TarArchiveInputStream tar =
+                new TarArchiveInputStream(new ByteArrayInputStream(GzipFixtures.gunzip(archive)))) {
+            assertEquals("model.txt", tar.getNextEntry().getName());
+            assertEquals("hello", new String(tar.readAllBytes(), StandardCharsets.UTF_8));
+        }
+        assertThrows(NotFoundException.class, () -> dockerClient.inspectContainerCmd(container).exec());
     }
 
     @Test
@@ -218,7 +405,7 @@ class SageMakerDockerNightlyIntegrationTest {
         String job = createTrainingJob("sm-stop", "trap 'exit 143' TERM; mkfifo /tmp/hold; cat /tmp/hold & wait", 300);
         // Wait for the container to actually be running, blocked on an empty pipe, so the stop
         // races a real running container rather than one still being staged.
-        awaitContainerRunning("floci-aws-sagemaker-training-" + job);
+        awaitContainerRunning(SageMakerTrainingRunner.containerName(config, "000000000000", "us-east-1", job));
         post("SageMaker.StopTrainingJob", "{\"TrainingJobName\":\"%s\"}".formatted(job)).then().statusCode(200);
         post("SageMaker.DescribeTrainingJob", "{\"TrainingJobName\":\"%s\"}".formatted(job))
                 .then().statusCode(200).body("TrainingJobStatus", equalTo("Stopped"));
@@ -359,10 +546,6 @@ class SageMakerDockerNightlyIntegrationTest {
     private Response post(String target, String body) {
         return given().header("Authorization", AUTH).header("X-Amz-Target", target)
                 .contentType("application/x-amz-json-1.1").body(body).when().post("/");
-    }
-
-    private boolean isDockerAvailable() {
-        try { dockerClient.pingCmd().exec(); return true; } catch (Exception e) { return false; }
     }
 
     private String json(String value) {

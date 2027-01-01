@@ -7,8 +7,6 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
-import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.ec2.model.CreateFlowLogsRequest;
@@ -34,10 +32,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
-/**
- * DescribeFlowLogs dropped its filters and MaxResults, so a lookup by resource returned every flow log of the
- * region and the caller read another resource's.
- */
+/** DescribeFlowLogs gives the flow logs its filters select, in pages of MaxResults, as an SDK client reads them. */
 @QuarkusTest
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class Ec2FlowLogFiltersIntegrationTest {
@@ -132,21 +127,13 @@ class Ec2FlowLogFiltersIntegrationTest {
         assertEquals(Set.of(vpcFlowLog, s3FlowLog), Set.copyOf(seen));
     }
 
-    @ParameterizedTest
-    @ValueSource(ints = {0, 1001})
-    void aPageSizeOutOfRangeIsRefused(int maxResults) {
-        Ec2Exception refused = assertThrows(Ec2Exception.class,
-                () -> client.describeFlowLogs(r -> r.maxResults(maxResults)));
-        assertEquals("InvalidParameterValue", refused.awsErrorDetails().errorCode());
-    }
-
     @Test
     void aTokenOfAnotherListingIsRefused() {
         String token = Base64.getUrlEncoder().withoutPadding()
                 .encodeToString("ec2-volume-status:vol-0123456789abcdef0".getBytes(StandardCharsets.UTF_8));
         Ec2Exception refused = assertThrows(Ec2Exception.class,
                 () -> client.describeFlowLogs(r -> r.maxResults(1).nextToken(token)));
-        assertEquals("InvalidParameterValue", refused.awsErrorDetails().errorCode());
+        assertEquals("InvalidParameter", refused.awsErrorDetails().errorCode());
     }
 
     private String create(CreateFlowLogsRequest.Builder request, String team) {

@@ -14,7 +14,6 @@ import io.floci.aws.services.s3.model.S3Object;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
-import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.Socket;
 import java.util.ArrayList;
@@ -48,11 +47,20 @@ final class CopyEtlLoader {
                               S3Service s3, IamService iam, RedshiftRoleCaller caller,
                               char status, IntConsumer onStatusChange, Consumer<CopyLoadError> errorSink,
                               RedshiftParquetWriter parquetWriter) throws IOException {
+        return runSimple(client, socket, spec, s3, iam, caller, status, onStatusChange, errorSink, parquetWriter, null);
+    }
+
+    static boolean runSimple(Socket client, Socket socket, CopyStatementParser.S3Statement spec,
+                              S3Service s3, IamService iam, RedshiftRoleCaller caller,
+                              char status, IntConsumer onStatusChange, Consumer<CopyLoadError> errorSink,
+                              RedshiftParquetWriter parquetWriter, CopyJobRunner.JobOwners jobOwners)
+            throws IOException {
         CopyBackendSession backend = new CopyBackendSession(socket, response -> {
             client.getOutputStream().write(response.toPacketBytes());
             client.getOutputStream().flush();
         });
         backend.loadErrorSink(errorSink);
+        backend.jobOwners(jobOwners);
         long accepted = 0;
         S3TransferException failure = null;
         try {
@@ -154,11 +162,9 @@ final class CopyEtlLoader {
                 : S3CopySimulator.prepareCopy(spec, s3, iam, caller);
         try {
             try {
-                String keyAccount = S3CopySimulator.keyAccount(spec.iamRoleArn(), spec.accessKeys(), s3, iam);
-                String effectiveAccount = keyAccount != null ? keyAccount : caller.accountId();
-                return RequestScopes.callAsChecked(keyAccount, () -> {
+                return RequestScopes.callAsChecked(input.account(), () -> {
                     if (spec.parquet()) {
-                        return CopyBulkLoader.loadParquet(backend, input, parquetWriter, effectiveAccount);
+                        return CopyBulkLoader.loadParquet(backend, input, parquetWriter);
                     }
                     return spec.transforms().toleratesErrors()
                             ? loadRecords(backend, input, discovered, widths, kinds, scales, catalog, context)

@@ -18,6 +18,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 import java.util.function.UnaryOperator;
 
@@ -49,6 +50,27 @@ class CloudFormationTemplateEngineTest {
         return new CloudFormationTemplateEngine("000000000000", "us-east-1", "my-stack",
                 "stack/id", Map.of(), Map.of(), attributes, Map.of(), Map.of(), mapper,
                 (Function<String, String>) name -> null);
+    }
+
+    /** CloudFormation's ValidateTemplate accepts each of these forms. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            {"Fn::Sub": "${Name}"}                          | web
+            {"Fn::Sub": "a ${ Name } b"}                    | a web b
+            {"Fn::Sub": "${Name }"}                         | web
+            {"Fn::Sub": "${ AWS::Region }"}                 | us-east-1
+            {"Fn::Sub": "${ Topic.TopicName }"}             | alerts
+            {"Fn::Sub": ["${ Own }", {"Own": "x"}]}         | x
+            {"Fn::Sub": "${!Name}"}                         | ${Name}
+            {"Fn::Sub": "${! Name }"}                       | ${ Name }
+            """)
+    void spacesMayStandAroundTheNameOfAVariableOfSub(String expression, String value) {
+        CloudFormationTemplateEngine e = new CloudFormationTemplateEngine("000000000000", "us-east-1", "my-stack",
+                "stack/id", Map.of("Name", "web"), Map.of(), Map.of("Topic", Map.of("TopicName", "alerts")), Map.of(),
+                Map.of(), mapper, (Function<String, String>) name -> null);
+
+        assertEquals(value, e.resolve(json(expression)));
+        assertFalse(e.hasUnresolvedIntrinsics());
     }
 
     @Test
@@ -336,7 +358,8 @@ class CloudFormationTemplateEngineTest {
     }
 
     private CloudFormationTemplateEngine engineWithListAttribute(String stored) {
-        RedshiftServerlessCfnProvisioner provisioner = new RedshiftServerlessCfnProvisioner(null);
+        RedshiftServerlessCfnProvisioner provisioner = new RedshiftServerlessCfnProvisioner(null, null, null,
+                null, null, null);
         return new CloudFormationTemplateEngine("000000000000", "us-east-1", "my-stack", "stack/id",
                 Map.of(), Map.of(), Map.of("Wg", Map.of("Workgroup.SubnetIds", stored)),
                 Map.of(), Map.of(), mapper, name -> null, null, null, Map.of(),
@@ -373,7 +396,7 @@ class CloudFormationTemplateEngineTest {
     }
 
     private CloudFormationTemplateEngine engineWithNumericAttribute() {
-        Ec2NetworkCfnProvisioner provisioner = new Ec2NetworkCfnProvisioner(null);
+        Ec2NetworkCfnProvisioner provisioner = new Ec2NetworkCfnProvisioner(null, null, null);
         return new CloudFormationTemplateEngine("000000000000", "us-east-1", "my-stack", "stack/id",
                 Map.of(), Map.of(), Map.of("Prefix", Map.of("Version", "1", "PrefixListId", "pl-example")),
                 Map.of("Include", true), Map.of(), mapper, name -> null, null, null, Map.of(),
@@ -748,6 +771,20 @@ class CloudFormationTemplateEngineTest {
                 {"Origins": {"Items": {"Ref": "Csv"}}, "Subnets": {"Ref": "Subnets"}, "Ssm": {"Ref": "SsmCsv"},
                  "Text": {"Ref": "Str"}}
                 """)));
+    }
+
+    @Test
+    void theNotificationArnsAreAListWhereverTheyAre() {
+        String properties = """
+                {"Topics": {"Ref": "AWS::NotificationARNs"},
+                 "Text": {"Fn::Join": [" ", {"Ref": "AWS::NotificationARNs"}]},
+                 "Second": {"Fn::Select": [1, {"Ref": "AWS::NotificationARNs"}]}}
+                """;
+        assertEquals(json("{\"Topics\": [\"a\", \"b\"], \"Text\": \"a b\", \"Second\": \"b\"}"),
+                engineWithTypedParameters(Map.of("AWS::NotificationARNs", "a,b"), Map.of())
+                        .resolveNode(json(properties)));
+        assertEquals(json("{\"Topics\": []}"), engineWithTypedParameters(Map.of(), Map.of())
+                .resolveNode(json("{\"Topics\": {\"Ref\": \"AWS::NotificationARNs\"}}")));
     }
 
     private CloudFormationTemplateEngine engineWithCondition(String name, boolean value) {
@@ -1141,20 +1178,43 @@ class CloudFormationTemplateEngineTest {
                 engine().resolveNode(json("\"{{resolve:ssm:/demo/url}}\"")).asString());
     }
 
+    /** What a check read is what is used after it, and nothing is kept for the next resource. */
+    @Test
+    void valuesFromOutsideTheStackAreReadOnceWhileACheckAndItsUseRun() {
+        AtomicInteger reads = new AtomicInteger();
+        CloudFormationTemplateEngine engine = new CloudFormationTemplateEngine("000000000000", "us-east-1", "my-stack",
+                "id", Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), mapper,
+                (Function<String, String>) name -> name + reads.incrementAndGet(),
+                (UnaryOperator<String>) value -> "value" + reads.incrementAndGet());
+        JsonNode reference = StringNode.valueOf("{{resolve:ssm:/role}}");
+        JsonNode other = StringNode.valueOf("{{resolve:ssm:/other}}");
+        JsonNode export = mapper.readTree("{\"Fn::ImportValue\":\"role\"}");
+
+        engine.readingOnce(() -> {
+            assertEquals("value1", engine.resolve(reference));
+            assertEquals("role2", engine.resolve(export));
+            assertEquals("value1", engine.resolve(reference));
+            assertEquals("role2", engine.resolve(export));
+            assertEquals("value3", engine.resolve(other));
+        });
+
+        assertEquals("value4", engine.resolve(reference));
+    }
+
     /** A custom resource can return a security group's id, and an attribute of any name, as its own. */
     @Test
     void attributesOfReadsOnlyAResourceOfTheAskedType() {
-        Map<String, String> types = Map.of("Lookup", "Custom::Lookup", "Group", "AWS::EC2::SecurityGroup");
+        JsonNode resources = json("""
+                {"Lookup": {"Type": "Custom::Lookup"}, "Group": {"Type": "AWS::EC2::SecurityGroup"}}""");
         Map<String, String> ids = new LinkedHashMap<>();
         ids.put("Lookup", "sg-1");
         Map<String, Map<String, String>> attributes = Map.of(
                 "Lookup", Map.of("GroupId", "sg-1"), "Group", Map.of("GroupId", "sg-1", "VpcId", "vpc-1"));
         CloudFormationTemplateEngine e = new CloudFormationTemplateEngine("000000000000", "us-east-1", "my-stack",
                 "stack/id", Map.of(), ids, attributes, Map.of(), Map.of(), mapper, name -> null, null, null, Map.of(),
-                (logicalId, attribute, value) -> StringNode.valueOf(value), types::get);
+                (logicalId, attribute, value) -> StringNode.valueOf(value)).withTemplateResources(resources);
 
         assertEquals(Optional.empty(), e.attributesOf("AWS::EC2::SecurityGroup", "sg-1"));
-        assertTrue(e.hasPhysicalId("sg-1"));
 
         ids.put("Group", "sg-1");
         assertEquals(Optional.of(attributes.get("Group")), e.attributesOf("AWS::EC2::SecurityGroup", "sg-1"));

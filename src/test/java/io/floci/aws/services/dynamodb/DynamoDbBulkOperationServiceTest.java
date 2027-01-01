@@ -1,12 +1,17 @@
 package io.floci.aws.services.dynamodb;
 
+import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.dynamodb.model.BulkOperationDescription;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
+import io.floci.aws.services.iam.ForwardedRequestAuthorizer;
 import io.floci.aws.services.iam.IamAuthorizedActions;
+import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.S3Object;
 import io.floci.aws.testing.MutableClock;
@@ -29,6 +34,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
@@ -170,6 +176,37 @@ class DynamoDbBulkOperationServiceTest {
         verify(loading.s3, never()).putObject(any(), any(), any(byte[].class), any(), any(), any());
     }
 
+    /**
+     * An operation is its own caller's, not the signer's of the request being served: started by a call that names
+     * nobody, it lists, reads and writes nothing in S3, though that signer may do all of it.
+     */
+    @Test
+    void anOperationStartedByACallThatNamesNobodyReadsAndWritesNothing() {
+        LoadingTable loading = new LoadingTable(IamEnforcementFilter.OperationRecheck.UNCHECKED);
+        String arn = loading.service.start(startRequest("Loading"), REGION, record -> { }, nobody())
+                .getBulkOperationArn();
+        loading.runWorkers();
+
+        BulkOperationDescription done = describe(loading.service, arn);
+        assertEquals("FAILED", done.getBulkOperationStatus());
+        assertEquals("S3AccessDenied", done.getFailureCode());
+        assertEquals("The request names no caller.", done.getFailureMessage());
+        verify(loading.s3, never()).listObjects(any(), any(), any(), anyInt());
+        verify(loading.s3, never()).openObject(any(), any(), any());
+        verify(loading.s3, never()).putObject(any(), any(), any(byte[].class), any(), any(), any());
+        verify(loading.tables, never()).putItem(any(), any(), any(), any(), any(), any(), any());
+    }
+
+    /** Whom a call that names nobody is served for while a signed request is, with IAM enforcement on. */
+    private static DynamoDbCallerAccess.Caller nobody() {
+        IamEnforcementFilter enforcement = mock(IamEnforcementFilter.class);
+        when(enforcement.enforces()).thenReturn(true);
+        when(enforcement.forwardableCaller()).thenReturn(Optional.of("AKIASIGNER"));
+        return new DynamoDbCallerAccess(enforcement, mock(S3Service.class), mock(RoleResourceAccessAuthorizer.class),
+                mock(IamConditionContextResolver.class), mock(IamService.class), new RequestContext())
+                .callerOf(ForwardedRequestAuthorizer.Caller.signer(null), REGION);
+    }
+
     /** A KMS key an object is read or written under, as S3 names it. */
     private static final S3Service.NamedKmsKey OBJECT_KEY = new S3Service.NamedKmsKey(
             "arn:aws:kms:" + REGION + ":" + ACCOUNT + ":key/object-key", ACCOUNT, REGION, "in", "part-a.json", false,
@@ -177,7 +214,7 @@ class DynamoDbBulkOperationServiceTest {
 
     /** A caller allowed everything but the requests S3 makes to AWS KMS for {@code action}. */
     private static DynamoDbCallerAccess.Caller refusingKey(String action) {
-        return new DynamoDbCallerAccess.Caller((via, requested, resource) -> Optional.empty(),
+        return new DynamoDbCallerAccess.Caller((via, requested, resource, keys) -> Optional.empty(),
                 (via, use, name, account, region, request) -> use.action().equals(action)
                         ? Optional.of("no " + action) : Optional.empty(),
                 (context, key) -> null, IamEnforcementFilter.OperationRecheck.UNCHECKED);
@@ -223,7 +260,7 @@ class DynamoDbBulkOperationServiceTest {
         private final DynamoDbBulkOperationService service;
 
         LoadingTable(IamEnforcementFilter.OperationRecheck recheck) {
-            this(new DynamoDbCallerAccess.Caller((via, action, resource) -> Optional.empty(),
+            this(new DynamoDbCallerAccess.Caller((via, action, resource, keys) -> Optional.empty(),
                     IamEnforcementFilter.ForwardedRequestCheck.UNCHECKED, (context, key) -> null, recheck));
         }
 

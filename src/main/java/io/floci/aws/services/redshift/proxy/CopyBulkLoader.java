@@ -23,8 +23,8 @@ final class CopyBulkLoader {
     private CopyBulkLoader() {
     }
 
-    static long loadParquet(CopyBackendSession backend, CopyInput input, RedshiftParquetWriter parquetWriter,
-                            String effectiveAccount) throws IOException {
+    static long loadParquet(CopyBackendSession backend, CopyInput input, RedshiftParquetWriter parquetWriter)
+            throws IOException {
         if (parquetWriter == null) {
             throw new S3TransferException("0A000", "COPY FORMAT AS PARQUET requires floci-duck", null);
         }
@@ -35,7 +35,7 @@ final class CopyBulkLoader {
             S3CopySimulator.authorizeCopyObject(spec, input.s3(), input.iamService(), input.roleSession(), key);
             byte[] parquet = S3CopySimulator.readBoundedParquetObject(input, key);
             try (RedshiftParquetWriter.StagedCsv csv = parquetWriter.readToCsv(
-                    parquet, effectiveAccount, input.roleSession())) {
+                    parquet, input.account(), input.roleSession())) {
                 if (csv.bytes().length == 0) {
                     continue;
                 }

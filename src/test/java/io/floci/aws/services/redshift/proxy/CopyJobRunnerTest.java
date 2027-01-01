@@ -7,6 +7,7 @@ import io.floci.aws.services.s3.model.S3Object;
 import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 
@@ -18,6 +19,7 @@ import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
+import java.sql.SQLException;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -37,12 +39,17 @@ import static org.mockito.Mockito.*;
 class CopyJobRunnerTest {
     private static final String ACCOUNT = "000000000000";
     private static final String ROLE = "arn:aws:iam::000000000000:role/Load";
+    private static final RedshiftRoleCaller OWNER =
+            new RedshiftRoleCaller(ACCOUNT, List.of(ROLE), null, "job_owner");
+    private static final RedshiftRoleCaller SUPERUSER =
+            new RedshiftRoleCaller(ACCOUNT, List.of(ROLE), null, "admin");
     private static final String COPY = "COPY t FROM 's3://bucket/prefix/' IAM_ROLE '" + ROLE + "' CSV";
 
     @Test
     void missingOrHiddenJobFailsBeforeReadingS3() throws Exception {
         S3Service s3 = mock(S3Service.class);
         withBackend(new ByteArrayOutputStream(), new ArrayList<>(), sql -> List.of(), backend -> {
+            backend.begin(false);
             S3CopySimulator.S3TransferException error = assertThrows(S3CopySimulator.S3TransferException.class,
                     () -> CopyJobRunner.load(backend, "missing", s3, null, new RedshiftRoleCaller(ACCOUNT, List.of())));
             assertEquals("42704", error.sqlState());
@@ -56,19 +63,62 @@ class CopyJobRunnerTest {
         String savedCopy = COPY.replace(" CSV", " JSON 'auto' NULL AS 'N/A'");
         withBackend(new ByteArrayOutputStream(), new ArrayList<>(),
                 sql -> List.of(List.of("1", savedCopy, "bucket", "prefix/", "0", "job_owner")), backend -> {
-                    backend.begin(false);
                     S3CopySimulator.S3TransferException error = assertThrows(S3CopySimulator.S3TransferException.class,
-                            () -> CopyJobRunner.load(backend, "job", s3, jobIam(),
-                                    new RedshiftRoleCaller(ACCOUNT, List.of(ROLE))));
+                            () -> runJob(backend, s3, jobIam()));
                     assertEquals("0A000", error.sqlState());
                     assertTrue(error.getMessage().contains("Recreate the job without NULL AS"));
-                    backend.finish(true);
                 });
         verifyNoInteractions(s3);
     }
 
     @Test
-    void skipsOldAndCheckpointedFilesAndLoadsOnlyTheUnseenObjectAcrossPagesAsItsOwner() throws Exception {
+    void aJobOfAnotherUserRunsInASessionOfItsOwnerOnceThisOneHoldsItNoMore() throws Exception {
+        S3Service s3 = mock(S3Service.class);
+        IamService iam = mock(IamService.class);
+        List<String> statements = new ArrayList<>();
+        withBackend(new ByteArrayOutputStream(), statements, sql -> jobRows(sql, List.of()), backend -> {
+            backend.jobOwners((owner, job) -> {
+                assertEquals("job_owner", owner);
+                assertEquals("job", job);
+                assertEquals("ROLLBACK TO SAVEPOINT floci_job_row", statements.getLast());
+                return 7;
+            });
+            assertEquals(7, runJob(backend, s3, iam, SUPERUSER));
+        });
+        verifyNoInteractions(s3, iam);
+    }
+
+    @Test
+    void aJobOfAnotherUserRunsInNoTransactionThatTheCallerBegan() throws Exception {
+        withBackend(new ByteArrayOutputStream(), new ArrayList<>(), sql -> jobRows(sql, List.of()), backend -> {
+            backend.jobOwners((owner, job) -> fail("ran"));
+            backend.execute("BEGIN");
+            assertRefused("25001", () -> CopyJobRunner.load(backend, "job", null, null, SUPERUSER));
+        });
+        withBackend(new ByteArrayOutputStream(), new ArrayList<>(), sql -> sql.contains("txid_current_if_assigned")
+                ? List.of(List.of("f")) : jobRows(sql, List.of()), backend -> {
+            backend.jobOwners((owner, job) -> fail("ran"));
+            assertRefused("25001", () -> runJob(backend, null, null, SUPERUSER));
+        });
+    }
+
+    @Test
+    void aJobOfAnotherUserFailsAsItsOwnersSessionDoes() throws Exception {
+        withBackend(new ByteArrayOutputStream(), new ArrayList<>(), sql -> jobRows(sql, List.of()), backend -> {
+            assertRefused("42501", () -> runJob(backend, null, null, SUPERUSER));
+            backend.jobOwners((owner, job) -> {
+                throw new SQLException("role \"job_owner\" is not permitted to log in", "28000");
+            });
+            assertRefused("28000", () -> runJob(backend, null, null, SUPERUSER));
+        });
+    }
+
+    private static void assertRefused(String sqlState, Executable run) {
+        assertEquals(sqlState, assertThrows(S3CopySimulator.S3TransferException.class, run).sqlState());
+    }
+
+    @Test
+    void skipsOldAndCheckpointedFilesAndLoadsOnlyTheUnseenObjectAcrossPagesInTheSessionOfItsOwner() throws Exception {
         S3Service s3 = mock(S3Service.class);
         IamService iam = jobIam();
         S3Object old = object("prefix/old", 10);
@@ -86,8 +136,7 @@ class CopyJobRunnerTest {
                 backend -> assertEquals(1, runJob(backend, s3, iam)));
         assertEquals("1\n", copied.toString(StandardCharsets.UTF_8));
         assertEquals(1, statements.stream().filter(sql -> sql.contains("reserve_copy_job_file")).count());
-        assertTrue(statements.contains("SET LOCAL ROLE \"job_owner\""));
-        assertTrue(statements.contains("SET LOCAL ROLE \"admin\""));
+        assertEquals(List.of(), statements.stream().filter(sql -> sql.contains(" ROLE ")).toList());
     }
 
     @Test
@@ -156,7 +205,7 @@ class CopyJobRunnerTest {
             return jobRows(sql, List.of());
         }, backend -> {
             backend.begin(false);
-            long count = CopyJobRunner.load(backend, "job", s3, iam, new RedshiftRoleCaller(ACCOUNT, List.of(ROLE)), parquetWriter);
+            long count = CopyJobRunner.load(backend, "job", s3, iam, OWNER, parquetWriter);
             backend.finish(false);
             assertEquals(1, count);
         });
@@ -187,7 +236,7 @@ class CopyJobRunnerTest {
         }, backend -> {
             backend.begin(false);
             S3CopySimulator.S3TransferException error = assertThrows(S3CopySimulator.S3TransferException.class,
-                    () -> CopyJobRunner.load(backend, "job", s3, iam, new RedshiftRoleCaller(ACCOUNT, List.of(ROLE)), parquetWriter));
+                    () -> CopyJobRunner.load(backend, "job", s3, iam, OWNER, parquetWriter));
             assertEquals("53400", error.sqlState());
             backend.finish(true);
         });
@@ -218,7 +267,7 @@ class CopyJobRunnerTest {
                 : jobRows(sql, List.of()), backend -> {
             backend.begin(false);
             assertEquals("XX000", assertThrows(S3CopySimulator.S3TransferException.class, () -> CopyJobRunner.load(
-                    backend, "job", s3, iam, new RedshiftRoleCaller(ACCOUNT, List.of(ROLE)))).sqlState());
+                    backend, "job", s3, iam, OWNER)).sqlState());
             backend.finish(true);
         });
         assertFalse(statements.stream().anyMatch(sql -> sql.contains("record_copy_job_file_error")));
@@ -251,8 +300,13 @@ class CopyJobRunnerTest {
     }
 
     private static long runJob(CopyBackendSession backend, S3Service s3, IamService iam) throws Exception {
+        return runJob(backend, s3, iam, OWNER);
+    }
+
+    private static long runJob(CopyBackendSession backend, S3Service s3, IamService iam, RedshiftRoleCaller caller)
+            throws Exception {
         backend.begin(false);
-        long count = CopyJobRunner.load(backend, "job", s3, iam, new RedshiftRoleCaller(ACCOUNT, List.of(ROLE)));
+        long count = CopyJobRunner.load(backend, "job", s3, iam, caller);
         backend.finish(false);
         return count;
     }
@@ -271,9 +325,6 @@ class CopyJobRunnerTest {
     private static List<List<String>> jobRows(String sql, List<List<String>> checkpoints) {
         if (sql.contains("copy_job_for_run")) {
             return List.of(List.of("1", COPY, "bucket", "prefix/", "20", "job_owner"));
-        }
-        if (sql.equals("SELECT current_user")) {
-            return List.of(List.of("admin"));
         }
         if (sql.contains("copy_job_loaded_keys")) {
             return checkpoints;
@@ -302,7 +353,11 @@ class CopyJobRunnerTest {
             server.setTcpNoDelay(true);
             CompletableFuture<Void> response = CompletableFuture.runAsync(() -> {
                 try {
-                    new FakeCopyBackend(server).serveUntilSync(copied, statements::add, rows);
+                    new FakeCopyBackend(server).serveUntilSync(copied, statements::add, sql -> {
+                        List<List<String>> answer = rows.apply(sql);
+                        return answer.isEmpty() && sql.contains("txid_current_if_assigned")
+                                ? List.of(List.of("t")) : answer;
+                    });
                 } catch (Exception exception) {
                     throw new AssertionError(exception);
                 }

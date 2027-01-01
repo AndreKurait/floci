@@ -91,13 +91,12 @@ public final class S3CopySimulator {
         }
     }
 
+    /** {@code account} is the one the statement's S3 requests are made in ({@link #statementAccount}). */
     record CopyInput(CopyStatementParser.S3CopyFrom spec, List<String> keys, S3Service s3,
-                     IamService iamService, RedshiftRoleAccess.RoleSession roleSession,
+                     IamService iamService, String account, RedshiftRoleAccess.RoleSession roleSession,
                      String expectedETag, String versionId, JsonPaths jsonPaths) {
         S3Object readObject(String key) {
-            S3Object object = versionId != null
-                    ? s3.getObject(spec.bucket(), key, versionId)
-                    : s3.getObject(spec.bucket(), key);
+            S3Object object = readAsSession(s3, account, roleSession, spec.bucket(), key, versionId);
             if (expectedETag != null && (object == null || !expectedETag.equals(object.getETag()))) {
                 throw new S3TransferException(SQLSTATE_INTERNAL,
                         "S3 object s3://" + spec.bucket() + "/" + key + " changed during COPY", null);
@@ -180,8 +179,9 @@ public final class S3CopySimulator {
 
     static CopyInput prepareCopy(CopyStatementParser.S3CopyFrom spec, S3Service s3, IamService iamService,
                                  RedshiftRoleCaller caller) {
-        return asKeyAccount(spec, s3, iamService,
-                () -> prepareCopyScoped(spec, s3, iamService, caller, false, null, null, new JobJsonPaths()));
+        String account = statementAccount(spec.iamRoleArn(), spec.accessKeys(), s3, iamService, caller.accountId());
+        return RequestScopes.callAs(account, () -> prepareCopyScoped(spec, s3, iamService, caller, account,
+                false, null, null, new JobJsonPaths()));
     }
 
     static CopyInput prepareObjectCopy(CopyStatementParser.S3CopyFrom spec, S3Service s3, IamService iamService,
@@ -192,13 +192,13 @@ public final class S3CopySimulator {
     static CopyInput prepareObjectCopy(CopyStatementParser.S3CopyFrom spec, S3Service s3, IamService iamService,
                                        RedshiftRoleCaller caller,
                                        String expectedETag, String versionId, JobJsonPaths jsonPaths) {
-        return asKeyAccount(spec, s3, iamService,
-                () -> prepareCopyScoped(spec, s3, iamService, caller, true,
-                        expectedETag, versionId, jsonPaths));
+        String account = statementAccount(spec.iamRoleArn(), spec.accessKeys(), s3, iamService, caller.accountId());
+        return RequestScopes.callAs(account, () -> prepareCopyScoped(spec, s3, iamService, caller, account,
+                true, expectedETag, versionId, jsonPaths));
     }
 
     private static CopyInput prepareCopyScoped(CopyStatementParser.S3CopyFrom spec, S3Service s3,
-                                               IamService iamService, RedshiftRoleCaller caller,
+                                               IamService iamService, RedshiftRoleCaller caller, String account,
                                                boolean exactObject,
                                                String expectedETag, String versionId,
                                                JobJsonPaths jobJsonPaths) {
@@ -226,10 +226,13 @@ public final class S3CopySimulator {
 
             List<String> keys;
             try {
-                keys = exactObject ? List.of(spec.keyOrPrefix()) : resolveKeys(spec, s3);
+                keys = exactObject ? List.of(spec.keyOrPrefix())
+                        : RedshiftRoleAccess.asSession(roleSession, account, () -> resolveKeys(spec, s3));
             } catch (AwsException e) {
-                throw new S3TransferException(SQLSTATE_INTERNAL,
-                        "S3 COPY could not list s3://" + spec.bucket() + "/" + spec.keyOrPrefix(), e);
+                boolean denied = isAccessDenied(e);
+                throw new S3TransferException(denied ? SQLSTATE_INSUFFICIENT_PRIVILEGE : SQLSTATE_INTERNAL,
+                        (denied ? "S3 access denied for s3://" : "S3 COPY could not list s3://") + spec.bucket() + "/"
+                                + spec.keyOrPrefix(), e);
             }
             if (keys.isEmpty()) {
                 throw new S3TransferException(SQLSTATE_INTERNAL,
@@ -244,11 +247,32 @@ public final class S3CopySimulator {
                 throw accessDenied(spec.bucket(), spec.keyOrPrefix(), e);
             }
             JsonPaths jsonPaths = spec.jsonPaths() == null ? null
-                    : jobJsonPaths.get(() -> readJsonPaths(spec, s3, iamService, roleSession));
-            return new CopyInput(spec, List.copyOf(keys), s3, iamService, roleSession, expectedETag, versionId, jsonPaths);
+                    : jobJsonPaths.get(() -> readJsonPaths(spec, s3, iamService, account, roleSession));
+            return new CopyInput(spec, List.copyOf(keys), s3, iamService, account, roleSession, expectedETag,
+                    versionId, jsonPaths);
         } catch (RuntimeException e) {
             RedshiftRoleAccess.releaseRoleSession(roleSession, spec.iamRoleArn(), iamService);
             throw e;
+        }
+    }
+
+    /** An object as the statement's session reads it, which also needs the use of the key it is encrypted with. */
+    private static S3Object readAsSession(S3Service s3, String account, RedshiftRoleAccess.RoleSession roleSession,
+                                          String bucket, String key, String versionId) {
+        return readAsSession(account, roleSession, bucket, key, () -> versionId != null
+                ? s3.getObject(bucket, key, versionId) : s3.getObject(bucket, key));
+    }
+
+    private static <T> T readAsSession(String account, RedshiftRoleAccess.RoleSession roleSession, String bucket,
+                                       String key, Supplier<T> read) {
+        try {
+            return RedshiftRoleAccess.asSession(roleSession, account, read);
+        } catch (AwsException e) {
+            if (!isAccessDenied(e)) {
+                throw e;
+            }
+            throw new S3TransferException(SQLSTATE_INSUFFICIENT_PRIVILEGE,
+                    "S3 access denied for s3://" + bucket + "/" + key + ": " + e.getMessage(), e);
         }
     }
 
@@ -259,7 +283,7 @@ public final class S3CopySimulator {
 
     /** The JSONPaths file of the statement, read as the data files are; null when it has no {@code jsonpaths} key. */
     private static JsonPaths readJsonPaths(CopyStatementParser.S3CopyFrom spec, S3Service s3, IamService iamService,
-                                           RedshiftRoleAccess.RoleSession roleSession) {
+                                           String account, RedshiftRoleAccess.RoleSession roleSession) {
         S3Uri file = spec.jsonPaths();
         String location = "s3://" + file.bucket() + "/" + file.key();
         try {
@@ -268,9 +292,9 @@ public final class S3CopySimulator {
             throw accessDenied(file.bucket(), file.key(), e);
         }
         byte[] content;
-        try (S3Service.ObjectRead object = s3.openObject(file.bucket(), file.key(), null)) {
-            content = object.body().readNBytes(JSON_PATHS_MAX_BYTES + 1);
-        } catch (AwsException | IOException | UncheckedIOException e) {
+        try {
+            content = readAsSession(account, roleSession, file.bucket(), file.key(), () -> readJsonPathsFile(s3, file));
+        } catch (AwsException | UncheckedIOException e) {
             throw JsonPaths.invalidFile("S3 COPY could not read " + location, e);
         }
         if (content.length > JSON_PATHS_MAX_BYTES) {
@@ -284,6 +308,15 @@ public final class S3CopySimulator {
         return jsonPaths;
     }
 
+    /** The bytes of a JSONPaths file, one more than it can have when it is longer. */
+    private static byte[] readJsonPathsFile(S3Service s3, S3Uri file) {
+        try (S3Service.ObjectRead object = s3.openObject(file.bucket(), file.key(), null)) {
+            return object.body().readNBytes(JSON_PATHS_MAX_BYTES + 1);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
     /**
      * The session a COPY or UNLOAD reaches S3 as: the role's, or the one the statement's own access keys name.
      * Keys are only checked when S3 checks access, under {@code enforce-auth} or IAM enforcement, since with
@@ -293,7 +326,7 @@ public final class S3CopySimulator {
             String iamRoleArn, CopyStatementParser.AccessKeys accessKeys, S3Service s3, IamService iamService,
             RedshiftRoleCaller caller) {
         if (iamRoleArn != null) {
-            return RedshiftRoleAccess.resolveRoleSession(iamRoleArn, iamService, caller);
+            return RedshiftRoleAccess.resolveBackendRoleSession(iamRoleArn, iamService, caller);
         }
         if (accessKeys != null && s3.checksAccess()) {
             return RedshiftRoleAccess.resolveKeySession(accessKeys, iamService);
@@ -314,22 +347,20 @@ public final class S3CopySimulator {
     }
 
     /**
-     * Runs {@code body} in the account that owns the statement's access key, since IAM and S3 look a key up in
-     * the current account and the proxy's connection thread carries none. A role-based or keyless COPY, or one
-     * whose keys are ignored because S3 checks no access, runs as is.
+     * The account the statement's S3 requests are made in, since IAM, S3 and AWS KMS look things up in the current
+     * account and the proxy's connection thread carries none: the one that owns the statement's access key, or the
+     * cluster's when it names a role, which is one of that account, or no key S3 checks.
      */
-    private static <T> T asKeyAccount(CopyStatementParser.S3CopyFrom spec, S3Service s3, IamService iamService,
-                                      Supplier<T> body) {
-        return RequestScopes.callAs(keyAccount(spec.iamRoleArn(), spec.accessKeys(), s3, iamService), body);
+    private static String statementAccount(String iamRoleArn, CopyStatementParser.AccessKeys accessKeys, S3Service s3,
+                                           IamService iamService, String clusterAccountId) {
+        if (iamRoleArn != null || accessKeys == null || !s3.checksAccess()) {
+            return clusterAccountId;
+        }
+        return iamService.findAccountForAccessKeyId(accessKeys.accessKeyId()).orElse(clusterAccountId);
     }
 
-    /** Null when no key is in play, which {@link RequestScopes} reads as "stay in the current account". */
-    static String keyAccount(String iamRoleArn, CopyStatementParser.AccessKeys accessKeys, S3Service s3,
-                             IamService iamService) {
-        if (iamRoleArn != null || accessKeys == null || !s3.checksAccess()) {
-            return null;
-        }
-        return iamService.findAccountForAccessKeyId(accessKeys.accessKeyId()).orElse(null);
+    private static boolean isAccessDenied(AwsException e) {
+        return e.getHttpStatus() == 403;
     }
 
     /**
@@ -367,20 +398,15 @@ public final class S3CopySimulator {
     static void streamCopyInput(CopyInput input, List<String> discoveredColumns,
                                 List<Integer> columnMaxBytes, List<CopyRecordTransformer.ColumnKind> columnKinds,
                                 OutputStream backendOut) throws IOException {
-        streamCopyInput(input, discoveredColumns, columnMaxBytes, columnKinds, backendOut, null, null);
+        streamCopyInput(input, discoveredColumns, columnMaxBytes, columnKinds, backendOut, null);
     }
 
     static void streamCopyInput(CopyInput input, List<String> discoveredColumns,
                                 List<Integer> columnMaxBytes, List<CopyRecordTransformer.ColumnKind> columnKinds,
-                                OutputStream backendOut, RedshiftParquetWriter parquetWriter,
-                                String clusterAccountId) throws IOException {
-        String keyAccount = keyAccount(input.spec().iamRoleArn(), input.spec().accessKeys(), input.s3(),
-                input.iamService());
-        String effectiveAccount = keyAccount != null ? keyAccount : clusterAccountId;
+                                OutputStream backendOut, RedshiftParquetWriter parquetWriter) throws IOException {
         try {
-            RequestScopes.callAsChecked(keyAccount, () -> {
-                streamObjects(input, discoveredColumns, columnMaxBytes, columnKinds, backendOut, parquetWriter,
-                        effectiveAccount);
+            RequestScopes.callAsChecked(input.account(), () -> {
+                streamObjects(input, discoveredColumns, columnMaxBytes, columnKinds, backendOut, parquetWriter);
                 return null;
             });
         } catch (IOException | RuntimeException e) {
@@ -406,14 +432,14 @@ public final class S3CopySimulator {
 
     static UnloadCollector prepareUnload(CopyStatementParser.S3Unload spec, S3Service s3, IamService iamService,
                                          RedshiftRoleCaller caller, RedshiftParquetWriter parquetWriter) {
-        String keyAccount = keyAccount(spec.iamRoleArn(), spec.accessKeys(), s3, iamService);
-        return RequestScopes.callAs(keyAccount, () -> prepareUnloadScoped(spec, s3, iamService, caller,
-                parquetWriter, keyAccount));
+        String account = statementAccount(spec.iamRoleArn(), spec.accessKeys(), s3, iamService, caller.accountId());
+        return RequestScopes.callAs(account, () -> prepareUnloadScoped(spec, s3, iamService, caller,
+                parquetWriter, account));
     }
 
     private static UnloadCollector prepareUnloadScoped(CopyStatementParser.S3Unload spec, S3Service s3,
                                                        IamService iamService, RedshiftRoleCaller caller,
-                                                       RedshiftParquetWriter parquetWriter, String keyAccount) {
+                                                       RedshiftParquetWriter parquetWriter, String account) {
         requireDefaultIamRole(spec);
         RedshiftRoleAccess.RoleSession roleSession = resolveS3Session(spec.iamRoleArn(), spec.accessKeys(), s3,
                 iamService, caller);
@@ -474,10 +500,8 @@ public final class S3CopySimulator {
                     "UNLOAD memory budget exhausted; retry shortly", null);
         }
         try {
-            String effectiveAccount = keyAccount != null ? keyAccount : caller.accountId();
-            String writerAccount = unloadWriterAccount(spec.iamRoleArn());
-            return new S3UnloadCollector(spec, s3, iamService, roleSession, cleanPath, parquetWriter,
-                    effectiveAccount, keyAccount, writerAccount);
+            return new S3UnloadCollector(spec, s3, iamService, roleSession, cleanPath, parquetWriter, account,
+                    unloadWriterAccount(spec.iamRoleArn()));
         } catch (IOException e) {
             UNLOAD_HEAP_MIB.release(UNLOAD_INITIAL_MIB);
             RedshiftRoleAccess.releaseRoleSession(roleSession, spec.iamRoleArn(), iamService);
@@ -607,8 +631,7 @@ public final class S3CopySimulator {
             // a CopyFail to the backend, whose ErrorResponse/ReadyForQuery is relayed to the client;
             // or, if the backend is unreachable, one synthesized ErrorResponse/ReadyForQuery.
             try {
-                streamCopyInput(input, discoveredColumns, columnMaxBytes, columnKinds, backendOut, parquetWriter,
-                        caller.accountId());
+                streamCopyInput(input, discoveredColumns, columnMaxBytes, columnKinds, backendOut, parquetWriter);
                 writeCopyDone(backendOut);
                 drainToReadyForQuery(backendDecoder, client, onStatusChange);
             } catch (RuntimeException | IOException e) {
@@ -731,8 +754,8 @@ public final class S3CopySimulator {
 
     private static void streamObjects(CopyInput input, List<String> discoveredColumns,
                                       List<Integer> columnMaxBytes, List<CopyRecordTransformer.ColumnKind> columnKinds,
-                                      OutputStream backendOut, RedshiftParquetWriter parquetWriter,
-                                      String effectiveAccount) throws IOException {
+                                      OutputStream backendOut, RedshiftParquetWriter parquetWriter)
+            throws IOException {
         CopyStatementParser.S3CopyFrom spec = input.spec();
         if (spec.transforms().truncateColumns() && columnMaxBytes == null) {
             // Extended Query fixes the statement at Parse time, so there is no catalog round trip to
@@ -756,7 +779,7 @@ public final class S3CopySimulator {
             if (spec.parquet()) {
                 byte[] parquet = readBoundedParquetObject(input, keys.get(i));
                 try (RedshiftParquetWriter.StagedCsv csv = parquetWriter.readToCsv(
-                        parquet, effectiveAccount, input.roleSession())) {
+                        parquet, input.account(), input.roleSession())) {
                     writeStreamedBytes(csv.bytes(), backendOut);
                 }
                 continue;
@@ -1457,16 +1480,15 @@ public final class S3CopySimulator {
                 .withSseKmsKeyId(spec.sseKmsKeyId());
     }
 
-    private static void putUnloadObject(S3Service s3, CopyStatementParser.S3Unload spec, String key,
-                                        byte[] payload, String contentType, String writerAccount) {
+    private static S3Object putUnloadObject(S3Service s3, CopyStatementParser.S3Unload spec, String key,
+                                            byte[] payload, String contentType, String writerAccount) {
         PutObjectOptions options = unloadObjectOptions(spec);
         if (writerAccount != null) {
-            s3.putObject(writerAccount, spec.bucket(), key, payload, contentType, Map.of(), options);
-        } else if (options == null) {
-            s3.putObject(spec.bucket(), key, payload, contentType, Map.of());
-        } else {
-            s3.putObject(spec.bucket(), key, payload, contentType, Map.of(), options);
+            return s3.putObject(writerAccount, spec.bucket(), key, payload, contentType, Map.of(), options);
         }
+        return options == null
+                ? s3.putObject(spec.bucket(), key, payload, contentType, Map.of())
+                : s3.putObject(spec.bucket(), key, payload, contentType, Map.of(), options);
     }
 
     private static boolean targetPrefixHasObjects(CopyStatementParser.S3Unload spec, S3Service s3) {
@@ -1500,8 +1522,8 @@ public final class S3CopySimulator {
     private static final class S3UnloadCollector implements UnloadCollector {
         private final CopyStatementParser.S3Unload spec;
         private final RedshiftParquetWriter parquetWriter;
+        /** The account the statement's S3 requests are made in ({@link #statementAccount}). */
         private final String accountId;
-        private final String keyAccount;
         private final String writerAccount;
         private List<RedshiftParquetWriter.Column> columns = List.of();
         private boolean quotedCsv;
@@ -1534,11 +1556,10 @@ public final class S3CopySimulator {
         private S3UnloadCollector(CopyStatementParser.S3Unload spec, S3Service s3,
                                   IamService iamService, RedshiftRoleAccess.RoleSession roleSession,
                                   boolean cleanPath, RedshiftParquetWriter parquetWriter,
-                                  String accountId, String keyAccount, String writerAccount) throws IOException {
+                                  String accountId, String writerAccount) throws IOException {
             this.spec = spec;
             this.parquetWriter = parquetWriter;
             this.accountId = accountId;
-            this.keyAccount = keyAccount;
             this.writerAccount = writerAccount;
             this.cleanPathPending = cleanPath;
             this.s3 = s3;
@@ -1624,7 +1645,7 @@ public final class S3CopySimulator {
             }
             if (spec.manifest()) {
                 try {
-                    RequestScopes.runAs(keyAccount, () -> {
+                    RequestScopes.runAs(accountId, () -> {
                         String key = spec.prefix() + "manifest";
                         if (roleSession != null) {
                             RedshiftRoleAccess.authorizeSessionAction(s3, iamService, roleSession, spec.iamRoleArn(),
@@ -1634,10 +1655,10 @@ public final class S3CopySimulator {
                         } else {
                             s3.authorizeAnonymousPutObject(spec.bucket(), key);
                         }
-                        putUnloadObject(s3, spec, key,
-                                manifestJson(spec.bucket(), writtenKeys, writtenLengths)
-                                        .getBytes(StandardCharsets.UTF_8),
-                                "application/json", writerAccount);
+                        byte[] manifest = manifestJson(spec.bucket(), writtenKeys, writtenLengths)
+                                .getBytes(StandardCharsets.UTF_8);
+                        RedshiftRoleAccess.asSession(roleSession, accountId,
+                                () -> putUnloadObject(s3, spec, key, manifest, "application/json", writerAccount));
                     });
                 } catch (RuntimeException e) {
                     fail(SQLSTATE_INTERNAL, "UNLOAD manifest write failed", e);
@@ -1653,7 +1674,7 @@ public final class S3CopySimulator {
             }
             closeAcc(acc, sink);
             if (spec.manifest()) {
-                RequestScopes.runAs(keyAccount, () -> deleteWritten(s3, iamService, spec, writtenKeys, roleSession));
+                RequestScopes.runAs(accountId, () -> deleteWritten(s3, iamService, spec, writtenKeys, roleSession));
             }
             aborted = true;
         }
@@ -1683,7 +1704,7 @@ public final class S3CopySimulator {
             }
             cleanPathDone = true;
             try {
-                RequestScopes.runAs(keyAccount, () -> {
+                RequestScopes.runAs(accountId, () -> {
                     authorizeCleanPathList(spec, s3, iamService, roleSession);
                     s3.deleteObjectsWithPrefix(spec.bucket(), spec.prefix(),
                             key -> authorizeCleanPathDelete(spec, s3, iamService, roleSession, key));
@@ -1731,7 +1752,7 @@ public final class S3CopySimulator {
         private void writePayload(byte[] payload, int index) {
             String key = unloadDataKey(spec, index);
             try {
-                RequestScopes.runAs(keyAccount, () -> {
+                RequestScopes.runAs(accountId, () -> {
                     if (roleSession != null) {
                         RedshiftRoleAccess.authorizeSessionAction(s3, iamService, roleSession, spec.iamRoleArn(),
                                 PUT_OBJECT, s3ObjectArn(spec.iamRoleArn(), spec.bucket(), s3, key));
@@ -1740,7 +1761,8 @@ public final class S3CopySimulator {
                     } else {
                         s3.authorizeAnonymousPutObject(spec.bucket(), key);
                     }
-                    putUnloadObject(s3, spec, key, payload, contentType, writerAccount);
+                    RedshiftRoleAccess.asSession(roleSession, accountId,
+                            () -> putUnloadObject(s3, spec, key, payload, contentType, writerAccount));
                 });
             } catch (AwsException e) {
                 fail(unloadWriteSqlState(e), unloadWriteMessage(e, spec), e);
