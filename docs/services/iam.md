@@ -8579,6 +8579,20 @@ policy is refused, because such a session has no identity-based permissions. On 
 refuses it all the same, as its answer could be read as "no limit". Refused, too, is one that the account's root asked for, whose user is
 gone, or that was stored before Floci recorded the IDs of its managed session policies. No [signing key](#local-derived-signing-keys) is derived for such a session.
 
+A consumer that decides on a federated user's request also applies these rules:
+
+* The grant of a resource-based policy goes past an implicit deny only. An explicit `Deny` in the user's policies, its
+  permissions boundary or a session policy
+  [still refuses](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_evaluation-logic_policy-eval-denyallow.html).
+* `aws:userid` is the `principalId`, `aws:PrincipalType` is `FederatedUser`, and
+  [`aws:username` is not present](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_variables.html): the
+  name in `issuerArn` is not its value.
+* The `aws:PrincipalTag` values are the tags of the user that `issuerArn` names, read from IAM, also when `sessionTags` is
+  omitted, and those in `sessionTags`, which
+  [take the place](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_session-tags.html) of a tag of the user with the
+  same key, regardless of case.
+* A policy in `sessionPolicyArns` that IAM no longer has allows nothing. It is no reason to leave the limit out.
+
 Success returns `correlationId`, `operation` (`Verify` or `Lookup`),
 `kind` (`ASSUMED_ROLE`, `EC2_INSTANCE_PROFILE`, `ECS_TASK_ROLE`, `LAMBDA_EXECUTION`, `USER` or `FEDERATED_USER`), `accountId`, `originAccountId`,
 `roleArn`, `roleId`, `roleSessionName`, `principalArn`, `principalId`, `expiresAt` and the explicit
