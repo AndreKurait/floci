@@ -296,6 +296,8 @@ class ContainerLauncherTest {
         // behavior for non-ECR-shaped images. Individual ECR-rewrite tests override this.
         lenient().when(ecrRegistryManager.rewriteImageUri(any()))
                 .thenAnswer(inv -> inv.getArgument(0));
+        lenient().when(ecrRegistryManager.rewriteImageUri(any(), any()))
+                .thenAnswer(inv -> inv.getArgument(0));
 
         launcher = newLauncher(imageResolver);
         volumes = FakeVolumes.behind(lifecycleManager);
@@ -2863,14 +2865,17 @@ class ContainerLauncherTest {
         fn.setFunctionName("image-fn");
         fn.setPackageType("Image");
         fn.setImageUri("123456789012.dkr.ecr.us-east-1.amazonaws.com/backend-user:1");
+        fn.setResolvedImageUri("123456789012.dkr.ecr.us-east-1.amazonaws.com/backend-user@sha256:abc");
 
-        when(ecrRegistryManager.rewriteImageUri("123456789012.dkr.ecr.us-east-1.amazonaws.com/backend-user:1"))
+        when(ecrRegistryManager.rewriteImageUri("123456789012.dkr.ecr.us-east-1.amazonaws.com/backend-user:1",
+                "123456789012.dkr.ecr.us-east-1.amazonaws.com/backend-user@sha256:abc"))
                 .thenReturn("123456789012.dkr.ecr.us-east-1.localhost:4566/backend-user:1");
 
         launcher.launch(fn);
 
         ContainerSpec spec = captureRealContainerSpec();
-        verify(ecrRegistryManager).rewriteImageUri("123456789012.dkr.ecr.us-east-1.amazonaws.com/backend-user:1");
+        verify(ecrRegistryManager).rewriteImageUri("123456789012.dkr.ecr.us-east-1.amazonaws.com/backend-user:1",
+                "123456789012.dkr.ecr.us-east-1.amazonaws.com/backend-user@sha256:abc");
         assertEquals("123456789012.dkr.ecr.us-east-1.localhost:4566/backend-user:1",
                 spec.image());
     }
@@ -2881,14 +2886,17 @@ class ContainerLauncherTest {
         fn.setFunctionName("image-path-fn");
         fn.setPackageType("Image");
         fn.setImageUri("123456789012.dkr.ecr.us-east-1.amazonaws.com/backend-user:1");
+        fn.setResolvedImageUri("123456789012.dkr.ecr.us-east-1.amazonaws.com/backend-user@sha256:abc");
 
-        when(ecrRegistryManager.rewriteImageUri("123456789012.dkr.ecr.us-east-1.amazonaws.com/backend-user:1"))
+        when(ecrRegistryManager.rewriteImageUri("123456789012.dkr.ecr.us-east-1.amazonaws.com/backend-user:1",
+                "123456789012.dkr.ecr.us-east-1.amazonaws.com/backend-user@sha256:abc"))
                 .thenReturn("localhost:4566/123456789012/us-east-1/backend-user:1");
 
         launcher.launch(fn);
 
         ContainerSpec spec = captureRealContainerSpec();
-        verify(ecrRegistryManager).rewriteImageUri("123456789012.dkr.ecr.us-east-1.amazonaws.com/backend-user:1");
+        verify(ecrRegistryManager).rewriteImageUri("123456789012.dkr.ecr.us-east-1.amazonaws.com/backend-user:1",
+                "123456789012.dkr.ecr.us-east-1.amazonaws.com/backend-user@sha256:abc");
         assertEquals("localhost:4566/123456789012/us-east-1/backend-user:1",
                 spec.image());
     }

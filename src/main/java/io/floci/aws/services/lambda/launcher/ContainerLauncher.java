@@ -619,7 +619,9 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
                 : imageResolver.resolve(fn.getRuntime(), requestedDockerPlatform(fn, dockerFlags).orElse(null));
 
         // If this is an AWS-shaped ECR URI, rewrite it to Floci's loopback registry
-        image = ecrRegistryManager.rewriteImageUri(image);
+        image = "Image".equals(fn.getPackageType())
+                ? ecrRegistryManager.rewriteImageUri(image, fn.getResolvedImageUri())
+                : ecrRegistryManager.rewriteImageUri(image);
 
         // Determine host address reachable from container
         String hostAddress = dockerHostResolver.resolve();

@@ -245,6 +245,14 @@ public class EcrService implements ResourceProvider, Resettable, AccountPurgeabl
         }
     }
 
+    /**
+     * Whether Floci's registry answered that it does not hold the image (see {@link #holdsImage}) while the Docker daemon
+     * does, under {@code reference}.
+     */
+    public boolean isOnlyOnDockerHost(EcrRegistryManager.EcrImage image, String reference) {
+        return !holdsImage(image).orElse(true) && registryManager.isPresentOnDaemon(reference);
+    }
+
     /** Whether the Docker daemon already holds this image, so it needs no push to Floci's registry. */
     public boolean isLocallyBuilt(String image) {
         return registryManager.isLocallyBuilt(image);
