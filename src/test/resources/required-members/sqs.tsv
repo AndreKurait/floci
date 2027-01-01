@@ -1,1 +1,0 @@
-1.0 AmazonSQS.CreateQueue	{}	QueueName	com.amazon.coral.service#InvalidParameterValueException	Value for parameter QueueName is invalid. Reason: Must specify a queue name.

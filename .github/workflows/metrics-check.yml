@@ -1,0 +1,188 @@
+name: Metrics check
+'on':
+  push:
+    branches:
+    - candidate/metrics-check-*
+permissions:
+  contents: read
+  packages: read
+  actions: read
+jobs:
+  metrics:
+    name: Packed metric days (${{ matrix.image }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - image: published
+          runner: ubuntu-latest
+    env:
+      PUBLISHED: ghcr.io/andrekurait/floci@sha256:ea96056edc8b52623b19d741d942a9bc0216da6f15717eb1928be56a4cd96252
+      NATIVE_RUN: '53137301774'
+      IMAGE: floci:test-native
+    steps:
+    - name: Pull the published image
+      if: matrix.image == 'published'
+      run: |
+        echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+        docker pull "$PUBLISHED"
+        echo "IMAGE=$PUBLISHED" >> "$GITHUB_ENV"
+    - name: Download the native image of the client run
+      if: matrix.image == 'native'
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+      with:
+        name: floci-native-image-arm64
+        path: /tmp
+        run-id: ${{ env.NATIVE_RUN }}
+        github-token: ${{ secrets.GITHUB_TOKEN }}
+    - name: Load the native image
+      if: matrix.image == 'native'
+      run: gunzip -c /tmp/floci-native-image.tar.gz | docker load
+    - name: Write the check
+      run: |
+        cat > "$RUNNER_TEMP/check.py" <<'EOF'
+        import datetime
+        import json
+        import os
+        import subprocess
+        import sys
+        import tempfile
+        import time
+        import xml.etree.ElementTree as ET
+
+        DAY = int(os.environ["DAY"])
+        # Three hours of the day with ten values each, all exact as binary fractions.
+        POINTS = {DAY + hour * 3600 + minute * 60: hour + minute / 8 for hour in (1, 5, 9) for minute in range(0, 60, 6)}
+
+
+        def iso(second):
+            return datetime.datetime.fromtimestamp(second, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+        def call(action, **params):
+            fields = {"Action": action, "Version": "2010-08-01", "Namespace": "Check", **params}
+            args = ["curl", "-sS", "--fail-with-body", "--max-time", "30", "http://127.0.0.1:4566/",
+                    "--aws-sigv4", "aws:amz:us-east-1:monitoring", "--user", "test:test"]
+            for name, value in fields.items():
+                args += ["--data-urlencode", f"{name}={value}"]
+            done = subprocess.run(args, capture_output=True, text=True)
+            if done.returncode:
+                sys.exit(f"{action}: {done.stderr}{done.stdout}")
+            return ET.fromstring(done.stdout)
+
+
+        def put(points):
+            params = {}
+            for i, (second, value) in enumerate(points.items(), 1):
+                params |= {f"MetricData.member.{i}.MetricName": "Orders", f"MetricData.member.{i}.Value": value,
+                           f"MetricData.member.{i}.Unit": "Count", f"MetricData.member.{i}.Timestamp": iso(second)}
+            call("PutMetricData", **params)
+
+
+        def datapoints(period, kind, statistics):
+            asked = {f"{kind}.member.{i}": name for i, name in enumerate(statistics, 1)}
+            answer = call("GetMetricStatistics", MetricName="Orders", StartTime=iso(DAY), EndTime=iso(DAY + 86400),
+                          Period=period, **asked)
+            members = [e for e in answer.iter() if e.tag.endswith("}member") or e.tag == "member"]
+            found = [[(e.tag.split("}")[-1], e.text.strip()) for e in member.iter() if e.text and e.text.strip()]
+                     for member in members]
+            return sorted(found)
+
+
+        def read():
+            minutes = datapoints(60, "Statistics", ["SampleCount", "Sum", "Minimum", "Maximum"])
+            sums = [float(value) for one in minutes for name, value in one if name == "Sum"]
+            if len(sums) != len(POINTS) or sum(sums) != sum(POINTS.values()):
+                sys.exit(f"{len(sums)} datapoints with the sum {sum(sums)}, not {len(POINTS)} with {sum(POINTS.values())}")
+            print("sum", sum(sums), "of", len(sums))
+            for one in minutes + datapoints(3600, "ExtendedStatistics", ["p50", "p90"]):
+                print(one)
+
+
+        def stored():
+            with tempfile.TemporaryDirectory() as folder:
+                # Changes are in a journal first. The file is written anew every half minute and when Floci stops.
+                if subprocess.run(["docker", "cp", "floci:/app/data/cwmetrics.json", folder], capture_output=True).returncode:
+                    return 0, 0
+                with open(os.path.join(folder, "cwmetrics.json")) as file:
+                    entries = json.load(file)
+            day = [key for key, entry in entries.items()
+                   if entry["metricName"] == "Orders" and DAY <= entry["timestamp"] < DAY + 86400]
+            packed = [key for key in day if "/packed:days::" in key]
+            return len(packed), len(day) - len(packed)
+
+
+        def wait_for(what, look, seconds):
+            end = time.monotonic() + seconds
+            while True:
+                found, good = look()
+                if good or time.monotonic() > end:
+                    print(what, found)
+                    return 0 if good else 1
+                time.sleep(2)
+
+
+        def health():
+            status = subprocess.run(["docker", "inspect", "-f", "{{.State.Health.Status}}", "floci"], capture_output=True,
+                                    text=True).stdout.strip()
+            return status, status == "healthy"
+
+
+        def look(packed):
+            days, others = stored()
+            return f"packed days {days}, other entries of the day {others}", (days, others) == (1, 0) if packed else (
+                days == 0 and others > 0)
+
+
+        match sys.argv[1:]:
+            case ["healthy"]:
+                sys.exit(wait_for("health:", health, 90))
+            case ["put"]:
+                put(POINTS)
+            case ["put-one"]:
+                put({int(time.time()): 1})
+            case ["read"]:
+                read()
+            case ["stored", state]:
+                sys.exit(wait_for("store:", lambda: look(state == "packed"), 90))
+            case _:
+                sys.exit("unknown step")
+        EOF
+        echo "CHECK=$RUNNER_TEMP/check.py" >> "$GITHUB_ENV"
+        # Two days ago, so that the day is over for more than three hours at any time of today.
+        echo "DAY=$(date -u -d '2 days ago 00:00' +%s)" >> "$GITHUB_ENV"
+    - name: Start Floci
+      run: |
+        docker run -d --name floci -p 127.0.0.1:4566:4566 -e FLOCI_STORAGE_MODE=persistent "$IMAGE"
+        python3 "$CHECK" healthy
+    - name: Put the day's datapoints and read them
+      run: |
+        python3 "$CHECK" put
+        python3 "$CHECK" read > "$RUNNER_TEMP/before"
+        cat "$RUNNER_TEMP/before"
+        python3 "$CHECK" stored unpacked
+    - name: Wait for more than five minutes, put one more and wait for the packed day
+      run: |
+        sleep 310
+        python3 "$CHECK" put-one
+        python3 "$CHECK" stored packed
+    - name: Read the same from the packed day
+      run: |
+        python3 "$CHECK" read > "$RUNNER_TEMP/packed"
+        diff "$RUNNER_TEMP/before" "$RUNNER_TEMP/packed"
+    - name: Read the same after a restart
+      run: |
+        docker restart -t 60 floci
+        python3 "$CHECK" healthy
+        python3 "$CHECK" stored packed
+        python3 "$CHECK" read > "$RUNNER_TEMP/restarted"
+        diff "$RUNNER_TEMP/before" "$RUNNER_TEMP/restarted"
+    - name: No warning about datapoints
+      run: |
+        docker logs floci > "$RUNNER_TEMP/floci.log" 2>&1
+        ! grep 'WARN\|ERROR' "$RUNNER_TEMP/floci.log" | grep -i 'datapoint\|cannot join'
+    - name: Show the log
+      if: failure()
+      run: docker logs --tail 80 floci

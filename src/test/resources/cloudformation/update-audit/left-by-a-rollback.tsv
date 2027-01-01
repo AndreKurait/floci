@@ -1,8 +1,0 @@
-IoTPolicy	iot-policies >>	the update and its rollback each make a new version
-IotThingGroup	iot-thing-groups.version	a thing group counts its updates
-LogsDestination	kinesis-streams >>	Logs puts a test record into the stream that a destination gets
-PermissionSet	ssoadmin-resource-tag-overrides >>	the tags are those of before, kept where TagResource puts them
-PrefixList	ec2-managed-prefix-lists.entriesByVersion.	the update and its rollback each make a new version
-PrefixList	ec2-managed-prefix-lists.version	the update and its rollback each make a new version
-SSOApplication	ssoadmin-resource-tag-overrides >>	the tags are those of before, kept where TagResource puts them
-SSOInstance	ssoadmin-resource-tag-overrides >>	the tags are those of before, kept where TagResource puts them
