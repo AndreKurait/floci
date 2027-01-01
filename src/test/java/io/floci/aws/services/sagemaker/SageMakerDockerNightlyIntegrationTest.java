@@ -84,6 +84,10 @@ class SageMakerDockerNightlyIntegrationTest {
     /** Answers an invocation with the model's prefix.txt followed by the request body upper-cased. */
     private static final String UPPERCASING_SERVER = "trap 'exit 0' TERM; cat > /server.py <<'PY'\nfrom http.server import BaseHTTPRequestHandler,HTTPServer\nfrom pathlib import Path\nmodel=Path('/opt/ml/model/prefix.txt').read_bytes()\nclass H(BaseHTTPRequestHandler):\n def do_GET(self):\n  self.send_response(200 if self.path == '/ping' else 404); self.end_headers()\n def do_POST(self):\n  n=int(self.headers.get('content-length','0')); b=self.rfile.read(n); self.send_response(200); self.send_header('Content-Type','text/plain'); self.end_headers(); self.wfile.write(model+b.upper())\nHTTPServer(('0.0.0.0',8080),H).serve_forever()\nPY\npython /server.py & wait $!";
 
+    /** Trains until SIGTERM and only then writes its model. */
+    private static final String SAVE_MODEL_ON_SIGTERM =
+            "trap 'echo best > /opt/ml/model/weights; exit 143' TERM; mkfifo /tmp/hold; cat /tmp/hold & wait";
+
     @Inject DockerClient dockerClient;
     @Inject S3Service s3Service;
     @Inject SageMakerService sageMakerService;
@@ -401,20 +405,31 @@ class SageMakerDockerNightlyIntegrationTest {
     }
 
     @Test
-    void stoppingATrainingJobDoesNotGetRelabeledFailed() throws Exception {
-        String job = createTrainingJob("sm-stop", "trap 'exit 143' TERM; mkfifo /tmp/hold; cat /tmp/hold & wait", 300);
+    void stoppingATrainingJobKeepsItsModel() throws Exception {
+        String job = createTrainingJob("sm-stop", SAVE_MODEL_ON_SIGTERM, 300);
         // Wait for the container to actually be running, blocked on an empty pipe, so the stop
-        // races a real running container rather than one still being staged.
+        // reaches a real running container rather than one still being staged.
         awaitContainerRunning(SageMakerTrainingRunner.containerName(config, "000000000000", "us-east-1", job));
         post("SageMaker.StopTrainingJob", "{\"TrainingJobName\":\"%s\"}".formatted(job)).then().statusCode(200);
-        post("SageMaker.DescribeTrainingJob", "{\"TrainingJobName\":\"%s\"}".formatted(job))
-                .then().statusCode(200).body("TrainingJobStatus", equalTo("Stopped"));
-        // The runner's exit-code handling races the container disappearing after the stop. It
-        // polls the container every 500ms, so keep watching for three of those polls and confirm
-        // it never relabels the stop a failure once it observes the container gone.
-        await().during(Duration.ofMillis(1500)).atMost(Duration.ofSeconds(5)).pollInterval(Duration.ofMillis(100))
-                .untilAsserted(() -> post("SageMaker.DescribeTrainingJob", "{\"TrainingJobName\":\"%s\"}".formatted(job))
-                        .then().statusCode(200).body("TrainingJobStatus", equalTo("Stopped")));
+        assertStoppedWithModel(job, "Stopped");
+    }
+
+    @Test
+    void aTrainingJobPastItsTimeLimitKeepsItsModel() throws Exception {
+        assertStoppedWithModel(createTrainingJob("sm-limit", SAVE_MODEL_ON_SIGTERM, 5), "MaxRuntimeExceeded");
+    }
+
+    private void assertStoppedWithModel(String job, String secondaryStatus) throws IOException {
+        waitForTraining(job, "Stopped");
+        String artifact = post("SageMaker.DescribeTrainingJob", "{\"TrainingJobName\":\"%s\"}".formatted(job))
+                .then().statusCode(200).body("SecondaryStatus", equalTo(secondaryStatus))
+                .extract().path("ModelArtifacts.S3ModelArtifacts");
+        S3Uri uri = S3Uri.parse(artifact);
+        byte[] archive = s3Service.getObject(uri.bucket(), uri.key()).getData();
+        try (TarArchiveInputStream tar =
+                new TarArchiveInputStream(new ByteArrayInputStream(GzipFixtures.gunzip(archive)))) {
+            assertEquals("weights", tar.getNextEntry().getName());
+        }
     }
 
     @Test
