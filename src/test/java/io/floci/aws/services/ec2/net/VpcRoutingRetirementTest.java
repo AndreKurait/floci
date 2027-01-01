@@ -78,8 +78,8 @@ class VpcRoutingRetirementTest {
                 Set.of("sg"), List.of(), List.of(), false, Set.of("10.0.1.10"));
         List<List<String>> commands = ContainerExecStubs.completeEveryExec(docker, "helper", 0, "[]", "");
         assertThrows(IllegalStateException.class, () -> manager.register(identity, "helper", List.of()));
-        assertEquals(List.of(List.of("sh", "-c", VpcRoutingCommands.guardedEndpoint("ip -j -4 address"))),
-                commands);
+        assertEquals(List.of(VpcRoutingCommands.guardedEndpoint("ip -j -4 address")),
+                commands.stream().map(List::getLast).toList());
         assertNull(applied.get(endpoint));
     }
 

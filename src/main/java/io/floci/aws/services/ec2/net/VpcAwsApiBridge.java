@@ -37,6 +37,7 @@ final class VpcAwsApiBridge {
     private static final String SERVICE = "vpc-aws-api";
     private final EmulatorConfig config;
     private final DockerClient docker;
+    private final HelperScripts scripts;
     private final ContainerBuilder containers;
     private final ContainerLifecycleManager lifecycle;
     private final ObjectMapper mapper;
@@ -65,6 +66,7 @@ final class VpcAwsApiBridge {
                     PublicApiProxySources publicSources) {
         this.config = config;
         this.docker = docker;
+        this.scripts = new HelperScripts(docker);
         this.containers = containers;
         this.lifecycle = lifecycle;
         this.mapper = mapper;
@@ -242,12 +244,18 @@ final class VpcAwsApiBridge {
         return callers.stream().map(VpcRoutingCommands.Hop::destination).collect(Collectors.toUnmodifiableSet());
     }
 
+    private String rules(List<VpcRoutingCommands.Hop> callers, List<VpcRoutingCommands.Hop> albCallers) {
+        return VpcRoutingCommands.publicApi(EmulatorConfig.VpcRoutingConfig.PUBLIC_AWS_API_ADDRESS, backend,
+                httpBackendPort, httpsBackend, httpsBackendPort, device, callers, albBackend, albCallers);
+    }
+
+    /** One that does not take its rules is closed before it is offered any again. */
     void configure(List<VpcRoutingCommands.Hop> callers, List<VpcRoutingCommands.Hop> albCallers) {
         String address = EmulatorConfig.VpcRoutingConfig.PUBLIC_AWS_API_ADDRESS;
-        String script = VpcRoutingCommands.publicApi(
-                address, backend, httpBackendPort, httpsBackend, httpsBackendPort, device, callers,
-                albBackend, albCallers);
+        String closed = rules(List.of(), List.of());
+        String script = rules(callers, albCallers);
         if (!script.equals(applied)) {
+            boolean closing = applied == null || script.equals(closed);
             applied = null;
             Map<String, Set<String>> admitted = Map.of();
             if (config.network().vpcRouting().publicAwsApiNativeHttps()) {
@@ -258,7 +266,12 @@ final class VpcAwsApiBridge {
             // Those that leave are refused at once, and those that stay are answered all the time.
             publicSources.retain(this, admitted);
             try {
-                execute(VpcRoutingCommands.shell(script));
+                if (closing) {
+                    checked(scripts.close(namespace.id(), closed, 20));
+                }
+                if (!script.equals(closed)) {
+                    checked(scripts.run(namespace.id(), script, 20));
+                }
             } catch (RuntimeException failure) {
                 publicSources.revoke(this);
                 throw failure;
@@ -374,6 +387,7 @@ final class VpcAwsApiBridge {
         if (namespace != null) {
             namespace.requireUnused(docker);
             lifecycle.removeIfExistsStrict(namespace.id());
+            scripts.removed(namespace.id());
             namespace = null;
         }
         transport = null;
@@ -402,8 +416,11 @@ final class VpcAwsApiBridge {
     }
 
     private ContainerExec.Result execute(String... command) {
-        ContainerExec.Result result = ContainerExec.run(docker, namespace.id(), command, 20)
-                .throwIfTimedOut(namespace.id());
+        return checked(ContainerExec.run(docker, namespace.id(), command, 20));
+    }
+
+    private ContainerExec.Result checked(ContainerExec.Result result) {
+        result.throwIfTimedOut(namespace.id());
         if (result.exitCode() != 0) {
             throw new IllegalStateException("Cannot configure public AWS API routing: " + result.summary());
         }

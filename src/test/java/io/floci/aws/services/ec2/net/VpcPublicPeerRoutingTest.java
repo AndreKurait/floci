@@ -41,6 +41,7 @@ import io.floci.aws.services.ec2.model.RouteTableAssociation;
 import io.floci.aws.services.ec2.model.Vpc;
 import io.floci.aws.services.ec2.model.VpcIpv6CidrBlockAssociation;
 import io.floci.aws.testutil.LogCapture;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -92,8 +93,18 @@ class VpcPublicPeerRoutingTest {
     private VpcRoutingManager manager = new VpcRoutingManager(
             config, ec2, vpcs, docker, containers, lifecycle, JSON, endpoint);
     private final Map<String, List<String>> scripts = new LinkedHashMap<>();
+    private static final String CLOSED_FIRST = "> \"$floci_scripts-owner\"";
+    /** What the shell of each helper's first script is given ahead of the script. */
+    private final Map<String, String> beginnings = new ConcurrentHashMap<>();
     private final List<Route> routes = new ArrayList<>();
     private final InternetGateway gateway = new InternetGateway();
+
+    /** Catches: a helper that takes no routes, as its first script is none that closes it. */
+    @AfterEach
+    void everyHelperIsClosedBeforeAnyOtherScriptRunsInIt() {
+        beginnings.forEach((helper, beginning) ->
+                assertTrue(beginning.contains(CLOSED_FIRST), helper + " begins with " + beginning));
+    }
 
     @BeforeEach
     void prepareNativeTopology() {
@@ -600,6 +611,30 @@ class VpcPublicPeerRoutingTest {
         assertFalse(installed.contains("floci_sg"));
         assertFalse(installed.contains("snat to 240.0.0.2"));
         assertEquals(Set.of("172.18.0.2", "172.18.0.3"), manager.publicInstanceAddresses());
+    }
+
+    /** Catches: a bridge that started anew, which takes nothing that opens it, and was offered nothing else. */
+    @Test
+    void aBridgeThatDidNotTakeItsRulesIsClosedBeforeItIsOfferedThemAgain() {
+        enablePublicApi();
+        Route blackhole = route("192.0.2.1/32", "igw", "blackhole");
+        routes.add(0, blackhole);
+        admit("first", 2, false);
+        String closed = latest("aws-api");
+        routes.remove(blackhole);
+        AtomicBoolean refuses = new AtomicBoolean(true);
+        when(docker.inspectExecCmd("api-exec").exec().getExitCodeLong()).thenAnswer(invocation ->
+                refuses.get() && !latest("aws-api").equals(closed) ? 1L : 0L);
+        assertThrows(IllegalStateException.class, manager::reconcile);
+        String refused = latest("aws-api");
+        int offered = scripts.get("aws-api").size();
+        refuses.set(false);
+
+        manager.reconcile();
+
+        assertTrue(refused.contains("ip saddr 172.18.0.2 ip daddr 192.0.2.1"), refused);
+        assertEquals(List.of(closed, refused), scripts.get("aws-api").subList(offered, offered + 2));
+        assertEquals(offered + 2, scripts.get("aws-api").size());
     }
 
     @Test
@@ -2047,8 +2082,9 @@ class VpcPublicPeerRoutingTest {
         doAnswer(invocation -> {
             String[] argv = (String[]) invocation.getRawArguments()[0];
             command.set(argv);
-            if (argv.length == 3 && "sh".equals(argv[0])) {
-                scripts.get("aws-api").add(argv[2]);
+            if ("sh".equals(argv[0])) {
+                scripts.get("aws-api").add(argv[argv.length - 1]);
+                beginnings.putIfAbsent("aws-api", argv[2]);
             }
             return create;
         }).when(create).withCmd(any(String[].class));
@@ -2127,6 +2163,7 @@ class VpcPublicPeerRoutingTest {
             field.set(runtime, entry.getValue());
         }
         installedNats().put(account + "/" + REGION + "/nat", runtime);
+        beginnings.put("nat-helper", CLOSED_FIRST);
     }
 
     /** The routes of a private subnet whose way out is a NAT gateway in the public one. */
@@ -3060,23 +3097,7 @@ class VpcPublicPeerRoutingTest {
         admit("first", 2, true);
         admit("second", 3, true);
         refuses("first", script -> true);
-        // Its worker stops it while the other one works: a mock stubbed then can give the stub to the other's call.
-        AtomicBoolean ended = new AtomicBoolean();
-        when(docker.inspectContainerCmd("first").exec().getState().getRunning())
-                .thenAnswer(invocation -> !ended.get());
-        ExecCreateCmd running = docker.execCreateCmd("first");
-        when(docker.execCreateCmd("first")).thenAnswer(invocation -> {
-            if (ended.get()) {
-                throw new ConflictException("container is not running");
-            }
-            return running;
-        });
-        StopContainerCmd stop = mock(StopContainerCmd.class, RETURNS_SELF);
-        when(docker.stopContainerCmd("first")).thenReturn(stop);
-        when(stop.exec()).thenAnswer(invocation -> {
-            ended.set(true);
-            return null;
-        });
+        endsWhenStopped("first");
         routes.addFirst(route("172.18.0.9/32", "igw", "blackhole"));
 
         assertDoesNotThrow(manager::reconcile);
@@ -3099,16 +3120,16 @@ class VpcPublicPeerRoutingTest {
         assertFalse(latest("second").contains("accept"));
     }
 
-    /** What the script does after that is not known, so its namespace may open again behind its guard. */
+    /** Nothing tells that it is this namespace alone. */
     @Test
-    void aWriteThatDidNotFinishClosesAll() {
+    void aWriteThatDockerFailsClosesAll() {
         admit("first", 2, true);
         admit("second", 3, true);
         ExecCreateCmd ordinary = docker.execCreateCmd("first");
         AtomicBoolean once = new AtomicBoolean();
         when(docker.execCreateCmd("first")).thenAnswer(invocation -> {
             if (once.compareAndSet(false, true)) {
-                throw new RuntimeException("Command timed out in first");
+                throw new RuntimeException("Docker does not answer");
             }
             return ordinary;
         });
@@ -3120,16 +3141,131 @@ class VpcPublicPeerRoutingTest {
         assertFalse(latest("second").contains("accept"));
     }
 
+    /** Catches: every namespace closed, and its traffic with it, because one helper did not write in time. */
     @Test
-    void aGatewayThatRefusesItsRoutesClosesAll() throws Exception {
+    void aNamespaceThatIsLateIsClosedAloneAndTheOthersAreWritten() {
+        manager.routeSeconds = 1;
         admit("first", 2, true);
-        installUnrelatedNat();
-        refuses("nat-helper", script -> script.contains("ip -4 route show"));
+        admit("second", 3, true);
+        assertTrue(latest("second").contains("via 240.0.0.2"));
+        AtomicBoolean late = late("first");
+        gateway.setAttachments(List.of());
+
+        assertThrows(VpcRoutingManager.ClosedNamespaceException.class, manager::reconcile);
+
+        assertEquals(VpcRoutingCommands.endpointGuard(), latest("first"));
+        assertTrue(latest("second").contains("accept"));
+        assertFalse(latest("second").contains("via 240.0.0.2"), "second keeps a route that this pass withdraws");
+        verify(docker, never()).stopContainerCmd(any());
+        late.set(false);
+        routeOthers();
+        assertTrue(latest("first").contains("accept"));
+    }
+
+    /** Catches: one that is late and takes no guard: an earlier script may write in it, so it must not run. */
+    @Test
+    void aLateNamespaceThatCannotBeClosedIsStoppedAndLeftOut() {
+        manager.routeSeconds = 1;
+        admit("first", 2, true);
+        admit("second", 3, true);
+        refuses("first", VpcRoutingCommands.endpointGuard()::equals);
+        late("first");
+        endsWhenStopped("first");
+        routes.addFirst(route("172.18.0.9/32", "igw", "blackhole"));
+
+        assertDoesNotThrow(manager::reconcile);
+
+        assertEquals(Set.of("172.18.0.3"), manager.publicInstanceAddresses());
+        assertTrue(latest("second").contains("accept"));
+        assertFalse(latest("second").contains("via 240.0.0.2"), latest("second"));
+    }
+
+    @Test
+    void aLateNamespaceThatCanBeNeitherClosedNorStoppedClosesAll() {
+        manager.routeSeconds = 1;
+        admit("first", 2, true);
+        admit("second", 3, true);
+        refuses("first", VpcRoutingCommands.endpointGuard()::equals);
+        late("first");
+        when(docker.stopContainerCmd("first")).thenThrow(new ConflictException("Docker cannot stop it"));
+        routes.addFirst(route("172.18.0.9/32", "igw", "blackhole"));
 
         assertThrows(IllegalStateException.class, manager::reconcile);
 
-        assertFalse(latest("first").contains("accept"));
-        assertFalse(latest("nat-helper").contains("accept"));
+        assertEquals(VpcRoutingCommands.endpointGuard(), latest("second"));
+    }
+
+    /** Catches: every namespace closed because one NAT gateway did not take its routes. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aGatewayThatTakesNoRoutesIsClosedAloneUntilItDoes(boolean isLate) throws Exception {
+        manager.routeSeconds = 1;
+        admit("first", 2, true);
+        installUnrelatedNat();
+        AtomicBoolean refusing = isLate ? late("nat-helper")
+                : refuses("nat-helper", script -> script.contains("ip -4 route show"));
+
+        assertThrows(VpcRoutingManager.ClosedNamespaceException.class, manager::reconcile);
+
+        assertEquals(VpcRoutingCommands.natGuard(), latest("nat-helper"));
+        assertTrue(latest("first").contains("via 240.0.0.9"), latest("first"));
+        verify(docker, never()).stopContainerCmd(any());
+        refusing.set(false);
+        routeOthers();
+        assertTrue(latest("nat-helper").contains("accept"));
+    }
+
+    @Test
+    void aGatewayThatCannotBeClosedIsStoppedAndLeftOut() throws Exception {
+        admit("first", 2, true);
+        installUnrelatedNat();
+        manager.reconcile();
+        assertTrue(latest("first").contains("via 240.0.0.9"));
+        refuses("nat-helper", script -> true);
+        endsWhenStopped("nat-helper");
+        ec2.describeInternetGateways(REGION, List.of(), Map.of()).getLast().setAttachments(List.of());
+
+        assertDoesNotThrow(manager::reconcile);
+
+        assertTrue(latest("first").contains("accept"));
+        assertFalse(latest("first").contains("via 240.0.0.9"), latest("first"));
+    }
+
+    /**
+     * The helper runs until Floci stops it. Its worker does that while another one works, so the answers are set
+     * before: a mock that is stubbed meanwhile can give the stub to the other's call.
+     */
+    private void endsWhenStopped(String helper) {
+        AtomicBoolean ended = new AtomicBoolean();
+        when(docker.inspectContainerCmd(helper).exec().getState().getRunning())
+                .thenAnswer(invocation -> !ended.get());
+        ExecCreateCmd running = docker.execCreateCmd(helper);
+        when(docker.execCreateCmd(helper)).thenAnswer(invocation -> {
+            if (ended.get()) {
+                throw new ConflictException("container is not running");
+            }
+            return running;
+        });
+        StopContainerCmd stop = mock(StopContainerCmd.class, RETURNS_SELF);
+        when(docker.stopContainerCmd(helper)).thenReturn(stop);
+        when(stop.exec()).thenAnswer(invocation -> {
+            ended.set(true);
+            return null;
+        });
+    }
+
+    /** The helper takes its route scripts and ends none of them, as long as the answer is true. */
+    private AtomicBoolean late(String helper) {
+        AtomicBoolean late = new AtomicBoolean(true);
+        ExecStartCmd start = docker.execStartCmd(helper + "-exec");
+        doAnswer(invocation -> {
+            ResultCallback.Adapter<Frame> callback = invocation.getArgument(0);
+            if (!late.get() || !latest(helper).contains("ip -4 route show")) {
+                callback.onComplete();
+            }
+            return callback;
+        }).when(start).exec(any());
+        return late;
     }
 
     /** The helper runs commands, but fails each script that {@code refused} takes, as long as the answer is true. */
@@ -3143,6 +3279,7 @@ class VpcPublicPeerRoutingTest {
             last.set(script ? argv[argv.length - 1] : null);
             if (script) {
                 scripts.get(helper).add(argv[argv.length - 1]);
+                beginnings.putIfAbsent(helper, argv[2]);
             }
             return create;
         }).when(create).withCmd(any(String[].class));
@@ -3232,8 +3369,9 @@ class VpcPublicPeerRoutingTest {
         scripts.put(helper, new ArrayList<>());
         doAnswer(invocation -> {
             String[] argv = (String[]) invocation.getRawArguments()[0];
-            if (argv.length == 3 && "sh".equals(argv[0])) {
-                scripts.get(helper).add(argv[2]);
+            if ("sh".equals(argv[0])) {
+                scripts.get(helper).add(argv[argv.length - 1]);
+                beginnings.putIfAbsent(helper, argv[2]);
             }
             return create;
         }).when(create).withCmd(any(String[].class));
