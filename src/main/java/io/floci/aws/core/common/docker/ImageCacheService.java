@@ -57,6 +57,8 @@ public class ImageCacheService implements ImageProvider {
     /** What Docker says when it gets no connection to a registry, as on a host without the internet. */
     private static final Pattern NO_CONNECTION = Pattern.compile("dial tcp|no such host|network is unreachable|i/o timeout"
             + "|request canceled while waiting for connection|Client\\.Timeout exceeded while awaiting headers");
+    /** What Docker says when a digest has an image already. Before 24.0 it begins with a capital letter. */
+    private static final Pattern DIGEST_TAKEN = Pattern.compile("cannot overwrite digest", Pattern.CASE_INSENSITIVE);
     /** How long a registry without a connection is not asked again for an image that a local one can stand in for. */
     private static final long UNREACHABLE_NANOS = TimeUnit.MINUTES.toNanos(5);
 
@@ -274,8 +276,12 @@ public class ImageCacheService implements ImageProvider {
         return pulled;
     }
 
-    private static boolean digestTaken(RuntimeException failure) {
-        return failure.getMessage() != null && failure.getMessage().contains("cannot overwrite digest");
+    /**
+     * Whether Docker refused a pull by digest because its classic image store holds that digest already, with the image of
+     * another platform. Asking again gives the same answer.
+     */
+    public static boolean digestTaken(RuntimeException failure) {
+        return failure.getMessage() != null && DIGEST_TAKEN.matcher(failure.getMessage()).find();
     }
 
     private static boolean withoutConnection(RuntimeException failure) {
@@ -319,7 +325,7 @@ public class ImageCacheService implements ImageProvider {
      * @param platform the platform to ask the registry for, or null for the daemon's own
      */
     private LocalImage pull(ImageKey imageKey, String platform, Supplier<AuthConfig> credentials) {
-        return pull(imageKey, platform, credentials, failure -> true);
+        return pull(imageKey, platform, credentials, failure -> !digestTaken(failure));
     }
 
     private LocalImage pull(ImageKey imageKey, String platform, Supplier<AuthConfig> credentials,

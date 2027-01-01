@@ -17,6 +17,8 @@ public class LambdaFunction {
 
     public static final int MIN_MEMORY_MB = 128;
     public static final int MAX_MEMORY_MB = 10240;
+    /** What stands before the digest in the reference of a container image. */
+    public static final String IMAGE_DIGEST = "@sha256:";
 
     private String functionName;
     private String functionArn;
@@ -290,7 +292,17 @@ public class LambdaFunction {
         this.fileSystemConfigs = fileSystemConfigs == null ? new ArrayList<>() : new ArrayList<>(fileSystemConfigs);
     }
 
-    public String getCodeSha256() { return codeSha256; }
+    /**
+     * For a container image the digest it was deployed with, without its {@code sha256:}; null where that digest is not
+     * known. A tag is never read again for it: it can name another image by now.
+     */
+    public String getCodeSha256() {
+        if (!"Image".equals(packageType)) {
+            return codeSha256;
+        }
+        int digest = resolvedImageUri == null ? -1 : resolvedImageUri.indexOf(IMAGE_DIGEST);
+        return digest < 0 ? null : resolvedImageUri.substring(digest + IMAGE_DIGEST.length());
+    }
     public void setCodeSha256(String codeSha256) { this.codeSha256 = codeSha256; }
 
     public String getCodeSigningConfigArn() { return codeSigningConfigArn; }

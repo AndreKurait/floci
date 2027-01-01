@@ -109,6 +109,16 @@ public class LambdaFunctionStore implements Resettable, AccountPurgeable {
         return imageUriPairLocks.computeIfAbsent(functionArn, key -> new Object());
     }
 
+    /** A function's ImageUri and the reference by digest that was recorded with it, each null for none. */
+    public record DeployedImage(String imageUri, String resolvedImageUri) {}
+
+    /** Both values of one deployment, also while UpdateFunctionCode writes those of the next. */
+    public DeployedImage deployedImage(LambdaFunction function) {
+        synchronized (lockForImageUriPair(Objects.toString(function.getFunctionArn(), ""))) {
+            return new DeployedImage(function.getImageUri(), function.getResolvedImageUri());
+        }
+    }
+
     private void loadIndex() {
         List<LambdaFunction> all = backend instanceof AccountAwareStorageBackend<LambdaFunction> aware
                 ? aware.scanAllAccounts()
